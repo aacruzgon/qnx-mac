@@ -484,7 +484,8 @@ run_program() {
     [[ "$json" == 1 ]] || printf 'qnx-mac: %s\n' "$*" >&2
   }
 
-  # The program and its files are copied into the image's /system/bin.
+  # The program and its files are copied into the image's /system/qnx-mac, a directory of their own:
+  # in /system/bin, QNX's own files win over files with the same name, such as test or env.
   rm -rf "$vm/payload"
   mkdir -p "$vm/payload" "$vm/image/local/snippets"
   local name
@@ -497,10 +498,10 @@ run_program() {
   local token="qnx-mac-$RANDOM$RANDOM" entry
   : > "$vm/image/local/snippets/system_files.custom"
   for entry in "$vm/payload"/*; do
-    echo "[perms=755] bin/$(basename "$entry")=$entry" >> "$vm/image/local/snippets/system_files.custom"
+    echo "[perms=755] qnx-mac/$(basename "$entry")=$entry" >> "$vm/image/local/snippets/system_files.custom"
   done
   local command_line arg
-  command_line="$(shell_quote "/system/bin/$name")"
+  command_line="$(shell_quote "/system/qnx-mac/$name")"
   for arg in "$@"; do
     command_line+=" $(shell_quote "$arg")"
   done
