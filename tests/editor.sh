@@ -112,6 +112,47 @@ for header in sys/neutrino.h sys/iofunc.h sys/dispatch.h stdio.h c++/v1/vector; 
   check "clangd: SDP header $header" clangd_check "$include/$header"
 done
 
+# Every C++ source and header extension gets qnx-clang++'s flags, headers as C++ headers. The code
+# is valid only in C++, for QNX. A project whose only C++ file has one of them reads .h as C++.
+cxx_sources=(cc cp cpp cxx c++ cppm)
+cxx_headers=(hh hpp hxx h++ ipp tpp txx inl)
+mkdir -p "$work/extensions"
+for ext in "${cxx_sources[@]}"; do
+  printf '#include <vector>\n#include <sys/neutrino.h>\nint side_%s() { std::vector<int> v{_NTO_SIDE_CHANNEL}; return v[0]; }\n' \
+    "${#ext}" > "$work/extensions/source.$ext"
+done
+for ext in "${cxx_headers[@]}"; do
+  printf '#pragma once\n#include <vector>\n#include <sys/neutrino.h>\nnamespace qnx_mac { template <class T> inline T side() { return T(_NTO_SIDE_CHANNEL); } }\n' \
+    > "$work/extensions/header.$ext"
+done
+check "qnx-mac editor writes .clangd for every C++ extension" \
+  "$root/bin/qnx-mac" editor "$work/extensions"
+for ext in "${cxx_sources[@]}"; do
+  check "clangd: C++ source .$ext" clangd_check "$work/extensions/source.$ext"
+done
+cxx_header_check() {
+  clangd_check "$1" && grep -q -- '-x c++-header' "$1.clangd.log"
+}
+for ext in "${cxx_headers[@]}"; do
+  check "clangd: C++ header .$ext" cxx_header_check "$work/extensions/header.$ext"
+done
+counts_as_cxx() {
+  rm -rf "count-$2" && mkdir "count-$2" && cp "extensions/$1.$2" "count-$2/" &&
+    "$root/bin/qnx-mac" editor "count-$2" 2> "count-$2.log" &&
+    grep -q '\.h files are C++ (the project has C++ files)' "count-$2.log"
+}
+counts_every_extension() {
+  local ext status=0
+  for ext in "${cxx_sources[@]}"; do
+    counts_as_cxx source "$ext" || { echo "a .$ext file doesn't make a C++ project"; status=1; }
+  done
+  for ext in "${cxx_headers[@]}"; do
+    counts_as_cxx header "$ext" || { echo "a .$ext file doesn't make a C++ project"; status=1; }
+  done
+  return $status
+}
+check "a file with any C++ extension makes .h files C++" counts_every_extension
+
 # A C project: .h files are C, so a header that is valid only in C has no errors.
 c_project() {
   mkdir -p cproject &&

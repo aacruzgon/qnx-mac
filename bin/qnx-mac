@@ -640,6 +640,18 @@ clangd_fragment() {
   done
 }
 
+# The extensions of C++ sources and headers, as PathMatch expressions. Clang doesn't know some of the
+# header extensions (.h++, .ipp, .tpp, .txx, .inl), so headers get -xc++-header. has_cxx_files
+# looks for the same extensions.
+CXX_SOURCE_EXTENSIONS=(cc cp cpp cxx c++ cppm)
+CXX_HEADER_EXTENSIONS=(hh hpp hxx h++ ipp tpp txx inl)
+# Prints a PathMatch expression for files with one of the extensions given.
+extensions_regex() {
+  local list
+  list="$(printf '|%s' "$@" | sed 's/+/\\+/g')"
+  printf '.*\\.(%s)' "${list#|}"
+}
+
 # The .clangd file for a project. clangd matches paths without regard to case on macOS, so .C and .H
 # would be taken for .c and .h: they aren't listed.
 project_clangd() {
@@ -651,7 +663,9 @@ project_clangd() {
   printf '# qnx-mac editor --force again after moving them.\n'
   clangd_fragment "C sources: qnx-clang's flags" '.*\.c' qnx-clang
   clangd_fragment "C++ sources: qnx-clang++'s flags" \
-    '.*\.(cc|cp|cpp|cxx|c\+\+|cppm|ixx|hh|hpp|hxx|h\+\+|ipp|tpp|txx|inl)' qnx-clang++
+    "$(extensions_regex "${CXX_SOURCE_EXTENSIONS[@]}")" qnx-clang++
+  clangd_fragment "C++ headers: qnx-clang++'s flags" \
+    "$(extensions_regex "${CXX_HEADER_EXTENSIONS[@]}")" qnx-clang++ -xc++-header
   clangd_fragment ".h headers, as $headers" '.*\.h' "$header_driver" "-x$headers-header"
 }
 
@@ -665,10 +679,12 @@ sysroot_clangd() {
 
 # Succeeds if the directory has a C++ source or header, outside hidden folders and CMake's own files.
 has_cxx_files() {
-  local found
+  local found names=() ext
+  for ext in "${CXX_SOURCE_EXTENSIONS[@]}" "${CXX_HEADER_EXTENSIONS[@]}"; do
+    names+=(-o -name "*.$ext")
+  done
   found="$(find "$1" -mindepth 1 \( -name '.*' -o -name CMakeFiles -o -name node_modules \) -prune -o \
-    -type f \( -name '*.cc' -o -name '*.cp' -o -name '*.cpp' -o -name '*.cxx' -o -name '*.c++' \
-    -o -name '*.hh' -o -name '*.hpp' -o -name '*.hxx' -o -name '*.h++' \) -print -quit 2>/dev/null || true)"
+    -type f \( "${names[@]:1}" \) -print -quit 2>/dev/null || true)"
   [[ -n "$found" ]]
 }
 

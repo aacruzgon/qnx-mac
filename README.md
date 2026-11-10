@@ -117,9 +117,12 @@ qnx-mac: wrote /Users/you/.qnx-mac/qnx800/.clangd, so that the SDP's headers ope
 
 The project's `.clangd` adds the drivers' own compile flags, which `qnx-clang --print-compile-flags`
 prints, to each file by its extension: the target, QNX's predefined macros (`__QNX__=800`,
-`__QNXNTO__` and the rest), and the SDP's C headers, with its libc++ headers for C++. `.h` files are
-read as C++ if the project has a C++ file, and as C otherwise; `--headers c` or `--headers c++`
-chooses. qnx-mac then writes a `.clangd` at the root of the target files too, so that the SDP's
+`__QNXNTO__` and the rest), and the SDP's C headers, with its libc++ headers for C++. `.c` files get
+`qnx-clang`'s flags; `.cc`, `.cp`, `.cpp`, `.cxx`, `.c++` and `.cppm` files get `qnx-clang++`'s; and
+`.hh`, `.hpp`, `.hxx`, `.h++`, `.ipp`, `.tpp`, `.txx` and `.inl` files are read as C++ headers. `.h`
+files are read as C++ if the project has a file with one of those C++ extensions, and as C otherwise;
+`--headers c` or `--headers c++` chooses. clangd matches extensions without regard to case on
+macOS, so `.C` and `.H` files are read as C. qnx-mac then writes a `.clangd` at the root of the target files too, so that the SDP's
 headers that go to definition opens are read with QNX's flags. If the target files aren't writable,
 it warns and carries on: the project's `.clangd` works without it.
 
