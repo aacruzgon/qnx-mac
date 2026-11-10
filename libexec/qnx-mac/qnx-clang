@@ -84,7 +84,6 @@ case "${1:-}" in
     ;;
 esac
 
-[[ -x "$lld" ]] || die "ld.lld not found at $lld. Install it with: brew install llvm lld"
 [[ -f "$arch/lib/crt1.o" && -d "$target/usr/include" ]] ||
   die "QNX target files not found in $QNX_MAC_SYSROOT. Run: qnx-mac setup"
 
@@ -168,6 +167,8 @@ for arg in "$@"; do
       ;;
   esac
 done
+
+[[ -x "$lld" ]] || die "ld.lld not found at $lld. Install it with: brew install llvm lld"
 
 # Compile and link. Linker inputs keep their command-line order, which matters for static archives;
 # each source is compiled to an object that takes the source's place in that order.

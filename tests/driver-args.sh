@@ -117,6 +117,9 @@ int main(void) { return 0; }
 EOF
 check "-undef goes to the compiler" links undef -undef undef.c
 
+# Compiling without linking doesn't need lld.
+check "-c works without lld" env QNX_MAC_LLD=/nonexistent "$bin/qnx-clang" -c b.c -o no-lld.o
+
 # Options that change the target are refused in every mode.
 refused() {
   ! "$bin/qnx-clang" "$@" > refused.log 2>&1 && grep -q 'is not supported' refused.log
