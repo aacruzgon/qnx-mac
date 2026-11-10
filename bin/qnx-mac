@@ -458,9 +458,14 @@ run_program() {
   if [[ "$headers" != *"Machine:"*"AArch64"* || "$headers" != *"interpreter: /usr/lib/ldqnx-64.so.2"* ]]; then
     die "$program isn't a QNX aarch64le program; build one with qnx-mac build"
   fi
-  local file
-  for file in ${files[@]+"${files[@]}"}; do
+  local file base seen=$'\n'
+  for file in "$program" ${files[@]+"${files[@]}"}; do
     [[ -f "$file" ]] || die "file not found: $file"
+    base="$(basename "$file")"
+    [[ "$base" =~ ^[A-Za-z0-9_+-][A-Za-z0-9._+-]*$ ]] ||
+      die "can't install $file: names in the image can only use letters, digits and . _ + -, and can't start with a dot"
+    [[ "$seen" != *$'\n'"$base"$'\n'* ]] || die "two of the files to install are named $base"
+    seen+="$base"$'\n'
   done
   command -v qemu-system-aarch64 >/dev/null || die "QEMU is needed to run QNX: brew install qemu"
   docker_ready || die "the container runtime isn't running: start OrbStack or Docker Desktop"
@@ -493,8 +498,7 @@ run_program() {
   mkdir -p "$vm/payload" "$vm/image/local/snippets"
   local name
   name="$(basename "$program")"
-  cp "$program" "$vm/payload/$name"
-  for file in ${files[@]+"${files[@]}"}; do
+  for file in "$program" ${files[@]+"${files[@]}"}; do
     cp "$file" "$vm/payload/"
   done
 
