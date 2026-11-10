@@ -73,6 +73,7 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac setup` | Builds the tools image, installs SDP 8.0 into the `qnx-mac-sdp` volume, and copies the target files to `~/.qnx-mac/qnx800`. Run again to recopy. `--installer <file>` picks the installer, `--package <id>[,<id>...]` adds SDP packages, `--sync-only` only recopies. |
 | `qnx-mac build [--json] <args>` | Compiles and links with `qnx-clang`, or `qnx-clang++` when there is a C++ source file or `-x c++`, then reports the binary's architecture, size and libraries. `--json` gives a machine-readable result, with the compiler's output, for scripts and coding agents. To link C++ object files with no C++ source on the command line, run `qnx-clang++` directly. |
 | `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0, runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, and `--json` prints one result object for scripts and coding agents. |
+| `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces an existing `.clangd`, `--headers c\|c++` says how to read `.h` files, and `--print` prints the configuration and writes nothing. |
 | `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
 | `qnx-mac env` | Prints exports for `PATH`, `CC`, `CXX`, `AR`, `RANLIB`, `STRIP` and `NM`: `eval "$(bin/qnx-mac env)"`. |
 
@@ -96,6 +97,91 @@ itself because their names share the compiler's `qnx-` prefix.
 
 `-lpthread`, `-lrt` and `-ldl` are accepted and dropped, because QNX's libc provides those
 functions and the libraries don't exist. Set `QNX_MAC_VERBOSE=1` to see the commands that run.
+
+## Editors
+
+Editors and tools that use clangd, such as VS Code's clangd extension, Zed, Neovim and Claude
+Code's LSP diagnostics, read a source file with the Mac's own target and headers, and report false
+errors such as `'sys/neutrino.h' file not found` or `call to undeclared function 'ChannelCreate'`.
+To have them read QNX code exactly as `qnx-clang` and `qnx-clang++` compile it, run once in your
+project:
+
+```sh
+qnx-mac editor
+```
+
+```text
+qnx-mac: wrote ./.clangd: .c files get qnx-clang's flags, C++ files qnx-clang++'s, .h files are C++ (the project has C++ files)
+qnx-mac: wrote /Users/you/.qnx-mac/qnx800/.clangd, so that the SDP's headers open with QNX's flags
+```
+
+The project's `.clangd` adds the drivers' own compile flags, which `qnx-clang --print-compile-flags`
+prints, to each file by its extension: the target, QNX's predefined macros (`__QNX__=800`,
+`__QNXNTO__` and the rest), and the SDP's C headers, with its libc++ headers for C++.
+
+- `.c` files get `qnx-clang`'s flags.
+- `.cc`, `.cp`, `.cpp`, `.cxx`, `.c++` and `.cppm` files get `qnx-clang++`'s.
+- `.hh`, `.hpp`, `.hxx`, `.h++`, `.ipp`, `.tpp`, `.txx` and `.inl` files are read as C++ headers.
+- `.h` files are read as C++ if the project has a file with one of those C++ extensions, and as C
+  otherwise. `--headers c` or `--headers c++` chooses.
+- clangd matches extensions without regard to case on macOS, so `.C` and `.H` files are read as C.
+
+qnx-mac then writes a `.clangd` at the root of the target files too, so that the SDP's headers that
+go to definition opens are read with QNX's flags. If the target files aren't writable, it warns and
+carries on: the project's `.clangd` works without it.
+
+- **Single files and Make projects** need nothing else. If a Makefile passes flags of its own, such
+  as `-Iinclude` or `-DDEBUG`, list them one per line in a `compile_flags.txt` next to the
+  `.clangd`; clangd adds the QNX flags to them.
+- **CMake**: configure with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` into `build/`. clangd finds
+  `build/compile_commands.json` by itself, takes each file's own flags from it and adds the QNX
+  flags from `.clangd`. For another build directory, link its `compile_commands.json` into the
+  project's root.
+- **Mixed C and C++ projects**, in particular CMake ones: every `.h` file follows `--headers`, which
+  is C++ as soon as the project has one C++ file. For a header that only `.c` files include, clangd
+  would have inferred C from the compile database, but the `.clangd` comes after it and reads the
+  header as C++, so C-only code such as `char *b = malloc(n);` shows false errors. If your `.h`
+  files are mostly C, run `qnx-mac editor --force --headers c`, and give C++ headers a C++
+  extension such as `.hpp`. Otherwise keep the C code and its headers in a directory of their own,
+  outside the C++ project's, and run `qnx-mac editor --headers c` there. A `.clangd` in a
+  subdirectory doesn't do it: clangd adds its flags to the parent's instead of replacing them.
+
+The `.clangd` contains absolute paths to your target files, so keep it out of version control, and
+run `qnx-mac editor --force` again after moving them or updating qnx-mac. qnx-mac never replaces an
+existing `.clangd` without `--force`, and never writes through a `.clangd` that is a symbolic link,
+or over a directory, even with `--force`. `--print` prints the configuration for you to merge into
+your own, and writes nothing. It doesn't write a `compile_commands.json`, so it never touches yours.
+
+### Which clangd
+
+Point your editor at Homebrew's clangd, `/opt/homebrew/opt/llvm/bin/clangd`: it is the tested one
+(23.1.5). Editors start the `clangd` they find on `PATH` by default, and on a Mac that is Apple's,
+`/usr/bin/clangd`, from the Command Line Tools, since Homebrew's LLVM isn't on `PATH`. Apple's
+clangd reads C++ as C++14 by default, where `qnx-clang++` uses C++17, so C++17 code shows false
+errors such as `no template named 'optional' in namespace 'std'`. `qnx-mac editor` prints a note
+when the `clangd` on `PATH` is Apple's, or when there is none.
+
+- **Zed** uses a `clangd` on `PATH` if it runs, and otherwise downloads its own. In Zed's
+  `settings.json`:
+
+  ```json
+  "lsp": { "clangd": { "binary": { "path": "/opt/homebrew/opt/llvm/bin/clangd" } } }
+  ```
+
+- **VS Code**: use the clangd extension (Microsoft's C/C++ extension doesn't read `.clangd`). Its
+  `clangd.path` setting is `clangd` by default, found on `PATH`, and it offers to download clangd
+  when there's none. In `settings.json`:
+
+  ```json
+  "clangd.path": "/opt/homebrew/opt/llvm/bin/clangd"
+  ```
+
+The `.clangd` doesn't set `-std`: its flags come after a compile database's, so it would override a
+CMake project's own `-std=c++20`. The flags name no Clang path or version, so a clangd that an
+editor downloads by itself should work too, but it isn't tested.
+
+clangd's `--query-driver` option isn't needed and isn't enough: it reads include paths and the
+target from a driver, but not QNX's predefined macros.
 
 ## Coding agents
 
@@ -167,6 +253,12 @@ probable, because a program that calls `exit(139)` gives the same status.
   137 C and 142 C++ macros match.
 - `tests/driver-args.sh` and `tests/cli.sh` check argument handling, `setup`, `build` and
   `container` on the Mac, without QNX; `tests/cli.sh` uses a fake `docker`.
+- `tests/editor.sh` runs `qnx-mac editor` in temporary projects and checks with `clangd --check`
+  that `tests/gonogo.c`, `tests/gonogo.cpp`, `examples/hello/hello.cpp`, a resource manager, a
+  pulse program, static assertions on QNX's macros and type sizes, C and C++ headers, a file of
+  every C++ extension, the SDP's headers and a CMake project have no errors, in paths with a `'`,
+  and that clangd sees exactly the drivers' macros. It also checks `--print`, existing, linked and
+  read-only files, and the note on Apple's clangd.
 - `tests/gonogo.cpp` and `tests/gonogo.c` exercise what a mismatched toolchain tends to break: static
   constructors, C++ exceptions, libc++ containers, threads, thread-local storage, floating point,
   math, QNX message passing (`MsgSend`, `MsgReceive`, `MsgReply`), FIFO scheduling and
@@ -176,7 +268,7 @@ probable, because a program that calls `exit(139)` gives the same status.
 ## Status
 
 Working: setup, doctor, native compiling and linking of C and C++ executables for QNX 8.0
-aarch64le, and running them on QNX in QEMU.
+aarch64le, running them on QNX in QEMU, and editor support through clangd.
 
 Not yet:
 

@@ -31,6 +31,14 @@ Usage:
                                    (default: 300)
       --console                    Also show QNX's boot messages
       --json                       Print one JSON result for scripts and coding agents
+  qnx-mac editor [options] [<project directory>]
+                                   Write a .clangd file in the project (default: the current
+                                   directory), so that clangd-based editors read QNX code as
+                                   qnx-clang and qnx-clang++ compile it
+      --force                      Replace the project's existing .clangd
+      --headers c|c++              Read .h files as C or C++ (default: C++ if the project has
+                                   C++ files, else C)
+      --print                      Print the configuration, and write nothing
   qnx-mac container <command> [args...]
                                    Run an SDP host tool (qcc, mkifs, mkqnximage) in the container,
                                    in the current directory
@@ -603,6 +611,221 @@ EOF
   return $status
 }
 
+# ---------------------------------------------------------------------------------------------- editor
+
+# The first line of every .clangd file qnx-mac writes, so that it can tell its own files from yours.
+EDITOR_MARK="# Written by qnx-mac editor"
+
+# A YAML single-quoted string, in which the only escape is '' for '.
+yaml_quote() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g")"
+}
+
+# Prints a .clangd fragment that adds a driver's compile flags, and any extra flags, to the files
+# whose path (relative to the .clangd file) matches a regular expression, or to every file when the
+# expression is empty. The flags come from the driver itself, so the two can't drift apart.
+# Usage: clangd_fragment <comment> <path regex> <driver> [extra flag...]
+clangd_fragment() {
+  local comment="$1" regex="$2" driver="$3" flags flag
+  shift 3
+  flags="$("$root/bin/$driver" --print-compile-flags)" || exit 1
+  printf -- '---\n# %s\n' "$comment"
+  [[ -z "$regex" ]] || printf 'If:\n  PathMatch: %s\n' "$(yaml_quote "$regex")"
+  printf 'CompileFlags:\n  Add:\n'
+  while IFS= read -r flag; do
+    printf '    - %s\n' "$(yaml_quote "$flag")"
+  done <<< "$flags"
+  for flag in "$@"; do
+    printf '    - %s\n' "$(yaml_quote "$flag")"
+  done
+}
+
+# The extensions of C++ sources and headers, as PathMatch expressions. Clang doesn't know some of the
+# header extensions (.h++, .ipp, .tpp, .txx, .inl), so headers get -xc++-header. has_cxx_files
+# looks for the same extensions.
+CXX_SOURCE_EXTENSIONS=(cc cp cpp cxx c++ cppm)
+CXX_HEADER_EXTENSIONS=(hh hpp hxx h++ ipp tpp txx inl)
+# Prints a PathMatch expression for files with one of the extensions given.
+extensions_regex() {
+  local list
+  list="$(printf '|%s' "$@" | sed 's/+/\\+/g')"
+  printf '.*\\.(%s)' "${list#|}"
+}
+
+# The .clangd file for a project. clangd matches paths without regard to case on macOS, so .C and .H
+# would be taken for .c and .h: they aren't listed.
+project_clangd() {
+  local headers="$1" header_driver=qnx-clang
+  [[ "$headers" == c++ ]] && header_driver=qnx-clang++
+  printf '%s for clangd: it adds the flags qnx-clang and qnx-clang++ use for QNX 8.0\n' "$EDITOR_MARK"
+  printf '# aarch64le, so that the editor sees each source file as qnx-mac compiles it. The paths point\n'
+  printf '# at your QNX target files, so keep this file out of version control, and run\n'
+  printf '# qnx-mac editor --force again after moving them.\n'
+  clangd_fragment "C sources: qnx-clang's flags" '.*\.c' qnx-clang
+  clangd_fragment "C++ sources: qnx-clang++'s flags" \
+    "$(extensions_regex "${CXX_SOURCE_EXTENSIONS[@]}")" qnx-clang++
+  clangd_fragment "C++ headers: qnx-clang++'s flags" \
+    "$(extensions_regex "${CXX_HEADER_EXTENSIONS[@]}")" qnx-clang++ -xc++-header
+  clangd_fragment ".h headers, as $headers" '.*\.h' "$header_driver" "-x$headers-header"
+}
+
+# The .clangd file for the target files, so that the SDP's headers, opened by going to a definition,
+# are read as QNX headers too. They are read as C++, which they all support.
+sysroot_clangd() {
+  printf '%s for clangd: the SDP headers below are read with qnx-clang++'"'"'s flags,\n' "$EDITOR_MARK"
+  printf '# as C++ headers. qnx-mac editor writes it again when it changes.\n'
+  clangd_fragment "Every header: qnx-clang++'s flags" '' qnx-clang++ -xc++-header
+}
+
+# Succeeds if the directory has a C++ source or header, outside hidden folders and CMake's own files.
+has_cxx_files() {
+  local found names=() ext
+  for ext in "${CXX_SOURCE_EXTENSIONS[@]}" "${CXX_HEADER_EXTENSIONS[@]}"; do
+    names+=(-o -name "*.$ext")
+  done
+  found="$(find "$1" -mindepth 1 \( -name '.*' -o -name CMakeFiles -o -name node_modules \) -prune -o \
+    -type f \( "${names[@]:1}" \) -print -quit 2>/dev/null || true)"
+  [[ -n "$found" ]]
+}
+
+# Writes text to a file, or dies with the reason it can't, rather than with a raw bash error.
+# Usage: write_file <file> <text>
+write_file() {
+  local error
+  error="$( (printf '%s\n' "$2" > "$1") 2>&1)" || die "couldn't write $1: ${error##*: }"
+}
+
+# Writes the target files' .clangd, so that the SDP's headers, opened by going to a definition, are
+# read as QNX headers too. It is qnx-mac's own: someone else's is left alone. Writing it is best
+# effort, since the project's .clangd works without it: a failure only warns.
+write_sysroot_clangd() {
+  local file="$QNX_MAC_SYSROOT/.clangd" first="" content error
+  if [[ -L "$file" || (-e "$file" && ! -f "$file") ]]; then
+    echo "qnx-mac: left $file as it is: it isn't a regular file" >&2
+    return 0
+  fi
+  [[ -f "$file" ]] && first="$(head -1 "$file" 2>/dev/null || true)"
+  if [[ -e "$file" && "$first" != "$EDITOR_MARK"* ]]; then
+    echo "qnx-mac: left $file as it is: qnx-mac didn't write it" >&2
+    return 0
+  fi
+  content="$(sysroot_clangd)" || exit 1
+  [[ "$(cat "$file" 2>/dev/null || true)" != "$content" ]] || return 0
+  if error="$( (printf '%s\n' "$content" > "$file") 2>&1)"; then
+    echo "qnx-mac: wrote $file, so that the SDP's headers open with QNX's flags" >&2
+  else
+    echo "qnx-mac: warning: couldn't write $file (${error##*: }), so SDP headers that you open by" \
+      "going to a definition will show false errors. The project's .clangd works without it. To" \
+      "fix that, make the target files writable and run qnx-mac editor --force again." >&2
+  fi
+}
+
+# Editors start the clangd they find on PATH unless told otherwise. On a Mac that is usually Apple's,
+# from the Command Line Tools, which reads C++ as C++14 by default where qnx-clang++ uses C++17, so
+# C++17 code shows false errors. Notes how to point the editor at Homebrew's, the tested clangd.
+# The flags don't pin -std: CompileFlags.Add comes last, and would override a project's own -std.
+clangd_note() {
+  local found version="" homebrew="$QNX_MAC_LLVM/bin/clangd" which
+  found="$(command -v clangd 2> /dev/null || true)"
+  # Without the Command Line Tools, /usr/bin/clangd only offers to install them: don't run it.
+  if [[ -n "$found" && ("$found" != /usr/bin/clangd || -n "$(xcode-select -p 2> /dev/null || true)") ]]; then
+    version="$("$found" --version 2> /dev/null || true)"
+  fi
+  if [[ -z "$found" ]]; then
+    which="there is no clangd on PATH, so your editor may download a clangd of its own"
+  elif [[ "$version" == *Apple* || "$found" == /usr/bin/clangd ]]; then
+    which="the clangd on PATH is Apple's ($found)"
+  else
+    return 0
+  fi
+  cat >&2 <<EOF
+qnx-mac: note: editors start the clangd on PATH by default, and $which.
+  qnx-mac is tested with Homebrew's clangd, $homebrew. Apple's reads C++ as C++14 by default,
+  where qnx-clang++ uses C++17, so C++17 code such as std::optional shows false errors.
+  Point your editor at Homebrew's clangd:
+    Zed, in its settings.json:  "lsp": {"clangd": {"binary": {"path": "$homebrew"}}}
+    VS Code's clangd extension, in settings.json:  "clangd.path": "$homebrew"
+EOF
+}
+
+editor() {
+  local dir="" replace=false print=false headers=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --force) replace=true ;;
+      --print) print=true ;;
+      --headers | --headers=*)
+        if [[ "$1" == --headers ]]; then
+          headers="${2:-}"
+          [[ $# -lt 2 ]] || shift
+        else
+          headers="${1#--headers=}"
+        fi
+        [[ "$headers" == c || "$headers" == c++ ]] || die "--headers needs c or c++" ;;
+      --)
+        shift
+        [[ $# -eq 0 ]] && break
+        [[ -z "$dir" && $# -eq 1 ]] || die "usage: qnx-mac editor [options] [<project directory>]"
+        dir="$1"
+        break ;;
+      -*) die "unknown editor option: $1" ;;
+      *)
+        [[ -z "$dir" ]] || die "usage: qnx-mac editor [options] [<project directory>]"
+        dir="$1" ;;
+    esac
+    shift
+  done
+  dir="${dir:-.}"
+  [[ -d "$dir" ]] || die "not a directory: $dir"
+
+  # The flags hold the target files' path, which must be absolute to work from any directory.
+  [[ -d "$QNX_MAC_SYSROOT" ]] || die "QNX target files not found in $QNX_MAC_SYSROOT. Run: qnx-mac setup"
+  QNX_MAC_SYSROOT="$(cd "$QNX_MAC_SYSROOT" && pwd)"
+  export QNX_MAC_SYSROOT
+
+  local reason=""
+  if [[ -z "$headers" ]]; then
+    if has_cxx_files "$dir"; then
+      headers=c++ reason=" (the project has C++ files)"
+    else
+      headers=c reason=" (the project has no C++ files)"
+    fi
+  fi
+
+  local project
+  project="$(project_clangd "$headers")" || exit 1
+
+  # --print writes nothing, not even the target files' .clangd.
+  if [[ "$print" == true ]]; then
+    printf '%s\n' "$project"
+    return 0
+  fi
+
+  local file="${dir%/}/.clangd"
+  [[ "$dir" == / ]] && file=/.clangd
+  # Writing through a link would change a file outside the project, or a shared one.
+  if [[ -L "$file" ]]; then
+    die "$file is a symbolic link, so it was left as it is. Remove it to have qnx-mac editor write \
+the file, or run qnx-mac editor --print to print the configuration and merge it in yourself."
+  elif [[ -d "$file" ]]; then
+    die "$file is a directory (older clangd versions kept their index there), so it was left as it \
+is. clangd's configuration must be a file: remove the directory and run qnx-mac editor again."
+  elif [[ -e "$file" && ! -f "$file" ]]; then
+    die "$file isn't a regular file, so it was left as it is."
+  elif [[ -e "$file" && "$replace" == false ]]; then
+    die "$file already exists, so it was left as it is. Run qnx-mac editor --force to replace it, \
+or qnx-mac editor --print to print the configuration and merge it in yourself."
+  fi
+  write_file "$file" "$project"
+  echo "qnx-mac: wrote $file: .c files get qnx-clang's flags, C++ files qnx-clang++'s, .h files are C${headers#c}$reason" >&2
+
+  write_sysroot_clangd
+  if [[ -f "$dir/CMakeLists.txt" && ! -e "$dir/compile_commands.json" && ! -e "$dir/build/compile_commands.json" ]]; then
+    echo "qnx-mac: configure CMake with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON into $dir/build, so that clangd also gets the project's own flags" >&2
+  fi
+  clangd_note
+}
+
 # ------------------------------------------------------------------------------------------- commands
 
 case "${1:-help}" in
@@ -610,6 +833,7 @@ case "${1:-help}" in
   setup) shift; setup "$@" ;;
   build) shift; build "$@" ;;
   run) shift; run_program "$@" ;;
+  editor) shift; editor "$@" ;;
   container)
     shift
     [[ $# -gt 0 ]] || die "usage: qnx-mac container <command> [args...]"

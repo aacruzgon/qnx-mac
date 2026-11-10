@@ -120,6 +120,116 @@ check "-undef goes to the compiler" links undef -undef undef.c
 # Compiling without linking doesn't need lld.
 check "-c works without lld" env QNX_MAC_LLD=/nonexistent "$bin/qnx-clang" -c b.c -o no-lld.o
 
+# --print-compile-flags, which `qnx-mac editor` writes into .clangd, prints every flag the driver
+# compiles with: Clang given only those flags predefines the same macros as the driver.
+printed_flags() {
+  local driver="$1" lang="$2" flags=() flag
+  while IFS= read -r flag; do
+    flags+=("$flag")
+  done < <("$bin/$driver" --print-compile-flags)
+  [[ ${#flags[@]} -gt 10 ]] &&
+    "${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/clang" "${flags[@]}" -E -dM -x "$lang" /dev/null > "printed-$lang.txt" &&
+    "$bin/$driver" -E -dM -x "$lang" /dev/null > "driver-$lang.txt" &&
+    diff "driver-$lang.txt" "printed-$lang.txt"
+}
+check "qnx-clang --print-compile-flags gives the driver's macros" printed_flags qnx-clang c
+check "qnx-clang++ --print-compile-flags gives the driver's macros" printed_flags qnx-clang++ c++
+extra_arguments() {
+  ! "$bin/qnx-clang" --print-compile-flags -O2 2>/dev/null
+}
+check "--print-compile-flags with other arguments is refused" extra_arguments
+
+# The printed flags name no LLVM path or version, so that an editor's clangd, whichever it is, uses
+# its own builtin headers.
+no_llvm_path() {
+  local flags
+  flags="$("$bin/qnx-clang" --print-compile-flags && "$bin/qnx-clang++" --print-compile-flags)" ||
+    return 1
+  printf '%s\n' "$flags"
+  ! grep -E '/opt/homebrew|Cellar|lib/clang' <<< "$flags"
+}
+check "--print-compile-flags names no LLVM path" no_llvm_path
+
+# The printed flags are exactly those the driver compiles with, in the same order, but for one
+# substitution: a build has -nostdinc and names Clang's headers last, through $QNX_MAC_LLVM (the
+# opt/llvm link), where the printed flags have -nostdlibinc. A one-step build prints its compile
+# command, `clang <driver flags> -c <source> -o <object>`.
+printed_flags_compile() {
+  local driver="$1" source="$2" printed compiled output line words=() word llvm
+  llvm="${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}"
+  printed="$("$bin/$driver" --print-compile-flags)" || return 1
+  output="$(QNX_MAC_VERBOSE=1 "$bin/$driver" "$source" -o verbose-build 2>&1)" ||
+    { echo "$output"; return 1; }
+  line="$(sed -n '/^+ .* -c /{p;q;}' <<< "$output")"
+  [[ -n "$line" ]] || { echo "no compile command in: $output"; return 1; }
+  # The driver prints each argument with printf %q, so the line is shell input.
+  eval "words=(${line#+ })"
+  [[ " ${words[*]} " == *" -nostdinc "* && " ${words[*]} " != *" -nostdlibinc "* ]] ||
+    { echo "the compile command must have -nostdinc, not -nostdlibinc: $line"; return 1; }
+  [[ " ${words[*]} " == *" -isystem $llvm/lib/clang/"*"/include -c "* ]] ||
+    { echo "Clang's headers must come last, through $llvm: $line"; return 1; }
+  compiled="$(i=1
+    while [[ $i -lt ${#words[@]} && "${words[$i]}" != -c ]]; do
+      word="${words[$i]}"
+      if [[ "$word" == -nostdinc ]]; then
+        echo -nostdlibinc
+      elif [[ "$word" == -isystem && "${words[$((i + 1))]:-}" == "$llvm"/lib/clang/*/include ]]; then
+        i=$((i + 1))
+      else
+        echo "$word"
+      fi
+      i=$((i + 1))
+    done)"
+  diff <(echo "$printed") <(echo "$compiled")
+}
+printf 'int main(void) { return 0; }\n' > "$work/c-main.c"
+printf 'int main() { return 0; }\n' > "$work/cxx-main.cpp"
+check "qnx-clang compiles with every printed flag, and -nostdinc" printed_flags_compile qnx-clang c-main.c
+check "qnx-clang++ compiles with every printed flag, and -nostdinc" \
+  printed_flags_compile qnx-clang++ cxx-main.cpp
+
+# Dependency files name Clang's headers through the opt/llvm link, not the versioned Cellar folder,
+# so that a Makefile that includes them still works after `brew upgrade llvm`.
+dependency_paths() {
+  local llvm="${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}"
+  printf '#include <arm_neon.h>\n#include <float.h>\nint x;\n' > deps.c &&
+    "$bin/qnx-clang" -c -MD deps.c -o deps.o && cat deps.d &&
+    grep -q " $llvm/lib/clang/[^/]*/include/arm_neon.h" deps.d && ! grep -q Cellar deps.d
+}
+check "-MD names Clang's headers through \$QNX_MAC_LLVM" dependency_paths
+
+# A user's -isystem comes after Clang's own headers, as before, and a user's -nostdinc is harmless.
+user_isystem() {
+  mkdir -p user-sys && echo '#define USER_FLOAT_H 1' > user-sys/float.h &&
+    printf '#include <float.h>\n#ifdef USER_FLOAT_H\n#error the user float.h won\n#endif\n' > user-sys.c &&
+    "$bin/qnx-clang" -isystem user-sys -c user-sys.c -o user-sys.o
+}
+check "a user's -isystem comes after Clang's headers" user_isystem
+check "a user's -nostdinc doesn't warn" "$bin/qnx-clang" -nostdinc -Werror -c deps.c -o nostdinc.o
+
+# Printing the flags needs the headers, not the libraries.
+headers_only() {
+  mkdir -p headers-only/target/qnx/usr &&
+    ln -sf "${QNX_MAC_SYSROOT:-$HOME/.qnx-mac/qnx800}/target/qnx/usr/include" headers-only/target/qnx/usr/ &&
+    QNX_MAC_SYSROOT="$PWD/headers-only" "$bin/qnx-clang" --print-compile-flags &&
+    ! QNX_MAC_SYSROOT="$PWD/headers-only" "$bin/qnx-clang" -c b.c -o headers-only.o
+}
+check "--print-compile-flags doesn't need crt1.o" headers_only
+
+# The SDP's headers come first, libc++'s before the C library's, and Clang's own (stddef.h,
+# arm_neon.h) last; nothing from the Mac.
+search_order() {
+  local list
+  list="$("$bin/qnx-clang++" -E -v -x c++ /dev/null -o /dev/null 2>&1 |
+    sed -n '/^#include <...> search starts here:$/,/^End of search list\.$/p' | sed '1d;$d;s/^ //')"
+  printf '%s\n' "$list"
+  [[ "$(sed -n 1p <<< "$list")" == */target/qnx/usr/include/c++/v1 &&
+    "$(sed -n 2p <<< "$list")" == */target/qnx/usr/include &&
+    "$(sed -n 3p <<< "$list")" == "${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}"/lib/clang/*/include &&
+    "$(wc -l <<< "$list" | tr -d ' ')" == 3 ]]
+}
+check "include search order: libc++, the SDP, Clang's own headers" search_order
+
 # Options that change the target are refused in every mode.
 refused() {
   ! "$bin/qnx-clang" "$@" > refused.log 2>&1 && grep -q 'is not supported' refused.log

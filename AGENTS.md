@@ -13,15 +13,19 @@ runs QNX.
 
 | Path | What it is |
 | --- | --- |
-| `bin/qnx-mac` | The CLI: `doctor`, `setup`, `build`, `run`, `container`, `env` |
+| `bin/qnx-mac` | The CLI: `doctor`, `setup`, `build`, `run`, `editor`, `container`, `env` |
 | `bin/qnx-clang`, `bin/qnx-clang++` | Symlinks to `libexec/qnx-mac/qnx-clang`, the gcc-style compiler driver (mode from the name) |
 | `bin/qnx-{ar,ranlib,strip,nm,objcopy,objdump,readelf}` | Symlinks to `libexec/qnx-mac/qnx-llvm-tool`, which runs the LLVM tool |
 | `libexec/qnx-mac/config.sh` | Settings shared by every script, each one overridable from the environment |
 | `libexec/qnx-mac/watch-console.pl` | Follows QEMU's console log during `qnx-mac run` and prints the result |
 | `container/` | The tools image (`Dockerfile`), the SDP install (`install-sdp.sh`) and the target-file copy (`sync-target.sh`) |
 | `tests/` | Test scripts, `gonogo.c` and `gonogo.cpp` (programs that run on QNX), and `fake-docker` |
+| `tests/editor/` | Programs that `tests/editor.sh` checks with clangd: a pulse, a resource manager, ABI checks |
 | `examples/hello/` | A small program and Makefile |
 | `skills/qnx-mac/` | The Agent Skill for using qnx-mac; `.claude/skills/` and `.agents/skills/` link to it |
+
+For clangd in your editor while working on this repository, run `bin/qnx-mac editor` at its root
+once. The `.clangd` it writes holds paths to your target files, so `.gitignore` keeps it out.
 
 ## Rules
 
@@ -57,6 +61,7 @@ perl -c libexec/qnx-mac/watch-console.pl
 /bin/bash tests/driver-args.sh   # driver argument handling; needs LLVM and the target files
 /bin/bash tests/cli.sh           # setup, build, container with a fake docker
 /bin/bash tests/run-host.sh      # qnx-mac run with fake docker and QEMU
+/bin/bash tests/editor.sh        # qnx-mac editor: clangd --check finds no errors; needs the target files
 ```
 
 These need the installed SDP (`bin/qnx-mac doctor` shows all `ok`). Run them when you change the
@@ -83,6 +88,9 @@ bug gets a case in the matching test script. Check that the case fails without t
   control characters.
 - `qnx-mac run` exits with the program's status, or 124 (timeout), 125 (QEMU stopped) or 126
   (qnx-mac couldn't run the program). Keep those three meanings.
+- `qnx-mac editor` takes the compile flags from `qnx-clang --print-compile-flags`, so a flag added to
+  the driver reaches editors without other changes; users run `qnx-mac editor --force` again to
+  pick it up. Keep that mode printing every flag the driver compiles with.
 
 ## Commits and pull requests
 
