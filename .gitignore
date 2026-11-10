@@ -8,3 +8,6 @@ qnx800/
 .qnx/
 
 .DS_Store
+
+# qnx-mac editor writes it with paths to your own target files.
+/.clangd

@@ -91,6 +91,12 @@ cmake -S . -B build -DCMAKE_SYSTEM_NAME=QNX -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
   header itself rather than guessing: they're in `~/.qnx-mac/qnx800/target/qnx/usr/include`, or
   in `$QNX_MAC_SYSROOT/target/qnx/usr/include` when `QNX_MAC_SYSROOT` is set.
 - `QNX_MAC_VERBOSE=1` prints the clang and ld.lld commands the drivers run.
+- Editor or LSP diagnostics such as `'sys/neutrino.h' file not found`, `call to undeclared
+  function 'ChannelCreate'` or `incomplete type 'struct _pulse'` mean clangd is reading the code
+  with the Mac's target. They aren't build errors; the build's `diagnostics` are what count. To
+  fix them, run `qnx-mac editor` in the project once: it writes a `.clangd` with the drivers' QNX
+  flags. If a `.clangd` exists already, it refuses; pass `--force` only if the person agrees to
+  replace theirs. For CMake, configure with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` into `build/`.
 - `qnx-mac container qcc ...` runs QNX's own qcc in the x86-64 container (slow, emulated). Use it
   only to compare with qcc, not for normal builds.
 
