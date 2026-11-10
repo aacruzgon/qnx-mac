@@ -47,9 +47,11 @@ bin/qnx-mac doctor
 bin/qnx-mac build -std=c++17 -O2 examples/hello/hello.cpp -o hello
 ```
 
-`setup` reads your myQNX email and password at hidden prompts and passes them to the container on
-standard input. They never appear on a command line, in an environment variable or in a log, and
-the output masks your password and license keys.
+`setup` reads your myQNX email and password at prompts (the password is hidden) and passes them to
+the container on standard input, so they never appear on a command line or in an environment
+variable. The Software Center gets them from an options file in the container's memory. The output
+masks your password, your email and license keys. A copy of the output is saved in
+`~/.qnx-mac/logs/setup.log`, which only you can read.
 
 ## Commands
 

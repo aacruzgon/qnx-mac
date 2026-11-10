@@ -249,18 +249,22 @@ Download Center > QNX Software Center, then run qnx-mac setup again, or pass --i
     fi
 
     # The myQNX login is read here and handed to the container on standard input, so it never
-    # appears in a command line, an environment variable or a log.
+    # appears in a command line or an environment variable. install-sdp.sh masks it in the output.
     local user password
     read -rp "myQNX email: " user </dev/tty
     read -rsp "myQNX password (hidden): " password </dev/tty
     echo
 
+    # Only the user can read the setup log.
+    local log="$QNX_MAC_HOME/logs/setup.log"
+    : >"$log"
+    chmod 600 "$log"
     local mounts=(-e "QNX_MODE=$mode" -e "QNX_PACKAGES=$packages")
     [[ -n "$installer" ]] && mounts+=(-v "$(cd "$(dirname "$installer")" && pwd)/$(basename "$installer"):/opt/installer.run:ro")
     if ! printf '%s\n%s\n' "$user" "$password" |
       in_container "${mounts[@]}" -- bash /opt/qnx-mac/install-sdp.sh 2>&1 |
-      tee "$QNX_MAC_HOME/logs/setup.log"; then
-      die "installing failed; the log is $QNX_MAC_HOME/logs/setup.log"
+      tee "$log"; then
+      die "installing failed; the log is $log"
     fi
     unset password
   elif [[ "$sync_only" == false ]]; then

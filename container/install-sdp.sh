@@ -21,13 +21,17 @@ dest="$HOME/qnx800"
 options=/dev/shm/qsc-login.options
 trap 'rm -f "$options"' EXIT
 
-# Keep the password and license keys out of the output and the log.
+# Keep the password, the email and license keys out of the output and the log. The Software Center
+# names its repository caches after the email, with "@" and "." changed to "_".
+QNX_USER_CACHE_NAME="${QNX_USER//[@.]/_}"
 mask() {
   local line
   while IFS= read -r line || [[ -n "$line" ]]; do
     line="${line//"$QNX_PASS"/<password>}"
+    line="${line//"$QNX_USER"/<email>}"
+    line="${line//"$QNX_USER_CACHE_NAME"/<email>}"
     printf '%s\n' "$line"
-  done | sed -uE 's/[A-Z0-9]{4}(-[A-Z0-9]{4}){4}/<license key>/g'
+  done | perl -pe 'BEGIN { $| = 1 } s/(?<![[:alnum:]])[[:alnum:]]{4}(?:-[[:alnum:]]{4}){4}(?![[:alnum:]])/<license key>/g'
 }
 
 find_clt() {
