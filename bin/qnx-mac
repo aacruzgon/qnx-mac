@@ -345,49 +345,60 @@ build() {
   fi
   [[ $# -gt 0 ]] || die "usage: qnx-mac build [--json] <compiler arguments>, for example: qnx-mac build main.cpp -o main"
 
-  local driver="$root/bin/qnx-clang" arg output="a.out" next_is_output=false
+  # Pick the driver from the source names, and find the output: the -o file, or a.out for a link.
+  # Without -o, -c, -S, -E and -M write next to the source or to standard output.
+  local driver="$root/bin/qnx-clang" arg next="" output="" link=true
   for arg in "$@"; do
-    if [[ "$next_is_output" == true ]]; then
-      output="$arg"
-      next_is_output=false
-    fi
+    case "$next" in
+      output) output="$arg"; next=""; continue ;;
+    esac
     case "$arg" in
-      -o) next_is_output=true ;;
+      -o) next=output ;;
+      -o*) output="${arg#-o}" ;;
+      -c | -S | -E | -M | -MM | -fsyntax-only) link=false ;;
       *.cc | *.cp | *.cpp | *.cxx | *.c++ | *.C | *.ii) driver="$root/bin/qnx-clang++" ;;
     esac
   done
+  [[ -n "$output" || "$link" == false ]] || output=a.out
 
-  local start status=0 elapsed
-  start="$(perl -MTime::HiRes=time -e 'printf "%.3f", time')"
+  local start status=0 elapsed log=""
+  start="$(perl -MTime::HiRes=time -e 'printf "%.6f", time')"
   if [[ "$json" == true ]]; then
-    local log
     log="$(mktemp)"
-    "$driver" "$@" 2>"$log" || status=$?
-    elapsed="$(perl -MTime::HiRes=time -e "printf '%.2f', time - $start")"
-    printf '{"ok":%s,"exit_code":%d,"seconds":%s,"output":%s,"diagnostics":%s' \
-      "$([[ $status == 0 ]] && echo true || echo false)" "$status" "$elapsed" \
-      "$(json_string "$output")" "$(json_string "$(cat "$log")")"
-    rm -f "$log"
+    "$driver" "$@" >"$log" 2>&1 || status=$?
   else
-    "$driver" "$@" || exit $?
-    elapsed="$(perl -MTime::HiRes=time -e "printf '%.2f', time - $start")"
+    "$driver" "$@" || status=$?
   fi
+  elapsed="$(perl -MTime::HiRes=time -e "printf '%.2f', time - $start")"
 
-  if [[ $status == 0 && -f "$output" ]]; then
-    local readelf="$QNX_MAC_LLVM/bin/llvm-readelf" machine interp needed size
+  # Report the output only if this build wrote it, so that an old a.out isn't described, and
+  # describe it only if it is an ELF file (not assembly, preprocessed source or dependencies).
+  if [[ $status != 0 || -z "$output" || ! -f "$output" ]] ||
+    ! perl -MTime::HiRes=stat -e 'exit((stat $ARGV[0])[9] < $ARGV[1])' "$output" "$start"; then
+    output=""
+  fi
+  local readelf="$QNX_MAC_LLVM/bin/llvm-readelf" elf=false machine interp needed size
+  if [[ -n "$output" ]] && "$readelf" -h "$output" >/dev/null 2>&1; then
+    elf=true
     machine="$("$readelf" -h "$output" | awk -F: '/Machine:/ {gsub(/^ +/, "", $2); print $2}')"
     interp="$("$readelf" -l "$output" | sed -n 's/.*Requesting program interpreter: \(.*\)]/\1/p')"
     needed="$("$readelf" -d "$output" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | paste -sd, -)"
     size="$(stat -f %z "$output")"
-    if [[ "$json" == true ]]; then
-      printf ',"machine":%s,"interpreter":%s,"needed":[%s],"bytes":%s}\n' \
+  fi
+
+  if [[ "$json" == true ]]; then
+    printf '{"ok":%s,"exit_code":%d,"seconds":%s,"output":%s,"diagnostics":%s' \
+      "$([[ $status == 0 ]] && echo true || echo false)" "$status" "$elapsed" \
+      "$([[ -n "$output" ]] && json_string "$output" || echo null)" "$(json_string "$(cat "$log")")"
+    rm -f "$log"
+    if [[ "$elf" == true ]]; then
+      printf ',"machine":%s,"interpreter":%s,"needed":[%s],"bytes":%s' \
         "$(json_string "$machine")" "$(json_string "$interp")" \
         "$(tr ',' '\n' <<< "$needed" | grep . | while read -r lib; do json_string "$lib"; echo; done | paste -sd, -)" "$size"
-    else
-      echo "built $output in ${elapsed}s: QNX 8.0 $machine, $size bytes, needs ${needed:-nothing}"
     fi
-  elif [[ "$json" == true ]]; then
     printf '}\n'
+  elif [[ "$elf" == true ]]; then
+    echo "built $output in ${elapsed}s: QNX 8.0 $machine, $size bytes, needs ${needed:-nothing}"
   fi
   return $status
 }
