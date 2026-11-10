@@ -3,18 +3,20 @@
 # output (the lines between the run's start and exit markers) as it arrives and exits with the
 # program's exit status.
 #
-# Usage: watch-console.pl <log> <token> <qemu pid> <timeout seconds> <console 0|1> <json 0|1>
+# Usage: watch-console.pl <log> <token> <qemu pid> <timeout seconds> <console 0|1> <json 0|1> [<start>]
 #   console 1 also prints the boot messages; json 1 prints one JSON object at the end instead.
+#   The timeout counts from <start> (seconds since the epoch), or from when the watcher starts.
 # Exit status: the program's, or 124 on timeout, or 125 if QEMU stopped before the program finished.
 use strict;
 use warnings;
 use Time::HiRes qw(time sleep);
 use Encode ();
 
-my ($log, $token, $qemu_pid, $timeout, $console, $json) = @ARGV;
+my ($log, $token, $qemu_pid, $timeout, $console, $json, $start) = @ARGV;
 $| = 1;
 
 my $begin = time;
+$start //= $begin;
 my ($booted_at, $status, $failure);
 my (@recent, @output);
 my $buffer = '';
@@ -79,7 +81,7 @@ while (!defined $status) {
         seek($fh, 0, 1);    # clear EOF so later writes are read
     }
     last if defined $status;
-    if (time - $begin > $timeout) {
+    if (time - $start > $timeout) {
         # Show output the program wrote without a final newline before it stopped responding.
         handle_line($buffer) if defined $booted_at && $buffer ne '';
         $failure = defined $booted_at ? "the program didn't finish within ${timeout}s"

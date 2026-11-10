@@ -462,7 +462,7 @@ run_program() {
   done
   [[ -z "$unknown" ]] || run_fail "unknown run option: $unknown"
   [[ $# -gt 0 ]] || run_fail "usage: qnx-mac run [options] <program> [args...]"
-  [[ "$timeout" =~ ^[0-9]+$ ]] || run_fail "--timeout needs a whole number of seconds"
+  [[ "$timeout" =~ ^[1-9][0-9]*$ ]] || run_fail "--timeout needs a whole number of seconds above 0"
   local program="$1"
   shift
 
@@ -541,7 +541,8 @@ run_program() {
   done
   printf 'cd /tmp 2>/dev/null || cd /\nexec %s </dev/null\n' "$command_line" > "$vm/payload/.qnx-mac-run"
 
-  local token="qnx-mac-$RANDOM$RANDOM" entry
+  local token entry
+  token="qnx-mac-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
   : > "$vm/image/local/snippets/system_files.custom"
   for entry in "$vm/payload"/* "$vm/payload/.qnx-mac-run"; do
     echo "[perms=755] qnx-mac/$(basename "$entry")=$entry" >> "$vm/image/local/snippets/system_files.custom"
@@ -557,6 +558,9 @@ EOF
   # are already in it on the first run.
   local force=()
   [[ -f "$vm/image/local/options" ]] || force=(--force)
+  # The timeout counts from here, so it includes the image build as well as the boot.
+  local started
+  started="$(perl -MTime::HiRes=time -e 'printf "%.3f", time')"
   say "building the QNX image"
   # docker passes Ctrl-C only to the container's first process, so mkqnximage's own processes kept
   # building. With --init and this setting, tini passes it to all of them.
@@ -587,7 +591,7 @@ EOF
 
   local status=0
   perl "$root/libexec/qnx-mac/watch-console.pl" "$vm/console.log" "$token" "$QEMU_PID" "$timeout" \
-    "$console" "$json" || status=$?
+    "$console" "$json" "$started" || status=$?
   if [[ $status == 125 && -s "$vm/qemu.log" ]]; then
     sed 's/^/qemu: /' "$vm/qemu.log" >&2
   fi
