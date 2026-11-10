@@ -102,6 +102,12 @@ dependency_file_mf() {
 }
 check "-MMD -MF <file> -MP" dependency_file_mf
 
+check "-Wl, with nothing after it" links empty-wl -Wl, a.c b.c
+from_stdin() {
+  printf 'int main(void) { return 0; }\n' | links stdin -x c -
+}
+check "-x c - reads the source from stdin" from_stdin
+
 if [[ ${#failed[@]} -gt 0 ]]; then
   echo "driver-args: FAILED ${#failed[@]} of $((passed + ${#failed[@]}))"
   exit 1

@@ -204,8 +204,9 @@ while [[ $# -gt 0 ]]; do
       link_items+=("$arg" "${2:?$arg needs a value}"); shift ;;
     -l* | -L* | -u* | -T*) link_items+=("$arg") ;;
     -Wl,*)
+      parts=()
       IFS=, read -r -a parts <<< "${arg#-Wl,}"
-      link_items+=("${parts[@]}") ;;
+      link_items+=(${parts[@]+"${parts[@]}"}) ;;
     -Xlinker) link_items+=("${2:?-Xlinker needs a value}"); shift ;;
     -s) link_items+=(--strip-all) ;;
     -rdynamic) link_items+=(--export-dynamic) ;;
@@ -215,6 +216,7 @@ while [[ $# -gt 0 ]]; do
     -nostartfiles) start_files=false ;;
     -nodefaultlibs) default_libs=false ;;
     -v) verbose=1; compile_args+=("$arg") ;;
+    -) source_slot "$arg" ;;
     -*)
       if takes_value "$arg"; then
         compile_args+=("$arg" "${2:?$arg needs a value}")
