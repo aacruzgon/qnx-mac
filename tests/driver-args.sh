@@ -108,6 +108,14 @@ from_stdin() {
 }
 check "-x c - reads the source from stdin" from_stdin
 
+# Options that change the target are refused in every mode.
+refused() {
+  ! "$bin/qnx-clang" "$@" > refused.log 2>&1 && grep -q 'is not supported' refused.log
+}
+check "-c --target=aarch64-linux-gnu is refused" refused -c --target=aarch64-linux-gnu b.c -o t.o
+check "-E -target aarch64-linux-gnu is refused" refused -E -target aarch64-linux-gnu b.c
+check "-arch arm64 is refused when linking" refused -arch arm64 a.c b.c -o t
+
 if [[ ${#failed[@]} -gt 0 ]]; then
   echo "driver-args: FAILED ${#failed[@]} of $((passed + ${#failed[@]}))"
   exit 1

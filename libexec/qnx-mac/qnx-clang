@@ -141,6 +141,14 @@ takes_value() {
   return 1
 }
 
+# Options that would change the target, in any mode.
+for arg in "$@"; do
+  case "$arg" in
+    -target | --target | --target=* | -arch)
+      die "$arg is not supported: $name always builds for QNX 8.0 aarch64le" ;;
+  esac
+done
+
 # Without a link step, every argument goes to Clang unchanged. Skip option values: in
 # `-Xlinker -E`, -E is for the linker, not a request to preprocess.
 skip=false
@@ -193,8 +201,6 @@ while [[ $# -gt 0 ]]; do
     -MF*) dep_file="${arg#-MF}" ;;
     -MT | -MQ) dep_target_given=true; compile_args+=("$arg" "${2:?$arg needs a value}"); shift ;;
     -MT* | -MQ*) dep_target_given=true; compile_args+=("$arg") ;;
-    -target | --target=* | -arch)
-      die "$arg is not supported: $name always builds for QNX 8.0 aarch64le" ;;
     -shared | -static | -no-pie | -flto* | -fsanitize=*)
       die "$arg is not supported yet" ;;
     -lpthread | -lrt | -ldl)
