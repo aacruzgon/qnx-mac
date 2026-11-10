@@ -420,6 +420,16 @@ shell_quote() {
   printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
+# The EXIT trap of a run that holds the lock: stops QEMU and removes the lock, then exits with the
+# run's status. Nothing in it may fail, because under set -e a failing command would end the trap
+# early, with the wrong status and the lock left behind.
+run_cleanup() {
+  local status=$?
+  if [[ -n "${QEMU_PID:-}" ]]; then kill "$QEMU_PID" 2>/dev/null || true; fi
+  if [[ -n "${RUN_VM:-}" ]]; then rm -rf "$RUN_VM/lock" || true; fi
+  exit "$status"
+}
+
 run_program() {
   local timeout=300 console=0 json=0 files=()
   while [[ $# -gt 0 ]]; do
@@ -466,10 +476,9 @@ run_program() {
     mkdir "$vm/lock"
   fi
   echo $$ > "$vm/lock/pid"
-  # The trap runs after this function returns, so the QEMU process id is a global.
-  QEMU_PID=""
-  # shellcheck disable=SC2064  # $vm is expanded now; QEMU_PID when the trap runs
-  trap "status=\$?; [[ -n \"\$QEMU_PID\" ]] && kill \"\$QEMU_PID\" 2>/dev/null; rm -rf '$vm/lock'; exit \$status" EXIT
+  # The trap runs after this function returns, so run_cleanup reads globals.
+  QEMU_PID="" RUN_VM="$vm"
+  trap run_cleanup EXIT
 
   say() {
     [[ "$json" == 1 ]] || printf 'qnx-mac: %s\n' "$*" >&2
