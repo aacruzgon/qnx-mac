@@ -9,10 +9,12 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
       python3 rsync sed tar unzip xxd xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
-# Files written to mounted Mac directories belong to the Mac user.
+# Files written to mounted Mac directories belong to the Mac user. Ubuntu's own "ubuntu" user has
+# UID 1000, so it is removed first for a Mac user with that UID.
 ARG HOST_UID=501
 ARG HOST_GID=20
-RUN (getent group "${HOST_GID}" >/dev/null || groupadd --gid "${HOST_GID}" hostgroup) \
+RUN (! id -u ubuntu >/dev/null 2>&1 || userdel --remove ubuntu) \
+    && (getent group "${HOST_GID}" >/dev/null || groupadd --gid "${HOST_GID}" hostgroup) \
     && useradd --uid "${HOST_UID}" --gid "${HOST_GID}" --no-log-init --create-home qnxdev
 
 USER qnxdev
