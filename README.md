@@ -91,9 +91,11 @@ QNX's predefined macros (`__QNX__=800`, `__QNXNTO__` and the rest), the SDP's C 
 paths, and qcc's link line with the same startup files and libraries (`crt1.o`, `crti.o`,
 `crtbegin.o`, `libc++`, `libc`, `libgcc_s`, `libgcc_eh`, and so on).
 
-One change to qcc's link line is needed for lld: QNX 8.0 refuses to execute lld's default
-four-segment layout, so the drivers pass `--no-rosegment -z noseparate-code -z max-page-size=0x1000`,
-which gives the three-segment layout GNU ld produces.
+The drivers add two flags to qcc's link line for lld. `--no-rosegment` is required: without it, lld
+puts read-only data in a segment of its own, and QNX 8.0 refuses to run the binary.
+`-z max-page-size=0x1000` isn't required, but it aligns segments to 4 KiB, as qcc's GNU ld does,
+instead of lld's 64 KiB. The result has three loadable segments (code, read-only-after-relocation
+data, data), where GNU ld makes two.
 
 ## Verification
 

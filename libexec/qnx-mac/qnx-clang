@@ -290,14 +290,15 @@ if [[ "$default_libs" == true ]]; then
   libs+=(-lc -lcS -lgcc_s -lgcc_eh)
 fi
 
-# The link line qcc uses, with three changes for lld: QNX refuses to execute lld's default
-# four-segment layout, and --no-rosegment, -z noseparate-code and a 4 KiB maximum page size give the
-# three-segment layout that GNU ld produces and QNX accepts (found by testing on a QNX 8.0 target).
+# The link line qcc uses, with two additions for lld. --no-rosegment is required: without it, lld
+# puts read-only data in a segment of its own and QNX 8.0 refuses to run the binary.
+# -z max-page-size=0x1000 isn't required, but aligns segments to 4 KiB as qcc's GNU ld does, instead
+# of lld's 64 KiB. The result has three LOAD segments (code, RELRO data, data); GNU ld makes two.
 run "$lld" \
   --dynamic-linker /usr/lib/ldqnx-64.so.2 \
   --hash-style=gnu --build-id=md5 --eh-frame-hdr \
   -z relro -z now -pie \
-  --no-rosegment -z noseparate-code -z max-page-size=0x1000 \
+  --no-rosegment -z max-page-size=0x1000 \
   --sysroot="$arch" \
   ${begin[@]+"${begin[@]}"} \
   "${link_inputs[@]}" \
