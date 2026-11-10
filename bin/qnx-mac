@@ -589,6 +589,9 @@ EOF
     -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-device,rng=rng0 \
     -kernel "$vm/image/output/ifs.bin" -serial file:"$vm/console.log" </dev/null >"$vm/qemu.log" 2>&1 &
   QEMU_PID=$!
+  # Stop bash from tracking QEMU as a job, so that it doesn't print "Terminated: 15 qemu-system-..."
+  # when the watcher or the trap kills it. qnx-mac only ever kills it by PID.
+  disown
   echo "$QEMU_PID" > "$vm/lock/qemu.pid"
 
   local status=0
