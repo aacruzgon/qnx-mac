@@ -98,11 +98,21 @@ while (!defined $status) {
     sleep 0.1 unless $got;
 }
 
+# QNX's shell reports a program killed by signal N as status 128 + N. A program can also exit with
+# such a status itself, so the name is only probable. The numbers are QNX's, from <signal.h>.
+my @signal_names = (undef, qw(SIGHUP SIGINT SIGQUIT SIGILL SIGTRAP SIGABRT SIGEMT SIGFPE SIGKILL
+    SIGBUS SIGSEGV SIGSYS SIGPIPE SIGALRM SIGTERM SIGUSR1 SIGUSR2 SIGCHLD SIGPWR SIGWINCH SIGURG
+    SIGPOLL SIGSTOP SIGTSTP SIGCONT SIGTTIN SIGTTOU SIGVTALRM SIGPROF SIGXCPU SIGXFSZ SIGDOOM));
+@signal_names[41, 56] = qw(SIGRTMIN SIGRTMAX);
+$signal_names[$_] = 'SIGRTMIN+' . ($_ - 41) for 42 .. 55;
+my $signal = !defined $failure && $status > 128 ? $signal_names[$status - 128] : undef;
+
 my $end = time;
 if ($json) {
     my @fields = (
         '"ok":' . ($status == 0 ? 'true' : 'false'),
         "\"exit_code\":$status",
+        '"signal":' . (defined $signal ? json_string($signal) : 'null'),
         sprintf('"boot_seconds":%s', defined $booted_at ? sprintf('%.1f', $booted_at - $begin) : 'null'),
         sprintf('"run_seconds":%s', defined $booted_at ? sprintf('%.1f', $end - $booted_at) : 'null'),
         '"output":' . json_string(join("\n", @output)),
@@ -119,6 +129,7 @@ if ($json) {
         print STDERR "  $_\n" for @recent;
     }
 } else {
-    printf STDERR "qnx-mac: exit status %d after %.1fs\n", $status, $end - $booted_at;
+    printf STDERR "qnx-mac: exit status %d%s after %.1fs\n", $status,
+        defined $signal ? " (probably $signal)" : '', $end - $booted_at;
 }
 exit $status;
