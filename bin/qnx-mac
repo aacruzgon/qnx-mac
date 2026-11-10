@@ -433,43 +433,57 @@ run_cleanup() {
   exit "$status"
 }
 
+# Ends a run that qnx-mac itself couldn't carry out with status 126, so a script can tell it from the
+# program's own status, and with --json also prints the error as a JSON result. It reads the json
+# setting of run_program, which calls it (bash locals are visible in the functions they call).
+run_fail() {
+  if [[ "${json:-0}" == 1 ]]; then
+    printf '{"ok":false,"exit_code":126,"error":%s}\n' "$(json_string "$1")"
+  else
+    printf 'qnx-mac: %s\n' "$1" >&2
+  fi
+  exit 126
+}
+
 run_program() {
-  local timeout=300 console=0 json=0 files=()
+  local timeout=300 console=0 json=0 files=() unknown=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --timeout) timeout="${2:?--timeout needs a number of seconds}"; shift ;;
+      --timeout) [[ $# -ge 2 ]] || run_fail "--timeout needs a number of seconds"; timeout="$2"; shift ;;
       --console) console=1 ;;
       --json) json=1 ;;
-      --file) files+=("${2:?--file needs a file}"); shift ;;
+      --file) [[ $# -ge 2 ]] || run_fail "--file needs a file"; files+=("$2"); shift ;;
       --) shift; break ;;
-      -*) die "unknown run option: $1" ;;
+      # Reported after the loop, so that a --json after it still applies.
+      -*) unknown="${unknown:-$1}" ;;
       *) break ;;
     esac
     shift
   done
-  [[ $# -gt 0 ]] || die "usage: qnx-mac run [options] <program> [args...]"
-  [[ "$timeout" =~ ^[0-9]+$ ]] || die "--timeout needs a whole number of seconds"
+  [[ -z "$unknown" ]] || run_fail "unknown run option: $unknown"
+  [[ $# -gt 0 ]] || run_fail "usage: qnx-mac run [options] <program> [args...]"
+  [[ "$timeout" =~ ^[0-9]+$ ]] || run_fail "--timeout needs a whole number of seconds"
   local program="$1"
   shift
 
-  [[ -f "$program" ]] || die "program not found: $program"
+  [[ -f "$program" ]] || run_fail "program not found: $program"
   local headers
   headers="$("$QNX_MAC_LLVM/bin/llvm-readelf" -h -l "$program" 2>/dev/null || true)"
   if [[ "$headers" != *"Machine:"*"AArch64"* || "$headers" != *"interpreter: /usr/lib/ldqnx-64.so.2"* ]]; then
-    die "$program isn't a QNX aarch64le program; build one with qnx-mac build"
+    run_fail "$program isn't a QNX aarch64le program; build one with qnx-mac build"
   fi
   local file base seen=$'\n'
   for file in "$program" ${files[@]+"${files[@]}"}; do
-    [[ -f "$file" ]] || die "file not found: $file"
+    [[ -f "$file" ]] || run_fail "file not found: $file"
     base="$(basename "$file")"
     [[ "$base" =~ ^[A-Za-z0-9_+-][A-Za-z0-9._+-]*$ ]] ||
-      die "can't install $file: names in the image can only use letters, digits and . _ + -, and can't start with a dot"
-    [[ "$seen" != *$'\n'"$base"$'\n'* ]] || die "two of the files to install are named $base"
+      run_fail "can't install $file: names in the image can only use letters, digits and . _ + -, and can't start with a dot"
+    [[ "$seen" != *$'\n'"$base"$'\n'* ]] || run_fail "two of the files to install are named $base"
     seen+="$base"$'\n'
   done
-  command -v qemu-system-aarch64 >/dev/null || die "QEMU is needed to run QNX: brew install qemu"
-  docker_ready || die "the container runtime isn't running: start OrbStack or Docker Desktop"
-  image_ready || die "the tools image isn't built yet: run qnx-mac setup"
+  command -v qemu-system-aarch64 >/dev/null || run_fail "QEMU is needed to run QNX: brew install qemu"
+  docker_ready || run_fail "the container runtime isn't running: start OrbStack or Docker Desktop"
+  image_ready || run_fail "the tools image isn't built yet: run qnx-mac setup"
 
   local vm="$QNX_MAC_HOME/vm"
   mkdir -p "$vm"
@@ -483,7 +497,7 @@ run_program() {
       holder="$(cat "$vm/lock/pid" 2>/dev/null || true)"
     fi
     if [[ -n "$holder" ]] && kill -0 "$holder" 2>/dev/null; then
-      die "another qnx-mac run (process $holder) is using the virtual machine"
+      run_fail "another qnx-mac run (process $holder) is using the virtual machine"
     fi
     # A run killed outright (kill -9) leaves its QEMU running with the disk image open.
     local stale
@@ -497,7 +511,7 @@ run_program() {
       done
     fi
     rm -rf "$vm/lock"
-    mkdir "$vm/lock" 2>/dev/null || die "another qnx-mac run took the virtual machine at the same time; try again"
+    mkdir "$vm/lock" 2>/dev/null || run_fail "another qnx-mac run took the virtual machine at the same time; try again"
   fi
   echo $$ > "$vm/lock/pid"
   # The trap runs after this function returns, so run_cleanup reads globals.
@@ -555,8 +569,8 @@ EOF
   # docker then exits 130 rather than dying of the signal, so bash wouldn't stop by itself.
   [[ $build_status != 130 ]] || exit 130
   if [[ $build_status != 0 ]]; then
-    tail -20 "$vm/image-build.log" >&2
-    die "building the image failed; the log is $vm/image-build.log"
+    [[ "$json" == 1 ]] || tail -20 "$vm/image-build.log" >&2
+    run_fail "building the image failed; the log is $vm/image-build.log"
   fi
 
   # The machine and CPU that QNX's own QEMU scripts use. QEMU emulates the CPU (TCG): QNX 8.0 doesn't
