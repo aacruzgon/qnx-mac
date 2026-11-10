@@ -73,7 +73,7 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac setup` | Builds the tools image, installs SDP 8.0 into the `qnx-mac-sdp` volume, and copies the target files to `~/.qnx-mac/qnx800`. Run again to recopy. `--installer <file>` picks the installer, `--package <id>[,<id>...]` adds SDP packages, `--sync-only` only recopies. |
 | `qnx-mac build [--json] <args>` | Compiles and links with `qnx-clang`, or `qnx-clang++` when there is a C++ source file or `-x c++`, then reports the binary's architecture, size and libraries. `--json` gives a machine-readable result, with the compiler's output, for scripts and coding agents. To link C++ object files with no C++ source on the command line, run `qnx-clang++` directly. |
 | `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0, runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, and `--json` prints one result object for scripts and coding agents. |
-| `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces an existing `.clangd`, `--headers c\|c++` says how to read `.h` files, and `--print` prints the configuration and writes nothing. |
+| `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces an existing `.clangd`, `--headers c\|c++` says how to read `.h` files, `--print` prints the configuration and writes nothing, and `--vscode` also writes VS Code's settings for it (see [VS Code](#vs-code)). |
 | `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
 | `qnx-mac env` | Prints exports for `PATH`, `CC`, `CXX`, `AR`, `RANLIB`, `STRIP` and `NM`: `eval "$(bin/qnx-mac env)"`. |
 
@@ -168,9 +168,9 @@ when the `clangd` on `PATH` is Apple's, or when there is none.
   "lsp": { "clangd": { "binary": { "path": "/opt/homebrew/opt/llvm/bin/clangd" } } }
   ```
 
-- **VS Code**: use the clangd extension (Microsoft's C/C++ extension doesn't read `.clangd`). Its
-  `clangd.path` setting is `clangd` by default, found on `PATH`, and it offers to download clangd
-  when there's none. In `settings.json`:
+- **VS Code**: run `qnx-mac editor --vscode`, which sets this up; see [VS Code](#vs-code). By
+  hand, the clangd extension's `clangd.path` setting is `clangd` by default, found on `PATH`, and it
+  offers to download clangd when there's none. In `settings.json`:
 
   ```json
   "clangd.path": "/opt/homebrew/opt/llvm/bin/clangd"
@@ -182,6 +182,34 @@ editor downloads by itself should work too, but it isn't tested.
 
 clangd's `--query-driver` option isn't needed and isn't enough: it reads include paths and the
 target from a driver, but not QNX's predefined macros.
+
+### VS Code
+
+VS Code needs the [clangd extension](https://marketplace.visualstudio.com/items?itemName=llvm-vs-code-extensions.vscode-clangd)
+(`llvm-vs-code-extensions.vscode-clangd`). Microsoft's C/C++ extension (`ms-vscode.cpptools`)
+doesn't read `.clangd`, so its IntelliSense reports the false errors that `.clangd` fixes. In your
+project, run:
+
+```sh
+qnx-mac editor --vscode
+```
+
+Besides the `.clangd`, it writes two files in `.vscode`:
+
+- `settings.json` sets `clangd.path` to Homebrew's clangd, and turns off the Microsoft C/C++
+  extension's IntelliSense with `"C_Cpp.intelliSenseEngine": "disabled"`, for this project only.
+  The rest of that extension, such as its debugger, keeps working.
+- `extensions.json` recommends the clangd extension, so VS Code offers to install it when the
+  project opens.
+
+VS Code has to trust the folder. In Restricted Mode, it runs neither the clangd extension nor the
+workspace settings, and a status bar showing no errors means nothing has been checked.
+
+qnx-mac never replaces a `.vscode/settings.json` or `extensions.json` of your own, even with
+`--force`: it leaves the file as it is and prints the lines to add. It rewrites only the files it
+wrote, which start with a `// Written by qnx-mac editor --vscode` comment; delete that comment to
+keep it from rewriting them. `clangd.path` is an absolute path on your Mac, so think twice before
+committing `.vscode/settings.json` to a shared repository.
 
 ## Coding agents
 

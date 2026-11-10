@@ -99,7 +99,9 @@ cmake -S . -B build -DCMAKE_SYSTEM_NAME=QNX -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
   replace theirs. For CMake, configure with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` into `build/`.
   If C++17 code still shows errors such as `no template named 'optional' in namespace 'std'`, the
   editor runs Apple's clangd (`/usr/bin/clangd`, C++14 by default): point it at Homebrew's,
-  `/opt/homebrew/opt/llvm/bin/clangd`, as `qnx-mac editor`'s note says.
+  `/opt/homebrew/opt/llvm/bin/clangd`, as `qnx-mac editor`'s note says. For VS Code,
+  `qnx-mac editor --vscode` also writes `.vscode/settings.json` (Homebrew's clangd, and the
+  Microsoft C/C++ extension's IntelliSense off) unless the person has one of their own.
 - `qnx-mac container qcc ...` runs QNX's own qcc in the x86-64 container (slow, emulated). Use it
   only to compare with qcc, not for normal builds.
 
