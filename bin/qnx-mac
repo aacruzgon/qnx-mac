@@ -417,7 +417,10 @@ build() {
 
 # Quote a word for the QNX shell that runs the program at boot.
 shell_quote() {
-  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+  # The x keeps $(...) from removing trailing newlines.
+  local quoted
+  quoted="$(printf '%sx' "$1" | sed "s/'/'\\\\''/g")"
+  printf "'%s'" "${quoted%x}"
 }
 
 # The EXIT trap of a run that holds the lock: stops QEMU and removes the lock, then exits with the
