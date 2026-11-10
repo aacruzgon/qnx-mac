@@ -1,0 +1,122 @@
+#!/usr/bin/perl
+# Follows a QNX serial console log written by QEMU, started by `qnx-mac run`. Prints the program's
+# output (the lines between the run's start and exit markers) as it arrives and exits with the
+# program's exit status.
+#
+# Usage: watch-console.pl <log> <token> <qemu pid> <timeout seconds> <console 0|1> <json 0|1>
+#   console 1 also prints the boot messages; json 1 prints one JSON object at the end instead.
+# Exit status: the program's, or 124 on timeout, or 125 if QEMU stopped before the program finished.
+use strict;
+use warnings;
+use Time::HiRes qw(time sleep);
+
+my ($log, $token, $qemu_pid, $timeout, $console, $json) = @ARGV;
+$| = 1;
+
+my $begin = time;
+my ($booted_at, $status, $failure);
+my (@recent, @output);
+my $buffer = '';
+my $fh;
+
+sub json_string {
+    my ($s) = @_;
+    $s =~ s/(["\\])/\\$1/g;
+    $s =~ s/\n/\\n/g;
+    $s =~ s/\t/\\t/g;
+    $s =~ s/([\x00-\x1f])/sprintf('\\u%04x', ord $1)/ge;
+    return qq("$s");
+}
+
+sub handle_line {
+    my ($line) = @_;
+    $line =~ s/\r//g;
+    if (!defined $booted_at) {
+        if (index($line, "$token start") >= 0) {
+            $booted_at = time;
+            printf STDERR "qnx-mac: QNX booted in %.0fs, running the program\n", $booted_at - $begin
+                unless $json;
+            return;
+        }
+        print "$line\n" if $console && !$json;
+        push @recent, $line;
+        shift @recent if @recent > 30;
+        return;
+    }
+    my $at = index($line, "$token exit ");
+    if ($at >= 0) {
+        my $before = substr($line, 0, $at);
+        if ($before ne '') {
+            push @output, $before;
+            print "$before\n" unless $json;
+        }
+        ($status) = substr($line, $at + length("$token exit ")) =~ /(\d+)/;
+        $status = 255 if !defined $status || $status > 255;
+        return;
+    }
+    push @output, $line;
+    print "$line\n" unless $json;
+}
+
+while (!defined $status) {
+    if (!$fh && -e $log) {
+        open($fh, '<', $log) or die "qnx-mac: cannot read $log: $!\n";
+    }
+    my $got = 0;
+    if ($fh) {
+        my $chunk;
+        while (read($fh, $chunk, 65536)) {
+            $got = 1;
+            $buffer .= $chunk;
+            while ($buffer =~ s/^([^\n]*)\n//) {
+                handle_line($1);
+                last if defined $status;
+            }
+            last if defined $status;
+        }
+        seek($fh, 0, 1);    # clear EOF so later writes are read
+    }
+    last if defined $status;
+    if (time - $begin > $timeout) {
+        # Show output the program wrote without a final newline before it stopped responding.
+        handle_line($buffer) if defined $booted_at && $buffer ne '';
+        $failure = defined $booted_at ? "the program didn't finish within ${timeout}s"
+                                      : "QNX didn't finish booting within ${timeout}s";
+        $status = 124;
+        last;
+    }
+    if (!$got && !kill(0, $qemu_pid)) {
+        handle_line($buffer) if $buffer ne '';
+        last if defined $status;
+        $failure = defined $booted_at ? "QEMU stopped before the program finished"
+                                      : "QEMU stopped before QNX finished booting";
+        $status = 125;
+        last;
+    }
+    sleep 0.1 unless $got;
+}
+
+my $end = time;
+if ($json) {
+    my @fields = (
+        '"ok":' . ($status == 0 ? 'true' : 'false'),
+        "\"exit_code\":$status",
+        sprintf('"boot_seconds":%s', defined $booted_at ? sprintf('%.1f', $booted_at - $begin) : 'null'),
+        sprintf('"run_seconds":%s', defined $booted_at ? sprintf('%.1f', $end - $booted_at) : 'null'),
+        '"output":' . json_string(join("\n", @output)),
+    );
+    if (defined $failure) {
+        push @fields, '"error":' . json_string($failure);
+        push @fields, '"console_tail":' . json_string(join("\n", @recent)) unless defined $booted_at;
+    }
+    print '{' . join(',', @fields) . "}\n";
+} elsif (defined $failure) {
+    print STDERR "qnx-mac: $failure\n";
+    if (!defined $booted_at && !$console) {
+        print STDERR "qnx-mac: last console lines:\n";
+        print STDERR "  $_\n" for @recent;
+    }
+} else {
+    printf STDERR "qnx-mac: exit status %d after %.1fs\n", $status, $end - $booted_at;
+}
+exit $status;

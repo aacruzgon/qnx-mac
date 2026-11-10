@@ -22,6 +22,13 @@ Usage:
   qnx-mac build [--json] <compiler arguments>
                                    Build a QNX aarch64le program natively, for example:
                                    qnx-mac build -O2 main.cpp -o main
+  qnx-mac run [options] <program> [args...]
+                                   Boot QNX in QEMU with the program installed, run it and show its
+                                   output; exits with the program's exit status
+      --file <file>                Also install a file next to the program (repeatable)
+      --timeout <seconds>          Give up after this long, boot included (default: 300)
+      --console                    Also show QNX's boot messages
+      --json                       Print one JSON result for scripts and coding agents
   qnx-mac container <command> [args...]
                                    Run an SDP host tool (qcc, mkifs, mkqnximage) in the container,
                                    in the current directory
@@ -406,12 +413,137 @@ build() {
   return $status
 }
 
+# ------------------------------------------------------------------------------------------------- run
+
+# Quote a word for the QNX shell that runs the program at boot.
+shell_quote() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+run_program() {
+  local timeout=300 console=0 json=0 files=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --timeout) timeout="${2:?--timeout needs a number of seconds}"; shift ;;
+      --console) console=1 ;;
+      --json) json=1 ;;
+      --file) files+=("${2:?--file needs a file}"); shift ;;
+      --) shift; break ;;
+      -*) die "unknown run option: $1" ;;
+      *) break ;;
+    esac
+    shift
+  done
+  [[ $# -gt 0 ]] || die "usage: qnx-mac run [options] <program> [args...]"
+  [[ "$timeout" =~ ^[0-9]+$ ]] || die "--timeout needs a whole number of seconds"
+  local program="$1"
+  shift
+
+  [[ -f "$program" ]] || die "program not found: $program"
+  local headers
+  headers="$("$QNX_MAC_LLVM/bin/llvm-readelf" -h -l "$program" 2>/dev/null || true)"
+  if [[ "$headers" != *"Machine:"*"AArch64"* || "$headers" != *"interpreter: /usr/lib/ldqnx-64.so.2"* ]]; then
+    die "$program isn't a QNX aarch64le program; build one with qnx-mac build"
+  fi
+  local file
+  for file in ${files[@]+"${files[@]}"}; do
+    [[ -f "$file" ]] || die "file not found: $file"
+  done
+  command -v qemu-system-aarch64 >/dev/null || die "QEMU is needed to run QNX: brew install qemu"
+  docker_ready || die "the container runtime isn't running: start OrbStack or Docker Desktop"
+  image_ready || die "the tools image isn't built yet: run qnx-mac setup"
+
+  local vm="$QNX_MAC_HOME/vm"
+  mkdir -p "$vm"
+  # One virtual machine at a time: the image directory and console log are shared.
+  if ! mkdir "$vm/lock" 2>/dev/null; then
+    local holder
+    holder="$(cat "$vm/lock/pid" 2>/dev/null || true)"
+    if [[ -n "$holder" ]] && kill -0 "$holder" 2>/dev/null; then
+      die "another qnx-mac run (process $holder) is using the virtual machine"
+    fi
+    rm -rf "$vm/lock"
+    mkdir "$vm/lock"
+  fi
+  echo $$ > "$vm/lock/pid"
+  # The trap runs after this function returns, so the QEMU process id is a global.
+  QEMU_PID=""
+  # shellcheck disable=SC2064  # $vm is expanded now; QEMU_PID when the trap runs
+  trap "status=\$?; [[ -n \"\$QEMU_PID\" ]] && kill \"\$QEMU_PID\" 2>/dev/null; rm -rf '$vm/lock'; exit \$status" EXIT
+
+  say() {
+    [[ "$json" == 1 ]] || printf 'qnx-mac: %s\n' "$*" >&2
+  }
+
+  # The program and its files are copied into the image's /system/bin.
+  rm -rf "$vm/payload"
+  mkdir -p "$vm/payload" "$vm/image/local/snippets"
+  local name
+  name="$(basename "$program")"
+  cp "$program" "$vm/payload/$name"
+  for file in ${files[@]+"${files[@]}"}; do
+    cp "$file" "$vm/payload/"
+  done
+
+  local token="qnx-mac-$RANDOM$RANDOM" entry
+  : > "$vm/image/local/snippets/system_files.custom"
+  for entry in "$vm/payload"/*; do
+    echo "[perms=755] bin/$(basename "$entry")=$entry" >> "$vm/image/local/snippets/system_files.custom"
+  done
+  local command_line arg
+  command_line="$(shell_quote "/system/bin/$name")"
+  for arg in "$@"; do
+    command_line+=" $(shell_quote "$arg")"
+  done
+  cat > "$vm/image/local/snippets/post_start.custom" <<EOF
+# Written by qnx-mac run: runs the program once QNX has started, between markers the Mac watches for.
+echo "$token start"
+cd /tmp 2>/dev/null || cd /
+$command_line </dev/null
+echo "$token exit \$?"
+EOF
+
+  # mkqnximage refuses a directory that isn't an image yet unless it's empty, and the snippets above
+  # are already in it on the first run.
+  local force=()
+  [[ -f "$vm/image/local/options" ]] || force=(--force)
+  say "building the QNX image"
+  # shellcheck disable=SC2016  # expanded in the container
+  if ! in_container -v "$vm:$vm" -w "$vm/image" -- bash -c \
+    'source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null; exec mkqnximage "$@"' _ \
+    --type=qemu --arch=aarch64le --noprompt --ssh-ident=none --hostname=qnx-mac ${force[@]+"${force[@]}"} --build \
+    </dev/null >"$vm/image-build.log" 2>&1; then
+    tail -20 "$vm/image-build.log" >&2
+    die "building the image failed; the log is $vm/image-build.log"
+  fi
+
+  # The machine and CPU that QNX's own QEMU scripts use. QEMU emulates the CPU (TCG): QNX 8.0 doesn't
+  # boot under Apple's hardware virtualization in QEMU yet.
+  say "booting QNX 8.0 in QEMU"
+  rm -f "$vm/console.log"
+  qemu-system-aarch64 -machine virt-8.2 -cpu cortex-a710 -accel tcg -smp 2 -m 1G \
+    -no-reboot -display none -monitor none -nic none \
+    -drive file="$vm/image/output/disk-qemu.vmdk",if=none,id=drv0 -device virtio-blk-device,drive=drv0 \
+    -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-device,rng=rng0 \
+    -kernel "$vm/image/output/ifs.bin" -serial file:"$vm/console.log" </dev/null >"$vm/qemu.log" 2>&1 &
+  QEMU_PID=$!
+
+  local status=0
+  perl "$root/libexec/qnx-mac/watch-console.pl" "$vm/console.log" "$token" "$QEMU_PID" "$timeout" \
+    "$console" "$json" || status=$?
+  if [[ $status == 125 && -s "$vm/qemu.log" ]]; then
+    sed 's/^/qemu: /' "$vm/qemu.log" >&2
+  fi
+  return $status
+}
+
 # ------------------------------------------------------------------------------------------- commands
 
 case "${1:-help}" in
   doctor) shift; doctor "$@" ;;
   setup) shift; setup "$@" ;;
   build) shift; build "$@" ;;
+  run) shift; run_program "$@" ;;
   container)
     shift
     [[ $# -gt 0 ]] || die "usage: qnx-mac container <command> [args...]"
