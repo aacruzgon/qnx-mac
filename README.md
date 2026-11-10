@@ -14,7 +14,7 @@ x86-64 container.
 | Install the SDP and activate your license | x86-64 Linux container (Software Center's command-line mode) |
 | Compile and link C and C++ for QNX aarch64le | **Natively on macOS**, with Homebrew Clang and lld |
 | Build bootable images (mkifs, mkqnximage) | x86-64 Linux container |
-| Run QNX | QEMU on macOS (`virt` board, aarch64) |
+| Run QNX and your program | QEMU on macOS (`virt` board, aarch64) |
 
 ## Requirements
 
@@ -45,6 +45,18 @@ bin/qnx-mac doctor
 
 # 4. Build a QNX program natively.
 bin/qnx-mac build -std=c++17 -O2 examples/hello/hello.cpp -o hello
+
+# 5. Run it on QNX 8.0 in QEMU.
+bin/qnx-mac run hello
+```
+
+```text
+qnx-mac: building the QNX image
+qnx-mac: booting QNX 8.0 in QEMU
+qnx-mac: QNX booted in 25s, running the program
+Hello from QNX 8.0.0 on QEMU_virt (qnx-mac)
+CPU clock: 62500000 cycles per second
+qnx-mac: exit status 0 after 0.0s
 ```
 
 `setup` reads your myQNX email and password at prompts (the password is hidden) and passes them to
@@ -60,6 +72,7 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac doctor [--json]` | Checks the host, LLVM, the container runtime, the installed SDP, your license, the target files and QEMU, and says how to fix anything missing. |
 | `qnx-mac setup` | Builds the tools image, installs SDP 8.0 into the `qnx-mac-sdp` volume, and copies the target files to `~/.qnx-mac/qnx800`. Run again to recopy. `--installer <file>` picks the installer, `--package <id>[,<id>...]` adds SDP packages, `--sync-only` only recopies. |
 | `qnx-mac build [--json] <args>` | Compiles and links with `qnx-clang`, or `qnx-clang++` when there is a C++ source file or `-x c++`, then reports the binary's architecture, size and libraries. `--json` gives a machine-readable result, with the compiler's output, for scripts and coding agents. To link C++ object files with no C++ source on the command line, run `qnx-clang++` directly. |
+| `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/bin`, boots QNX 8.0, runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, and `--json` prints one result object for scripts and coding agents. |
 | `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
 | `qnx-mac env` | Prints exports for `PATH`, `CC`, `CXX`, `AR`, `RANLIB`, `STRIP` and `NM`: `eval "$(bin/qnx-mac env)"`. |
 
@@ -99,6 +112,17 @@ puts read-only data in a segment of its own, and QNX 8.0 refuses to run the bina
 instead of lld's 64 KiB. The result has three loadable segments (code, read-only-after-relocation
 data, data), where GNU ld makes two.
 
+### Running programs
+
+Each `qnx-mac run` builds a fresh image (about 3 seconds, or 11 the first time) and boots it, so a
+run takes about 30 seconds. QEMU emulates the CPU, so timings inside QNX don't reflect real
+hardware. The program runs as root at the end of startup, from `/tmp`, with no network and no
+standard input. One virtual machine runs at a time, and Ctrl-C stops it. The image and console log
+are in `~/.qnx-mac/vm`.
+
+Exit status 124 means the timeout passed, and 125 means QEMU stopped before the program finished.
+If QNX didn't finish booting, qnx-mac also shows the last console lines.
+
 ## Verification
 
 - `tests/abi-check.sh` compares every predefined macro that decides the ABI (type sizes, alignments,
@@ -110,17 +134,18 @@ data, data), where GNU ld makes two.
 - `tests/gonogo.cpp` and `tests/gonogo.c` exercise what a mismatched toolchain tends to break: static
   constructors, C++ exceptions, libc++ containers, threads, thread-local storage, floating point,
   math, QNX message passing (`MsgSend`, `MsgReceive`, `MsgReply`), FIFO scheduling and
-  `ClockCycles`. Built natively with qnx-mac, both pass on QNX 8.0.0 aarch64le in QEMU's `virt`
-  board, as does the qcc build of `gonogo.cpp`.
+  `ClockCycles`. `tests/target-tests.sh` builds both natively and runs them with `qnx-mac run`; both
+  pass on QNX 8.0.0 aarch64le in QEMU's `virt` board, as does the qcc build of `gonogo.cpp`.
 
 ## Status
 
-Working: setup, doctor, and native compiling and linking of C and C++ executables for QNX 8.0
-aarch64le.
+Working: setup, doctor, native compiling and linking of C and C++ executables for QNX 8.0
+aarch64le, and running them on QNX in QEMU.
 
 Not yet:
 
-- `qnx-mac run`, which builds a QEMU image with your program and boots it on the Mac.
+- A QNX virtual machine that stays running, with programs copied in over the network, so a run
+  doesn't have to boot each time.
 - Shared libraries (`-shared`), static linking (`-static`), LTO and sanitizers.
 - x86-64 QNX targets.
 - Debugging with GDB or LLDB.
