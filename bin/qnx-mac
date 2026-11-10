@@ -495,21 +495,24 @@ run_program() {
     cp "$file" "$vm/payload/"
   done
 
-  local token="qnx-mac-$RANDOM$RANDOM" entry
-  : > "$vm/image/local/snippets/system_files.custom"
-  for entry in "$vm/payload"/*; do
-    echo "[perms=755] qnx-mac/$(basename "$entry")=$entry" >> "$vm/image/local/snippets/system_files.custom"
-  done
+  # The command line goes in a script of its own: mkqnximage runs snippets through the C
+  # preprocessor, which would change some arguments, but copies files into the image as they are.
   local command_line arg
   command_line="$(shell_quote "/system/qnx-mac/$name")"
   for arg in "$@"; do
     command_line+=" $(shell_quote "$arg")"
   done
+  printf 'cd /tmp 2>/dev/null || cd /\nexec %s </dev/null\n' "$command_line" > "$vm/payload/.qnx-mac-run"
+
+  local token="qnx-mac-$RANDOM$RANDOM" entry
+  : > "$vm/image/local/snippets/system_files.custom"
+  for entry in "$vm/payload"/* "$vm/payload/.qnx-mac-run"; do
+    echo "[perms=755] qnx-mac/$(basename "$entry")=$entry" >> "$vm/image/local/snippets/system_files.custom"
+  done
   cat > "$vm/image/local/snippets/post_start.custom" <<EOF
 # Written by qnx-mac run: runs the program once QNX has started, between markers the Mac watches for.
 echo "$token start"
-cd /tmp 2>/dev/null || cd /
-$command_line </dev/null
+sh /system/qnx-mac/.qnx-mac-run
 echo "$token exit \$?"
 EOF
 
