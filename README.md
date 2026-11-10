@@ -73,6 +73,12 @@ qnx-clang++ main.o -o main -lsocket
 make -C examples/hello
 ```
 
+`qnx-ar`, `qnx-ranlib`, `qnx-strip`, `qnx-nm`, `qnx-objcopy`, `qnx-objdump` and `qnx-readelf` run
+LLVM's `llvm-ar`, `llvm-ranlib` and so on. Use them instead of macOS's `ar`, `ranlib` and `strip`,
+which only handle Mach-O files: a static library made with them links as if it were empty.
+`qnx-mac env` also sets `AR`, `RANLIB`, `STRIP` and `NM`, and CMake finds all seven tools by
+itself because their names share the compiler's `qnx-` prefix.
+
 `-lpthread`, `-lrt` and `-ldl` are accepted and dropped, because QNX's libc provides those
 functions and the libraries don't exist. Set `QNX_MAC_VERBOSE=1` to see the commands that run.
 

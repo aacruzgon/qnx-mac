@@ -1,0 +1,65 @@
+#!/bin/bash
+# Check how qnx-clang, qnx-clang++ and the qnx- binary tools handle the command lines that build
+# systems use. Runs on the Mac only: it needs LLVM and the target files from `qnx-mac setup`, but no
+# QNX target. Exits 0 when every check passes.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+bin="$root/bin"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+passed=0
+failed=()
+
+# check <name> <command...>: run the command in the work directory and record the result.
+check() {
+  local name="$1"
+  shift
+  if (cd "$work" && "$@") > "$work/log" 2>&1; then
+    passed=$((passed + 1))
+    echo "ok   $name"
+  else
+    failed+=("$name")
+    echo "FAIL $name"
+    sed 's/^/     /' "$work/log"
+  fi
+}
+
+# A QNX aarch64le executable, as lld writes it.
+is_qnx_program() {
+  file -b "$1" | grep -q 'ELF 64-bit LSB pie executable, ARM aarch64'
+}
+
+cat > "$work/a.c" <<'EOF'
+int b(void);
+int main(void) { return b(); }
+EOF
+cat > "$work/b.c" <<'EOF'
+int b(void) { return 0; }
+EOF
+
+# Static libraries need LLVM's ar: macOS's ar writes no symbol index for ELF objects.
+static_library() {
+  "$bin/qnx-clang" -c b.c -o lib-b.o &&
+    "$bin/qnx-ar" rc libb.a lib-b.o && "$bin/qnx-ranlib" libb.a &&
+    "$bin/qnx-nm" libb.a | grep -q ' T b$' &&
+    "$bin/qnx-clang" a.c -L. -lb -o static-lib && is_qnx_program static-lib &&
+    "$bin/qnx-strip" static-lib && ! "$bin/qnx-readelf" -S static-lib | grep -q '\.symtab'
+}
+check "qnx-ar, qnx-ranlib, qnx-nm and qnx-strip" static_library
+
+env_exports() {
+  local exports
+  exports="$("$bin/qnx-mac" env)"
+  for var in CC=qnx-clang CXX=qnx-clang++ AR=qnx-ar RANLIB=qnx-ranlib STRIP=qnx-strip NM=qnx-nm; do
+    grep -q " $var\( \|$\)" <<< "$exports" || { echo "missing $var"; return 1; }
+  done
+}
+check "qnx-mac env sets CC, CXX, AR, RANLIB, STRIP and NM" env_exports
+
+if [[ ${#failed[@]} -gt 0 ]]; then
+  echo "driver-args: FAILED ${#failed[@]} of $((passed + ${#failed[@]}))"
+  exit 1
+fi
+echo "driver-args: PASS ($passed checks)"
