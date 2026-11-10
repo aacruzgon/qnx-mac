@@ -45,6 +45,11 @@ json_string() {
   s="${s//\"/\\\"}"
   s="${s//$'\n'/\\n}"
   s="${s//$'\t'/\\t}"
+  # Any other control character, such as \r or the escape codes of colored diagnostics, must be
+  # written as \u00XX to be valid JSON.
+  if [[ "$s" == *[[:cntrl:]]* ]]; then
+    s="$(printf '%s' "$s" | perl -pe 's/([\x00-\x1f])/sprintf("\\u%04x", ord $1)/ge')"
+  fi
   printf '"%s"' "$s"
 }
 
