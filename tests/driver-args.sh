@@ -69,6 +69,19 @@ check "--sysroot <dir> a.c b.c" links sysroot --sysroot /tmp a.c b.c
 check "-isysroot <dir> a.c b.c" links isysroot -isysroot /nonexistent a.c b.c
 check "-Xlinker -E is not preprocess-only" links xlinker -Xlinker -E a.c b.c
 
+# Response files, as CMake, Ninja and Meson write them for long command lines.
+printf 'a.c b.c\n' > "$work/sources.rsp"
+printf -- '-c b.c -o rsp-b.o\n' > "$work/compile.rsp"
+printf -- '-O2 "-DGREETING=\\"a b\\"" @nested.rsp\n' > "$work/flags.rsp"
+printf -- '-Wl,--as-needed -lm\n' > "$work/nested.rsp"
+check "@file with sources" links rsp-sources @sources.rsp
+check "@file with -c" "$bin/qnx-clang" @compile.rsp
+check "nested @file with -Wl, and -D" links rsp-flags @flags.rsp a.c b.c
+quoted_define() {
+  "$bin/qnx-clang" -E -dM @flags.rsp -x c /dev/null | grep -qx '#define GREETING "a b"'
+}
+check "@file quoting matches GCC" quoted_define
+
 if [[ ${#failed[@]} -gt 0 ]]; then
   echo "driver-args: FAILED ${#failed[@]} of $((passed + ${#failed[@]}))"
   exit 1

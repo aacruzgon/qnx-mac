@@ -34,6 +34,47 @@ gcc="$QNX_MAC_SYSROOT/gcc"
 
 [[ -x "$clang" ]] || die "Clang not found at $clang. Install it with: brew install llvm lld"
 
+# Print the arguments in a response file, each followed by a NUL, split the way GCC splits them:
+# whitespace separates arguments, single and double quotes group them, and a backslash escapes the
+# next character, inside quotes too.
+response_file_args() {
+  perl -e '
+    local $/;
+    my ($arg, $have, $quote, $escape) = ("", 0, "", 0);
+    for my $c (split //, <STDIN>) {
+      if ($escape) { $arg .= $c; $escape = 0 }
+      elsif ($c eq "\\") { $escape = 1; $have = 1 }
+      elsif ($quote ne "") { if ($c eq $quote) { $quote = "" } else { $arg .= $c } }
+      elsif ($c =~ /\s/) { print "$arg\0" if $have; ($arg, $have) = ("", 0) }
+      elsif ($c eq "\x27" || $c eq "\"") { $quote = $c; $have = 1 }
+      else { $arg .= $c; $have = 1 }
+    }
+    print "$arg\0" if $have;
+  ' < "$1"
+}
+
+# Replace each @file argument with the arguments in the file, including @file arguments in them, so
+# that the checks below see every option and input. As with GCC, an @file that can't be read stays.
+depth=0
+while true; do
+  expanded=()
+  found=false
+  for arg in "$@"; do
+    if [[ "$arg" == @?* && -f "${arg#@}" && -r "${arg#@}" ]]; then
+      found=true
+      while IFS= read -r -d '' item; do
+        expanded+=("$item")
+      done < <(response_file_args "${arg#@}")
+    else
+      expanded+=("$arg")
+    fi
+  done
+  [[ "$found" == true ]] || break
+  depth=$((depth + 1))
+  [[ "$depth" -le 16 ]] || die "response files are nested more than 16 deep"
+  set -- ${expanded[@]+"${expanded[@]}"}
+done
+
 # Questions build systems ask before compiling anything.
 case "${1:-}" in
   -dumpmachine) echo "aarch64-unknown-nto-qnx8.0.0"; exit 0 ;;
