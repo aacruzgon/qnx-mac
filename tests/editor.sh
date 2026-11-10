@@ -132,9 +132,12 @@ check "C project: .h files are C" c_project
 headers_option() {
   "$root/bin/qnx-mac" editor --force --headers c++ cproject &&
     ! clangd_check "$work/cproject/buffer.h" > /dev/null &&
-    "$root/bin/qnx-mac" editor --force --headers c cproject && clangd_check "$work/cproject/buffer.h"
+    "$root/bin/qnx-mac" editor --force --headers c cproject && clangd_check "$work/cproject/buffer.h" &&
+    "$root/bin/qnx-mac" editor --force --headers=c++ cproject &&
+    ! clangd_check "$work/cproject/buffer.h" > /dev/null &&
+    "$root/bin/qnx-mac" editor --force --headers=c cproject && clangd_check "$work/cproject/buffer.h"
 }
-check "--headers c++ and --headers c choose the header language" headers_option
+check "--headers c++, --headers=c++ and --headers c choose the header language" headers_option
 
 # Never overwrite someone's .clangd without --force; --print writes nothing in the project.
 refuses() {
@@ -150,11 +153,77 @@ force_option() {
     "$root/bin/qnx-mac" editor --force "$project" && grep -q "'-D__QNX__=800'" "$project/.clangd"
 }
 check "--force replaces it" force_option
+# --print writes nothing: neither the project's .clangd nor the target files'.
 print_option() {
-  mkdir -p printed && "$root/bin/qnx-mac" editor --print printed > printed.yaml &&
-    [[ ! -e printed/.clangd ]] && grep -q "'-D__QNX__=800'" printed.yaml
+  local saved status=0
+  saved="$(cat "$sysroot/.clangd")"
+  rm "$sysroot/.clangd"
+  mkdir -p printed && "$root/bin/qnx-mac" editor --print printed > printed.yaml 2> printed.log ||
+    status=$?
+  [[ ! -e "$sysroot/.clangd" ]] || { echo "--print wrote $sysroot/.clangd"; status=1; }
+  printf '%s\n' "$saved" > "$sysroot/.clangd"
+  [[ $status == 0 && ! -e printed/.clangd ]] && grep -q "'-D__QNX__=800'" printed.yaml
 }
 check "--print prints the configuration and writes no file" print_option
+# A refused run writes nothing either.
+refused_writes_nothing() {
+  local saved status=0
+  saved="$(cat "$sysroot/.clangd")"
+  rm "$sysroot/.clangd"
+  ! "$root/bin/qnx-mac" editor "$project" 2> /dev/null || status=1
+  [[ ! -e "$sysroot/.clangd" ]] || { echo "a refused run wrote $sysroot/.clangd"; status=1; }
+  printf '%s\n' "$saved" > "$sysroot/.clangd"
+  return $status
+}
+check "a refused run doesn't write the target files' .clangd" refused_writes_nothing
+# The target files' .clangd is best effort: if it can't be written, the project's is, with a warning.
+read_only_sysroot() {
+  local saved status=0
+  saved="$(cat "$sysroot/.clangd")"
+  rm "$sysroot/.clangd"
+  mkdir -p readonly && chmod a-w "$sysroot"
+  "$root/bin/qnx-mac" editor readonly 2> readonly.log || status=$?
+  chmod u+w "$sysroot"
+  printf '%s\n' "$saved" > "$sysroot/.clangd"
+  cat readonly.log
+  [[ $status == 0 && -f readonly/.clangd ]] && grep -q "warning: couldn't write $sysroot/.clangd" readonly.log
+}
+check "a read-only sysroot still gets the project's .clangd, with a warning" read_only_sysroot
+# A .clangd that is a symbolic link or a directory is refused, even with --force: writing through
+# a link would change a file outside the project.
+not_a_file() {
+  local kind="$1" option
+  rm -rf "linked-$kind" shared && mkdir -p "linked-$kind" shared
+  case "$kind" in
+    dangling) ln -s ../shared/clangd.yaml "linked-$kind/.clangd" ;;
+    link) echo "CompileFlags: {Add: [-DSHARED]}" > shared/clangd.yaml &&
+      ln -s ../shared/clangd.yaml "linked-$kind/.clangd" ;;
+    directory) mkdir "linked-$kind/.clangd" ;;
+  esac
+  for option in "" --force; do
+    ! "$root/bin/qnx-mac" editor ${option:+"$option"} "linked-$kind" 2> not-a-file.log || return 1
+    cat not-a-file.log
+    grep -q '^qnx-mac: .*so it was left as it is' not-a-file.log || return 1
+  done
+  case "$kind" in
+    dangling) [[ -L "linked-$kind/.clangd" && ! -e shared/clangd.yaml ]] ;;
+    link) [[ -L "linked-$kind/.clangd" && "$(cat shared/clangd.yaml)" == "CompileFlags: {Add: [-DSHARED]}" ]] ;;
+    directory) [[ -d "linked-$kind/.clangd" ]] ;;
+  esac
+}
+check "a .clangd symbolic link is refused, with or without --force" not_a_file link
+check "a dangling .clangd symbolic link is refused" not_a_file dangling
+check "a .clangd directory is refused" not_a_file directory
+# Failing to write gives qnx-mac's message, not a bash error.
+unwritable_project() {
+  local status=0
+  mkdir -p unwritable && chmod a-w unwritable
+  "$root/bin/qnx-mac" editor unwritable 2> unwritable.log || status=$?
+  chmod u+w unwritable
+  cat unwritable.log
+  [[ $status == 1 ]] && grep -q "^qnx-mac: couldn't write unwritable/.clangd: Permission denied$" unwritable.log
+}
+check "an unwritable project gives a clear error" unwritable_project
 foreign_sysroot_file() {
   local saved
   saved="$(cat "$sysroot/.clangd")"

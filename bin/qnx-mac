@@ -38,7 +38,7 @@ Usage:
       --force                      Replace the project's existing .clangd
       --headers c|c++              Read .h files as C or C++ (default: C++ if the project has
                                    C++ files, else C)
-      --print                      Print the configuration instead of writing it
+      --print                      Print the configuration, and write nothing
   qnx-mac container <command> [args...]
                                    Run an SDP host tool (qcc, mkifs, mkqnximage) in the container,
                                    in the current directory
@@ -672,16 +672,58 @@ has_cxx_files() {
   [[ -n "$found" ]]
 }
 
+# Writes text to a file, or dies with the reason it can't, rather than with a raw bash error.
+# Usage: write_file <file> <text>
+write_file() {
+  local error
+  error="$( (printf '%s\n' "$2" > "$1") 2>&1)" || die "couldn't write $1: ${error##*: }"
+}
+
+# Writes the target files' .clangd, so that the SDP's headers, opened by going to a definition, are
+# read as QNX headers too. It is qnx-mac's own: someone else's is left alone. Writing it is best
+# effort, since the project's .clangd works without it: a failure only warns.
+write_sysroot_clangd() {
+  local file="$QNX_MAC_SYSROOT/.clangd" first="" content error
+  if [[ -L "$file" || (-e "$file" && ! -f "$file") ]]; then
+    echo "qnx-mac: left $file as it is: it isn't a regular file" >&2
+    return 0
+  fi
+  [[ -f "$file" ]] && first="$(head -1 "$file" 2>/dev/null || true)"
+  if [[ -e "$file" && "$first" != "$EDITOR_MARK"* ]]; then
+    echo "qnx-mac: left $file as it is: qnx-mac didn't write it" >&2
+    return 0
+  fi
+  content="$(sysroot_clangd)" || exit 1
+  [[ "$(cat "$file" 2>/dev/null || true)" != "$content" ]] || return 0
+  if error="$( (printf '%s\n' "$content" > "$file") 2>&1)"; then
+    echo "qnx-mac: wrote $file, so that the SDP's headers open with QNX's flags" >&2
+  else
+    echo "qnx-mac: warning: couldn't write $file (${error##*: }), so SDP headers that you open by" \
+      "going to a definition will show false errors. The project's .clangd works without it. To" \
+      "fix that, make the target files writable and run qnx-mac editor --force again." >&2
+  fi
+}
+
 editor() {
   local dir="" replace=false print=false headers=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --force) replace=true ;;
       --print) print=true ;;
-      --headers)
-        [[ "${2:-}" == c || "${2:-}" == c++ ]] || die "--headers needs c or c++"
-        headers="$2"
-        shift ;;
+      --headers | --headers=*)
+        if [[ "$1" == --headers ]]; then
+          headers="${2:-}"
+          [[ $# -lt 2 ]] || shift
+        else
+          headers="${1#--headers=}"
+        fi
+        [[ "$headers" == c || "$headers" == c++ ]] || die "--headers needs c or c++" ;;
+      --)
+        shift
+        [[ $# -eq 0 ]] && break
+        [[ -z "$dir" && $# -eq 1 ]] || die "usage: qnx-mac editor [options] [<project directory>]"
+        dir="$1"
+        break ;;
       -*) die "unknown editor option: $1" ;;
       *)
         [[ -z "$dir" ]] || die "usage: qnx-mac editor [options] [<project directory>]"
@@ -706,34 +748,34 @@ editor() {
     fi
   fi
 
-  local project sysroot
+  local project
   project="$(project_clangd "$headers")" || exit 1
-  sysroot="$(sysroot_clangd)" || exit 1
 
-  # The target files' .clangd is qnx-mac's own: write it unless someone else's is there.
-  local sysroot_file="$QNX_MAC_SYSROOT/.clangd" first=""
-  [[ -f "$sysroot_file" ]] && first="$(head -1 "$sysroot_file")"
-  if [[ ! -e "$sysroot_file" || "$first" == "$EDITOR_MARK"* ]]; then
-    if [[ "$(cat "$sysroot_file" 2>/dev/null || true)" != "$sysroot" ]]; then
-      printf '%s\n' "$sysroot" > "$sysroot_file"
-      echo "qnx-mac: wrote $sysroot_file, so that the SDP's headers open with QNX's flags" >&2
-    fi
-  else
-    echo "qnx-mac: left $sysroot_file as it is: qnx-mac didn't write it" >&2
-  fi
-
+  # --print writes nothing, not even the target files' .clangd.
   if [[ "$print" == true ]]; then
     printf '%s\n' "$project"
     return 0
   fi
+
   local file="${dir%/}/.clangd"
   [[ "$dir" == / ]] && file=/.clangd
-  if [[ -e "$file" && "$replace" == false ]]; then
+  # Writing through a link would change a file outside the project, or a shared one.
+  if [[ -L "$file" ]]; then
+    die "$file is a symbolic link, so it was left as it is. Remove it to have qnx-mac editor write \
+the file, or run qnx-mac editor --print to print the configuration and merge it in yourself."
+  elif [[ -d "$file" ]]; then
+    die "$file is a directory (older clangd versions kept their index there), so it was left as it \
+is. clangd's configuration must be a file: remove the directory and run qnx-mac editor again."
+  elif [[ -e "$file" && ! -f "$file" ]]; then
+    die "$file isn't a regular file, so it was left as it is."
+  elif [[ -e "$file" && "$replace" == false ]]; then
     die "$file already exists, so it was left as it is. Run qnx-mac editor --force to replace it, \
 or qnx-mac editor --print to print the configuration and merge it in yourself."
   fi
-  printf '%s\n' "$project" > "$file"
+  write_file "$file" "$project"
   echo "qnx-mac: wrote $file: .c files get qnx-clang's flags, C++ files qnx-clang++'s, .h files are C${headers#c}$reason" >&2
+
+  write_sysroot_clangd
   if [[ -f "$dir/CMakeLists.txt" && ! -e "$dir/compile_commands.json" && ! -e "$dir/build/compile_commands.json" ]]; then
     echo "qnx-mac: configure CMake with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON into $dir/build, so that clangd also gets the project's own flags" >&2
   fi
