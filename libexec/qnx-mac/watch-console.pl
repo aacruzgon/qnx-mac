@@ -9,6 +9,7 @@
 use strict;
 use warnings;
 use Time::HiRes qw(time sleep);
+use Encode ();
 
 my ($log, $token, $qemu_pid, $timeout, $console, $json) = @ARGV;
 $| = 1;
@@ -19,18 +20,19 @@ my (@recent, @output);
 my $buffer = '';
 my $fh;
 
+# The console gives bytes and JSON must be UTF-8, so bytes that aren't valid UTF-8 become U+FFFD.
 sub json_string {
-    my ($s) = @_;
+    my $s = Encode::decode('UTF-8', $_[0], Encode::FB_DEFAULT);
     $s =~ s/(["\\])/\\$1/g;
     $s =~ s/\n/\\n/g;
     $s =~ s/\t/\\t/g;
     $s =~ s/([\x00-\x1f])/sprintf('\\u%04x', ord $1)/ge;
-    return qq("$s");
+    return Encode::encode('UTF-8', qq("$s"));
 }
 
 sub handle_line {
     my ($line) = @_;
-    $line =~ s/\r//g;
+    $line =~ s/\r+$//;    # the console ends lines with \r\n
     if (!defined $booted_at) {
         if (index($line, "$token start") >= 0) {
             $booted_at = time;
@@ -112,7 +114,7 @@ if ($json) {
     print '{' . join(',', @fields) . "}\n";
 } elsif (defined $failure) {
     print STDERR "qnx-mac: $failure\n";
-    if (!defined $booted_at && !$console) {
+    if (!defined $booted_at && !$console && @recent) {
         print STDERR "qnx-mac: last console lines:\n";
         print STDERR "  $_\n" for @recent;
     }
