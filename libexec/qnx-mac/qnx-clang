@@ -87,10 +87,9 @@ esac
 [[ -f "$arch/lib/crt1.o" && -d "$target/usr/include" ]] ||
   die "QNX target files not found in $QNX_MAC_SYSROOT. Run: qnx-mac setup"
 
-resource_dirs=("$QNX_MAC_LLVM"/lib/clang/*)
-resource_dir="${resource_dirs[0]}"
-[[ -d "$resource_dir/include" ]] || resource_dir="$("$clang" -print-resource-dir)"
-
+# -nostdlibinc drops the system include directories but keeps Clang's own (stddef.h, arm_neon.h
+# and so on), which Clang searches after the SDP's. Naming no Clang version or path keeps these flags
+# right for any clangd that reads them from `qnx-mac editor`'s .clangd file, too.
 compile_flags=(
   --target=aarch64-unknown-none-elf
   -march=armv8-a
@@ -98,7 +97,7 @@ compile_flags=(
   -fstack-protector-strong
   -fasynchronous-unwind-tables
   -fgnuc-version=12.2.0
-  -nostdinc
+  -nostdlibinc
   -D__QNX__=800
   -D__QNXNTO__
   -D__unix__
@@ -114,7 +113,15 @@ else
   compile_flags+=(-D__LANGUAGE_C -D_LANGUAGE_C)
   driver="$clang"
 fi
-compile_flags+=(-isystem "$target/usr/include" -isystem "$resource_dir/include")
+compile_flags+=(-isystem "$target/usr/include")
+
+# The flags above, one per line, for editors and language servers: `qnx-mac editor` writes them
+# into a .clangd file, so that clangd reads a source file as this driver compiles it.
+if [[ "${1:-}" == --print-compile-flags ]]; then
+  [[ $# -eq 1 ]] || die "--print-compile-flags takes no other arguments"
+  printf '%s\n' "${compile_flags[@]}"
+  exit 0
+fi
 
 verbose="${QNX_MAC_VERBOSE:-0}"
 run() {

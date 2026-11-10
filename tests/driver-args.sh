@@ -120,6 +120,39 @@ check "-undef goes to the compiler" links undef -undef undef.c
 # Compiling without linking doesn't need lld.
 check "-c works without lld" env QNX_MAC_LLD=/nonexistent "$bin/qnx-clang" -c b.c -o no-lld.o
 
+# --print-compile-flags, which `qnx-mac editor` writes into .clangd, prints every flag the driver
+# compiles with: Clang given only those flags predefines the same macros as the driver.
+printed_flags() {
+  local driver="$1" lang="$2" flags=() flag
+  while IFS= read -r flag; do
+    flags+=("$flag")
+  done < <("$bin/$driver" --print-compile-flags)
+  [[ ${#flags[@]} -gt 10 ]] &&
+    "${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/clang" "${flags[@]}" -E -dM -x "$lang" /dev/null > "printed-$lang.txt" &&
+    "$bin/$driver" -E -dM -x "$lang" /dev/null > "driver-$lang.txt" &&
+    diff "driver-$lang.txt" "printed-$lang.txt"
+}
+check "qnx-clang --print-compile-flags gives the driver's macros" printed_flags qnx-clang c
+check "qnx-clang++ --print-compile-flags gives the driver's macros" printed_flags qnx-clang++ c++
+extra_arguments() {
+  ! "$bin/qnx-clang" --print-compile-flags -O2 2>/dev/null
+}
+check "--print-compile-flags with other arguments is refused" extra_arguments
+
+# The SDP's headers come first, libc++'s before the C library's, and Clang's own (stddef.h,
+# arm_neon.h) last; nothing from the Mac.
+search_order() {
+  local list
+  list="$("$bin/qnx-clang++" -E -v -x c++ /dev/null -o /dev/null 2>&1 |
+    sed -n '/^#include <...> search starts here:$/,/^End of search list\.$/p' | sed '1d;$d;s/^ //')"
+  printf '%s\n' "$list"
+  [[ "$(sed -n 1p <<< "$list")" == */target/qnx/usr/include/c++/v1 &&
+    "$(sed -n 2p <<< "$list")" == */target/qnx/usr/include &&
+    "$(sed -n 3p <<< "$list")" == */lib/clang/*/include &&
+    "$(wc -l <<< "$list" | tr -d ' ')" == 3 ]]
+}
+check "include search order: libc++, the SDP, Clang's own headers" search_order
+
 # Options that change the target are refused in every mode.
 refused() {
   ! "$bin/qnx-clang" "$@" > refused.log 2>&1 && grep -q 'is not supported' refused.log
