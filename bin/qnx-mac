@@ -266,13 +266,19 @@ Download Center > QNX Software Center, then run qnx-mac setup again, or pass --i
     local log="$QNX_MAC_HOME/logs/setup.log"
     : >"$log"
     chmod 600 "$log"
-    local mounts=(-e "QNX_MODE=$mode" -e "QNX_PACKAGES=$packages")
+    # Ctrl-C reaches only the docker client, which leaves the installer running in the container,
+    # so the container is named and killed when setup exits. bash runs a trap only after a
+    # foreground command finishes, but interrupts "wait", so the install runs in the background.
+    setup_container="qnx-mac-setup-$$"
+    trap 'docker kill "$setup_container" >/dev/null 2>&1 || true' EXIT
+    trap 'exit 130' INT TERM
+    local mounts=(--name "$setup_container" -e "QNX_MODE=$mode" -e "QNX_PACKAGES=$packages")
     [[ -n "$installer" ]] && mounts+=(-v "$(cd "$(dirname "$installer")" && pwd)/$(basename "$installer"):/opt/installer.run:ro")
-    if ! printf '%s\n%s\n' "$user" "$password" |
+    printf '%s\n%s\n' "$user" "$password" |
       in_container "${mounts[@]}" -- bash /opt/qnx-mac/install-sdp.sh 2>&1 |
-      tee "$log"; then
-      die "installing failed; the log is $log"
-    fi
+      tee "$log" &
+    wait $! || die "installing failed; the log is $log"
+    trap - EXIT INT TERM
     unset password
   elif [[ "$sync_only" == false ]]; then
     echo "== QNX SDP is already installed in volume $QNX_MAC_VOLUME"
