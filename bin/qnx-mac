@@ -528,11 +528,17 @@ EOF
   local force=()
   [[ -f "$vm/image/local/options" ]] || force=(--force)
   say "building the QNX image"
+  # docker passes Ctrl-C only to the container's first process, so mkqnximage's own processes kept
+  # building. With --init and this setting, tini passes it to all of them.
+  local build_status=0
   # shellcheck disable=SC2016  # expanded in the container
-  if ! in_container -v "$vm:$vm" -w "$vm/image" -- bash -c \
+  in_container --init -e TINI_KILL_PROCESS_GROUP=1 -v "$vm:$vm" -w "$vm/image" -- bash -c \
     'source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null; exec mkqnximage "$@"' _ \
     --type=qemu --arch=aarch64le --noprompt --ssh-ident=none --hostname=qnx-mac ${force[@]+"${force[@]}"} --build \
-    </dev/null >"$vm/image-build.log" 2>&1; then
+    </dev/null >"$vm/image-build.log" 2>&1 || build_status=$?
+  # docker then exits 130 rather than dying of the signal, so bash wouldn't stop by itself.
+  [[ $build_status != 130 ]] || exit 130
+  if [[ $build_status != 0 ]]; then
     tail -20 "$vm/image-build.log" >&2
     die "building the image failed; the log is $vm/image-build.log"
   fi
