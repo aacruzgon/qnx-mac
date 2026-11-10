@@ -1,0 +1,26 @@
+#!/bin/bash
+# qnx-ar, qnx-ranlib, qnx-strip, qnx-nm, qnx-objcopy, qnx-objdump and qnx-readelf: LLVM's ELF tools,
+# named so that build systems find them next to qnx-clang. macOS's own ar, ranlib and strip only
+# handle Mach-O files: an archive of QNX objects made with them has no symbol index.
+set -euo pipefail
+
+self="$(readlink -f "${BASH_SOURCE[0]}")"
+# shellcheck source=config.sh
+source "$(dirname "$self")/config.sh"
+
+name="$(basename "$0")"
+case "$name" in
+  *-ar | *-ranlib | *-strip | *-nm | *-objcopy | *-objdump | *-readelf) ;;
+  *)
+    echo "$name: run this as qnx-ar, qnx-ranlib, qnx-strip, qnx-nm, qnx-objcopy, qnx-objdump or" \
+      "qnx-readelf" >&2
+    exit 1
+    ;;
+esac
+
+tool="$QNX_MAC_LLVM/bin/llvm-${name##*-}"
+if [[ ! -x "$tool" ]]; then
+  printf '%s: %s not found. Install it with: brew install llvm\n' "$name" "$tool" >&2
+  exit 1
+fi
+exec "$tool" "$@"

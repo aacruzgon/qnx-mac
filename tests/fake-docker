@@ -1,0 +1,83 @@
+#!/bin/bash
+# A stand-in for docker, used by tests/cli.sh to run qnx-mac setup and container without a container
+# runtime. It appends each call to $FAKE_DIR/calls, one line per call. Settings:
+#   FAKE_IMAGE=0|1     whether the tools image exists (default 1)
+#   FAKE_VOLUME=0|1    whether the SDP volume exists (default 1)
+#   FAKE_TEST=<n>      status of the "is the SDP installed" probe: 0 yes, 1 no, 125 docker failed
+#   FAKE_INSTALL=<n>   status of install-sdp.sh (default 0); "wait" waits for docker kill, 10s at most
+set -uo pipefail
+dir="${FAKE_DIR:?}"
+{ printf 'docker'; printf ' %s' "$@"; echo; } >>"$dir/calls"
+
+case "$1" in
+  info) exit 0 ;;
+  context) echo fake; exit 0 ;;
+  image) [[ "${FAKE_IMAGE:-1}" == 1 ]]; exit ;;
+  volume)
+    [[ "${FAKE_VOLUME:-1}" == 1 ]] || { [[ "$2" == ls ]]; exit; }
+    [[ "$2" == ls ]] && echo "${QNX_MAC_VOLUME:-qnx-mac-sdp}"
+    exit 0 ;;
+  build) echo "(fake image build)"; exit 0 ;;
+  kill) touch "$dir/killed"; exit 0 ;;
+  run) ;;
+  *) echo "fake-docker: unexpected command: $1" >&2; exit 1 ;;
+esac
+
+# docker run: skip the options to find the image, then act on the command after it.
+shift
+sysroot=""
+while [[ $# -gt 0 && "$1" != "${QNX_MAC_IMAGE:-qnx-mac-tools:8.0}" ]]; do
+  case "$1" in
+    --mount)
+      if [[ "$2" == *',"dst=/out"' ]]; then
+        sysroot="${2#type=bind,\"src=}"
+        sysroot="${sysroot%\",\"dst=/out\"}"
+      fi ;;
+    -v)
+      # Like docker: src:dst[:ro|rw], so a path containing ":" is split, and a source that isn't
+      # a path names a volume.
+      IFS=: read -r src dst opts extra <<< "$2"
+      [[ -z "$extra" && "$dst" == /* && ( -z "$opts" || "$opts" == ro || "$opts" == rw ) ]] ||
+        { echo "docker: invalid volume specification: '$2'" >&2; exit 125; }
+      [[ "$dst" == /out && "$src" == /* ]] && sysroot="$src" ;;
+  esac
+  shift
+done
+shift
+
+case "$1 ${2:-}" in
+  "test -f") exit "${FAKE_TEST:-0}" ;;
+  "bash /opt/qnx-mac/install-sdp.sh")
+    cat >"$dir/stdin"
+    echo "install: started"
+    if [[ "${FAKE_INSTALL:-0}" == wait ]]; then
+      # Like the docker client, ignore Ctrl-C and wait until the container is killed, or 10 seconds.
+      trap '' INT
+      for _ in {1..100}; do
+        [[ -e "$dir/killed" ]] && exit 137
+        sleep 0.1
+      done
+      echo "install: done"
+      exit 0
+    fi
+    echo "install: done"
+    exit "${FAKE_INSTALL:-0}" ;;
+  "bash /opt/qnx-mac/sync-target.sh")
+    [[ -n "$sysroot" && "$sysroot" == /* ]] || { echo "fake-docker: no absolute /out mount" >&2; exit 1; }
+    for file in target/qnx/usr/include/sys/neutrino.h target/qnx/usr/include/c++/v1/vector \
+      target/qnx/aarch64le/lib/crt1.o target/qnx/aarch64le/lib/libc.so \
+      target/qnx/aarch64le/usr/lib/libc++.so gcc/crtbegin.o gcc/libgcc_eh.a; do
+      mkdir -p "$sysroot/$(dirname "$file")" && : >"$sysroot/$file"
+    done
+    echo "copied target files" ;;
+  "bash -c")
+    if [[ "$3" == *'exec "$@"'* ]]; then
+      # qnx-mac container: print the arguments the command would get, one per line.
+      shift 4
+      printf '[%s]\n' "$@"
+    else
+      echo "sdp 8.0.0"
+      echo license
+    fi ;;
+  *) echo "fake-docker: unexpected run command: $*" >&2; exit 1 ;;
+esac

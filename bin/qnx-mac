@@ -1,0 +1,433 @@
+#!/bin/bash
+# qnx-mac: QNX 8.0 development on Apple Silicon, with programs compiled and linked natively by stock
+# LLVM. Only the SDP's own host tools (Software Center, mkifs, mkqnximage, qcc), which exist for x86-64
+# Linux and Windows only, run in a container.
+set -euo pipefail
+
+root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+# shellcheck source=libexec/qnx-mac/config.sh
+source "$root/libexec/qnx-mac/config.sh"
+
+usage() {
+  cat <<'EOF'
+qnx-mac: QNX 8.0 development on Apple Silicon
+
+Usage:
+  qnx-mac doctor [--json]          Check that everything qnx-mac needs is in place
+  qnx-mac setup [options]          Install the SDP in a container and copy its target files to this Mac
+      --installer <file>           Linux Software Center installer
+                                   (default: the newest ~/Downloads/qnx-setup-*-linux.run)
+      --package <id>[,<id>...]     Add packages to the installed SDP, then copy the target files again
+      --sync-only                  Only copy the target files from the installed SDP
+  qnx-mac build [--json] <compiler arguments>
+                                   Build a QNX aarch64le program natively, for example:
+                                   qnx-mac build -O2 main.cpp -o main
+  qnx-mac container <command> [args...]
+                                   Run an SDP host tool (qcc, mkifs, mkqnximage) in the container,
+                                   in the current directory
+  qnx-mac env                      Print shell exports that put the drivers and tools on PATH and
+                                   set CC, CXX, AR, RANLIB, STRIP and NM: eval "$(qnx-mac env)"
+
+The compiler drivers bin/qnx-clang and bin/qnx-clang++ work like gcc and g++.
+Settings (environment): QNX_MAC_HOME, QNX_MAC_SYSROOT, QNX_MAC_LLVM, QNX_MAC_LLD,
+QNX_MAC_IMAGE, QNX_MAC_VOLUME, QNX_MAC_VERBOSE.
+EOF
+}
+
+die() {
+  printf 'qnx-mac: %s\n' "$*" >&2
+  exit 1
+}
+
+json_string() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"
+  s="${s//$'\t'/\\t}"
+  # Any other control character, such as \r or the escape codes of colored diagnostics, must be
+  # written as \u00XX to be valid JSON.
+  if [[ "$s" == *[[:cntrl:]]* ]]; then
+    s="$(printf '%s' "$s" | perl -pe 's/([\x00-\x1f])/sprintf("\\u%04x", ord $1)/ge')"
+  fi
+  printf '"%s"' "$s"
+}
+
+docker_ready() {
+  command -v docker >/dev/null && docker info >/dev/null 2>&1
+}
+
+image_ready() {
+  docker image inspect "$QNX_MAC_IMAGE" >/dev/null 2>&1
+}
+
+# A --mount value that binds a host path into the container. Unlike -v, it takes paths containing ":",
+# and the CSV quoting lets them contain "," and '"'. Usage: bind_mount <host path> <path> [readonly]
+bind_mount() {
+  local q='"'
+  printf 'type=bind,"src=%s","dst=%s"%s' "${1//$q/$q$q}" "${2//$q/$q$q}" "${3:+,$3}"
+}
+
+# Run a command in the tools container, with the SDP volume as the home directory. Extra docker
+# options come before "--". --pull never keeps docker from looking for the image on Docker Hub.
+in_container() {
+  local docker_args=()
+  while [[ $# -gt 0 && "$1" != -- ]]; do
+    docker_args+=("$1")
+    shift
+  done
+  shift
+  docker run --rm -i --pull never --platform "$QNX_MAC_PLATFORM" \
+    -v "$QNX_MAC_VOLUME:/home/qnxdev" \
+    --mount "$(bind_mount "$root/container" /opt/qnx-mac readonly)" \
+    ${docker_args[@]+"${docker_args[@]}"} \
+    "$QNX_MAC_IMAGE" "$@"
+}
+
+volume_exists() {
+  local volumes
+  volumes="$(docker volume ls --quiet)" || die "couldn't list the docker volumes"
+  grep -qxF -- "$QNX_MAC_VOLUME" <<< "$volumes"
+}
+
+# Succeeds if the SDP is installed in the volume and fails if it isn't. If docker itself fails, it
+# stops qnx-mac, because taking that for "not installed" would start a fresh install.
+sdp_installed() {
+  local status=0
+  volume_exists || return 1
+  in_container -- test -f /home/qnxdev/qnx800/qnxsdp-env.sh </dev/null || status=$?
+  [[ $status -le 1 ]] ||
+    die "couldn't check volume $QNX_MAC_VOLUME for an installed SDP (docker exit status $status)"
+  return "$status"
+}
+
+# ---------------------------------------------------------------------------------------------- doctor
+
+doctor() {
+  local json=false
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --json) json=true ;;
+      *) die "unknown doctor option: $1" ;;
+    esac
+    shift
+  done
+
+  local names=() states=() details=() fixes=()
+  check() {
+    names+=("$1")
+    states+=("$2")
+    details+=("$3")
+    fixes+=("${4:-}")
+  }
+
+  if [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]]; then
+    check host ok "macOS $(sw_vers -productVersion) on Apple Silicon"
+  else
+    check host fail "$(uname -s) $(uname -m)" "qnx-mac is for macOS on Apple Silicon"
+  fi
+
+  if [[ -x "$QNX_MAC_LLVM/bin/clang" ]]; then
+    check clang ok "$("$QNX_MAC_LLVM/bin/clang" --version | head -1)"
+  else
+    check clang fail "not found at $QNX_MAC_LLVM/bin/clang" "brew install llvm lld"
+  fi
+
+  if [[ -x "$QNX_MAC_LLD/bin/ld.lld" ]]; then
+    check lld ok "$("$QNX_MAC_LLD/bin/ld.lld" --version | head -1)"
+  else
+    check lld fail "not found at $QNX_MAC_LLD/bin/ld.lld" "brew install llvm lld"
+  fi
+
+  local docker_ok=false
+  if ! command -v docker >/dev/null; then
+    check container-runtime fail "docker command not found" "install OrbStack or Docker Desktop"
+  elif docker_ready; then
+    docker_ok=true
+    check container-runtime ok "docker context $(docker context show 2>/dev/null || echo default)"
+  else
+    check container-runtime fail "docker is installed but not running" "start OrbStack or Docker Desktop"
+  fi
+
+  if [[ "$docker_ok" == true ]] && image_ready; then
+    check tools-image ok "$QNX_MAC_IMAGE"
+  elif [[ "$docker_ok" == true ]]; then
+    check tools-image fail "$QNX_MAC_IMAGE not built" "qnx-mac setup"
+  else
+    check tools-image skip "needs the container runtime"
+  fi
+
+  local state=""
+  if [[ "$docker_ok" == true ]] && image_ready && docker volume inspect "$QNX_MAC_VOLUME" >/dev/null 2>&1; then
+    # One container start answers both questions; it reads only whether the license exists.
+    # shellcheck disable=SC2016  # expanded in the container
+    state="$(in_container -- bash -c 'cd /home/qnxdev
+      [[ -f qnx800/qnxsdp-env.sh ]] && echo "sdp $(cat qnx800/target/qnx/etc/qversion 2>/dev/null || echo 8.0)"
+      [[ -d .qnx/license ]] && echo license' </dev/null 2>/dev/null || true)"
+  fi
+  if [[ "$state" == *sdp* ]]; then
+    check sdp ok "QNX SDP $(sed -n 's/^sdp //p' <<< "$state") in volume $QNX_MAC_VOLUME"
+    if [[ "$state" == *license* ]]; then
+      check license ok "activated in volume $QNX_MAC_VOLUME"
+    else
+      check license fail "no activated license in volume $QNX_MAC_VOLUME" "qnx-mac setup"
+    fi
+  elif [[ "$docker_ok" == true ]] && image_ready; then
+    check sdp fail "not installed in volume $QNX_MAC_VOLUME" "qnx-mac setup"
+  else
+    check sdp skip "needs the tools image"
+  fi
+
+  local missing=() file
+  for file in target/qnx/usr/include/sys/neutrino.h target/qnx/usr/include/c++/v1/vector \
+    target/qnx/aarch64le/lib/crt1.o target/qnx/aarch64le/lib/libc.so \
+    target/qnx/aarch64le/usr/lib/libc++.so gcc/crtbegin.o gcc/libgcc_eh.a; do
+    [[ -e "$QNX_MAC_SYSROOT/$file" ]] || missing+=("$file")
+  done
+  if [[ ${#missing[@]} -eq 0 ]]; then
+    check target-files ok "$QNX_MAC_SYSROOT"
+  else
+    check target-files fail "missing in $QNX_MAC_SYSROOT: ${missing[*]}" "qnx-mac setup --sync-only"
+  fi
+
+  if command -v qemu-system-aarch64 >/dev/null; then
+    check qemu ok "$(qemu-system-aarch64 --version | head -1)"
+  else
+    check qemu warn "not found; needed to run programs in a QNX virtual machine" "brew install qemu"
+  fi
+
+  local i failed=false
+  for i in "${!names[@]}"; do
+    [[ "${states[$i]}" == fail ]] && failed=true
+  done
+
+  if [[ "$json" == true ]]; then
+    printf '{"ok":%s,"checks":[' "$([[ "$failed" == true ]] && echo false || echo true)"
+    for i in "${!names[@]}"; do
+      [[ $i -gt 0 ]] && printf ','
+      printf '{"name":%s,"status":%s,"detail":%s' "$(json_string "${names[$i]}")" \
+        "$(json_string "${states[$i]}")" "$(json_string "${details[$i]}")"
+      [[ -n "${fixes[$i]}" ]] && printf ',"fix":%s' "$(json_string "${fixes[$i]}")"
+      printf '}'
+    done
+    printf ']}\n'
+  else
+    for i in "${!names[@]}"; do
+      printf '%-5s %-18s %s\n' "${states[$i]}" "${names[$i]}" "${details[$i]}"
+      [[ -n "${fixes[$i]}" && "${states[$i]}" != ok ]] && printf '      %-18s fix: %s\n' "" "${fixes[$i]}"
+    done
+  fi
+  [[ "$failed" == false ]]
+}
+
+# ----------------------------------------------------------------------------------------------- setup
+
+# Packages the tools need beyond the SDP baseline: QEMU's aarch64 "virt" board and virtio drivers,
+# used to build images that run in QEMU on the Mac.
+EXTRA_PACKAGES="com.qnx.qnx800.target.qemuvirt,com.qnx.qnx800.target.driver.virtio,com.qnx.qnx800.target.driver.virtio.devb,com.qnx.qnx800.target.driver.virtio.devc,com.qnx.qnx800.target.driver.virtio.startup,com.qnx.qnx800.target.net.devsvirtio"
+
+# Prints the newest installer in ~/Downloads, skipping empty files (a download in progress), or stops.
+find_installer() {
+  local candidate newest=""
+  for candidate in "$HOME"/Downloads/qnx-setup-*-linux.run; do
+    [[ -f "$candidate" && -s "$candidate" && ( -z "$newest" || "$candidate" -nt "$newest" ) ]] &&
+      newest="$candidate"
+  done
+  [[ -n "$newest" ]] || die "no QNX Software Center installer found in ~/Downloads. Download the Linux \
+Hosts version (qnx-setup-*-linux.run) from myQNX: Download Center > QNX Software Center, then run \
+qnx-mac setup again, or pass --installer <file>."
+  echo "$newest"
+}
+
+setup() {
+  local installer="" packages="" sync_only=false
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --installer)
+        [[ -n "${2:-}" ]] || die "--installer needs a file"
+        installer="$2"
+        shift ;;
+      --package)
+        [[ -n "${2:-}" ]] || die "--package needs a package id"
+        packages="${packages:+$packages,}$2"
+        shift ;;
+      --sync-only) sync_only=true ;;
+      *) die "unknown setup option: $1" ;;
+    esac
+    shift
+  done
+  [[ "$sync_only" == false || ( -z "$installer" && -z "$packages" ) ]] ||
+    die "--sync-only only copies the target files, so it can't be used with --installer or --package"
+  [[ -z "$installer" || -f "$installer" ]] || die "installer not found: $installer"
+
+  [[ -x "$QNX_MAC_LLVM/bin/clang" && -x "$QNX_MAC_LLD/bin/ld.lld" ]] ||
+    die "stock LLVM is needed first: brew install llvm lld"
+  docker_ready || die "the container runtime isn't running: start OrbStack or Docker Desktop"
+
+  mkdir -p "$QNX_MAC_HOME/logs" "$QNX_MAC_SYSROOT"
+  # A bind mount needs an absolute path.
+  QNX_MAC_SYSROOT="$(cd "$QNX_MAC_SYSROOT" && pwd)"
+
+  # Without the volume this is a fresh install: find the installer before building the image.
+  if ! volume_exists; then
+    [[ "$sync_only" == false ]] ||
+      die "no SDP is installed in volume $QNX_MAC_VOLUME yet: run qnx-mac setup without --sync-only"
+    [[ -n "$installer" ]] || installer="$(find_installer)" || exit 1
+  fi
+
+  if ! image_ready; then
+    echo "== Building the tools image $QNX_MAC_IMAGE (x86-64 Linux, a few minutes)"
+    docker build --platform "$QNX_MAC_PLATFORM" \
+      --build-arg HOST_UID="$(id -u)" --build-arg HOST_GID="$(id -g)" \
+      -t "$QNX_MAC_IMAGE" "$root/container"
+  fi
+
+  local installed=false
+  sdp_installed && installed=true
+  [[ "$sync_only" == true && "$installed" == false ]] &&
+    die "no SDP is installed in volume $QNX_MAC_VOLUME yet: run qnx-mac setup without --sync-only"
+
+  if [[ "$sync_only" == false && ( "$installed" == false || -n "$packages" ) ]]; then
+    local mode=full
+    if [[ "$installed" == true ]]; then
+      mode=packages
+      echo "== Adding packages to the installed SDP: $packages"
+    else
+      packages="$EXTRA_PACKAGES${packages:+,$packages}"
+      [[ -n "$installer" ]] || installer="$(find_installer)" || exit 1
+      echo "== Installing QNX SDP 8.0 with $(basename "$installer")"
+    fi
+
+    # The myQNX login is read here and handed to the container on standard input, so it never
+    # appears in a command line or an environment variable. install-sdp.sh masks it in the output.
+    local user password
+    read -rp "myQNX email: " user </dev/tty
+    IFS= read -rsp "myQNX password (hidden): " password </dev/tty
+    echo
+
+    # Only the user can read the setup log.
+    local log="$QNX_MAC_HOME/logs/setup.log"
+    : >"$log"
+    chmod 600 "$log"
+    # Ctrl-C reaches only the docker client, which leaves the installer running in the container,
+    # so the container is named and killed when setup exits. bash runs a trap only after a
+    # foreground command finishes, but interrupts "wait", so the install runs in the background.
+    setup_container="qnx-mac-setup-$$"
+    trap 'docker kill "$setup_container" >/dev/null 2>&1 || true' EXIT
+    trap 'exit 130' INT TERM
+    local mounts=(--name "$setup_container" -e "QNX_MODE=$mode" -e "QNX_PACKAGES=$packages")
+    [[ -n "$installer" ]] &&
+      mounts+=(--mount "$(bind_mount "$(cd "$(dirname "$installer")" && pwd)/$(basename "$installer")" /opt/installer.run readonly)")
+    printf '%s\n%s\n' "$user" "$password" |
+      in_container "${mounts[@]}" -- bash /opt/qnx-mac/install-sdp.sh 2>&1 |
+      tee "$log" &
+    wait $! || die "installing failed; the log is $log"
+    trap - EXIT INT TERM
+    unset password
+  elif [[ "$sync_only" == false ]]; then
+    echo "== QNX SDP is already installed in volume $QNX_MAC_VOLUME"
+    [[ -z "$installer" ]] || echo "qnx-mac: the SDP is installed, so --installer isn't used" >&2
+  fi
+
+  echo "== Copying the target files to $QNX_MAC_SYSROOT"
+  in_container --mount "$(bind_mount "$QNX_MAC_SYSROOT" /out)" -- bash /opt/qnx-mac/sync-target.sh </dev/null
+  echo
+  doctor
+}
+
+# ----------------------------------------------------------------------------------------------- build
+
+build() {
+  local json=false
+  if [[ "${1:-}" == --json ]]; then
+    json=true
+    shift
+  fi
+  [[ $# -gt 0 ]] || die "usage: qnx-mac build [--json] <compiler arguments>, for example: qnx-mac build main.cpp -o main"
+
+  # Pick the driver from the language, and find the output: the -o file, or a.out for a link.
+  # Without -o, -c, -S, -E and -M write next to the source or to standard output.
+  local driver="$root/bin/qnx-clang" arg next="" output="" link=true
+  for arg in "$@"; do
+    case "$next" in
+      output) output="$arg"; next=""; continue ;;
+      language) [[ "$arg" == c++* ]] && driver="$root/bin/qnx-clang++"; next=""; continue ;;
+    esac
+    case "$arg" in
+      -o) next=output ;;
+      -o*) output="${arg#-o}" ;;
+      -x) next=language ;;
+      -xc++*) driver="$root/bin/qnx-clang++" ;;
+      -c | -S | -E | -M | -MM | -fsyntax-only) link=false ;;
+      *.cc | *.cp | *.cpp | *.cxx | *.c++ | *.C | *.ii) driver="$root/bin/qnx-clang++" ;;
+    esac
+  done
+  [[ -n "$output" || "$link" == false ]] || output=a.out
+
+  local start status=0 elapsed log=""
+  start="$(perl -MTime::HiRes=time -e 'printf "%.6f", time')"
+  if [[ "$json" == true ]]; then
+    log="$(mktemp)"
+    "$driver" "$@" >"$log" 2>&1 || status=$?
+  else
+    "$driver" "$@" || status=$?
+  fi
+  elapsed="$(perl -MTime::HiRes=time -e "printf '%.2f', time - $start")"
+
+  # Report the output only if this build wrote it, so that an old a.out isn't described, and
+  # describe it only if it is an ELF file (not assembly, preprocessed source or dependencies).
+  if [[ $status != 0 || -z "$output" || ! -f "$output" ]] ||
+    ! perl -MTime::HiRes=stat -e 'exit((stat $ARGV[0])[9] < $ARGV[1])' "$output" "$start"; then
+    output=""
+  fi
+  local readelf="$QNX_MAC_LLVM/bin/llvm-readelf" elf=false machine interp needed size
+  if [[ -n "$output" ]] && "$readelf" -h "$output" >/dev/null 2>&1; then
+    elf=true
+    machine="$("$readelf" -h "$output" | awk -F: '/Machine:/ {gsub(/^ +/, "", $2); print $2}')"
+    interp="$("$readelf" -l "$output" | sed -n 's/.*Requesting program interpreter: \(.*\)]/\1/p')"
+    needed="$("$readelf" -d "$output" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | paste -sd, -)"
+    size="$(stat -f %z "$output")"
+  fi
+
+  if [[ "$json" == true ]]; then
+    printf '{"ok":%s,"exit_code":%d,"seconds":%s,"output":%s,"diagnostics":%s' \
+      "$([[ $status == 0 ]] && echo true || echo false)" "$status" "$elapsed" \
+      "$([[ -n "$output" ]] && json_string "$output" || echo null)" "$(json_string "$(cat "$log")")"
+    rm -f "$log"
+    if [[ "$elf" == true ]]; then
+      printf ',"machine":%s,"interpreter":%s,"needed":[%s],"bytes":%s' \
+        "$(json_string "$machine")" "$(json_string "$interp")" \
+        "$(tr ',' '\n' <<< "$needed" | grep . | while read -r lib; do json_string "$lib"; echo; done | paste -sd, -)" "$size"
+    fi
+    printf '}\n'
+  elif [[ "$elf" == true ]]; then
+    echo "built $output in ${elapsed}s: QNX 8.0 $machine, $size bytes, needs ${needed:-nothing}"
+  fi
+  return $status
+}
+
+# ------------------------------------------------------------------------------------------- commands
+
+case "${1:-help}" in
+  doctor) shift; doctor "$@" ;;
+  setup) shift; setup "$@" ;;
+  build) shift; build "$@" ;;
+  container)
+    shift
+    [[ $# -gt 0 ]] || die "usage: qnx-mac container <command> [args...]"
+    docker_ready || die "the container runtime isn't running: start OrbStack or Docker Desktop"
+    image_ready || die "the tools image $QNX_MAC_IMAGE isn't built yet: run qnx-mac setup"
+    tty_args=()
+    [[ -t 0 && -t 1 ]] && tty_args=(-t)
+    # shellcheck disable=SC2016  # expanded in the container
+    in_container ${tty_args[@]+"${tty_args[@]}"} --mount "$(bind_mount "$PWD" "$PWD")" -w "$PWD" -- \
+      bash -c 'source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null; exec "$@"' _ "$@"
+    ;;
+  env)
+    # shellcheck disable=SC2016  # $PATH is for the shell that evaluates this
+    printf 'export PATH=%q:"$PATH"\n' "$root/bin"
+    printf 'export CC=qnx-clang CXX=qnx-clang++ AR=qnx-ar RANLIB=qnx-ranlib STRIP=qnx-strip NM=qnx-nm\n'
+    ;;
+  help | -h | --help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

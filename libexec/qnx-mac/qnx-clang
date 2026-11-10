@@ -1,0 +1,309 @@
+#!/bin/bash
+# qnx-clang and qnx-clang++: compile and link C and C++ for QNX 8.0 aarch64le on Apple Silicon with
+# stock LLVM (Clang and lld), using the target headers and libraries that `qnx-mac setup` copied
+# from your own licensed SDP. Use them like gcc/g++, or as CC and CXX in a Makefile.
+#
+# Clang does not accept QNX target triples yet (https://github.com/llvm/llvm-project/issues/116423),
+# so this compiles for a generic aarch64 ELF target and supplies what qcc's GCC configuration does:
+# QNX's predefined macros, the SDP include paths and qcc's link line. tests/abi-check.sh compares the
+# predefined type and ABI macros against qcc's.
+#
+# Set QNX_MAC_VERBOSE=1 (or pass -v) to print the commands that run.
+set -euo pipefail
+
+self="$(readlink -f "${BASH_SOURCE[0]}")"
+# shellcheck source=config.sh
+source "$(dirname "$self")/config.sh"
+
+name="$(basename "$0")"
+case "$name" in
+  *++) lang=c++ ;;
+  *) lang=c ;;
+esac
+
+die() {
+  printf '%s: %s\n' "$name" "$*" >&2
+  exit 1
+}
+
+clang="$QNX_MAC_LLVM/bin/clang"
+lld="$QNX_MAC_LLD/bin/ld.lld"
+target="$QNX_MAC_SYSROOT/target/qnx"
+arch="$target/aarch64le"
+gcc="$QNX_MAC_SYSROOT/gcc"
+
+[[ -x "$clang" ]] || die "Clang not found at $clang. Install it with: brew install llvm lld"
+
+# Print the arguments in a response file, each followed by a NUL, split the way GCC splits them:
+# whitespace separates arguments, single and double quotes group them, and a backslash escapes the
+# next character, inside quotes too.
+response_file_args() {
+  perl -e '
+    local $/;
+    my ($arg, $have, $quote, $escape) = ("", 0, "", 0);
+    for my $c (split //, <STDIN>) {
+      if ($escape) { $arg .= $c; $escape = 0 }
+      elsif ($c eq "\\") { $escape = 1; $have = 1 }
+      elsif ($quote ne "") { if ($c eq $quote) { $quote = "" } else { $arg .= $c } }
+      elsif ($c =~ /\s/) { print "$arg\0" if $have; ($arg, $have) = ("", 0) }
+      elsif ($c eq "\x27" || $c eq "\"") { $quote = $c; $have = 1 }
+      else { $arg .= $c; $have = 1 }
+    }
+    print "$arg\0" if $have;
+  ' < "$1"
+}
+
+# Replace each @file argument with the arguments in the file, including @file arguments in them, so
+# that the checks below see every option and input. As with GCC, an @file that can't be read stays.
+depth=0
+while true; do
+  expanded=()
+  found=false
+  for arg in "$@"; do
+    if [[ "$arg" == @?* && -f "${arg#@}" && -r "${arg#@}" ]]; then
+      found=true
+      while IFS= read -r -d '' item; do
+        expanded+=("$item")
+      done < <(response_file_args "${arg#@}")
+    else
+      expanded+=("$arg")
+    fi
+  done
+  [[ "$found" == true ]] || break
+  depth=$((depth + 1))
+  [[ "$depth" -le 16 ]] || die "response files are nested more than 16 deep"
+  set -- ${expanded[@]+"${expanded[@]}"}
+done
+
+# Questions build systems ask before compiling anything.
+case "${1:-}" in
+  -dumpmachine) echo "aarch64-unknown-nto-qnx8.0.0"; exit 0 ;;
+  --version)
+    echo "$name (qnx-mac) for QNX 8.0 aarch64le, using:"
+    exec "$clang" --version
+    ;;
+esac
+
+[[ -f "$arch/lib/crt1.o" && -d "$target/usr/include" ]] ||
+  die "QNX target files not found in $QNX_MAC_SYSROOT. Run: qnx-mac setup"
+
+resource_dirs=("$QNX_MAC_LLVM"/lib/clang/*)
+resource_dir="${resource_dirs[0]}"
+[[ -d "$resource_dir/include" ]] || resource_dir="$("$clang" -print-resource-dir)"
+
+compile_flags=(
+  --target=aarch64-unknown-none-elf
+  -march=armv8-a
+  -fPIE
+  -fstack-protector-strong
+  -fasynchronous-unwind-tables
+  -fgnuc-version=12.2.0
+  -nostdinc
+  -D__QNX__=800
+  -D__QNXNTO__
+  -D__unix__
+  -D__unix
+  -D__LITTLEENDIAN__
+)
+if [[ "$lang" == c++ ]]; then
+  # QNX_LIBM_BUILTINS selects the branch of QNX's libc++ <cmath> headers that works with Clang.
+  compile_flags+=(-nostdinc++ -fexceptions -D__DEPRECATED -DQNX_LIBM_BUILTINS
+    -isystem "$target/usr/include/c++/v1")
+  driver="$QNX_MAC_LLVM/bin/clang++"
+else
+  compile_flags+=(-D__LANGUAGE_C -D_LANGUAGE_C)
+  driver="$clang"
+fi
+compile_flags+=(-isystem "$target/usr/include" -isystem "$resource_dir/include")
+
+verbose="${QNX_MAC_VERBOSE:-0}"
+run() {
+  if [[ "$verbose" != 0 ]]; then
+    printf '+' >&2
+    printf ' %q' "$@" >&2
+    printf '\n' >&2
+  fi
+  "$@"
+}
+
+# Options whose value is the next argument. -z and -e go to the linker; the rest go to the compiler.
+# Call it only for options: a function call in bash 3.2 copies all the positional parameters.
+takes_value() {
+  case "$1" in
+    -o | -x | -l | -L | -u | -T | -z | -e | -Xlinker | \
+      -I | -D | -U | -A | -B | -include | -imacros | -isystem | -iquote | -idirafter | -iprefix | \
+      -iwithprefix | -iwithprefixbefore | -isysroot | --sysroot | -imultilib | -include-pch | \
+      -ivfsoverlay | -MF | -MT | -MQ | -MJ | -Xclang | -Xpreprocessor | -Xassembler | -mllvm | \
+      --param)
+      return 0 ;;
+  esac
+  return 1
+}
+
+# Options that would change the target, in any mode.
+for arg in "$@"; do
+  case "$arg" in
+    -target | --target | --target=* | -arch)
+      die "$arg is not supported: $name always builds for QNX 8.0 aarch64le" ;;
+  esac
+done
+
+# Without a link step, every argument goes to Clang unchanged. Skip option values: in
+# `-Xlinker -E`, -E is for the linker, not a request to preprocess.
+skip=false
+for arg in "$@"; do
+  if [[ "$skip" == true ]]; then
+    skip=false
+    continue
+  fi
+  if [[ "$arg" == -* ]] && takes_value "$arg"; then
+    skip=true
+    continue
+  fi
+  case "$arg" in
+    -c | -S | -E | -M | -MM | -fsyntax-only)
+      [[ "$verbose" != 0 ]] && set -- -v "$@"
+      exec "$driver" "${compile_flags[@]}" "$@"
+      ;;
+  esac
+done
+
+[[ -x "$lld" ]] || die "ld.lld not found at $lld. Install it with: brew install llvm lld"
+
+# Compile and link. Linker inputs keep their command-line order, which matters for static archives;
+# each source is compiled to an object that takes the source's place in that order.
+output="a.out"
+compile_args=()
+link_items=()
+sources=()
+source_langs=()
+current_x=""
+start_files=true
+default_libs=true
+dep_files=false
+dep_file=""
+dep_target_given=false
+
+source_slot() {
+  sources+=("$1")
+  source_langs+=("$current_x")
+  link_items+=("@source:$((${#sources[@]} - 1))")
+}
+
+while [[ $# -gt 0 ]]; do
+  arg="$1"
+  case "$arg" in
+    -o) output="${2:?-o needs a file name}"; shift ;;
+    -o*) output="${arg#-o}" ;;
+    -x) current_x="${2:?-x needs a language}"; shift ;;
+    -x*) current_x="${arg#-x}" ;;
+    -MD | -MMD) dep_files=true; compile_args+=("$arg") ;;
+    -MF) dep_file="${2:?-MF needs a file name}"; shift ;;
+    -MF*) dep_file="${arg#-MF}" ;;
+    -MT | -MQ) dep_target_given=true; compile_args+=("$arg" "${2:?$arg needs a value}"); shift ;;
+    -MT* | -MQ*) dep_target_given=true; compile_args+=("$arg") ;;
+    -shared | -static | -no-pie | -flto* | -fsanitize=*)
+      die "$arg is not supported yet" ;;
+    -lpthread | -lrt | -ldl)
+      # QNX's libc provides POSIX threads, real-time and dynamic loading; these libraries don't exist.
+      [[ "$verbose" != 0 ]] && echo "$name: ignoring $arg, QNX's libc provides it" >&2 ;;
+    -l | -L | -u | -T | -z | -e)
+      link_items+=("$arg" "${2:?$arg needs a value}"); shift ;;
+    -undef) compile_args+=("$arg") ;;
+    -l* | -L* | -u* | -T*) link_items+=("$arg") ;;
+    -Wl,*)
+      parts=()
+      IFS=, read -r -a parts <<< "${arg#-Wl,}"
+      link_items+=(${parts[@]+"${parts[@]}"}) ;;
+    -Xlinker) link_items+=("${2:?-Xlinker needs a value}"); shift ;;
+    -s) link_items+=(--strip-all) ;;
+    -rdynamic) link_items+=(--export-dynamic) ;;
+    -pie | -fuse-ld=*) ;;
+    -pthread) compile_args+=("$arg") ;;
+    -nostdlib) start_files=false; default_libs=false ;;
+    -nostartfiles) start_files=false ;;
+    -nodefaultlibs) default_libs=false ;;
+    -v) verbose=1; compile_args+=("$arg") ;;
+    -) source_slot "$arg" ;;
+    -*)
+      if takes_value "$arg"; then
+        compile_args+=("$arg" "${2:?$arg needs a value}")
+        shift
+      else
+        compile_args+=("$arg")
+      fi
+      ;;
+    *.c | *.cc | *.cp | *.cpp | *.cxx | *.c++ | *.C | *.i | *.ii | *.s | *.S) source_slot "$arg" ;;
+    *) if [[ -n "$current_x" && "$current_x" != none ]]; then source_slot "$arg"; else link_items+=("$arg"); fi ;;
+  esac
+  shift
+done
+
+[[ ${#link_items[@]} -gt 0 ]] || die "no input files"
+
+workdir="$(mktemp -d "${TMPDIR:-/tmp}/qnx-clang.XXXXXX")"
+trap 'rm -rf "$workdir"' EXIT
+
+link_inputs=()
+dep_parts=()
+for item in "${link_items[@]}"; do
+  if [[ "$item" == @source:* ]]; then
+    index="${item#@source:}"
+    source="${sources[$index]}"
+    object="$workdir/$index-$(basename "$source").o"
+    lang_args=()
+    [[ -n "${source_langs[$index]}" ]] && lang_args=(-x "${source_langs[$index]}")
+    dep_args=()
+    if [[ "$dep_files" == true ]]; then
+      dep_args=(-MF "$workdir/$index.d")
+      [[ "$dep_target_given" == true ]] || dep_args+=(-MQ "$output")
+      dep_parts+=("$workdir/$index.d")
+    fi
+    run "$driver" "${compile_flags[@]}" ${compile_args[@]+"${compile_args[@]}"} -c \
+      ${dep_args[@]+"${dep_args[@]}"} ${lang_args[@]+"${lang_args[@]}"} "$source" -o "$object"
+    link_inputs+=("$object")
+  else
+    link_inputs+=("$item")
+  fi
+done
+
+# With -MD or -MMD in a one-step build, GCC writes the dependencies to the -MF file, or to the
+# output's name with .d, with the output as the target. GCC keeps only the last source's rule; this
+# keeps them all.
+if [[ ${#dep_parts[@]} -gt 0 ]]; then
+  if [[ -z "$dep_file" ]]; then
+    base="${output##*/}"
+    dep_file="${output%"$base"}${base%.*}.d"
+  fi
+  cat "${dep_parts[@]}" > "$dep_file"
+fi
+
+begin=()
+end=()
+if [[ "$start_files" == true ]]; then
+  begin=("$arch/lib/crt1.o" "$arch/lib/crti.o" "$gcc/crtbegin.o")
+  end=("$gcc/crtend.o" "$arch/lib/crtn.o")
+fi
+libs=()
+if [[ "$default_libs" == true ]]; then
+  [[ "$lang" == c++ ]] && libs=(-lc++ -lm)
+  libs+=(-lc -lcS -lgcc_s -lgcc_eh)
+fi
+
+# The link line qcc uses, with two additions for lld. --no-rosegment is required: without it, lld
+# puts read-only data in a segment of its own and QNX 8.0 refuses to run the binary.
+# -z max-page-size=0x1000 isn't required, but aligns segments to 4 KiB as qcc's GNU ld does, instead
+# of lld's 64 KiB. The result has three LOAD segments (code, RELRO data, data); GNU ld makes two.
+run "$lld" \
+  --dynamic-linker /usr/lib/ldqnx-64.so.2 \
+  --hash-style=gnu --build-id=md5 --eh-frame-hdr \
+  -z relro -z now -pie \
+  --no-rosegment -z max-page-size=0x1000 \
+  --sysroot="$arch" \
+  ${begin[@]+"${begin[@]}"} \
+  "${link_inputs[@]}" \
+  -o "$output" \
+  -L "$gcc" -L "$arch/lib/gcc/12.2.0" -L "$arch/lib" -L "$arch/usr/lib" \
+  -rpath-link "$arch/lib:$arch/usr/lib:$arch/lib/gcc/12.2.0" \
+  ${libs[@]+"${libs[@]}"} \
+  ${end[@]+"${end[@]}"}
