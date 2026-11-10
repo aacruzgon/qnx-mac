@@ -32,7 +32,14 @@ says how to repair it. `ok` is false when any check is `fail`.
   and never ask for, type or handle myQNX credentials or license keys.**
 - `clang`, `lld` or `qemu` not ok: the fix is `brew install llvm lld` or `brew install qemu`. Ask
   before installing. Without QEMU (`warn`) you can build but not run.
-- `container-runtime` not ok: ask the person to start OrbStack or Docker Desktop.
+- `container-runtime` not ok: ask the person to start OrbStack or Docker Desktop. But if you run
+  in a sandbox (as Codex does by default), first retry `doctor` outside it: a sandbox that blocks
+  the Docker socket makes `doctor` report "docker is installed but not running" while Docker is
+  fine.
+
+`build` works inside a sandbox that can write to the project folder. `doctor`, `run` and
+`container` need the Docker socket, and `run` also needs to write `~/.qnx-mac/vm`, so in a sandbox
+ask to run those outside it.
 
 A broken setup is the person's to fix. Don't work around it by copying SDP files or editing
 `~/.qnx-mac`.
@@ -74,6 +81,9 @@ cmake -S . -B build -DCMAKE_SYSTEM_NAME=QNX -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
   sanitizers. Don't try to get around these refusals.
 - `-lpthread`, `-lrt` and `-ldl` are accepted and dropped, because QNX's libc has those functions.
   Sockets need `-lsocket`.
+- Strict standards (`-std=c11`, `-std=c++17`) hide POSIX and QNX declarations such as
+  `CLOCK_MONOTONIC` and `getpid`, with qcc too. Use `-std=gnu11` or `-std=gnu++17`, or define
+  `_POSIX_C_SOURCE=200809L` before the first include.
 - Programs see `__QNX__` (800) and `__QNXNTO__`, as with qcc. QNX APIs are in the SDP's headers:
   `<sys/neutrino.h>` (channels, `ConnectAttach`, `MsgSend`, `MsgReceive`, `MsgReply`,
   `MsgSendPulse`, `MsgReceivePulse`, `ClockCycles`), `<sys/dispatch.h>` and `<sys/iofunc.h>`
