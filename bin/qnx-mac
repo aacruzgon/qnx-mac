@@ -720,6 +720,34 @@ write_sysroot_clangd() {
   fi
 }
 
+# Editors start the clangd they find on PATH unless told otherwise. On a Mac that is usually Apple's,
+# from the Command Line Tools, which reads C++ as C++14 by default where qnx-clang++ uses C++17, so
+# C++17 code shows false errors. Notes how to point the editor at Homebrew's, the tested clangd.
+# The flags don't pin -std: CompileFlags.Add comes last, and would override a project's own -std.
+clangd_note() {
+  local found version="" homebrew="$QNX_MAC_LLVM/bin/clangd" which
+  found="$(command -v clangd 2> /dev/null || true)"
+  # Without the Command Line Tools, /usr/bin/clangd only offers to install them: don't run it.
+  if [[ -n "$found" && ("$found" != /usr/bin/clangd || -n "$(xcode-select -p 2> /dev/null || true)") ]]; then
+    version="$("$found" --version 2> /dev/null || true)"
+  fi
+  if [[ -z "$found" ]]; then
+    which="there is no clangd on PATH, so your editor may download a clangd of its own"
+  elif [[ "$version" == *Apple* || "$found" == /usr/bin/clangd ]]; then
+    which="the clangd on PATH is Apple's ($found)"
+  else
+    return 0
+  fi
+  cat >&2 <<EOF
+qnx-mac: note: editors start the clangd on PATH by default, and $which.
+  qnx-mac is tested with Homebrew's clangd, $homebrew. Apple's reads C++ as C++14 by default,
+  where qnx-clang++ uses C++17, so C++17 code such as std::optional shows false errors.
+  Point your editor at Homebrew's clangd:
+    Zed, in its settings.json:  "lsp": {"clangd": {"binary": {"path": "$homebrew"}}}
+    VS Code's clangd extension, in settings.json:  "clangd.path": "$homebrew"
+EOF
+}
+
 editor() {
   local dir="" replace=false print=false headers=""
   while [[ $# -gt 0 ]]; do
@@ -795,6 +823,7 @@ or qnx-mac editor --print to print the configuration and merge it in yourself."
   if [[ -f "$dir/CMakeLists.txt" && ! -e "$dir/compile_commands.json" && ! -e "$dir/build/compile_commands.json" ]]; then
     echo "qnx-mac: configure CMake with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON into $dir/build, so that clangd also gets the project's own flags" >&2
   fi
+  clangd_note
 }
 
 # ------------------------------------------------------------------------------------------- commands

@@ -281,6 +281,30 @@ unknown_option() {
 }
 check "an unknown option is refused" unknown_option
 
+# Editors start the clangd on PATH. When that is Apple's, which reads C++ as C++14, qnx-mac editor
+# says how to point the editor at Homebrew's; when Homebrew's comes first, it says nothing.
+mkdir -p "$work/apple-bin"
+printf '#!/bin/sh\necho "Apple clangd version 21.0.0 (clang-2100.4.1.1)"\n' > "$work/apple-bin/clangd"
+chmod +x "$work/apple-bin/clangd"
+clangd_note() {
+  local path="$1" expect="$2"
+  mkdir -p note && PATH="$path" "$root/bin/qnx-mac" editor --force note 2> note.log || return 1
+  cat note.log
+  if [[ "$expect" == none ]]; then
+    if grep -q 'note:' note.log; then return 1; fi
+    return 0
+  fi
+  grep -q "^qnx-mac: note: .*the clangd on PATH is Apple's" note.log &&
+    grep -qF "\"lsp\": {\"clangd\": {\"binary\": {\"path\": \"$clangd\"}}}" note.log &&
+    grep -qF "\"clangd.path\": \"$clangd\"" note.log && grep -q 'C++14' note.log
+}
+check "a note on Apple's clangd when it is the one on PATH" clangd_note "$work/apple-bin:/usr/bin:/bin" note
+if [[ -x /usr/bin/clangd ]]; then
+  check "a note on Apple's clangd with PATH=/usr/bin:/bin" clangd_note /usr/bin:/bin note
+fi
+check "no note when Homebrew's clangd comes first on PATH" \
+  clangd_note "$QNX_MAC_LLVM/bin:$work/apple-bin:/usr/bin:/bin" none
+
 # A Make project with flags of its own: compile_flags.txt gives them to clangd with .clangd's.
 make_project() {
   mkdir -p make/include make/src &&

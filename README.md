@@ -140,11 +140,36 @@ existing `.clangd` without `--force`, and never writes through a `.clangd` that 
 or over a directory, even with `--force`. `--print` prints the configuration for you to merge into
 your own, and writes nothing. It doesn't write a `compile_commands.json`, so it never touches yours.
 
-Tested with Homebrew's clangd 23.1.5 (`/opt/homebrew/opt/llvm/bin/clangd`). The flags name no Clang
-path or version, so a clangd that an editor downloads by itself should work too, but pointing the
-editor at Homebrew's clangd is the tested setup. In VS Code, use the clangd extension: Microsoft's
-C/C++ extension doesn't read `.clangd`. clangd's `--query-driver` option isn't needed and isn't
-enough: it reads include paths and the target from a driver, but not QNX's predefined macros.
+### Which clangd
+
+Point your editor at Homebrew's clangd, `/opt/homebrew/opt/llvm/bin/clangd`: it is the tested one
+(23.1.5). Editors start the `clangd` they find on `PATH` by default, and on a Mac that is Apple's,
+`/usr/bin/clangd`, from the Command Line Tools, since Homebrew's LLVM isn't on `PATH`. Apple's
+clangd reads C++ as C++14 by default, where `qnx-clang++` uses C++17, so C++17 code shows false
+errors such as `no template named 'optional' in namespace 'std'`. `qnx-mac editor` prints a note when
+the `clangd` on `PATH` is Apple's, or when there is none.
+
+- **Zed** uses a `clangd` on `PATH` if it runs, and otherwise downloads its own. In Zed's
+  `settings.json`:
+
+  ```json
+  "lsp": { "clangd": { "binary": { "path": "/opt/homebrew/opt/llvm/bin/clangd" } } }
+  ```
+
+- **VS Code**: use the clangd extension (Microsoft's C/C++ extension doesn't read `.clangd`). Its
+  `clangd.path` setting is `clangd` by default, found on `PATH`, and it offers to download clangd
+  when there's none. In `settings.json`:
+
+  ```json
+  "clangd.path": "/opt/homebrew/opt/llvm/bin/clangd"
+  ```
+
+The `.clangd` doesn't set `-std`: its flags come after a compile database's, so it would override a
+CMake project's own `-std=c++20`. The flags name no Clang path or version, so a clangd that an editor
+downloads by itself should work too, but it isn't tested.
+
+clangd's `--query-driver` option isn't needed and isn't enough: it reads include paths and the
+target from a driver, but not QNX's predefined macros.
 
 ## Coding agents
 
