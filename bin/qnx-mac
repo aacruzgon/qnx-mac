@@ -24,9 +24,11 @@ Usage:
                                    qnx-mac build -O2 main.cpp -o main
   qnx-mac run [options] <program> [args...]
                                    Boot QNX in QEMU with the program installed, run it and show its
-                                   output; exits with the program's exit status
+                                   output; exits with the program's exit status, or 124 (timeout),
+                                   125 (QEMU stopped) or 126 (qnx-mac couldn't run the program)
       --file <file>                Also install a file next to the program (repeatable)
-      --timeout <seconds>          Give up after this long, boot included (default: 300)
+      --timeout <seconds>          Give up after this long, image build and boot included
+                                   (default: 300)
       --console                    Also show QNX's boot messages
       --json                       Print one JSON result for scripts and coding agents
   qnx-mac container <command> [args...]
