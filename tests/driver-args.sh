@@ -82,6 +82,26 @@ quoted_define() {
 }
 check "@file quoting matches GCC" quoted_define
 
+# -MD and -MMD in a one-step build write the dependencies for the output, as GCC does.
+cat > "$work/dep.h" <<'EOF'
+#define ZERO 0
+EOF
+cat > "$work/dep.c" <<'EOF'
+#include "dep.h"
+int b(void) { return ZERO; }
+EOF
+dependency_file() {
+  mkdir -p deps &&
+    "$bin/qnx-clang" -MMD a.c dep.c -o deps/prog.elf &&
+    grep -qx 'deps/prog.elf: a.c' deps/prog.d && grep -qx 'deps/prog.elf: dep.c dep.h' deps/prog.d
+}
+check "-MMD writes <output>.d" dependency_file
+dependency_file_mf() {
+  "$bin/qnx-clang" -MMD -MF all.d -MP a.c dep.c -o mf-prog &&
+    grep -qx 'mf-prog: dep.c dep.h' all.d && grep -qx 'dep.h:' all.d
+}
+check "-MMD -MF <file> -MP" dependency_file_mf
+
 if [[ ${#failed[@]} -gt 0 ]]; then
   echo "driver-args: FAILED ${#failed[@]} of $((passed + ${#failed[@]}))"
   exit 1

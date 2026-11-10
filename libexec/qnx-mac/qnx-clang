@@ -171,6 +171,9 @@ source_langs=()
 current_x=""
 start_files=true
 default_libs=true
+dep_files=false
+dep_file=""
+dep_target_given=false
 
 source_slot() {
   sources+=("$1")
@@ -185,6 +188,11 @@ while [[ $# -gt 0 ]]; do
     -o*) output="${arg#-o}" ;;
     -x) current_x="${2:?-x needs a language}"; shift ;;
     -x*) current_x="${arg#-x}" ;;
+    -MD | -MMD) dep_files=true; compile_args+=("$arg") ;;
+    -MF) dep_file="${2:?-MF needs a file name}"; shift ;;
+    -MF*) dep_file="${arg#-MF}" ;;
+    -MT | -MQ) dep_target_given=true; compile_args+=("$arg" "${2:?$arg needs a value}"); shift ;;
+    -MT* | -MQ*) dep_target_given=true; compile_args+=("$arg") ;;
     -target | --target=* | -arch)
       die "$arg is not supported: $name always builds for QNX 8.0 aarch64le" ;;
     -shared | -static | -no-pie | -flto* | -fsanitize=*)
@@ -227,6 +235,7 @@ workdir="$(mktemp -d "${TMPDIR:-/tmp}/qnx-clang.XXXXXX")"
 trap 'rm -rf "$workdir"' EXIT
 
 link_inputs=()
+dep_parts=()
 for item in "${link_items[@]}"; do
   if [[ "$item" == @source:* ]]; then
     index="${item#@source:}"
@@ -234,13 +243,30 @@ for item in "${link_items[@]}"; do
     object="$workdir/$index-$(basename "$source").o"
     lang_args=()
     [[ -n "${source_langs[$index]}" ]] && lang_args=(-x "${source_langs[$index]}")
+    dep_args=()
+    if [[ "$dep_files" == true ]]; then
+      dep_args=(-MF "$workdir/$index.d")
+      [[ "$dep_target_given" == true ]] || dep_args+=(-MQ "$output")
+      dep_parts+=("$workdir/$index.d")
+    fi
     run "$driver" "${compile_flags[@]}" ${compile_args[@]+"${compile_args[@]}"} -c \
-      ${lang_args[@]+"${lang_args[@]}"} "$source" -o "$object"
+      ${dep_args[@]+"${dep_args[@]}"} ${lang_args[@]+"${lang_args[@]}"} "$source" -o "$object"
     link_inputs+=("$object")
   else
     link_inputs+=("$item")
   fi
 done
+
+# With -MD or -MMD in a one-step build, GCC writes the dependencies to the -MF file, or to the
+# output's name with .d, with the output as the target. GCC keeps only the last source's rule; this
+# keeps them all.
+if [[ ${#dep_parts[@]} -gt 0 ]]; then
+  if [[ -z "$dep_file" ]]; then
+    base="${output##*/}"
+    dep_file="${output%"$base"}${base%.*}.d"
+  fi
+  cat "${dep_parts[@]}" > "$dep_file"
+fi
 
 begin=()
 end=()
