@@ -210,10 +210,12 @@ doctor() {
 # used to build images that run in QEMU on the Mac.
 EXTRA_PACKAGES="com.qnx.qnx800.target.qemuvirt,com.qnx.qnx800.target.driver.virtio,com.qnx.qnx800.target.driver.virtio.devb,com.qnx.qnx800.target.driver.virtio.devc,com.qnx.qnx800.target.driver.virtio.startup,com.qnx.qnx800.target.net.devsvirtio"
 
+# Prints the newest installer in ~/Downloads, skipping empty files (a download in progress).
 find_installer() {
   local candidate newest=""
   for candidate in "$HOME"/Downloads/qnx-setup-*-linux.run; do
-    [[ -f "$candidate" && ( -z "$newest" || "$candidate" -nt "$newest" ) ]] && newest="$candidate"
+    [[ -f "$candidate" && -s "$candidate" && ( -z "$newest" || "$candidate" -nt "$newest" ) ]] &&
+      newest="$candidate"
   done
   [[ -n "$newest" ]] && echo "$newest"
 }
@@ -256,7 +258,7 @@ setup() {
       mode=packages
       echo "== Adding packages to the installed SDP: $packages"
     else
-      packages="$EXTRA_PACKAGES"
+      packages="$EXTRA_PACKAGES${packages:+,$packages}"
       [[ -n "$installer" ]] || installer="$(find_installer)" || die "no QNX Software Center installer \
 found in ~/Downloads. Download the Linux Hosts version (qnx-setup-*-linux.run) from myQNX: \
 Download Center > QNX Software Center, then run qnx-mac setup again, or pass --installer <file>."
@@ -268,7 +270,7 @@ Download Center > QNX Software Center, then run qnx-mac setup again, or pass --i
     # appears in a command line or an environment variable. install-sdp.sh masks it in the output.
     local user password
     read -rp "myQNX email: " user </dev/tty
-    read -rsp "myQNX password (hidden): " password </dev/tty
+    IFS= read -rsp "myQNX password (hidden): " password </dev/tty
     echo
 
     # Only the user can read the setup log.
