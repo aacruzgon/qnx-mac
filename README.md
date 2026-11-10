@@ -61,7 +61,7 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac setup` | Builds the tools image, installs SDP 8.0 into the `qnx-mac-sdp` volume, and copies the target files to `~/.qnx-mac/qnx800`. Run again to recopy. `--installer <file>` picks the installer, `--package <id>[,<id>...]` adds SDP packages, `--sync-only` only recopies. |
 | `qnx-mac build [--json] <args>` | Compiles and links with `qnx-clang`, or `qnx-clang++` when there is a C++ source file or `-x c++`, then reports the binary's architecture, size and libraries. `--json` gives a machine-readable result, with the compiler's output, for scripts and coding agents. To link C++ object files with no C++ source on the command line, run `qnx-clang++` directly. |
 | `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
-| `qnx-mac env` | Prints exports for `PATH`, `CC` and `CXX`: `eval "$(bin/qnx-mac env)"`. |
+| `qnx-mac env` | Prints exports for `PATH`, `CC`, `CXX`, `AR`, `RANLIB`, `STRIP` and `NM`: `eval "$(bin/qnx-mac env)"`. |
 
 ### Compiler drivers
 
@@ -102,8 +102,11 @@ data, data), where GNU ld makes two.
 ## Verification
 
 - `tests/abi-check.sh` compares every predefined macro that decides the ABI (type sizes, alignments,
-  `char` and `wchar_t` signedness, `long double` format, atomics, PIE, QNX and language macros) with
-  qcc's, for C and C++. All 123 C and 127 C++ macros match.
+  `char` and `wchar_t` signedness, `long double` format, atomics, PIE, enum size, architecture
+  features, the default language standard, QNX and language macros) with qcc's, for C and C++. All
+  137 C and 142 C++ macros match.
+- `tests/driver-args.sh` and `tests/cli.sh` check argument handling, `setup`, `build` and
+  `container` on the Mac, without QNX; `tests/cli.sh` uses a fake `docker`.
 - `tests/gonogo.cpp` and `tests/gonogo.c` exercise what a mismatched toolchain tends to break: static
   constructors, C++ exceptions, libc++ containers, threads, thread-local storage, floating point,
   math, QNX message passing (`MsgSend`, `MsgReceive`, `MsgReply`), FIFO scheduling and
