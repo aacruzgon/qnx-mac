@@ -3,7 +3,8 @@
 # them: clangd --check must find no errors in tests/gonogo.c, tests/gonogo.cpp,
 # examples/hello/hello.cpp, the programs in tests/editor and a file of every C++ extension, see the
 # same macros as the drivers, and work with a CMake compile_commands.json, in paths with a ' in them.
-# It also checks what qnx-mac editor writes, and refuses to write, and its note on Apple's clangd. Runs on the Mac only, without QEMU: it needs Homebrew's
+# It also checks what qnx-mac editor writes and refuses to write, its note on Apple's clangd, and the
+# VS Code settings that --vscode writes. Runs on the Mac only, without QEMU: it needs Homebrew's
 # clangd and the target files from `qnx-mac setup`. Exits 0 when every check passes.
 set -euo pipefail
 
@@ -321,6 +322,69 @@ if [[ -x /usr/bin/clangd ]]; then
 fi
 check "no note when Homebrew's clangd comes first on PATH" \
   clangd_note "$QNX_MAC_LLVM/bin:$work/apple-bin:/usr/bin:/bin" none
+
+# --vscode: .vscode/settings.json names Homebrew's clangd and turns off the Microsoft C/C++
+# extension's IntelliSense, and .vscode/extensions.json recommends the clangd extension. VS Code
+# reads both as JSON with comments: without the comment lines, they must be plain JSON.
+vscode_json() {
+  grep -v '^ *//' "$1" | python3 -c 'import json, sys; json.dump(json.load(sys.stdin), sys.stdout)'
+}
+vscode_writes() {
+  mkdir -p vs && cp "$root/examples/hello/hello.cpp" vs/ &&
+    PATH="$work/apple-bin:/usr/bin:/bin" "$root/bin/qnx-mac" editor --vscode vs 2> vs.log || return 1
+  cat vs.log
+  [[ -f vs/.clangd ]] &&
+    [[ "$(vscode_json vs/.vscode/settings.json)" == "{\"clangd.path\": \"$clangd\", \"C_Cpp.intelliSenseEngine\": \"disabled\"}" ]] &&
+    [[ "$(vscode_json vs/.vscode/extensions.json)" == '{"recommendations": ["llvm-vs-code-extensions.vscode-clangd"]}' ]] &&
+    grep -q 'VS Code: done' vs.log && ! grep -qF '"clangd.path"' vs.log
+}
+check "--vscode writes .vscode/settings.json and extensions.json" vscode_writes
+vscode_rewrites_own() {
+  echo '// Written by qnx-mac editor --vscode, an older version' > vs/.vscode/settings.json &&
+    "$root/bin/qnx-mac" editor --force --vscode vs 2> /dev/null &&
+    grep -qF "\"clangd.path\": \"$clangd\"" vs/.vscode/settings.json
+}
+check "--vscode rewrites its own settings.json" vscode_rewrites_own
+vscode_keeps_yours() {
+  mkdir -p mine/.vscode && cp "$root/examples/hello/hello.cpp" mine/ &&
+    printf '{\n  "editor.fontSize": 14\n}\n' > mine/.vscode/settings.json &&
+    cp mine/.vscode/settings.json mine/before.json &&
+    PATH="$work/apple-bin:/usr/bin:/bin" "$root/bin/qnx-mac" editor --force --vscode mine 2> mine.log || return 1
+  cat mine.log
+  cmp -s mine/.vscode/settings.json mine/before.json &&
+    grep -q 'left .*settings.json as it is: it has settings of your own' mine.log &&
+    grep -qF "  \"clangd.path\": \"$clangd\"," mine.log &&
+    grep -q 'VS Code: add the lines above' mine.log &&
+    [[ -f mine/.vscode/extensions.json && -f mine/.clangd ]]
+}
+check "--vscode leaves your own settings.json alone, even with --force, and says what to add" vscode_keeps_yours
+vscode_link() {
+  mkdir -p link/.vscode && echo '{}' > shared.json && ln -s ../../shared.json link/.vscode/settings.json &&
+    "$root/bin/qnx-mac" editor --vscode link 2> link.log
+  cat link.log
+  [[ "$(cat shared.json)" == '{}' ]] && grep -q "isn't a regular file" link.log
+}
+check "--vscode doesn't write through a settings.json link" vscode_link
+vscode_not_dir() {
+  local status=0
+  mkdir -p notdir && touch notdir/.vscode && "$root/bin/qnx-mac" editor --vscode notdir 2> notdir.log || status=$?
+  cat notdir.log
+  [[ $status != 0 && ! -s notdir/.vscode ]] && grep -q "isn't a directory" notdir.log
+}
+check "--vscode refuses a .vscode that isn't a directory" vscode_not_dir
+vscode_print() {
+  mkdir -p vprint && "$root/bin/qnx-mac" editor --print --vscode vprint > vprint.out 2> /dev/null &&
+    [[ ! -e vprint/.clangd && ! -e vprint/.vscode ]] &&
+    [[ "$(grep -c '^==> ' vprint.out)" == 3 ]] && grep -q '"C_Cpp.intelliSenseEngine": "disabled"' vprint.out
+}
+check "--print --vscode prints the three files and writes nothing" vscode_print
+# A quote in the LLVM path must be escaped for JSON.
+vscode_quote() {
+  ln -s "$QNX_MAC_LLVM" "$work/ll\"vm" && mkdir -p quote &&
+    QNX_MAC_LLVM="$work/ll\"vm" "$root/bin/qnx-mac" editor --vscode quote 2> /dev/null &&
+    [[ "$(grep -v '^ *//' quote/.vscode/settings.json | python3 -c 'import json, sys; print(json.load(sys.stdin)["clangd.path"])')" == "$work/ll\"vm/bin/clangd" ]]
+}
+check "--vscode escapes a quote in the clangd path" vscode_quote
 
 # A Make project with flags of its own: compile_flags.txt gives them to clangd with .clangd's.
 make_project() {
