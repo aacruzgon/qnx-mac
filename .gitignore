@@ -1,0 +1,10 @@
+# Build output
+build/
+*.o
+examples/hello/hello
+
+# QNX SDP files stay out of the repository: qnx-mac setup copies them to ~/.qnx-mac.
+qnx800/
+.qnx/
+
+.DS_Store

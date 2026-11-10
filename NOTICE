@@ -1,0 +1,12 @@
+qnx-mac
+Copyright 2026 Alan Cruz
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The technique of unpacking the QNX Software Center installer without its GUI (`--tar xf`) and
+installing the SDP from the command line comes from DesignMaster-Solutions/qnx8-resmgr-codelab,
+licensed under the Apache License, Version 2.0.
+
+This repository contains no QNX software. qnx-mac uses the QNX SDP that each user installs under
+their own license from QNX. QNX is a trademark of BlackBerry Limited. This project is not
+affiliated with, sponsored by or endorsed by BlackBerry or QNX.
