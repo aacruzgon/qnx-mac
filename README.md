@@ -1,0 +1,119 @@
+# qnx-mac
+
+Build QNX 8.0 programs natively on Apple Silicon Macs.
+
+QNX doesn't support macOS as an SDP 8.0 host: the Software Center and the compilers ship for x86-64
+Linux and Windows only, so on a Mac the usual route is an x86 Linux VM or container, with every
+compile running under x86 emulation. qnx-mac compiles and links with stock LLVM (Clang and lld)
+running natively on the Mac's ARM cores, against the QNX headers and libraries from your own
+licensed SDP. Only the SDP's own host tools (Software Center, mkifs, mkqnximage) stay in a slim
+x86-64 container.
+
+| Step | Where it runs |
+| --- | --- |
+| Install the SDP and activate your license | x86-64 Linux container (Software Center's command-line mode) |
+| Compile and link C and C++ for QNX aarch64le | **Natively on macOS**, with Homebrew Clang and lld |
+| Build bootable images (mkifs, mkqnximage) | x86-64 Linux container |
+| Run QNX | QEMU on macOS (`virt` board, aarch64) |
+
+## Requirements
+
+- A Mac with Apple Silicon.
+- A myQNX account with a QNX SDP 8.0 license. The free non-commercial license works. This repository
+  contains no QNX software; `qnx-mac setup` installs the SDP under your own license.
+- Homebrew LLVM and lld: `brew install llvm lld`.
+- A Docker-compatible container runtime that runs `linux/amd64` images, such as
+  [OrbStack](https://orbstack.dev) or Docker Desktop.
+- QEMU to run programs in a QNX virtual machine: `brew install qemu`.
+
+Tested with QNX SDP 8.0.0, Homebrew LLVM 23.1.5, QEMU 11.1.3, OrbStack and macOS 27.2.
+
+## Quick start
+
+```sh
+git clone https://github.com/aacruzgon/qnx-mac.git
+cd qnx-mac
+
+# 1. Download the QNX Software Center for Linux Hosts (qnx-setup-*-linux.run) from myQNX:
+#    Download Center > QNX Software Center. Leave it in ~/Downloads.
+
+# 2. Install the SDP and copy its target files to ~/.qnx-mac. Asks for your myQNX login.
+bin/qnx-mac setup
+
+# 3. Check everything is in place.
+bin/qnx-mac doctor
+
+# 4. Build a QNX program natively.
+bin/qnx-mac build -std=c++17 -O2 examples/hello/hello.cpp -o hello
+```
+
+`setup` reads your myQNX email and password at hidden prompts and passes them to the container on
+standard input. They never appear on a command line, in an environment variable or in a log, and
+the output masks your password and license keys.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `qnx-mac doctor [--json]` | Checks the host, LLVM, the container runtime, the installed SDP, your license, the target files and QEMU, and says how to fix anything missing. |
+| `qnx-mac setup` | Builds the tools image, installs SDP 8.0 into the `qnx-mac-sdp` volume, and copies the target files to `~/.qnx-mac/qnx800`. Run again to recopy. `--installer <file>` picks the installer, `--package <id>[,<id>...]` adds SDP packages, `--sync-only` only recopies. |
+| `qnx-mac build [--json] <args>` | Compiles and links with `qnx-clang` or `qnx-clang++`, then reports the binary's architecture, size and libraries. `--json` gives a machine-readable result, with compiler diagnostics, for scripts and coding agents. |
+| `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
+| `qnx-mac env` | Prints exports for `PATH`, `CC` and `CXX`: `eval "$(bin/qnx-mac env)"`. |
+
+### Compiler drivers
+
+`bin/qnx-clang` and `bin/qnx-clang++` work like `gcc` and `g++`, so they work as `CC` and `CXX` in
+Makefiles:
+
+```sh
+eval "$(bin/qnx-mac env)"
+qnx-clang++ -std=c++17 -O2 -c main.cpp -o main.o
+qnx-clang++ main.o -o main -lsocket
+make -C examples/hello
+```
+
+`-lpthread`, `-lrt` and `-ldl` are accepted and dropped, because QNX's libc provides those
+functions and the libraries don't exist. Set `QNX_MAC_VERBOSE=1` to see the commands that run.
+
+## How it works
+
+Clang doesn't accept QNX target triples yet
+([llvm/llvm-project#116423](https://github.com/llvm/llvm-project/issues/116423)), so the drivers
+compile for a generic `aarch64-unknown-none-elf` target and add what qcc's GCC configuration supplies:
+QNX's predefined macros (`__QNX__=800`, `__QNXNTO__` and the rest), the SDP's C and libc++ include
+paths, and qcc's link line with the same startup files and libraries (`crt1.o`, `crti.o`,
+`crtbegin.o`, `libc++`, `libc`, `libgcc_s`, `libgcc_eh`, and so on).
+
+One change to qcc's link line is needed for lld: QNX 8.0 refuses to execute lld's default
+four-segment layout, so the drivers pass `--no-rosegment -z noseparate-code -z max-page-size=0x1000`,
+which gives the three-segment layout GNU ld produces.
+
+## Verification
+
+- `tests/abi-check.sh` compares every predefined macro that decides the ABI (type sizes, alignments,
+  `char` and `wchar_t` signedness, `long double` format, atomics, PIE, QNX and language macros) with
+  qcc's, for C and C++. All 123 C and 127 C++ macros match.
+- `tests/gonogo.cpp` and `tests/gonogo.c` exercise what a mismatched toolchain tends to break: static
+  constructors, C++ exceptions, libc++ containers, threads, thread-local storage, floating point,
+  math, QNX message passing (`MsgSend`, `MsgReceive`, `MsgReply`), FIFO scheduling and
+  `ClockCycles`. Built natively with qnx-mac, both pass on QNX 8.0.0 aarch64le in QEMU's `virt`
+  board, as does the qcc build of `gonogo.cpp`.
+
+## Status
+
+Working: setup, doctor, and native compiling and linking of C and C++ executables for QNX 8.0
+aarch64le.
+
+Not yet:
+
+- `qnx-mac run`, which builds a QEMU image with your program and boots it on the Mac.
+- Shared libraries (`-shared`), static linking (`-static`), LTO and sanitizers.
+- x86-64 QNX targets.
+- Debugging with GDB or LLDB.
+- QEMU with Apple's hardware virtualization (HVF); QEMU currently emulates the CPU.
+
+## License
+
+Apache License 2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE). QNX is a trademark of BlackBerry
+Limited. This project is not affiliated with or endorsed by BlackBerry or QNX.
