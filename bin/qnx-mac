@@ -39,6 +39,9 @@ Usage:
       --headers c|c++              Read .h files as C or C++ (default: C++ if the project has
                                    C++ files, else C)
       --print                      Print the configuration, and write nothing
+      --vscode                     Also write .vscode/settings.json and .vscode/extensions.json, so
+                                   that VS Code uses the clangd extension with Homebrew's clangd
+                                   and turns off the Microsoft C/C++ extension's IntelliSense
   qnx-mac container <command> [args...]
                                    Run an SDP host tool (qcc, mkifs, mkqnximage) in the container,
                                    in the current directory
@@ -725,7 +728,14 @@ write_sysroot_clangd() {
 # C++17 code shows false errors. Notes how to point the editor at Homebrew's, the tested clangd.
 # The flags don't pin -std: CompileFlags.Add comes last, and would override a project's own -std.
 clangd_note() {
-  local found version="" homebrew="$QNX_MAC_LLVM/bin/clangd" which
+  local found version="" homebrew="$QNX_MAC_LLVM/bin/clangd" which vscode_line
+  # With --vscode, VS Code's settings already name Homebrew's clangd.
+  vscode_line="    VS Code's clangd extension, in settings.json:  \"clangd.path\": \"$homebrew\"
+    (qnx-mac editor --vscode writes that for you)"
+  case "${1:-}" in
+    vscode) vscode_line="    VS Code: done, .vscode/settings.json names it" ;;
+    vscode-left) vscode_line="    VS Code: add the lines above to .vscode/settings.json" ;;
+  esac
   found="$(command -v clangd 2> /dev/null || true)"
   # Without the Command Line Tools, /usr/bin/clangd only offers to install them: don't run it.
   if [[ -n "$found" && ("$found" != /usr/bin/clangd || -n "$(xcode-select -p 2> /dev/null || true)") ]]; then
@@ -744,16 +754,79 @@ qnx-mac: note: editors start the clangd on PATH by default, and $which.
   where qnx-clang++ uses C++17, so C++17 code such as std::optional shows false errors.
   Point your editor at Homebrew's clangd:
     Zed, in its settings.json:  "lsp": {"clangd": {"binary": {"path": "$homebrew"}}}
-    VS Code's clangd extension, in settings.json:  "clangd.path": "$homebrew"
+$vscode_line
 EOF
 }
 
+# The first line of the VS Code files qnx-mac writes. VS Code reads both files as JSON with comments.
+VSCODE_MARK="// Written by qnx-mac editor --vscode"
+
+# .vscode/settings.json: the clangd extension starts Homebrew's clangd, the tested one, and the
+# Microsoft C/C++ extension's IntelliSense, which ignores .clangd and would report the same false
+# errors that .clangd fixes, is turned off for this project only.
+vscode_settings() {
+  printf '%s. VS Code reads this project'"'"'s QNX code with the clangd\n' "$VSCODE_MARK"
+  printf '// extension and Homebrew'"'"'s clangd, which reads the .clangd file that qnx-mac editor wrote.\n'
+  printf '// To keep qnx-mac editor from rewriting this file, delete this comment.\n'
+  printf '{\n  "clangd.path": %s,\n  "C_Cpp.intelliSenseEngine": "disabled"\n}\n' \
+    "$(json_string "$QNX_MAC_LLVM/bin/clangd")"
+}
+
+# .vscode/extensions.json: VS Code offers to install the clangd extension when the project opens.
+vscode_extensions() {
+  printf '%s. VS Code offers to install these extensions. To keep\n' "$VSCODE_MARK"
+  printf '// qnx-mac editor from rewriting this file, delete this comment.\n'
+  printf '{\n  "recommendations": ["llvm-vs-code-extensions.vscode-clangd"]\n}\n'
+}
+
+# Writes one of the VS Code files unless it holds someone's own settings: those are never replaced,
+# even with --force, since settings.json usually holds more than these lines. Then it says which
+# lines to add by hand, and fails. Usage: write_vscode_file <file> <content> <lines to add>
+write_vscode_file() {
+  local file="$1" content="$2" add="$3" first="" why=""
+  if [[ -L "$file" || (-e "$file" && ! -f "$file") ]]; then
+    why="it isn't a regular file"
+  elif [[ -f "$file" ]]; then
+    first="$(head -1 "$file" 2>/dev/null || true)"
+    [[ "$first" == "$VSCODE_MARK"* ]] || why="it has settings of your own"
+  fi
+  if [[ -n "$why" ]]; then
+    printf 'qnx-mac: left %s as it is: %s. Add these lines to it yourself:\n%s\n' "$file" "$why" "$add" >&2
+    return 1
+  fi
+  if [[ "$(cat "$file" 2>/dev/null || true)" != "$content" ]]; then
+    write_file "$file" "$content"
+  fi
+  echo "qnx-mac: wrote $file" >&2
+}
+
+# Writes the project's .vscode folder. Succeeds if VS Code's settings name Homebrew's clangd.
+write_vscode() {
+  local dir="$1" vscode error ok=0
+  vscode="${dir%/}/.vscode"
+  [[ "$dir" == / ]] && vscode=/.vscode
+  if [[ -L "$vscode" || (-e "$vscode" && ! -d "$vscode") ]]; then
+    die "$vscode isn't a directory, so the VS Code settings weren't written"
+  fi
+  error="$(mkdir -p "$vscode" 2>&1)" || die "couldn't create $vscode: ${error##*: }"
+  write_vscode_file "$vscode/settings.json" "$(vscode_settings)" \
+    "  \"clangd.path\": $(json_string "$QNX_MAC_LLVM/bin/clangd"),
+  \"C_Cpp.intelliSenseEngine\": \"disabled\"" || ok=1
+  write_vscode_file "$vscode/extensions.json" "$(vscode_extensions)" \
+    "  \"recommendations\": [\"llvm-vs-code-extensions.vscode-clangd\"]" || true
+  if [[ ! -x "$QNX_MAC_LLVM/bin/clangd" ]]; then
+    echo "qnx-mac: warning: $QNX_MAC_LLVM/bin/clangd doesn't exist; install it with: brew install llvm" >&2
+  fi
+  return $ok
+}
+
 editor() {
-  local dir="" replace=false print=false headers=""
+  local dir="" replace=false print=false headers="" vscode=false
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --force) replace=true ;;
       --print) print=true ;;
+      --vscode) vscode=true ;;
       --headers | --headers=*)
         if [[ "$1" == --headers ]]; then
           headers="${2:-}"
@@ -797,7 +870,12 @@ editor() {
 
   # --print writes nothing, not even the target files' .clangd.
   if [[ "$print" == true ]]; then
-    printf '%s\n' "$project"
+    if [[ "$vscode" == true ]]; then
+      printf '==> .clangd <==\n%s\n\n==> .vscode/settings.json <==\n%s\n\n==> .vscode/extensions.json <==\n%s\n' \
+        "$project" "$(vscode_settings)" "$(vscode_extensions)"
+    else
+      printf '%s\n' "$project"
+    fi
     return 0
   fi
 
@@ -823,7 +901,13 @@ or qnx-mac editor --print to print the configuration and merge it in yourself."
   if [[ -f "$dir/CMakeLists.txt" && ! -e "$dir/compile_commands.json" && ! -e "$dir/build/compile_commands.json" ]]; then
     echo "qnx-mac: configure CMake with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON into $dir/build, so that clangd also gets the project's own flags" >&2
   fi
-  clangd_note
+  if [[ "$vscode" == false ]]; then
+    clangd_note
+  elif write_vscode "$dir"; then
+    clangd_note vscode
+  else
+    clangd_note vscode-left
+  fi
 }
 
 # ------------------------------------------------------------------------------------------- commands
