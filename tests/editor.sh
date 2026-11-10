@@ -1,8 +1,9 @@
 #!/bin/bash
 # Check that `qnx-mac editor` makes clangd read QNX sources as qnx-clang and qnx-clang++ compile
 # them: clangd --check must find no errors in tests/gonogo.c, tests/gonogo.cpp,
-# examples/hello/hello.cpp and the programs in tests/editor, see the same macros as the drivers, and
-# work with a CMake compile_commands.json. Runs on the Mac only, without QEMU: it needs Homebrew's
+# examples/hello/hello.cpp, the programs in tests/editor and a file of every C++ extension, see the
+# same macros as the drivers, and work with a CMake compile_commands.json, in paths with a ' in them.
+# It also checks what qnx-mac editor writes, and refuses to write, and its note on Apple's clangd. Runs on the Mac only, without QEMU: it needs Homebrew's
 # clangd and the target files from `qnx-mac setup`. Exits 0 when every check passes.
 set -euo pipefail
 
@@ -20,8 +21,9 @@ trap 'rm -rf "$work"' EXIT
 
 # qnx-mac editor writes a .clangd at the root of the target files. To leave ~/.qnx-mac alone, the
 # test uses target files of its own: a copy of the headers, which clangd must find under the copy's
-# real path, and links to the libraries.
-sysroot="$work/sysroot"
+# real path, and links to the libraries. Its name, like the project's, has a ' in it, which the
+# .clangd must quote for YAML.
+sysroot="$work/qnx's sysroot"
 mkdir -p "$sysroot/target/qnx/usr"
 cp -R "$QNX_MAC_SYSROOT/target/qnx/usr/include" "$sysroot/target/qnx/usr/"
 ln -s "$QNX_MAC_SYSROOT/target/qnx/aarch64le" "$sysroot/target/qnx/aarch64le"
@@ -58,7 +60,7 @@ clangd_check() {
 }
 
 # The project: the repository's QNX programs, the editor test programs and a C++ header.
-project="$work/project"
+project="$work/qnx's project"
 mkdir -p "$project"
 cp "$root/tests/gonogo.c" "$root/tests/gonogo.cpp" "$root/examples/hello/hello.cpp" \
   "$root/tests/editor/"*.c "$root/tests/editor/"*.cpp "$project/"
@@ -81,8 +83,22 @@ no_config() {
 check "without .clangd, clangd reports QNX headers missing" no_config
 
 write_config() {
-  "$root/bin/qnx-mac" editor "$project" && [[ -f "$project/.clangd" && -f "$sysroot/.clangd" ]] &&
-    grep -q "'-D__QNX__=800'" "$project/.clangd" && grep -q '^    - .-xc++-header.$' "$project/.clangd"
+  local quoted
+  "$root/bin/qnx-mac" editor "$project" || return 1
+  [[ -f "$project/.clangd" && -f "$sysroot/.clangd" ]] || { echo "no .clangd written"; return 1; }
+  grep -q "'-D__QNX__=800'" "$project/.clangd" || { echo "no QNX macro"; return 1; }
+  grep -q '^    - .-xc++-header.$' "$project/.clangd" || { echo ".h files aren't C++"; return 1; }
+  # The paths, which have a ' in them, are quoted for YAML: 'qnx''s sysroot'.
+  quoted="'$(printf '%s' "$include" | sed "s/'/''/g")'"
+  if ! grep -qF -- "    - $quoted" "$project/.clangd" || ! grep -qF -- "    - $quoted" "$sysroot/.clangd"; then
+    echo "no flag $quoted"
+    return 1
+  fi
+  # No flag names an LLVM path, so that any clangd uses its own builtin headers.
+  if grep -E '/opt/homebrew|Cellar|lib/clang' "$project/.clangd" "$sysroot/.clangd"; then
+    echo "a .clangd names an LLVM path"
+    return 1
+  fi
 }
 check "qnx-mac editor writes .clangd, with .h files as C++ in a C++ project" write_config
 
@@ -92,12 +108,13 @@ done
 
 # The macros clangd sees are exactly the driver's: run clangd's command with -E -dM in place of
 # -fsyntax-only, and compare all the macros, predefined and from the headers, with the driver's.
+# clangd logs the command with an argument that has a space in double quotes, as a shell would.
 same_macros() {
   local file="$1" driver="$2" args=() arg
   while IFS= read -r -d '' arg; do
     args+=("$arg")
-  done < <(perl -ne 'if (/(?:fallback command|command from CDB) is: \[[^]]*\] (.*)$/) {
-      my @a = split / /, $1; shift @a; for (@a) { last if $_ eq "--"; print "$_\0" } exit }' "$file.clangd.log")
+  done < <(perl -MText::ParseWords -ne 'if (/(?:fallback command|command from CDB) is: \[[^]]*\] (.*)$/) {
+      my @a = shellwords($1); shift @a; for (@a) { last if $_ eq "--"; print "$_\0" } exit }' "$file.clangd.log")
   [[ ${#args[@]} -gt 0 ]] || { echo "no compile command in $file.clangd.log"; return 1; }
   "$QNX_MAC_LLVM/bin/clang" "${args[@]}" -E -dM -- "$file" | LC_ALL=C sort > "$file.clangd.macros"
   "$root/bin/$driver" -E -dM "$file" | LC_ALL=C sort > "$file.driver.macros"
@@ -118,11 +135,11 @@ cxx_sources=(cc cp cpp cxx c++ cppm)
 cxx_headers=(hh hpp hxx h++ ipp tpp txx inl)
 mkdir -p "$work/extensions"
 for ext in "${cxx_sources[@]}"; do
-  printf '#include <vector>\n#include <sys/neutrino.h>\nint side_%s() { std::vector<int> v{_NTO_SIDE_CHANNEL}; return v[0]; }\n' \
+  printf '#include <cstddef>\n#include <sys/neutrino.h>\nstd::size_t side_%s() { return std::size_t{_NTO_SIDE_CHANNEL}; }\n' \
     "${#ext}" > "$work/extensions/source.$ext"
 done
 for ext in "${cxx_headers[@]}"; do
-  printf '#pragma once\n#include <vector>\n#include <sys/neutrino.h>\nnamespace qnx_mac { template <class T> inline T side() { return T(_NTO_SIDE_CHANNEL); } }\n' \
+  printf '#pragma once\n#include <cstddef>\n#include <sys/neutrino.h>\nnamespace qnx_mac { template <class T> inline T side() { return T(std::size_t{_NTO_SIDE_CHANNEL}); } }\n' \
     > "$work/extensions/header.$ext"
 done
 check "qnx-mac editor writes .clangd for every C++ extension" \

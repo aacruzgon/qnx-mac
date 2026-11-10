@@ -255,8 +255,10 @@ probable, because a program that calls `exit(139)` gives the same status.
   `container` on the Mac, without QNX; `tests/cli.sh` uses a fake `docker`.
 - `tests/editor.sh` runs `qnx-mac editor` in temporary projects and checks with `clangd --check`
   that `tests/gonogo.c`, `tests/gonogo.cpp`, `examples/hello/hello.cpp`, a resource manager, a
-  pulse program, static assertions on QNX's macros and type sizes, C and C++ headers, the SDP's
-  headers and a CMake project have no errors, and that clangd sees exactly the drivers' macros.
+  pulse program, static assertions on QNX's macros and type sizes, C and C++ headers, a file of
+  every C++ extension, the SDP's headers and a CMake project have no errors, in paths with a `'`,
+  and that clangd sees exactly the drivers' macros. It also checks `--print`, existing, linked and
+  read-only files, and the note on Apple's clangd.
 - `tests/gonogo.cpp` and `tests/gonogo.c` exercise what a mismatched toolchain tends to break: static
   constructors, C++ exceptions, libc++ containers, threads, thread-local storage, floating point,
   math, QNX message passing (`MsgSend`, `MsgReceive`, `MsgReply`), FIFO scheduling and
