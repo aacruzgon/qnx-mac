@@ -72,9 +72,16 @@ in_container() {
     "$QNX_MAC_IMAGE" "$@"
 }
 
+# Succeeds if the SDP is installed in the volume and fails if it isn't. If docker itself fails, it
+# stops qnx-mac, because taking that for "not installed" would start a fresh install.
 sdp_installed() {
-  docker volume inspect "$QNX_MAC_VOLUME" >/dev/null 2>&1 &&
-    in_container -- test -f /home/qnxdev/qnx800/qnxsdp-env.sh </dev/null 2>/dev/null
+  local volumes status=0
+  volumes="$(docker volume ls --quiet)" || die "couldn't list the docker volumes"
+  grep -qxF -- "$QNX_MAC_VOLUME" <<< "$volumes" || return 1
+  in_container -- test -f /home/qnxdev/qnx800/qnxsdp-env.sh </dev/null || status=$?
+  [[ $status -le 1 ]] ||
+    die "couldn't check volume $QNX_MAC_VOLUME for an installed SDP (docker exit status $status)"
+  return "$status"
 }
 
 # ---------------------------------------------------------------------------------------------- doctor
