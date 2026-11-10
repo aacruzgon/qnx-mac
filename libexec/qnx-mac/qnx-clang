@@ -84,12 +84,37 @@ case "${1:-}" in
     ;;
 esac
 
-[[ -f "$arch/lib/crt1.o" && -d "$target/usr/include" ]] ||
-  die "QNX target files not found in $QNX_MAC_SYSROOT. Run: qnx-mac setup"
+# --print-compile-flags prints the compile flags below, one per line, for editors and language
+# servers: `qnx-mac editor` writes them into a .clangd file, so that clangd reads a source file as
+# this driver compiles it. It needs only the headers, not the libraries.
+print_flags=false
+if [[ "${1:-}" == --print-compile-flags ]]; then
+  [[ $# -eq 1 ]] || die "--print-compile-flags takes no other arguments"
+  print_flags=true
+  [[ -d "$target/usr/include" ]] ||
+    die "QNX target files not found in $QNX_MAC_SYSROOT. Run: qnx-mac setup"
+else
+  [[ -f "$arch/lib/crt1.o" && -d "$target/usr/include" ]] ||
+    die "QNX target files not found in $QNX_MAC_SYSROOT. Run: qnx-mac setup"
+fi
 
-# -nostdlibinc drops the system include directories but keeps Clang's own (stddef.h, arm_neon.h
-# and so on), which Clang searches after the SDP's. Naming no Clang version or path keeps these flags
-# right for any clangd that reads them from `qnx-mac editor`'s .clangd file, too.
+# A build drops every default include directory with -nostdinc and names Clang's own headers
+# (stddef.h, arm_neon.h and so on) last, through the $QNX_MAC_LLVM link rather than the versioned
+# Cellar folder, so that -MD dependency files stay valid across `brew upgrade llvm`. The printed
+# flags differ in that one place: -nostdlibinc drops the system directories but keeps Clang's own,
+# which Clang searches after the SDP's, the same order. An editor's clangd then uses its own
+# builtin headers, and the flags name no LLVM path or version.
+if [[ "$print_flags" == true ]]; then
+  nostdinc=-nostdlibinc
+  builtin_include=()
+else
+  resource_dirs=("$QNX_MAC_LLVM"/lib/clang/*)
+  resource_dir="${resource_dirs[0]}"
+  [[ -d "$resource_dir/include" ]] || resource_dir="$("$clang" -print-resource-dir)"
+  nostdinc=-nostdinc
+  builtin_include=(-isystem "$resource_dir/include")
+fi
+
 compile_flags=(
   --target=aarch64-unknown-none-elf
   -march=armv8-a
@@ -97,7 +122,7 @@ compile_flags=(
   -fstack-protector-strong
   -fasynchronous-unwind-tables
   -fgnuc-version=12.2.0
-  -nostdlibinc
+  "$nostdinc"
   -D__QNX__=800
   -D__QNXNTO__
   -D__unix__
@@ -113,12 +138,9 @@ else
   compile_flags+=(-D__LANGUAGE_C -D_LANGUAGE_C)
   driver="$clang"
 fi
-compile_flags+=(-isystem "$target/usr/include")
+compile_flags+=(-isystem "$target/usr/include" ${builtin_include[@]+"${builtin_include[@]}"})
 
-# The flags above, one per line, for editors and language servers: `qnx-mac editor` writes them
-# into a .clangd file, so that clangd reads a source file as this driver compiles it.
-if [[ "${1:-}" == --print-compile-flags ]]; then
-  [[ $# -eq 1 ]] || die "--print-compile-flags takes no other arguments"
+if [[ "$print_flags" == true ]]; then
   printf '%s\n' "${compile_flags[@]}"
   exit 0
 fi
