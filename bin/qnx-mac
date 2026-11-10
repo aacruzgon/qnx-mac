@@ -477,11 +477,27 @@ run_program() {
   if ! mkdir "$vm/lock" 2>/dev/null; then
     local holder
     holder="$(cat "$vm/lock/pid" 2>/dev/null || true)"
+    if [[ -z "$holder" ]]; then
+      # Another run may have just made the lock and not written its process id yet.
+      sleep 1
+      holder="$(cat "$vm/lock/pid" 2>/dev/null || true)"
+    fi
     if [[ -n "$holder" ]] && kill -0 "$holder" 2>/dev/null; then
       die "another qnx-mac run (process $holder) is using the virtual machine"
     fi
+    # A run killed outright (kill -9) leaves its QEMU running with the disk image open.
+    local stale
+    stale="$(cat "$vm/lock/qemu.pid" 2>/dev/null || true)"
+    if [[ -n "$stale" && "$(ps -p "$stale" -o comm= 2>/dev/null || true)" == *qemu-system-aarch64 ]]; then
+      kill "$stale" 2>/dev/null || true
+      local i
+      for i in 1 2 3 4 5 6 7 8 9 10; do
+        kill -0 "$stale" 2>/dev/null || break
+        sleep 0.5
+      done
+    fi
     rm -rf "$vm/lock"
-    mkdir "$vm/lock"
+    mkdir "$vm/lock" 2>/dev/null || die "another qnx-mac run took the virtual machine at the same time; try again"
   fi
   echo $$ > "$vm/lock/pid"
   # The trap runs after this function returns, so run_cleanup reads globals.
@@ -553,6 +569,7 @@ EOF
     -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-device,rng=rng0 \
     -kernel "$vm/image/output/ifs.bin" -serial file:"$vm/console.log" </dev/null >"$vm/qemu.log" 2>&1 &
   QEMU_PID=$!
+  echo "$QEMU_PID" > "$vm/lock/qemu.pid"
 
   local status=0
   perl "$root/libexec/qnx-mac/watch-console.pl" "$vm/console.log" "$token" "$QEMU_PID" "$timeout" \
