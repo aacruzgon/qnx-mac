@@ -117,14 +117,18 @@ qnx-mac: wrote /Users/you/.qnx-mac/qnx800/.clangd, so that the SDP's headers ope
 
 The project's `.clangd` adds the drivers' own compile flags, which `qnx-clang --print-compile-flags`
 prints, to each file by its extension: the target, QNX's predefined macros (`__QNX__=800`,
-`__QNXNTO__` and the rest), and the SDP's C headers, with its libc++ headers for C++. `.c` files get
-`qnx-clang`'s flags; `.cc`, `.cp`, `.cpp`, `.cxx`, `.c++` and `.cppm` files get `qnx-clang++`'s; and
-`.hh`, `.hpp`, `.hxx`, `.h++`, `.ipp`, `.tpp`, `.txx` and `.inl` files are read as C++ headers. `.h`
-files are read as C++ if the project has a file with one of those C++ extensions, and as C otherwise;
-`--headers c` or `--headers c++` chooses. clangd matches extensions without regard to case on
-macOS, so `.C` and `.H` files are read as C. qnx-mac then writes a `.clangd` at the root of the target files too, so that the SDP's
-headers that go to definition opens are read with QNX's flags. If the target files aren't writable,
-it warns and carries on: the project's `.clangd` works without it.
+`__QNXNTO__` and the rest), and the SDP's C headers, with its libc++ headers for C++.
+
+- `.c` files get `qnx-clang`'s flags.
+- `.cc`, `.cp`, `.cpp`, `.cxx`, `.c++` and `.cppm` files get `qnx-clang++`'s.
+- `.hh`, `.hpp`, `.hxx`, `.h++`, `.ipp`, `.tpp`, `.txx` and `.inl` files are read as C++ headers.
+- `.h` files are read as C++ if the project has a file with one of those C++ extensions, and as C
+  otherwise. `--headers c` or `--headers c++` chooses.
+- clangd matches extensions without regard to case on macOS, so `.C` and `.H` files are read as C.
+
+qnx-mac then writes a `.clangd` at the root of the target files too, so that the SDP's headers that
+go to definition opens are read with QNX's flags. If the target files aren't writable, it warns and
+carries on: the project's `.clangd` works without it.
 
 - **Single files and Make projects** need nothing else. If a Makefile passes flags of its own, such
   as `-Iinclude` or `-DDEBUG`, list them one per line in a `compile_flags.txt` next to the
@@ -133,6 +137,14 @@ it warns and carries on: the project's `.clangd` works without it.
   `build/compile_commands.json` by itself, takes each file's own flags from it and adds the QNX
   flags from `.clangd`. For another build directory, link its `compile_commands.json` into the
   project's root.
+- **Mixed C and C++ projects**, in particular CMake ones: every `.h` file follows `--headers`, which
+  is C++ as soon as the project has one C++ file. For a header that only `.c` files include, clangd
+  would have inferred C from the compile database, but the `.clangd` comes after it and reads the
+  header as C++, so C-only code such as `char *b = malloc(n);` shows false errors. If your `.h`
+  files are mostly C, run `qnx-mac editor --force --headers c`, and give C++ headers a C++
+  extension such as `.hpp`. Otherwise keep the C code and its headers in a directory of their own,
+  outside the C++ project's, and run `qnx-mac editor --headers c` there. A `.clangd` in a
+  subdirectory doesn't do it: clangd adds its flags to the parent's instead of replacing them.
 
 The `.clangd` contains absolute paths to your target files, so keep it out of version control, and
 run `qnx-mac editor --force` again after moving them or updating qnx-mac. qnx-mac never replaces an
@@ -146,8 +158,8 @@ Point your editor at Homebrew's clangd, `/opt/homebrew/opt/llvm/bin/clangd`: it 
 (23.1.5). Editors start the `clangd` they find on `PATH` by default, and on a Mac that is Apple's,
 `/usr/bin/clangd`, from the Command Line Tools, since Homebrew's LLVM isn't on `PATH`. Apple's
 clangd reads C++ as C++14 by default, where `qnx-clang++` uses C++17, so C++17 code shows false
-errors such as `no template named 'optional' in namespace 'std'`. `qnx-mac editor` prints a note when
-the `clangd` on `PATH` is Apple's, or when there is none.
+errors such as `no template named 'optional' in namespace 'std'`. `qnx-mac editor` prints a note
+when the `clangd` on `PATH` is Apple's, or when there is none.
 
 - **Zed** uses a `clangd` on `PATH` if it runs, and otherwise downloads its own. In Zed's
   `settings.json`:
@@ -165,8 +177,8 @@ the `clangd` on `PATH` is Apple's, or when there is none.
   ```
 
 The `.clangd` doesn't set `-std`: its flags come after a compile database's, so it would override a
-CMake project's own `-std=c++20`. The flags name no Clang path or version, so a clangd that an editor
-downloads by itself should work too, but it isn't tested.
+CMake project's own `-std=c++20`. The flags name no Clang path or version, so a clangd that an
+editor downloads by itself should work too, but it isn't tested.
 
 clangd's `--query-driver` option isn't needed and isn't enough: it reads include paths and the
 target from a driver, but not QNX's predefined macros.
