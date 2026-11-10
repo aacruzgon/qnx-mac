@@ -1,0 +1,142 @@
+---
+name: qnx-mac
+description: Build C and C++ programs for QNX 8.0 (aarch64le) natively on an Apple Silicon Mac and run them on QNX in QEMU with the qnx-mac CLI, reading JSON results. Use when asked to write, port, compile, link, test or debug a QNX program on a Mac; when a project uses qnx-clang, qnx-clang++, qnx-ar or `qnx-mac run`; or when checking that code works on QNX (message passing, pulses, resource managers, threads, POSIX on QNX Neutrino). Not for installing the QNX SDP, which the person does themselves.
+license: Apache-2.0
+compatibility: macOS on Apple Silicon with qnx-mac set up (QNX SDP 8.0 installed under the person's license), Homebrew LLVM and lld, QEMU and a Docker-compatible container runtime.
+---
+
+# qnx-mac
+
+qnx-mac compiles and links QNX 8.0 aarch64le programs on the Mac with Homebrew Clang and lld, and
+runs them on QNX 8.0 in QEMU. Use it in a loop: build, run, read the JSON, fix, run again.
+
+## 1. Find the CLI
+
+Run `command -v qnx-mac`. If it isn't on `PATH`, this skill is usually a link into a qnx-mac
+checkout: the CLI is `<checkout>/bin/qnx-mac`, where `<checkout>` is two folders above the real
+path of this skill's folder (`cd <skill folder> && pwd -P`). Otherwise ask the person where
+qnx-mac is. The examples below write `qnx-mac`; use the full path if it isn't on `PATH`.
+
+## 2. Check the setup
+
+```sh
+qnx-mac doctor --json
+```
+
+It prints `{"ok":true|false,"checks":[{"name","status","detail","fix"?}...]}`. `status` is `ok`,
+`warn`, `fail`, or `skip` (not checked because an earlier check failed), and `fix`, when present,
+says how to repair it. `ok` is false when any check is `fail`.
+
+- `sdp`, `license` or `target-files` not ok: stop and ask the person to run `qnx-mac setup` in their
+  own terminal. It asks for their myQNX email and password. **Never run `qnx-mac setup` yourself,
+  and never ask for, type or handle myQNX credentials or license keys.**
+- `clang`, `lld` or `qemu` not ok: the fix is `brew install llvm lld` or `brew install qemu`. Ask
+  before installing. Without QEMU (`warn`) you can build but not run.
+- `container-runtime` not ok: ask the person to start OrbStack or Docker Desktop.
+
+A broken setup is the person's to fix. Don't work around it by copying SDP files or editing
+`~/.qnx-mac`.
+
+## 3. Build
+
+For one compiler command, use `qnx-mac build --json` with gcc-style arguments:
+
+```sh
+qnx-mac build --json -std=c++17 -O2 -Wall main.cpp util.cpp -o app
+```
+
+```json
+{"ok":true,"exit_code":0,"seconds":0.18,"output":"app","diagnostics":"",
+ "machine":"AArch64","interpreter":"/usr/lib/ldqnx-64.so.2","needed":["libc.so.6","libgcc_s.so.1"],"bytes":7184}
+```
+
+On a failure, `ok` is false, `exit_code` is the compiler's and `diagnostics` has the compiler's
+messages, with file and line numbers as usual. `machine`, `interpreter`, `needed` and `bytes` appear
+only when an executable was written.
+
+For Make, CMake or several commands, put the drivers on `PATH` first:
+
+```sh
+eval "$(qnx-mac env)"   # PATH, CC=qnx-clang CXX=qnx-clang++ AR=qnx-ar RANLIB=qnx-ranlib STRIP=qnx-strip NM=qnx-nm
+make
+cmake -S . -B build -DCMAKE_SYSTEM_NAME=QNX -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+  -DCMAKE_C_COMPILER=qnx-clang -DCMAKE_CXX_COMPILER=qnx-clang++ && cmake --build build
+```
+
+`qnx-clang` and `qnx-clang++` behave like `gcc` and `g++` (`-c`, `-o`, `-I`, `-D`, `-L`, `-l`,
+`-Wl,`, `-MD`, `@file` and so on). Things to know:
+
+- Use `qnx-ar`, `qnx-ranlib`, `qnx-strip` and the other `qnx-` tools, never macOS's `ar`,
+  `ranlib` or `strip`: those only handle Mach-O, and a library made with them links as if empty.
+- Refused on purpose: `-shared`, `-static`, `-no-pie`, `-flto`, `-fsanitize=`, and `--target`,
+  `-target` or `-arch`. Build executables (position-independent, dynamically linked against
+  QNX's libc), link your own code as static libraries made with `qnx-ar`, and test without
+  sanitizers. Don't try to get around these refusals.
+- `-lpthread`, `-lrt` and `-ldl` are accepted and dropped, because QNX's libc has those functions.
+  Sockets need `-lsocket`.
+- Programs see `__QNX__` (800) and `__QNXNTO__`, as with qcc. QNX APIs are in the SDP's headers:
+  `<sys/neutrino.h>` (channels, `ConnectAttach`, `MsgSend`, `MsgReceive`, `MsgReply`,
+  `MsgSendPulse`, `MsgReceivePulse`, `ClockCycles`), `<sys/dispatch.h>` and `<sys/iofunc.h>`
+  (resource managers), `<sys/syspage.h>`. To check a declaration, constant or struct, read the
+  header itself rather than guessing: they're in `~/.qnx-mac/qnx800/target/qnx/usr/include`, or
+  in `$QNX_MAC_SYSROOT/target/qnx/usr/include` when `QNX_MAC_SYSROOT` is set.
+- `QNX_MAC_VERBOSE=1` prints the clang and ld.lld commands the drivers run.
+- `qnx-mac container qcc ...` runs QNX's own qcc in the x86-64 container (slow, emulated). Use it
+  only to compare with qcc, not for normal builds.
+
+## 4. Run on QNX
+
+```sh
+qnx-mac run --json [--file <file>]... [--timeout <seconds>] <program> [args...]
+```
+
+`<program>` is the executable on the Mac, as a relative or absolute path. qnx-mac exits with the
+same status as `exit_code`, so `$?` works in scripts too.
+
+```json
+{"ok":true,"exit_code":0,"signal":null,"boot_seconds":25.0,"run_seconds":0.0,"output":"three=3"}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `ok` | true only when the program exited 0 |
+| `exit_code` | The program's exit status, or 124, 125 or 126 below |
+| `signal` | For a status of 128 plus a signal number, the signal it probably was (`"SIGSEGV"` for 139), else null |
+| `boot_seconds`, `run_seconds` | Time to boot QNX and time the program ran; null if it didn't get that far |
+| `output` | The program's stdout and stderr, interleaved, with `\r\n` turned into `\n` |
+| `error` | Only on 124, 125 or 126: what went wrong |
+| `console_tail` | Only when QNX didn't finish booting: its last console lines, to see how far it got |
+
+| Exit status | Meaning | What to do |
+| --- | --- | --- |
+| The program's | It ran and exited with that status | Read `output` |
+| 124 | The timeout passed, counted from the start of the image build | Look for a hang or deadlock in the program; raise `--timeout` only if it's slow on purpose |
+| 125 | QEMU stopped before the program finished | Read `error` and `console_tail`; the program may have shut down or rebooted QNX |
+| 126 | qnx-mac couldn't run it: bad option, VM busy, Docker not running, image build failed | Read `error`; for "another qnx-mac run ... is using the virtual machine", wait and retry, don't kill it |
+
+How a run works, and what it means for testing:
+
+- Every run builds a fresh image and boots QNX, about 30 seconds, under CPU emulation. Put many
+  checks in one test program that prints a line per check and exits non-zero if any failed,
+  rather than running many small programs.
+- One virtual machine at a time: run qnx-mac runs one after another, never in parallel.
+- The program runs as root from `/data/var/tmp`, with no network and no standard input (reads get
+  end of file). Arguments after the program are passed to it.
+- The program and each `--file` are installed in `/system/qnx-mac/`. File names may only use
+  letters, digits and `. _ + -`. Open a data file as `/system/qnx-mac/<name>`.
+- Output is collected until the program exits. Output from a background process it started is
+  lost after that, so wait for children before returning.
+- QEMU emulates the CPU, so time measured inside QNX doesn't reflect real hardware. Don't treat
+  timings as benchmarks.
+- If the tool you run commands with has a timeout, make it longer than `--timeout` (default 300
+  seconds) plus a minute.
+
+## Example loop
+
+```sh
+qnx-mac build --json -std=c++17 -Wall -O2 test_server.cpp -o test_server
+qnx-mac run --json --timeout 120 test_server --iterations 100
+```
+
+If the build fails, fix the code from `diagnostics`. If the run fails, read `output`, `signal` and
+`error`, fix, and build and run again. Report the final `output` and exit status to the person.

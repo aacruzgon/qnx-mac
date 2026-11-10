@@ -97,6 +97,29 @@ itself because their names share the compiler's `qnx-` prefix.
 `-lpthread`, `-lrt` and `-ldl` are accepted and dropped, because QNX's libc provides those
 functions and the libraries don't exist. Set `QNX_MAC_VERBOSE=1` to see the commands that run.
 
+## Coding agents
+
+`doctor`, `build` and `run` take `--json` and print one result object, so a coding agent can build
+a program, run it on QNX, read the result and fix its code in a loop.
+[skills/qnx-mac/SKILL.md](skills/qnx-mac/SKILL.md) is an [Agent Skill](https://agentskills.io) that
+teaches an agent that loop: the JSON fields, the exit statuses, what the QNX virtual machine
+provides, and what it must leave to you, such as `qnx-mac setup` and your myQNX login.
+
+Agents working in this repository find the skill by themselves: Claude Code through
+`.claude/skills/` and Codex through `.agents/skills/`, which both link to `skills/qnx-mac`. To use
+it in your own projects, link it into your user skills folder:
+
+```sh
+ln -s "$PWD/skills/qnx-mac" ~/.claude/skills/qnx-mac   # Claude Code
+ln -s "$PWD/skills/qnx-mac" ~/.agents/skills/qnx-mac   # Codex and other Agent Skills tools
+```
+
+Run these from the qnx-mac checkout, after creating the skills folder if it doesn't exist yet
+(`mkdir -p ~/.claude/skills`).
+
+For agents that change qnx-mac itself, [AGENTS.md](AGENTS.md) has the project's rules and checks.
+Claude Code reads it through [CLAUDE.md](CLAUDE.md), which imports it.
+
 ## How it works
 
 Clang doesn't accept QNX target triples yet
