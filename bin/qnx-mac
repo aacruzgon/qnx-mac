@@ -568,7 +568,7 @@ EOF
   # building. With --init and this setting, tini passes it to all of them.
   local build_status=0
   # shellcheck disable=SC2016  # expanded in the container
-  in_container --init -e TINI_KILL_PROCESS_GROUP=1 -v "$vm:$vm" -w "$vm/image" -- bash -c \
+  in_container --init -e TINI_KILL_PROCESS_GROUP=1 --mount "$(bind_mount "$vm" "$vm")" -w "$vm/image" -- bash -c \
     'source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null; exec mkqnximage "$@"' _ \
     --type=qemu --arch=aarch64le --noprompt --ssh-ident=none --hostname=qnx-mac ${force[@]+"${force[@]}"} --build \
     </dev/null >"$vm/image-build.log" 2>&1 || build_status=$?
