@@ -345,16 +345,19 @@ build() {
   fi
   [[ $# -gt 0 ]] || die "usage: qnx-mac build [--json] <compiler arguments>, for example: qnx-mac build main.cpp -o main"
 
-  # Pick the driver from the source names, and find the output: the -o file, or a.out for a link.
+  # Pick the driver from the language, and find the output: the -o file, or a.out for a link.
   # Without -o, -c, -S, -E and -M write next to the source or to standard output.
   local driver="$root/bin/qnx-clang" arg next="" output="" link=true
   for arg in "$@"; do
     case "$next" in
       output) output="$arg"; next=""; continue ;;
+      language) [[ "$arg" == c++* ]] && driver="$root/bin/qnx-clang++"; next=""; continue ;;
     esac
     case "$arg" in
       -o) next=output ;;
       -o*) output="${arg#-o}" ;;
+      -x) next=language ;;
+      -xc++*) driver="$root/bin/qnx-clang++" ;;
       -c | -S | -E | -M | -MM | -fsyntax-only) link=false ;;
       *.cc | *.cp | *.cpp | *.cxx | *.c++ | *.C | *.ii) driver="$root/bin/qnx-clang++" ;;
     esac
