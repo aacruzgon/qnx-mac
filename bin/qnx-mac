@@ -56,8 +56,15 @@ image_ready() {
   docker image inspect "$QNX_MAC_IMAGE" >/dev/null 2>&1
 }
 
-# Run a command in the tools container: the SDP volume is the home directory and the current
-# directory is mounted at the same path. Extra docker options come before "--".
+# A --mount value that binds a host path into the container. Unlike -v, it takes paths containing ":",
+# and the CSV quoting lets them contain "," and '"'. Usage: bind_mount <host path> <path> [readonly]
+bind_mount() {
+  local q='"'
+  printf 'type=bind,"src=%s","dst=%s"%s' "${1//$q/$q$q}" "${2//$q/$q$q}" "${3:+,$3}"
+}
+
+# Run a command in the tools container, with the SDP volume as the home directory. Extra docker
+# options come before "--". --pull never keeps docker from looking for the image on Docker Hub.
 in_container() {
   local docker_args=()
   while [[ $# -gt 0 && "$1" != -- ]]; do
@@ -65,9 +72,9 @@ in_container() {
     shift
   done
   shift
-  docker run --rm -i --platform "$QNX_MAC_PLATFORM" \
+  docker run --rm -i --pull never --platform "$QNX_MAC_PLATFORM" \
     -v "$QNX_MAC_VOLUME:/home/qnxdev" \
-    -v "$root/container:/opt/qnx-mac:ro" \
+    --mount "$(bind_mount "$root/container" /opt/qnx-mac readonly)" \
     ${docker_args[@]+"${docker_args[@]}"} \
     "$QNX_MAC_IMAGE" "$@"
 }
@@ -228,6 +235,8 @@ setup() {
   docker_ready || die "the container runtime isn't running: start OrbStack or Docker Desktop"
 
   mkdir -p "$QNX_MAC_HOME/logs" "$QNX_MAC_SYSROOT"
+  # A bind mount needs an absolute path.
+  QNX_MAC_SYSROOT="$(cd "$QNX_MAC_SYSROOT" && pwd)"
 
   if ! image_ready; then
     echo "== Building the tools image $QNX_MAC_IMAGE (x86-64 Linux, a few minutes)"
@@ -273,7 +282,8 @@ Download Center > QNX Software Center, then run qnx-mac setup again, or pass --i
     trap 'docker kill "$setup_container" >/dev/null 2>&1 || true' EXIT
     trap 'exit 130' INT TERM
     local mounts=(--name "$setup_container" -e "QNX_MODE=$mode" -e "QNX_PACKAGES=$packages")
-    [[ -n "$installer" ]] && mounts+=(-v "$(cd "$(dirname "$installer")" && pwd)/$(basename "$installer"):/opt/installer.run:ro")
+    [[ -n "$installer" ]] &&
+      mounts+=(--mount "$(bind_mount "$(cd "$(dirname "$installer")" && pwd)/$(basename "$installer")" /opt/installer.run readonly)")
     printf '%s\n%s\n' "$user" "$password" |
       in_container "${mounts[@]}" -- bash /opt/qnx-mac/install-sdp.sh 2>&1 |
       tee "$log" &
@@ -285,7 +295,7 @@ Download Center > QNX Software Center, then run qnx-mac setup again, or pass --i
   fi
 
   echo "== Copying the target files to $QNX_MAC_SYSROOT"
-  in_container -v "$QNX_MAC_SYSROOT:/out" -- bash /opt/qnx-mac/sync-target.sh </dev/null
+  in_container --mount "$(bind_mount "$QNX_MAC_SYSROOT" /out)" -- bash /opt/qnx-mac/sync-target.sh </dev/null
   echo
   doctor
 }
@@ -357,10 +367,11 @@ case "${1:-help}" in
     shift
     [[ $# -gt 0 ]] || die "usage: qnx-mac container <command> [args...]"
     docker_ready || die "the container runtime isn't running: start OrbStack or Docker Desktop"
+    image_ready || die "the tools image $QNX_MAC_IMAGE isn't built yet: run qnx-mac setup"
     tty_args=()
     [[ -t 0 && -t 1 ]] && tty_args=(-t)
     # shellcheck disable=SC2016  # expanded in the container
-    in_container ${tty_args[@]+"${tty_args[@]}"} -v "$PWD:$PWD" -w "$PWD" -- \
+    in_container ${tty_args[@]+"${tty_args[@]}"} --mount "$(bind_mount "$PWD" "$PWD")" -w "$PWD" -- \
       bash -c 'source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null; exec "$@"' _ "$@"
     ;;
   env)
