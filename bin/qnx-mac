@@ -79,12 +79,17 @@ in_container() {
     "$QNX_MAC_IMAGE" "$@"
 }
 
+volume_exists() {
+  local volumes
+  volumes="$(docker volume ls --quiet)" || die "couldn't list the docker volumes"
+  grep -qxF -- "$QNX_MAC_VOLUME" <<< "$volumes"
+}
+
 # Succeeds if the SDP is installed in the volume and fails if it isn't. If docker itself fails, it
 # stops qnx-mac, because taking that for "not installed" would start a fresh install.
 sdp_installed() {
-  local volumes status=0
-  volumes="$(docker volume ls --quiet)" || die "couldn't list the docker volumes"
-  grep -qxF -- "$QNX_MAC_VOLUME" <<< "$volumes" || return 1
+  local status=0
+  volume_exists || return 1
   in_container -- test -f /home/qnxdev/qnx800/qnxsdp-env.sh </dev/null || status=$?
   [[ $status -le 1 ]] ||
     die "couldn't check volume $QNX_MAC_VOLUME for an installed SDP (docker exit status $status)"
@@ -95,7 +100,13 @@ sdp_installed() {
 
 doctor() {
   local json=false
-  [[ "${1:-}" == --json ]] && json=true
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --json) json=true ;;
+      *) die "unknown doctor option: $1" ;;
+    esac
+    shift
+  done
 
   local names=() states=() details=() fixes=()
   check() {
@@ -210,27 +221,39 @@ doctor() {
 # used to build images that run in QEMU on the Mac.
 EXTRA_PACKAGES="com.qnx.qnx800.target.qemuvirt,com.qnx.qnx800.target.driver.virtio,com.qnx.qnx800.target.driver.virtio.devb,com.qnx.qnx800.target.driver.virtio.devc,com.qnx.qnx800.target.driver.virtio.startup,com.qnx.qnx800.target.net.devsvirtio"
 
-# Prints the newest installer in ~/Downloads, skipping empty files (a download in progress).
+# Prints the newest installer in ~/Downloads, skipping empty files (a download in progress), or stops.
 find_installer() {
   local candidate newest=""
   for candidate in "$HOME"/Downloads/qnx-setup-*-linux.run; do
     [[ -f "$candidate" && -s "$candidate" && ( -z "$newest" || "$candidate" -nt "$newest" ) ]] &&
       newest="$candidate"
   done
-  [[ -n "$newest" ]] && echo "$newest"
+  [[ -n "$newest" ]] || die "no QNX Software Center installer found in ~/Downloads. Download the Linux \
+Hosts version (qnx-setup-*-linux.run) from myQNX: Download Center > QNX Software Center, then run \
+qnx-mac setup again, or pass --installer <file>."
+  echo "$newest"
 }
 
 setup() {
   local installer="" packages="" sync_only=false
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --installer) installer="${2:?--installer needs a file}"; shift ;;
-      --package) packages="${2:?--package needs a package id}"; shift ;;
+      --installer)
+        [[ -n "${2:-}" ]] || die "--installer needs a file"
+        installer="$2"
+        shift ;;
+      --package)
+        [[ -n "${2:-}" ]] || die "--package needs a package id"
+        packages="${packages:+$packages,}$2"
+        shift ;;
       --sync-only) sync_only=true ;;
       *) die "unknown setup option: $1" ;;
     esac
     shift
   done
+  [[ "$sync_only" == false || ( -z "$installer" && -z "$packages" ) ]] ||
+    die "--sync-only only copies the target files, so it can't be used with --installer or --package"
+  [[ -z "$installer" || -f "$installer" ]] || die "installer not found: $installer"
 
   [[ -x "$QNX_MAC_LLVM/bin/clang" && -x "$QNX_MAC_LLD/bin/ld.lld" ]] ||
     die "stock LLVM is needed first: brew install llvm lld"
@@ -239,6 +262,13 @@ setup() {
   mkdir -p "$QNX_MAC_HOME/logs" "$QNX_MAC_SYSROOT"
   # A bind mount needs an absolute path.
   QNX_MAC_SYSROOT="$(cd "$QNX_MAC_SYSROOT" && pwd)"
+
+  # Without the volume this is a fresh install: find the installer before building the image.
+  if ! volume_exists; then
+    [[ "$sync_only" == false ]] ||
+      die "no SDP is installed in volume $QNX_MAC_VOLUME yet: run qnx-mac setup without --sync-only"
+    [[ -n "$installer" ]] || installer="$(find_installer)" || exit 1
+  fi
 
   if ! image_ready; then
     echo "== Building the tools image $QNX_MAC_IMAGE (x86-64 Linux, a few minutes)"
@@ -259,10 +289,7 @@ setup() {
       echo "== Adding packages to the installed SDP: $packages"
     else
       packages="$EXTRA_PACKAGES${packages:+,$packages}"
-      [[ -n "$installer" ]] || installer="$(find_installer)" || die "no QNX Software Center installer \
-found in ~/Downloads. Download the Linux Hosts version (qnx-setup-*-linux.run) from myQNX: \
-Download Center > QNX Software Center, then run qnx-mac setup again, or pass --installer <file>."
-      [[ -f "$installer" ]] || die "installer not found: $installer"
+      [[ -n "$installer" ]] || installer="$(find_installer)" || exit 1
       echo "== Installing QNX SDP 8.0 with $(basename "$installer")"
     fi
 
@@ -294,6 +321,7 @@ Download Center > QNX Software Center, then run qnx-mac setup again, or pass --i
     unset password
   elif [[ "$sync_only" == false ]]; then
     echo "== QNX SDP is already installed in volume $QNX_MAC_VOLUME"
+    [[ -z "$installer" ]] || echo "qnx-mac: the SDP is installed, so --installer isn't used" >&2
   fi
 
   echo "== Copying the target files to $QNX_MAC_SYSROOT"
