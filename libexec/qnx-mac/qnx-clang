@@ -86,8 +86,32 @@ run() {
   "$@"
 }
 
-# Without a link step, every argument goes to Clang unchanged.
+# Options whose value is the next argument. -z and -e go to the linker; the rest go to the compiler.
+# Call it only for options: a function call in bash 3.2 copies all the positional parameters.
+takes_value() {
+  case "$1" in
+    -o | -x | -l | -L | -u | -T | -z | -e | -Xlinker | \
+      -I | -D | -U | -A | -B | -include | -imacros | -isystem | -iquote | -idirafter | -iprefix | \
+      -iwithprefix | -iwithprefixbefore | -isysroot | --sysroot | -imultilib | -include-pch | \
+      -ivfsoverlay | -MF | -MT | -MQ | -MJ | -Xclang | -Xpreprocessor | -Xassembler | -mllvm | \
+      --param)
+      return 0 ;;
+  esac
+  return 1
+}
+
+# Without a link step, every argument goes to Clang unchanged. Skip option values: in
+# `-Xlinker -E`, -E is for the linker, not a request to preprocess.
+skip=false
 for arg in "$@"; do
+  if [[ "$skip" == true ]]; then
+    skip=false
+    continue
+  fi
+  if [[ "$arg" == -* ]] && takes_value "$arg"; then
+    skip=true
+    continue
+  fi
   case "$arg" in
     -c | -S | -E | -M | -MM | -fsyntax-only)
       [[ "$verbose" != 0 ]] && set -- -v "$@"
@@ -120,8 +144,6 @@ while [[ $# -gt 0 ]]; do
     -o*) output="${arg#-o}" ;;
     -x) current_x="${2:?-x needs a language}"; shift ;;
     -x*) current_x="${arg#-x}" ;;
-    -I | -D | -U | -include | -imacros | -isystem | -iquote | -idirafter | -MF | -MT | -MQ | -Xclang)
-      compile_args+=("$arg" "${2:?$arg needs a value}"); shift ;;
     -target | --target=* | -arch)
       die "$arg is not supported: $name always builds for QNX 8.0 aarch64le" ;;
     -shared | -static | -no-pie | -flto* | -fsanitize=*)
@@ -129,7 +151,7 @@ while [[ $# -gt 0 ]]; do
     -lpthread | -lrt | -ldl)
       # QNX's libc provides POSIX threads, real-time and dynamic loading; these libraries don't exist.
       [[ "$verbose" != 0 ]] && echo "$name: ignoring $arg, QNX's libc provides it" >&2 ;;
-    -l | -L | -u | -T)
+    -l | -L | -u | -T | -z | -e)
       link_items+=("$arg" "${2:?$arg needs a value}"); shift ;;
     -l* | -L* | -u* | -T*) link_items+=("$arg") ;;
     -Wl,*)
@@ -144,7 +166,14 @@ while [[ $# -gt 0 ]]; do
     -nostartfiles) start_files=false ;;
     -nodefaultlibs) default_libs=false ;;
     -v) verbose=1; compile_args+=("$arg") ;;
-    -*) compile_args+=("$arg") ;;
+    -*)
+      if takes_value "$arg"; then
+        compile_args+=("$arg" "${2:?$arg needs a value}")
+        shift
+      else
+        compile_args+=("$arg")
+      fi
+      ;;
     *.c | *.cc | *.cp | *.cpp | *.cxx | *.c++ | *.C | *.i | *.ii | *.s | *.S) source_slot "$arg" ;;
     *) if [[ -n "$current_x" && "$current_x" != none ]]; then source_slot "$arg"; else link_items+=("$arg"); fi ;;
   esac

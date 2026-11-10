@@ -58,6 +58,17 @@ env_exports() {
 }
 check "qnx-mac env sets CC, CXX, AR, RANLIB, STRIP and NM" env_exports
 
+# Options with a separate value, in a one-step compile and link.
+links() {
+  local output="$1"
+  shift
+  "$bin/qnx-clang" "$@" -o "$output" && is_qnx_program "$output"
+}
+check "-z noexecstack a.c b.c" links z -z noexecstack a.c b.c
+check "--sysroot <dir> a.c b.c" links sysroot --sysroot /tmp a.c b.c
+check "-isysroot <dir> a.c b.c" links isysroot -isysroot /nonexistent a.c b.c
+check "-Xlinker -E is not preprocess-only" links xlinker -Xlinker -E a.c b.c
+
 if [[ ${#failed[@]} -gt 0 ]]; then
   echo "driver-args: FAILED ${#failed[@]} of $((passed + ${#failed[@]}))"
   exit 1
