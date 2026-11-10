@@ -1,0 +1,250 @@
+#!/bin/bash
+# Check that `qnx-mac editor` makes clangd read QNX sources as qnx-clang and qnx-clang++ compile
+# them: clangd --check must find no errors in tests/gonogo.c, tests/gonogo.cpp,
+# examples/hello/hello.cpp and the programs in tests/editor, see the same macros as the drivers, and
+# work with a CMake compile_commands.json. Runs on the Mac only, without QEMU: it needs Homebrew's
+# clangd and the target files from `qnx-mac setup`. Exits 0 when every check passes.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=../libexec/qnx-mac/config.sh
+source "$root/libexec/qnx-mac/config.sh"
+clangd="$QNX_MAC_LLVM/bin/clangd"
+[[ -x "$clangd" ]] || { echo "editor: clangd not found at $clangd: brew install llvm"; exit 1; }
+[[ -d "$QNX_MAC_SYSROOT/target/qnx/usr/include" ]] ||
+  { echo "editor: no QNX target files in $QNX_MAC_SYSROOT: run qnx-mac setup"; exit 1; }
+
+# clangd reads .clangd files from a file's real path, after following symbolic links.
+work="$(cd "$(mktemp -d)" && pwd -P)"
+trap 'rm -rf "$work"' EXIT
+
+# qnx-mac editor writes a .clangd at the root of the target files. To leave ~/.qnx-mac alone, the
+# test uses target files of its own: a copy of the headers, which clangd must find under the copy's
+# real path, and links to the libraries.
+sysroot="$work/sysroot"
+mkdir -p "$sysroot/target/qnx/usr"
+cp -R "$QNX_MAC_SYSROOT/target/qnx/usr/include" "$sysroot/target/qnx/usr/"
+ln -s "$QNX_MAC_SYSROOT/target/qnx/aarch64le" "$sysroot/target/qnx/aarch64le"
+ln -s "$QNX_MAC_SYSROOT/gcc" "$sysroot/gcc"
+export QNX_MAC_SYSROOT="$sysroot"
+include="$sysroot/target/qnx/usr/include"
+
+passed=0
+failed=()
+
+# check <name> <command...>: run the command in the work directory and record the result.
+check() {
+  local name="$1"
+  shift
+  if (cd "$work" && "$@") > "$work/log" 2>&1; then
+    passed=$((passed + 1))
+    echo "ok   $name"
+  else
+    failed+=("$name")
+    echo "FAIL $name"
+    sed 's/^/     /' "$work/log" | tail -25
+  fi
+}
+
+# clangd_check <file>: clangd --check finds no errors in the file, compiling it for QNX. The log is
+# kept in <file>.clangd.log. --check-locations=false skips the per-token checks of hover and
+# refactorings, which say nothing about the compile flags and are slow.
+clangd_check() {
+  local status=0
+  (cd "$(dirname "$1")" && "$clangd" --check="$1" --check-locations=false) > "$1.clangd.log" 2>&1 || status=$?
+  grep '^E\[' "$1.clangd.log" || true
+  [[ $status == 0 ]] || { echo "clangd --check exited $status"; return 1; }
+  grep -q -- '-triple aarch64-unknown-none-elf' "$1.clangd.log" || { echo "not compiled for aarch64-unknown-none-elf"; return 1; }
+}
+
+# The project: the repository's QNX programs, the editor test programs and a C++ header.
+project="$work/project"
+mkdir -p "$project"
+cp "$root/tests/gonogo.c" "$root/tests/gonogo.cpp" "$root/examples/hello/hello.cpp" \
+  "$root/tests/editor/"*.c "$root/tests/editor/"*.cpp "$project/"
+cat > "$project/channel.h" <<'EOF'
+// A C++ header: it is valid only when clangd reads .h files as C++.
+#pragma once
+#include <sys/neutrino.h>
+namespace qnx_mac {
+inline int side_channel() { return _NTO_SIDE_CHANNEL; }
+}
+EOF
+
+# Without the configuration, clangd uses the Mac's target and headers: this is what the test is for.
+no_config() {
+  mkdir -p bare && cp "$root/tests/gonogo.c" bare/ &&
+    ! clangd_check "$work/bare/gonogo.c" > /dev/null &&
+    grep -q "'sys/neutrino.h' file not found" bare/gonogo.c.clangd.log &&
+    grep -q -- '-triple arm64-apple-macosx' bare/gonogo.c.clangd.log
+}
+check "without .clangd, clangd reports QNX headers missing" no_config
+
+write_config() {
+  "$root/bin/qnx-mac" editor "$project" && [[ -f "$project/.clangd" && -f "$sysroot/.clangd" ]] &&
+    grep -q "'-D__QNX__=800'" "$project/.clangd" && grep -q '^    - .-xc++-header.$' "$project/.clangd"
+}
+check "qnx-mac editor writes .clangd, with .h files as C++ in a C++ project" write_config
+
+for file in gonogo.c gonogo.cpp hello.cpp resmgr.c pulse.c abi.c abi.cpp channel.h; do
+  check "clangd: $file" clangd_check "$project/$file"
+done
+
+# The macros clangd sees are exactly the driver's: run clangd's command with -E -dM in place of
+# -fsyntax-only, and compare all the macros, predefined and from the headers, with the driver's.
+same_macros() {
+  local file="$1" driver="$2" args=() arg
+  while IFS= read -r -d '' arg; do
+    args+=("$arg")
+  done < <(perl -ne 'if (/(?:fallback command|command from CDB) is: \[[^]]*\] (.*)$/) {
+      my @a = split / /, $1; shift @a; for (@a) { last if $_ eq "--"; print "$_\0" } exit }' "$file.clangd.log")
+  [[ ${#args[@]} -gt 0 ]] || { echo "no compile command in $file.clangd.log"; return 1; }
+  "$QNX_MAC_LLVM/bin/clang" "${args[@]}" -E -dM -- "$file" | LC_ALL=C sort > "$file.clangd.macros"
+  "$root/bin/$driver" -E -dM "$file" | LC_ALL=C sort > "$file.driver.macros"
+  [[ "$(wc -l < "$file.driver.macros")" -gt 1000 ]] || { echo "too few macros"; return 1; }
+  diff "$file.driver.macros" "$file.clangd.macros"
+}
+check "clangd's macros are qnx-clang's (abi.c)" same_macros "$project/abi.c" qnx-clang
+check "clangd's macros are qnx-clang++'s (abi.cpp)" same_macros "$project/abi.cpp" qnx-clang++
+
+# Go to definition opens the SDP's headers, which the target files' .clangd covers.
+for header in sys/neutrino.h sys/iofunc.h sys/dispatch.h stdio.h c++/v1/vector; do
+  check "clangd: SDP header $header" clangd_check "$include/$header"
+done
+
+# A C project: .h files are C, so a header that is valid only in C has no errors.
+c_project() {
+  mkdir -p cproject &&
+    cp "$root/tests/editor/pulse.c" cproject/ &&
+    cat > cproject/buffer.h <<'EOF' &&
+// A C header: converting void * to char * without a cast isn't valid C++.
+#pragma once
+#include <stdlib.h>
+#include <sys/neutrino.h>
+static inline char *buffer_new(size_t size) { char *buffer = malloc(size); return buffer; }
+EOF
+    "$root/bin/qnx-mac" editor cproject 2> cproject.log &&
+    grep -q '\.h files are C (the project has no C++ files)' cproject.log &&
+    clangd_check "$work/cproject/buffer.h" && clangd_check "$work/cproject/pulse.c"
+}
+check "C project: .h files are C" c_project
+
+headers_option() {
+  "$root/bin/qnx-mac" editor --force --headers c++ cproject &&
+    ! clangd_check "$work/cproject/buffer.h" > /dev/null &&
+    "$root/bin/qnx-mac" editor --force --headers c cproject && clangd_check "$work/cproject/buffer.h"
+}
+check "--headers c++ and --headers c choose the header language" headers_option
+
+# Never overwrite someone's .clangd without --force; --print writes nothing in the project.
+refuses() {
+  local before
+  before="$(cat "$project/.clangd")"
+  ! "$root/bin/qnx-mac" editor "$project" 2> refused.log &&
+    grep -q 'already exists' refused.log && grep -q -- '--force' refused.log &&
+    [[ "$(cat "$project/.clangd")" == "$before" ]]
+}
+check "an existing .clangd is left alone without --force" refuses
+force_option() {
+  echo "CompileFlags: {Add: [-DMINE]}" > "$project/.clangd" &&
+    "$root/bin/qnx-mac" editor --force "$project" && grep -q "'-D__QNX__=800'" "$project/.clangd"
+}
+check "--force replaces it" force_option
+print_option() {
+  mkdir -p printed && "$root/bin/qnx-mac" editor --print printed > printed.yaml &&
+    [[ ! -e printed/.clangd ]] && grep -q "'-D__QNX__=800'" printed.yaml
+}
+check "--print prints the configuration and writes no file" print_option
+foreign_sysroot_file() {
+  local saved
+  saved="$(cat "$sysroot/.clangd")"
+  echo "CompileFlags: {Add: [-DMINE]}" > "$sysroot/.clangd"
+  "$root/bin/qnx-mac" editor --force "$project" 2> foreign.log
+  local now
+  now="$(cat "$sysroot/.clangd")"
+  printf '%s\n' "$saved" > "$sysroot/.clangd"
+  [[ "$now" == "CompileFlags: {Add: [-DMINE]}" ]] && grep -q "didn't write it" foreign.log
+}
+check "a .clangd in the target files that qnx-mac didn't write is left alone" foreign_sysroot_file
+unknown_option() {
+  ! "$root/bin/qnx-mac" editor --bogus 2> /dev/null
+}
+check "an unknown option is refused" unknown_option
+
+# A Make project with flags of its own: compile_flags.txt gives them to clangd with .clangd's.
+make_project() {
+  mkdir -p make/include make/src &&
+    printf '#pragma once\n#include <sys/neutrino.h>\nstatic inline int channel(void) { return ChannelCreate(0); }\n' > make/include/channel.h &&
+    printf '#include "channel.h"\nint main(void) { return channel() == -1 || FROM_MAKE != 1; }\n' > make/src/main.c &&
+    printf -- '-Iinclude\n-DFROM_MAKE=1\n' > make/compile_flags.txt &&
+    "$root/bin/qnx-mac" editor make 2> /dev/null && clangd_check "$work/make/src/main.c"
+}
+check "Make project with compile_flags.txt" make_project
+
+# A CMake project: clangd takes the project's flags from build/compile_commands.json and QNX's from
+# .clangd.
+cmake_project() {
+  mkdir -p cmake/include cmake/src &&
+    cat > cmake/CMakeLists.txt <<'EOF' &&
+cmake_minimum_required(VERSION 3.20)
+project(editor_cmake C CXX)
+add_executable(app src/main.cpp src/pulse.c)
+target_include_directories(app PRIVATE include)
+target_compile_definitions(app PRIVATE FROM_CMAKE=1)
+EOF
+    cat > cmake/include/app.h <<'EOF' &&
+#pragma once
+#ifndef FROM_CMAKE
+#error FROM_CMAKE comes from CMakeLists.txt
+#endif
+#ifdef __cplusplus
+extern "C"
+#endif
+int send_pulse(int value);
+EOF
+    cat > cmake/src/pulse.c <<'EOF' &&
+#include <sys/neutrino.h>
+#include "app.h"
+int send_pulse(int value) {
+    int chid = ChannelCreate(0);
+    int coid = ConnectAttach(0, 0, chid, _NTO_SIDE_CHANNEL, 0);
+    struct _pulse pulse;
+    if (MsgSendPulse(coid, -1, _PULSE_CODE_MINAVAIL, value) == -1 ||
+        MsgReceivePulse(chid, &pulse, sizeof pulse, NULL) == -1) {
+        return -1;
+    }
+    return pulse.value.sival_int;
+}
+EOF
+    cat > cmake/src/main.cpp <<'EOF' &&
+#include <cstdio>
+#include <string>
+#include "app.h"
+static_assert(FROM_CMAKE == 1 && __QNX__ == 800, "CMake's and QNX's macros");
+int main() {
+    std::string text = "pulse value " + std::to_string(send_pulse(42));
+    std::puts(text.c_str());
+    return text == "pulse value 42" ? 0 : 1;
+}
+EOF
+    cmake -S cmake -B cmake/build -DCMAKE_SYSTEM_NAME=QNX -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+      -DCMAKE_C_COMPILER="$root/bin/qnx-clang" -DCMAKE_CXX_COMPILER="$root/bin/qnx-clang++" \
+      -DCMAKE_EXPORT_COMPILE_COMMANDS=ON > cmake.log &&
+    cmake --build cmake/build >> cmake.log &&
+    "$root/bin/qnx-mac" editor cmake 2> /dev/null &&
+    clangd_check "$work/cmake/src/main.cpp" && clangd_check "$work/cmake/src/pulse.c" &&
+    clangd_check "$work/cmake/include/app.h" &&
+    grep -q 'Compile command from CDB is' cmake/src/main.cpp.clangd.log &&
+    grep -q 'Compile command inferred from' cmake/include/app.h.clangd.log
+}
+if command -v cmake > /dev/null; then
+  check "CMake project with compile_commands.json" cmake_project
+else
+  echo "skip CMake project (cmake not found)"
+fi
+
+if [[ ${#failed[@]} -gt 0 ]]; then
+  echo "editor: FAILED ${#failed[@]} of $((passed + ${#failed[@]}))"
+  exit 1
+fi
+echo "editor: PASS ($passed checks)"
