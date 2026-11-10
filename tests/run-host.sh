@@ -32,12 +32,12 @@ sleep "${FAKE_DOCKER_SLEEP:-0}"
 exit "${FAKE_DOCKER_STATUS:-0}"
 EOF
 # FAKE_QEMU: die (the default) stops at once; hang never prints; exit:<n> prints the run's markers around some
-# output, as QNX would, with the program exiting n. Like QEMU, it exits 0 on SIGTERM.
+# output, as QNX would, with the program exiting n. Like QEMU on macOS, SIGTERM kills it.
 cat > "$tmp/bin/qemu-system-aarch64" <<'EOF'
 #!/bin/bash
 echo $$ > "$FAKE_DIR/qemu-pid"
 [[ "$FAKE_QEMU" == die ]] && exit 1
-trap 'exit 0' TERM
+trap 'trap - TERM; kill -TERM $$' TERM
 if [[ "$FAKE_QEMU" == exit:* ]]; then
   for arg in "$@"; do [[ "$arg" == file:* ]] && console="${arg#file:}"; done
   token="$(sed -n 's/^echo "\(qnx-mac-[0-9a-f]*\) start"$/\1/p' \
@@ -45,7 +45,7 @@ if [[ "$FAKE_QEMU" == exit:* ]]; then
   printf 'booting\r\n%s start\r\na\rb\r\n\xff\xfe\r\n%s exit %s\r\n' \
     "$token" "$token" "${FAKE_QEMU#exit:}" > "$console"
 fi
-while :; do sleep 0.1; done
+while :; do sleep 0.1 & wait $!; done  # wait, unlike sleep, is cut short by SIGTERM
 EOF
 chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64"
 export PATH="$tmp/bin:$PATH" FAKE_DIR="$tmp" FAKE_QEMU=die
@@ -171,6 +171,7 @@ check "timeout: 124" 124 "$status"
 check "timeout counted from the build" yes "$([[ $((SECONDS - start)) -le 4 ]] && echo yes || echo no)"
 check "timeout: QEMU stopped" stopped "$(qemu_left)"
 check "timeout: lock removed" removed "$(lock)"
+check "timeout: no job message from bash" "" "$(grep -i terminated "$tmp/err")"
 
 if [[ $failures -gt 0 ]]; then
   echo "run-host: $failures FAILED"
