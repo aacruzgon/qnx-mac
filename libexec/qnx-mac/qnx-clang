@@ -208,6 +208,7 @@ while [[ $# -gt 0 ]]; do
       [[ "$verbose" != 0 ]] && echo "$name: ignoring $arg, QNX's libc provides it" >&2 ;;
     -l | -L | -u | -T | -z | -e)
       link_items+=("$arg" "${2:?$arg needs a value}"); shift ;;
+    -undef) compile_args+=("$arg") ;;
     -l* | -L* | -u* | -T*) link_items+=("$arg") ;;
     -Wl,*)
       parts=()

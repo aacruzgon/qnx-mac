@@ -108,6 +108,15 @@ from_stdin() {
 }
 check "-x c - reads the source from stdin" from_stdin
 
+# -undef is a compiler option, although it starts like -u <symbol>.
+cat > "$work/undef.c" <<'EOF'
+#ifdef __aarch64__
+#error -undef did not reach the compiler
+#endif
+int main(void) { return 0; }
+EOF
+check "-undef goes to the compiler" links undef -undef undef.c
+
 # Options that change the target are refused in every mode.
 refused() {
   ! "$bin/qnx-clang" "$@" > refused.log 2>&1 && grep -q 'is not supported' refused.log
