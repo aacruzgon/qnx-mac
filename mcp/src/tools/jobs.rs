@@ -16,7 +16,7 @@ use super::run::RunResult;
 use super::vm::VmStartResult;
 use super::{JobReply, advice, default_wait, in_range};
 use crate::ids::JobId;
-use crate::jobs::{JobReport, JobSpec, JobState, JobView};
+use crate::jobs::{JobError, JobReport, JobSpec, JobState, JobView};
 use crate::limits;
 use crate::schema;
 use crate::server::{Outcome, Server, notify_progress, refusal, structured};
@@ -69,6 +69,10 @@ pub fn present(view: &JobView) -> (Option<JobResult>, Option<String>, Outcome) {
                     Outcome::Done
                 },
             )
+        }
+        // A job cancelled before qnx-mac reported anything did what was asked.
+        Err(error @ (JobError::CancelledBeforeStart | JobError::CancelledWithoutResult { .. })) => {
+            (None, Some(advice::job(error)), Outcome::Done)
         }
         Err(error) => (None, Some(advice::job(error)), Outcome::Failed),
     }

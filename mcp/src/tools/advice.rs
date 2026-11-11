@@ -6,14 +6,18 @@ use crate::cli::CliError;
 use crate::jobs::{Forgotten, JobError, LookupError, StartError};
 use crate::paths::{PathError, Roots};
 
-/// Ends a message with a period if it has no closing punctuation.
+/// Starts a message with a capital, unless it starts with a name written in lowercase (qnx-mac,
+/// `qnx_run`, `$_shell`), and ends it with a period if it has no closing punctuation.
 fn sentence(mut text: String) -> String {
-    let first = text
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_default();
-    text = format!("{first}{}", text.chars().skip(1).collect::<String>());
+    let first_word = text.split_whitespace().next().unwrap_or_default();
+    if !first_word.contains(['-', '_', '$']) {
+        let first = text
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_default();
+        text = format!("{first}{}", text.chars().skip(1).collect::<String>());
+    }
     if !text.ends_with(['.', '?', '!']) {
         text.push('.');
     }
@@ -113,7 +117,9 @@ pub fn job(error: &JobError) -> String {
         JobError::NoResult { .. } | JobError::BadResult(_) => {
             sentence(format!("{error}; qnx_doctor checks that qnx-mac is set up"))
         }
-        JobError::Start(_) | JobError::CancelledBeforeStart => sentence(error.to_string()),
+        JobError::Start(_)
+        | JobError::CancelledBeforeStart
+        | JobError::CancelledWithoutResult { .. } => sentence(error.to_string()),
     }
 }
 
@@ -152,6 +158,7 @@ mod tests {
     fn messages_are_sentences_that_name_a_tool() {
         assert_eq!(sentence("the job is gone".into()), "The job is gone.");
         assert_eq!(sentence("done?".into()), "Done?");
+        assert_eq!(sentence("qnx-mac stopped".into()), "qnx-mac stopped.");
         let message = start(&StartError::RunsBusy(4));
         assert!(
             message.starts_with("4 runs are already going")

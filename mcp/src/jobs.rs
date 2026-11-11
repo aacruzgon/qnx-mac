@@ -85,6 +85,14 @@ pub enum JobError {
     /// It was cancelled before it started.
     #[error("the job was cancelled before qnx-mac started")]
     CancelledBeforeStart,
+    /// It was cancelled, and qnx-mac ended before it could report anything.
+    #[error(
+        "the job was cancelled, and qnx-mac ended before it reported anything (exit status {status:?})"
+    )]
+    CancelledWithoutResult {
+        /// Its exit status.
+        status: Option<i32>,
+    },
 }
 
 /// How a job ended.
@@ -664,6 +672,9 @@ async fn run(
         );
     }
     let Some(line) = cli::last_line(&stdout) else {
+        if cancelled {
+            return (Err(JobError::CancelledWithoutResult { status }), cancelled);
+        }
         let stderr_tail = stderr.map(|tail| tail.last_lines(5)).unwrap_or_default();
         return (
             Err(JobError::NoResult {
@@ -879,6 +890,32 @@ mod tests {
         // Cancelling an ended job changes nothing.
         let again = jobs.cancel(id).await.unwrap();
         assert_eq!(again.state, JobState::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn a_job_whose_qnx_mac_dies_of_the_cancel_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("qnx-mac");
+        // No trap: SIGTERM ends it before it prints anything, as it would bash before its traps.
+        std::fs::write(&script, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let jobs = Jobs::new(
+            QnxMac::new(
+                script,
+                Arc::new(crate::process::Environment::from_process()),
+            ),
+            4,
+        );
+        let id = jobs.start(spec(jobs.qnx_mac(), 1)).unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let view = jobs.cancel(id).await.unwrap();
+        assert_eq!(view.state, JobState::Cancelled);
+        let report = view.outcome.as_ref().map(|outcome| outcome.report.clone());
+        assert_eq!(
+            report,
+            Some(Err(JobError::CancelledWithoutResult { status: None }))
+        );
     }
 
     #[tokio::test]
