@@ -106,9 +106,14 @@ bug gets a case in the matching test script. Check that the case fails without t
   control characters.
 - `qnx-mac run` exits with the program's status, or 124 (timeout), 125 (QEMU stopped) or 126
   (qnx-mac couldn't run the program), in a one-shot boot and in a persistent VM alike. Keep those
-  three meanings.
-- The persistent VM's state is `$QNX_MAC_HOME/vm/persistent/state`, one `key=value` per line (`state`,
-  `pid`, `started`, `ssh_port`, `ssh_user`, `ssh_key`, `known_hosts`, `image`, `console`). `vm_forward_port`
+  three meanings. SIGINT, SIGTERM and SIGHUP give 130, 143 and 129, after the program has been
+  stopped (on QNX too), with exactly one JSON result. The helpers run in the background so that
+  the traps run at once (`run_wait`); don't put redirections on a function call whose command may
+  outlive it, since bash 3.2 lets the command inherit the descriptors they replace.
+- The persistent VM's state is `$QNX_MAC_HOME/vm/persistent/state`, one `key=value` per line (`state`:
+  `starting`, `running` or `stopping`; `pid`, `started`, `owner` and `owner_started` while starting,
+  `ssh_port`, `ssh_user`, `ssh_key`, `known_hosts`, `image`, `console`). A `starting` state whose
+  owner is gone is stale. `vm_forward_port`
   and `vm_start_program` in `bin/qnx-mac` forward a port and start a program in the VM, for a later
   `qnx-mac debug`. Sourcing `bin/qnx-mac` defines its functions without running a command, which
   the tests use.

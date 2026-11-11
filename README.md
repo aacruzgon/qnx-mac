@@ -397,7 +397,9 @@ ended with an earlier VM left in its `/tmp`.
 `qnx-mac run` keeps its options and exit statuses, and its JSON adds a `vm` field: `"persistent"`
 when the VM was running and healthy, `"one-shot"` when it booted as usual. In the persistent VM each
 run gets a directory of its own (`/tmp/qnx-mac-<unique>`, also the working directory), so several
-`run`s at once don't interfere, and the directory is removed afterwards, also after a failure.
+`run`s at once don't interfere, and the directory is removed afterwards, also after a failure or an
+interrupt (one left by a run killed outright, or by a VM stopped during a run, goes at the next
+`vm start`).
 `--timeout` still applies: it kills the program on QNX, not just the connection, and the VM stays up.
 The program runs in a process group of its own: when it exits, times out or is interrupted, whatever
 is still running in that group (children it forked and didn't wait for) is killed, so nothing piles
