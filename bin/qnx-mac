@@ -1370,7 +1370,7 @@ debug_teardown() {
   if [[ -n "${DEBUG_INPUT_PID:-}" ]]; then
     kill "$DEBUG_INPUT_PID" 2>/dev/null || true
   fi
-  if [[ -n "${DEBUG_HOLD_PID:-}" ]]; then
+  if [[ -n "${DEBUG_HOLD_PID:-}" ]] && kill -0 "$DEBUG_HOLD_PID" 2>/dev/null; then
     # Closing the pipe tells QNX to clean up; the connection ends when that is done.
     exec 8>&- || true
     local i
@@ -1379,6 +1379,8 @@ debug_teardown() {
       sleep 0.1
     done
   elif [[ -n "${DEBUG_REMOTE_DIR:-}" || -n "${DEBUG_PDEBUG_PID:-}" ]]; then
+    # No shell on QNX is waiting to clean up: it never started, or the VM's sshd dropped its connection,
+    # which happens under load. Nothing else would stop pdebug or remove the directory.
     VM_CONNECT_TIMEOUT=5 vm_ssh "$(debug_remote_cleanup)" </dev/null >/dev/null 2>&1 || true
   fi
   if [[ -n "${DEBUG_WORK:-}" ]]; then

@@ -138,6 +138,7 @@ case "$remote" in
     [[ "$attempts" -gt "${FAKE_PDEBUG_FAILS:-0}" ]]
     exit ;;
   *"read -r x"*)
+    [[ -z "${FAKE_HOLD_LOST:-}" ]] || exit 255
     cat >/dev/null
     printf '%s\n' "$remote" >> "$FAKE_DIR/hold-ended"
     exit 0 ;;
@@ -267,7 +268,15 @@ contains "arguments" 'set args "one" "two words"' "$tmp/session.gdb"
 contains "cleanup stops pdebug" "kill -KILL 777" "$tmp/hold-ended"
 contains "cleanup stops the program by its directory" "'$remote_dir'/*" "$tmp/hold-ended"
 contains "cleanup removes the directory" "rm -rf '$remote_dir'" "$tmp/hold-ended"
+check "cleanup happens once, in the shell on QNX" "" "$(grep -v 'read -r x' "$tmp/ssh-log" | grep -F "rm -rf '$remote_dir'" || true)"
 session_was_torn_down "a session"
+
+# The connection that holds the shell on QNX can be dropped by a busy VM; the cleanup must still happen.
+FAKE_HOLD_LOST=1 FAKE_GDB=exit:0 debug "$program"
+grep -v 'read -r x' "$tmp/ssh-log" > "$tmp/ssh-log-others"
+contains "a lost connection to QNX: pdebug is still stopped" "kill -KILL 777" "$tmp/ssh-log-others"
+contains "a lost connection to QNX: the directory is still removed" "rm -rf '/tmp/qnx-mac-" "$tmp/ssh-log-others"
+session_was_torn_down "a lost connection to QNX"
 
 # A second pdebug port is tried if the first won't bind, and a pdebug that never starts is reported.
 FAKE_PDEBUG_FAILS=1 FAKE_GDB=exit:0 debug "$program"
