@@ -10,7 +10,14 @@ set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 tmp="$(mktemp -d)"
 tmp="$(cd "$tmp" && pwd -P)"
-trap 'pkill -f "$tmp/" 2>/dev/null; rm -rf "$tmp"' EXIT
+# Every fake runs with $tmp in its command line, so this stops whatever a failing test leaves running,
+# and only this run's: another copy of the test running at once has its own $tmp.
+stop_fakes() {
+  pkill -f "$tmp/" 2>/dev/null
+  sleep 0.2
+  pkill -9 -f "$tmp/" 2>/dev/null
+}
+trap 'stop_fakes; rm -rf "$tmp"' EXIT
 failures=0
 
 check() {
@@ -49,6 +56,28 @@ printf 'int lib(void) { return 1; }\n' > "$tmp/project/src/lib.c"
 program="$tmp/project/prog"
 # A program with no debug information.
 (cd "$tmp/project" && "$root/bin/qnx-clang" src/prog.c -o nodebug) || exit 1
+# A program whose debug information names files in the home directory's dot-directories and Library,
+# and a source outside the project, by #line, as a crafted program could.
+crafted_home="$tmp/crafted-home"
+mkdir -p "$crafted_home/.ssh" "$crafted_home/.config/gh" "$crafted_home/Library/Keychains" "$crafted_home/elsewhere/lib"
+echo secret > "$crafted_home/.ssh/known_hosts"
+echo secret > "$crafted_home/.config/gh/hosts.yml"
+echo secret > "$crafted_home/Library/Keychains/login.keychain-db"
+printf 'int shared(void) { return 2; }\n' > "$crafted_home/elsewhere/lib/shared.c"
+echo other > "$crafted_home/elsewhere/lib/unrelated.txt"
+cat > "$tmp/project/src/crafted.c" <<EOF
+#line 1 "$crafted_home/.ssh/known_hosts"
+int a(void) { return 1; }
+#line 1 "$crafted_home/.config/gh/hosts.yml"
+int b(void) { return 2; }
+#line 1 "$crafted_home/Library/Keychains/login.keychain-db"
+int c(void) { return 3; }
+#line 1 "$crafted_home/elsewhere/lib/shared.c"
+int d(void) { return 4; }
+#line 1 "$tmp/project/src/crafted.c"
+int main(void) { return a() + b() + c() + d(); }
+EOF
+(cd "$tmp/project" && "$root/bin/qnx-clang" -g src/crafted.c -o crafted) || exit 1
 
 # The docker client: records each call. "run" is GDB, whose behaviour FAKE_GDB chooses:
 #   exit:<n>   exit with n
@@ -90,6 +119,7 @@ for ((i = 0; i < ${#args[@]}; i++)); do
   [[ "${args[$i]}" == /opt/qnx-mac/gdb-session.sh ]] && session="${args[$((i + 1))]}"
 done
 [[ -z "$session" ]] || cp "$session" "$FAKE_DIR/session.gdb"
+[[ -z "$session" || ! -f "$(dirname "$session")/connected.gdb" ]] || cp "$(dirname "$session")/connected.gdb" "$FAKE_DIR/connected.gdb"
 case "${FAKE_GDB:-exit:0}" in
   exit:*) exit "${FAKE_GDB#exit:}" ;;
   output) echo '=gdb-protocol-line'; echo 'a line on stderr' >&2; exit 0 ;;
@@ -122,11 +152,10 @@ while [[ $# -gt 0 ]]; do
 done
 remote="${args[*]:1}"
 if [[ -n "$forward" ]]; then
+  # qnx-mac debug makes no forward; if it did, this stays up as one would, until it is killed.
   echo "forward $forward $$" >> "$FAKE_DIR/ssh-log"
-  [[ "${FAKE_FORWARD:-up}" == up ]] || exit 255
-  IFS=: read -r _ port _ _ <<< "$forward"
-  exec perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen=>5,LocalAddr=>"127.0.0.1",LocalPort=>$ARGV[0],ReuseAddr=>1) or exit 1;
-    $SIG{TERM} = sub { exit 0 }; sleep 1 while 1' "$port"
+  trap 'exit 0' TERM
+  while :; do sleep 0.1 & wait $!; done
 fi
 echo "ssh $remote" >> "$FAKE_DIR/ssh-log"
 [[ "${FAKE_SSH:-up}" == up ]] || { echo "ssh: connect to host 127.0.0.1 port 22: Connection refused" >&2; exit 255; }
@@ -139,6 +168,11 @@ case "$remote" in
     echo "$attempts" > "$FAKE_DIR/netstat-count"
     [[ "$attempts" -gt "${FAKE_PDEBUG_FAILS:-0}" ]]
     exit ;;
+  "cat '"*)
+    # The core file, read from QNX.
+    [[ "${FAKE_CORE:-ok}" == ok ]] || { echo "cat: /data/x: No such file or directory" >&2; exit 1; }
+    echo core
+    exit 0 ;;
   *"read -r x"*)
     [[ -z "${FAKE_HOLD_LOST:-}" ]] || exit 255
     cat >/dev/null
@@ -191,8 +225,10 @@ debug() {  # Runs qnx-mac debug with stdin from /dev/null. Leaves $status, $tmp/
 session_was_torn_down() {  # Usage: session_was_torn_down <name>
   local leftover
   sleep 0.3
-  leftover="$(pgrep -f "perl -MIO::Socket::INET.*Listen" || true)"
-  check "$1: the forward is gone" "" "$leftover"
+  # This run's fakes only, by the path they run from: not another copy of this test's.
+  leftover="$(ps -axo pid=,command= | awk -v ssh="$tmp/bin/ssh" -v docker="$tmp/bin/docker" \
+    'index($0, ssh " ") || index($0, docker " ") { print }' | grep -v ' awk ' || true)"
+  check "$1: no ssh or GDB container left" "" "$leftover"
   check "$1: the temporary files are gone" "" "$(find "$home/vm/persistent" -maxdepth 1 -name 'debug.*' 2>/dev/null)"
 }
 
@@ -239,15 +275,28 @@ contains "container runtime down: says so" "container runtime" "$tmp/err"
 FAKE_IMAGE_MISSING=1 debug "$program"
 contains "no image: says so" "qnx-mac setup" "$tmp/err"
 
+# An editor started from the Dock has no LANG or LC_ALL, while the VM was started from a terminal that
+# has them, and ps writes the QEMU's start time in the locale's format: the session must still find it.
+rm -f "$tmp/qemu-pid"
+LANG=en_GB.UTF-8 LC_ALL=en_GB.UTF-8 FAKE_GDB=exit:0 "$root/bin/qnx-mac" vm start >/dev/null 2>&1
+check "the fake VM is up, started in en_GB" 0 "$("$root/bin/qnx-mac" vm status >/dev/null 2>&1; echo $?)"
+reset_logs
+env -u LANG -u LC_ALL -u LC_CTYPE -u LC_TIME FAKE_GDB=exit:0 "$root/bin/qnx-mac" debug "$program" </dev/null >"$tmp/out" 2>"$tmp/err"
+check "no LANG or LC_ALL: qnx-mac debug finds the VM" 0 "$?"
+lacks "no LANG or LC_ALL: no 'no persistent VM'" "no persistent VM" "$tmp/err"
+reset_logs
+env -u LANG -u LC_ALL -u LC_CTYPE -u LC_TIME FAKE_GDB=exit:0 "$root/bin/qnx-gdb" -i=dap "$program" </dev/null >"$tmp/out" 2>"$tmp/err"
+check "no LANG or LC_ALL: bin/qnx-gdb finds the VM" 0 "$?"
+lacks "no LANG or LC_ALL: bin/qnx-gdb: no 'no persistent VM'" "no persistent VM" "$tmp/err"
+"$root/bin/qnx-mac" vm stop >/dev/null 2>&1
+
 vm_start
 check "the fake VM is up" 0 "$("$root/bin/qnx-mac" vm status >/dev/null 2>&1; echo $?)"
 FAKE_SSH=down debug "$program"
 check "the VM not answering: 126" 126 "$status"
 contains "the VM not answering: says so" "vm stop" "$tmp/err"
-FAKE_FORWARD=down FAKE_GDB=exit:0 debug "$program"
-check "a forward that fails: 126" 126 "$status"
-contains "a forward that fails: says so" "couldn't forward" "$tmp/err"
-contains "a forward that fails: the program's directory is removed anyway" "rm -rf '/tmp/qnx-mac-" "$tmp/ssh-log"
+FAKE_GDB=exit:0 debug "$program"
+check "a session: 0" 0 "$status"
 
 # --------------------------------------------------------------------------------------- a session
 FAKE_GDB=exit:5 debug "$program" one "two words"
@@ -262,15 +311,22 @@ contains "the source directory is mounted, read-only" "type=bind,\"src=$tmp/proj
 contains "the target files are mounted, read-only" "type=bind,\"src=$tmp/sysroot\",\"dst=$tmp/sysroot\",readonly" "$run_args"
 lacks "the home directory isn't mounted" "\"dst=$HOME\"" "$run_args"
 contains "GDB's session file is passed on" "/opt/qnx-mac/gdb-session.sh" "$run_args"
-contains "the forwarded port is given to the container" "QNX_MAC_DEBUG_PORT=" "$run_args"
+guest_port="$(sed -n 's/.*pdebug -f \([0-9]*\).*/\1/p' "$tmp/ssh-log" | head -1)"
+contains "pdebug's port on QNX is given to the container" "QNX_MAC_DEBUG_GUEST_PORT=$guest_port" "$run_args"
+contains "the VM's SSH port is given to the container" "QNX_MAC_DEBUG_SSH_PORT=$(sed -n 's/^ssh_port=//p' "$home/vm/persistent/state")" "$run_args"
+contains "the VM's key is mounted, read-only" "type=bind,\"src=$home/vm/persistent/id_ed25519\",\"dst=/opt/qnx-mac-debug/ssh/id_ed25519\",readonly" "$run_args"
+contains "the VM's known_hosts is mounted, read-only" "type=bind,\"src=$home/vm/persistent/known_hosts\",\"dst=/opt/qnx-mac-debug/ssh/known_hosts\",readonly" "$run_args"
+lacks "pdebug's port isn't forwarded on the Mac" "forward " "$tmp/ssh-log"
 remote_dir="$(sed -n 's/^scp .* -> root@127.0.0.1:\(.*\)$/\1/p' "$tmp/ssh-log" | head -1)"
 check "the program goes to a directory of its own" yes "$([[ "$remote_dir" == /tmp/qnx-mac-* ]] && echo yes || echo no)"
 contains "pdebug on the library path of the session" "LD_LIBRARY_PATH='$remote_dir'" "$tmp/ssh-log"
 contains "pdebug is started" "pdebug -f" "$tmp/ssh-log"
-contains "the forward is on 127.0.0.1 only" "forward 127.0.0.1:" "$tmp/ssh-log"
 contains "stops at main: tbreak" "tbreak main" "$tmp/session.gdb"
 contains "stops at main: run" "run" "$tmp/session.gdb"
-contains "GDB connects to the host name it finds" "target qnx @HOST@:" "$tmp/session.gdb"
+contains "GDB connects through the container's ssh" "target qnx @TARGET@" "$tmp/session.gdb"
+check "GDB checks the connection right after connecting" "python" "$(sed -n '/^target qnx/{n;p;}' "$tmp/session.gdb")"
+contains "a connection that failed ends the session with 126" 'gdb.execute("quit 126")' "$tmp/session.gdb"
+contains "the check runs again after the session's commands" 'gdb.execute("quit 126")' "$tmp/connected.gdb"
 contains "the program's remote path" "set nto-executable $remote_dir/prog" "$tmp/session.gdb"
 contains "arguments" 'set args "one" "two words"' "$tmp/session.gdb"
 contains "cleanup stops pdebug" "kill -KILL 777" "$tmp/hold-ended"
@@ -307,6 +363,18 @@ contains "a space in a path: mounted" "\"src=$tmp/with space/prog\",\"dst=$tmp/w
 contains "a space in a path: given to GDB whole" "$tmp/with space/prog" "$run_args"
 contains "a DAP client's fixed program path" "dst=/opt/qnx-mac-debug/program" "$run_args"
 
+# A program's debug information names its source files, and the container mounts what it names: a
+# crafted one must not get a dot-directory or ~/Library of the home directory mounted (the audit's).
+cd "$tmp" && HOME="$crafted_home" FAKE_GDB=exit:0 debug "$tmp/project/crafted"
+cd "$root" || exit 1
+for name in .ssh .config/gh Library/Keychains; do
+  lacks "crafted debug information: nothing under ~/$name is mounted" "src=$crafted_home/$name" "$run_args"
+done
+contains "crafted debug information: a source outside the project is mounted alone" \
+  "type=bind,\"src=$crafted_home/elsewhere/lib/shared.c\",\"dst=$crafted_home/elsewhere/lib/shared.c\",readonly" "$run_args"
+lacks "crafted debug information: not its directory" "\"src=$crafted_home/elsewhere/lib\"" "$run_args"
+contains "crafted debug information: the program's own sources still are" "\"src=$tmp/project/src\"" "$run_args"
+
 # With no debug information, GDB still runs, with a warning.
 FAKE_GDB=exit:0 debug "$tmp/project/nodebug"
 contains "no sources for the program: a warning" "no source files found" "$tmp/err"
@@ -322,6 +390,11 @@ for form in "--interpreter mi2" "--interpreter=mi2" "--interpreter dap"; do
   lacks "$form: doesn't stop at main itself" "tbreak main" "$tmp/session.gdb"
 done
 
+# GDB exits while the editor still holds its end open: the teardown stops the input pump, silently.
+reset_logs
+{ sleep 3; } | FAKE_GDB=output "$root/bin/qnx-mac" debug --interpreter dap "$program" >"$tmp/out" 2>"$tmp/err"
+lacks "GDB gone before the editor: no Terminated notice on stderr" "Terminated" "$tmp/err"
+
 # --------------------------------------------------------------------------------- attach and core
 FAKE_GDB=exit:0 debug --attach 12345 "$program"
 contains "attach: GDB attaches" "attach 12345" "$tmp/session.gdb"
@@ -335,15 +408,67 @@ FAKE_GDB=exit:0 debug --core "$tmp/core file" "$program"
 contains "core on the Mac: mounted" "\"src=$tmp/core file\",\"dst=$tmp/core file\",readonly" "$run_args"
 contains "core on the Mac: GDB loads it, a path with a space unquoted" "core-file $tmp/core file" "$tmp/session.gdb"
 lacks "core on the Mac: no target" "target qnx" "$tmp/session.gdb"
+lacks "core on the Mac: no connection check" "quit 126" "$tmp/session.gdb"
+lacks "core on the Mac: no key in the container" "id_ed25519" "$run_args"
 lacks "core on the Mac: no pdebug" "pdebug" "$tmp/ssh-log"
 FAKE_GDB=exit:0 debug --core /data/var/dumper/prog.core "$program"
-contains "core on QNX: copied from the VM" "root@127.0.0.1:/data/var/dumper/prog.core" "$tmp/ssh-log"
+contains "core on QNX: read from the VM" "ssh cat '/data/var/dumper/prog.core'" "$tmp/ssh-log"
 contains "core on QNX: GDB loads the copy" "/session/core" "$tmp/session.gdb"
 FAKE_CORE=missing FAKE_GDB=exit:0 debug --core /data/x "$program"
 check "core on QNX, missing: 126" 126 "$status"
 contains "core on QNX, missing: says so" "couldn't copy the core file" "$tmp/err"
 debug --core relative "$program"
 contains "core nowhere: says so" "core file not found" "$tmp/err"
+# A path on QNX reaches its shell quoted: a space or a ; is part of the name.
+FAKE_GDB=exit:0 debug --core "/data/var/dumper/my core" "$program"
+contains "core on QNX, a space in its path: quoted" "ssh cat '/data/var/dumper/my core'" "$tmp/ssh-log"
+FAKE_GDB=exit:0 debug --core "/data/var/dumper/t.core;touch /data/pwned" "$program"
+contains "core on QNX, a ; in its path: quoted" "ssh cat '/data/var/dumper/t.core;touch /data/pwned'" "$tmp/ssh-log"
+FAKE_GDB=exit:0 debug --core "/data/var/dumper/it's.core" "$program"
+contains "core on QNX, a ' in its path: quoted" "ssh cat '/data/var/dumper/it'\\''s.core'" "$tmp/ssh-log"
+
+# A control character, such as a newline, would end a GDB command and start another, which ran in
+# the container (the audit's): refused, with 126, before anything starts.
+nl=$'\n'
+injected="${nl}shell echo INJECTED #"
+mkdir -p "$tmp/inj${injected}"
+cp "$tmp/project/libthing.so.1" "$tmp/inj${injected}/libthing.so.1"
+cp "$program" "$tmp/inj${injected}/prog"
+printf 'core' > "$tmp/core${injected}"
+refused() {  # Usage: refused <name> <qnx-mac debug argument...>
+  local name="$1"
+  shift
+  FAKE_GDB=exit:0 debug "$@"
+  check "$name: 126" 126 "$status"
+  contains "$name: says so" "has a control character in it" "$tmp/err"
+  check "$name: nothing started" "" "$(cat "$tmp/ssh-log" "$tmp/docker-run" 2>/dev/null)"
+}
+refused "a newline in an argument" "$program" "x${injected}"
+refused "a carriage return in an argument" "$program" "a$(printf '\r')b"
+refused "a newline in a --file path" --file "$tmp/inj${injected}/libthing.so.1" "$program"
+refused "a newline in a --core path on the Mac" --core "$tmp/core${injected}" "$program"
+refused "a newline in a --core path on QNX" --core "/data/x${injected}" "$program"
+refused "a newline in the program's path" "$tmp/inj${injected}/prog"
+(cd "$tmp/inj${injected}" && FAKE_GDB=exit:0 "$root/bin/qnx-mac" debug prog </dev/null >"$tmp/out" 2>"$tmp/err")
+check "a relative path from a directory with a newline: 126" 126 "$?"
+contains "a relative path from a directory with a newline: says so" "has a control character in it" "$tmp/err"
+FAKE_GDB=exit:0 debug "$program" "a${tab:=$'\t'}b"
+check "a tab in an argument: allowed, as qnx-mac run passes it" 0 "$status"
+
+# Arguments GDB's QNX target can't pass as they are: an empty one, which drops it and every one
+# after it, and one that starts with <, > or 2>, which it takes for a redirection, quoted or not.
+for bad in "" "<in" ">out" "2>err" ">>log" "2>&1" "<"; do
+  FAKE_GDB=exit:0 debug "$program" first "$bad" last
+  check "the argument [$bad]: 126" 126 "$status"
+  contains "the argument [$bad]: says why" "qnx-mac run can" "$tmp/err"
+  check "the argument [$bad]: nothing started" "" "$(cat "$tmp/ssh-log" "$tmp/docker-run" 2>/dev/null)"
+done
+# Everything else reaches GDB quoted, \ and " escaped; real QNX checks that they arrive as with run.
+# shellcheck disable=SC2016  # a $ that must reach the program as it is
+FAKE_GDB=exit:0 debug "$program" 'say "hi"' 'c\d' 'x<y' '1>x' ' <c' '2' "it's" '$HOME'
+check "other arguments: accepted" 0 "$status"
+contains "other arguments: quoted for GDB, with \" and \\ escaped" \
+  "set args \"say \\\"hi\\\"\" \"c\\\\d\" \"x<y\" \"1>x\" \" <c\" \"2\" \"it's\" \"\$HOME\"" "$tmp/session.gdb"
 "$root/bin/qnx-mac" vm stop >/dev/null 2>&1
 FAKE_GDB=exit:0 debug --core "$tmp/core file" "$program"
 check "a core on the Mac needs no VM" 0 "$status"
@@ -357,7 +482,8 @@ session_status() {  # Starts a session in the background that waits forever; lea
   # A background process ignores SIGINT unless it is put back, as a foreground one in a terminal gets.
   FAKE_GDB=hang perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' "$root/bin/qnx-mac" debug "$@" </dev/null >"$tmp/out" 2>"$tmp/err" &
   session=$!
-  for _ in $(seq 1 100); do
+  # Long enough for a Mac busy with other work, such as another copy of this test.
+  for _ in $(seq 1 600); do
     [[ -e "$tmp/docker-run" ]] && break
     sleep 0.05
   done
@@ -392,13 +518,38 @@ session_was_torn_down "--interpreter SIGTERM"
 session_status "$program"
 kill -9 "$session"
 wait "$session" 2>/dev/null
-for _ in $(seq 1 40); do
+for _ in $(seq 1 200); do
   [[ -e "$tmp/hold-ended" ]] && [[ "$(find "$tmp" -maxdepth 1 -name 'killed-*' | wc -l | tr -d ' ')" == 1 ]] && break
   sleep 0.1
 done
 check "kill -9: the container is killed" 1 "$(find "$tmp" -maxdepth 1 -name 'killed-*' | wc -l | tr -d ' ')"
 contains "kill -9: QNX cleans up" "rm -rf '/tmp/qnx-mac-" "$tmp/hold-ended"
 session_was_torn_down "kill -9"
+
+# Killed outright with its whole process group, the watchdog included: nothing on the Mac can clean up
+# then, so the next session removes the directory that is left, and the container if it is still there.
+reset_logs
+FAKE_GDB=hang perl -e 'setpgrp(0, 0); exec @ARGV' "$root/bin/qnx-mac" debug "$program" </dev/null >/dev/null 2>&1 &
+group=$!
+for _ in $(seq 1 600); do [[ -e "$tmp/docker-run" ]] && break; sleep 0.05; done
+sleep 0.3
+left="$(find "$home/vm/persistent" -maxdepth 1 -name 'debug.*')"
+left_container="$(sed -n '/^--name$/{n;p;}' "$tmp/docker-run")"
+kill -9 -- "-$group"
+wait "$group" 2>/dev/null
+sleep 0.5
+check "group kill -9: its directory is left" yes "$([[ -n "$left" && -d "$left" ]] && echo yes || echo no)"
+# Others: one whose qnx-mac is still running, and ones that have no owner yet, one new and one old.
+mkdir -p "$home/vm/persistent/debug.live" "$home/vm/persistent/debug.new" "$home/vm/persistent/debug.old"
+printf '%s %s\n' "$$" "$(LC_ALL=C ps -p $$ -o lstart=)" > "$home/vm/persistent/debug.live/owner"
+touch -t 202001010000 "$home/vm/persistent/debug.old"
+FAKE_GDB=exit:0 debug "$program"
+check "the next session removes it" no "$([[ -d "$left" ]] && echo yes || echo no)"
+contains "the next session kills its container" "docker kill $left_container" "$tmp/docker-calls"
+check "a running session's directory stays" yes "$([[ -d "$home/vm/persistent/debug.live" ]] && echo yes || echo no)"
+check "a directory just made, with no owner yet, stays" yes "$([[ -d "$home/vm/persistent/debug.new" ]] && echo yes || echo no)"
+check "an old one with no owner goes" no "$([[ -d "$home/vm/persistent/debug.old" ]] && echo yes || echo no)"
+rm -rf "$home/vm/persistent/debug.live" "$home/vm/persistent/debug.new"
 
 # stdout closes as soon as GDB exits, with nothing holding it open: an editor reads to end-of-file.
 reset_logs
@@ -412,7 +563,8 @@ FAKE_GDB=hang "$root/bin/qnx-mac" debug "$program" </dev/null >/dev/null 2>/dev/
 one=$!
 FAKE_GDB=hang "$root/bin/qnx-mac" debug "$program" </dev/null >/dev/null 2>/dev/null &
 two=$!
-for _ in $(seq 1 100); do [[ "$(grep -c 'read -r x' "$tmp/ssh-log")" == 2 ]] && break; sleep 0.05; done
+# Both are up when both containers have started, after both holds on QNX.
+for _ in $(seq 1 600); do [[ "$(grep -c '^docker run.*--name qnx-mac-debug-' "$tmp/docker-calls")" == 2 ]] && break; sleep 0.05; done
 check "two sessions: different containers" 2 "$(grep -o 'docker run.*--name qnx-mac-debug-[0-9a-f-]*' "$tmp/docker-calls" | grep -o 'qnx-mac-debug-[0-9a-f-]*' | sort -u | wc -l | tr -d ' ')"
 check "two sessions: different directories" 2 "$(sed -n 's/^scp .* -> root@127.0.0.1:\(.*\)$/\1/p' "$tmp/ssh-log" | sort -u | wc -l | tr -d ' ')"
 kill -TERM "$one" "$two"
@@ -422,22 +574,52 @@ wait "$one" "$two" 2>/dev/null
 
 # --------------------------------------------------------------------- which sources get mounted
 sources="$root/libexec/qnx-mac/debug-sources.pl"
-plan() { printf '%s\n' "$@" | perl "$sources" "$tmp/fakehome" "$tmp/sysroot"; }
-mkdir -p "$tmp/fakehome/work/app/src" "$tmp/fakehome/work/app/lib/deep" "$tmp/sysroot/usr/include"
-touch "$tmp/fakehome/top.c" "$tmp/fakehome/work/app/main.c" "$tmp/fakehome/work/app/src/a.c" "$tmp/fakehome/work/app/lib/deep/b.c" "$tmp/sysroot/usr/include/c.h"
-check "a source directory is mounted, and only once" "$tmp/fakehome/work/app/src" "$(plan "$tmp/fakehome/work/app/src/a.c" "$tmp/fakehome/work/app/src/a.c")"
-check "a directory inside another adds nothing" "$tmp/fakehome/work/app" "$(plan "$tmp/fakehome/work/app/src/a.c" "$tmp/fakehome/work/app/main.c")"
-check "a source in the home directory is mounted as a file" "$tmp/fakehome/top.c" "$(plan "$tmp/fakehome/top.c")"
-check "a missing source is skipped" "" "$(plan "$tmp/fakehome/missing.c" "/builds/workspace/x.c")"
+fh="$tmp/fakehome"
+# The program in $fh/work/app, run from $tmp/cwd.
+plan() { printf '%s\n' "$@" | perl "$sources" "$fh" "$fh/work/app" "$tmp/cwd" "$tmp/sysroot"; }
+mkdir -p "$fh/work/app/src" "$fh/work/app/lib/deep" "$fh/work/app/.hidden" "$fh/other/lib" "$fh/.ssh" \
+  "$fh/Library/Keychains" "$fh/Documents" "$tmp/cwd/src" "$tmp/sysroot/usr/include"
+touch "$fh/top.c" "$fh/work/app/main.c" "$fh/work/app/src/a.c" "$fh/work/app/lib/deep/b.c" "$fh/work/app/.hidden/h.c" \
+  "$fh/other/lib/x.c" "$fh/other/lib/y.c" "$fh/.ssh/known_hosts" "$fh/Library/Keychains/login.keychain-db" \
+  "$fh/Documents/d.c" "$tmp/cwd/src/c.c" "$tmp/sysroot/usr/include/c.h"
+check "a source directory in the program's directory is mounted, and only once" "$fh/work/app/src" "$(plan "$fh/work/app/src/a.c" "$fh/work/app/src/a.c")"
+check "a directory inside another adds nothing" "$fh/work/app" "$(plan "$fh/work/app/src/a.c" "$fh/work/app/main.c")"
+check "a source directory in the current directory is mounted" "$tmp/cwd/src" "$(plan "$tmp/cwd/src/c.c")"
+check "sources elsewhere are mounted one file at a time" "$(printf '%s\n' "$fh/other/lib/x.c" "$fh/other/lib/y.c")" \
+  "$(plan "$fh/other/lib/x.c" "$fh/other/lib/y.c")"
+check "a source in the home directory is mounted as a file" "$fh/top.c" "$(plan "$fh/top.c")"
+check "nothing in a dot-directory of the home directory" "" "$(plan "$fh/.ssh/known_hosts")"
+check "nothing in a dot-directory, even in the project" "" "$(plan "$fh/work/app/.hidden/h.c")"
+check "nothing in ~/Library" "" "$(plan "$fh/Library/Keychains/login.keychain-db")"
+mkdir -p "$fh/work/.worktrees/app/src" "$fh/work/.worktrees/other" "$fh/.local/app/src"
+touch "$fh/work/.worktrees/app/src/w.c" "$fh/work/.worktrees/other/o.c" "$fh/.local/app/src/l.c"
+check "a project inside a dot-directory, such as a git worktree, has its sources mounted" "$fh/work/.worktrees/app/src" \
+  "$(printf '%s\n' "$fh/work/.worktrees/app/src/w.c" | perl "$sources" "$fh" "$fh/work/.worktrees/app" "$tmp/cwd")"
+check "but nothing in a dot-directory outside it" "" \
+  "$(printf '%s\n' "$fh/work/.worktrees/other/o.c" | perl "$sources" "$fh" "$fh/work/.worktrees/app" "$tmp/cwd")"
+check "a project in one of the home directory's dot-directories has nothing mounted" "" \
+  "$(printf '%s\n' "$fh/.local/app/src/l.c" | perl "$sources" "$fh" "$fh/.local/app" "$fh/.local/app")"
+check "nothing in ~/library, the same directory on APFS" "" "$(plan "$fh/library/Keychains/login.keychain-db")"
+check "a path with .. in it is skipped" "" "$(plan "$fh/work/app/../../.ssh/known_hosts" "$fh/work/app/src/../src/a.c")"
+check "the home directory as the current directory mounts no directory" "$fh/Documents/d.c" \
+  "$(printf '%s\n' "$fh/Documents/d.c" | perl "$sources" "$fh" "$fh" "$fh")"
+check "a missing source is skipped" "" "$(plan "$fh/missing.c" "/builds/workspace/x.c")"
 check "the target files aren't mounted again" "" "$(plan "$tmp/sysroot/usr/include/c.h")"
 check "system directories are left alone" "" "$(plan /usr/include/stdio.h /bin/ls)"
 many=()
 for i in $(seq 1 70); do
-  mkdir -p "$tmp/fakehome/big/d$i"
-  touch "$tmp/fakehome/big/d$i/x.c"
-  many+=("$tmp/fakehome/big/d$i/x.c")
+  mkdir -p "$fh/work/app/big/d$i"
+  touch "$fh/work/app/big/d$i/x.c"
+  many+=("$fh/work/app/big/d$i/x.c")
 done
-check "too many directories become their parent" "$tmp/fakehome/big" "$(plan "${many[@]}")"
+check "too many directories become their parent, inside the program's directory" "$fh/work/app/big" "$(plan "${many[@]}")"
+many=()
+for i in $(seq 1 300); do
+  touch "$fh/other/lib/f$i.c"
+  many+=("$fh/other/lib/f$i.c")
+done
+check "too many single files: only the first 256" 256 "$(plan "${many[@]}" 2>"$tmp/err" | wc -l | tr -d ' ')"
+contains "too many single files: a warning that says what to do" "Run qnx-mac debug from the project's directory" "$tmp/err"
 
 # ------------------------------------------------------------------------------------ the container script
 session_script="$root/container/gdb-session.sh"
@@ -453,28 +635,48 @@ FAKE
 cat > "$tmp/bin/ntoaarch64-gdb" <<'FAKE'
 #!/bin/bash
 printf '%s\n' "$@" > "$FAKE_DIR/gdb-args"
+# The session file GDB is given first, as gdb-session.sh rewrote it.
+while [[ $# -gt 0 && "$1" != -x ]]; do shift; done
+cp "$2" "$FAKE_DIR/gdb-session"
 echo "FROM_SDP=${FROM_SDP:-}"
 FAKE
 chmod +x "$tmp/bin/timeout" "$tmp/bin/ntoaarch64-gdb"
-printf 'target qnx @HOST@:9\n' > "$tmp/s.gdb"
-rm -f /tmp/qnx-mac-session.gdb
-HOME="$gdb_home" QNX_MAC_DEBUG_PORT=9 QNX_MAC_DEBUG_PROBE_PORT=8 FAKE_REACHABLE=host.docker.internal \
-  /bin/bash "$session_script" "$tmp/s.gdb" --interpreter=mi2 >"$tmp/out" 2>"$tmp/err"
+mkdir -p "$tmp/s"
+printf 'target qnx @TARGET@\n' > "$tmp/s/s.gdb"
+container_script() {  # Usage: container_script <reachable host> [VAR=value...]
+  local reachable="$1"
+  shift
+  rm -f "$tmp/gdb-session" "$tmp/gdb-args"
+  env HOME="$gdb_home" TMPDIR="$tmp" QNX_MAC_DEBUG_GUEST_PORT=9 QNX_MAC_DEBUG_SSH_PORT=8 QNX_MAC_DEBUG_SSH_USER=root \
+    QNX_MAC_DEBUG_SSH_DIR=/opt/qnx-mac-debug/ssh FAKE_REACHABLE="$reachable" "$@" \
+    /bin/bash "$session_script" "$tmp/s/s.gdb" --interpreter=mi2 >"$tmp/out" 2>"$tmp/err"
+}
+container_script host.docker.internal
 check "the container script: the SDP's environment is sourced" "FROM_SDP=1" "$(cat "$tmp/out")"
-contains "the host found goes into the commands" "target qnx host.docker.internal:9" /tmp/qnx-mac-session.gdb
+contains "GDB reaches pdebug through ssh in the container, to the host found" \
+  "target qnx | ssh -F /dev/null -i /opt/qnx-mac-debug/ssh/id_ed25519 " "$tmp/gdb-session"
+contains "the ssh goes to the VM's SSH port on the host found, and on to pdebug's port" \
+  " -p 8 -W 127.0.0.1:9 root@host.docker.internal" "$tmp/gdb-session"
+contains "the ssh checks the VM's host key, recorded for 127.0.0.1" \
+  "-o UserKnownHostsFile=/opt/qnx-mac-debug/ssh/known_hosts -o GlobalKnownHostsFile=/dev/null -o HostKeyAlias=[127.0.0.1]:8 -o StrictHostKeyChecking=yes" "$tmp/gdb-session"
+lacks "the ssh forwards no port" " -L" "$tmp/gdb-session"
 contains "GDB gets the arguments" "--interpreter=mi2" "$tmp/gdb-args"
-HOME="$gdb_home" QNX_MAC_DEBUG_PORT=9 QNX_MAC_DEBUG_PROBE_PORT=8 FAKE_REACHABLE=host.lima.internal \
-  /bin/bash "$session_script" "$tmp/s.gdb" >/dev/null 2>"$tmp/err"
-contains "the second name is tried" "target qnx host.lima.internal:9" /tmp/qnx-mac-session.gdb
-HOME="$gdb_home" QNX_MAC_DEBUG_PORT=9 QNX_MAC_DEBUG_PROBE_PORT=8 QNX_MAC_DEBUG_HOST=mine.example FAKE_REACHABLE=mine.example \
-  /bin/bash "$session_script" "$tmp/s.gdb" >/dev/null 2>"$tmp/err"
-contains "QNX_MAC_DEBUG_HOST is tried first" "target qnx mine.example:9" /tmp/qnx-mac-session.gdb
-HOME="$gdb_home" QNX_MAC_DEBUG_PORT=9 QNX_MAC_DEBUG_PROBE_PORT=8 FAKE_REACHABLE=none \
-  /bin/bash "$session_script" "$tmp/s.gdb" >"$tmp/out" 2>"$tmp/err"
+lacks "no connected.gdb: none passed" "connected.gdb" "$tmp/gdb-args"
+printf 'python\nend\n' > "$tmp/s/connected.gdb"
+container_script host.docker.internal
+contains "connected.gdb runs after the session" "$tmp/s/connected.gdb" "$tmp/gdb-args"
+rm -f "$tmp/s/connected.gdb"
+container_script host.lima.internal
+contains "the second name is tried" "root@host.lima.internal" "$tmp/gdb-session"
+container_script mine.example QNX_MAC_DEBUG_HOST=mine.example
+contains "QNX_MAC_DEBUG_HOST is tried first" "root@mine.example" "$tmp/gdb-session"
+container_script none
 check "no host reachable: 126" 126 "$?"
 contains "no host reachable: names the setting" "QNX_MAC_DEBUG_HOST" "$tmp/err"
 check "no host reachable: nothing on stdout" "" "$(cat "$tmp/out")"
-rm -f /tmp/qnx-mac-session.gdb
+container_script none QNX_MAC_DEBUG_GUEST_PORT=
+check "a core file: no connection, so no host is needed" "FROM_SDP=1" "$(cat "$tmp/out")"
+check "a core file: the session file as it is" "target qnx @TARGET@" "$(cat "$tmp/gdb-session")"
 
 # ----------------------------------------------------------------------------- the editor's input
 input_pump="$root/libexec/qnx-mac/debug-input.pl"
@@ -502,6 +704,92 @@ message='{"seq":9,"command":"terminate"}'
 { printf 'Content-Length: %d\r\n' "${#message}"; sleep 0.2; printf '\r\n%s' "$message"; } | perl "$input_pump" dap c5 > "$tmp/out"
 check "DAP: a message split across reads" 2 "$(grep -c '^signal INT c5' "$tmp/docker-signals")"
 
+# GDB's replies: after an interrupt asked for, the stop that GDB reports as signal 0 says SIGINT, which
+# VS Code's debugger takes for the pause it asked for. Other lines, and other stops, are unchanged.
+stop0='*stopped,reason="signal-received",signal-name="0",signal-meaning="Signal 0",frame={func="nanosleep"},thread-id="1"'
+stop_int='*stopped,reason="signal-received",signal-name="SIGINT",signal-meaning="Interrupt",frame={func="nanosleep"},thread-id="1"'
+replies() {  # Usage: replies <mode> <requests> <GDB's lines>: GDB's lines come after the requests.
+  pump_reset
+  rm -f "$tmp/req" "$tmp/gdb-out" && mkfifo "$tmp/req" "$tmp/gdb-out"
+  perl "$input_pump" "$1" c6 "$tmp/gdb-out" <"$tmp/req" >/dev/null 3>"$tmp/out" &
+  local pump=$!
+  exec 5>"$tmp/req" 6>"$tmp/gdb-out"
+  printf '%s' "$2" >&5
+  sleep 0.3
+  printf '%s' "$3" >&6
+  sleep 0.2
+  exec 5>&- 6>&-
+  wait "$pump"
+}
+replies mi2 $'7-exec-interrupt\n' "$(printf '%s\n' '=thread-created,id="1"' '7^done' "$stop0" "$stop0" '(gdb) ')"$'\n'
+check "MI: the stop after a pause says SIGINT, the next one is GDB's own, the rest unchanged" \
+  "$(printf '%s\n' '=thread-created,id="1"' '7^done' "$stop_int" "$stop0" '(gdb) ')" "$(cat "$tmp/out")"
+replies mi2 '' "$stop0"$'\n'
+check "MI: a stop with no pause asked for is unchanged" "$stop0" "$(cat "$tmp/out")"
+replies mi2 $'7-exec-interrupt\n' "$(printf '%s\n' '*stopped,reason="breakpoint-hit",bkptno="1"' "$stop0")"$'\n'
+check "MI: a pause answered by another stop is used up by it" \
+  "$(printf '%s\n' '*stopped,reason="breakpoint-hit",bkptno="1"' "$stop0")" "$(cat "$tmp/out")"
+replies mi2 $'7-exec-interrupt\n' "$(printf '%s\n' '*stopped,reason="signal-received",signal-name="SIGSEGV",signal-meaning="Segmentation fault"')"$'\n'
+check "MI: a real signal is left alone" \
+  '*stopped,reason="signal-received",signal-name="SIGSEGV",signal-meaning="Segmentation fault"' "$(cat "$tmp/out")"
+# A record split across reads, and output that isn't one, waiting for nothing.
+pump_reset
+rm -f "$tmp/req" "$tmp/gdb-out" && mkfifo "$tmp/req" "$tmp/gdb-out"
+perl "$input_pump" mi2 c7 "$tmp/gdb-out" <"$tmp/req" >/dev/null 3>"$tmp/out" &
+pump=$!
+exec 5>"$tmp/req" 6>"$tmp/gdb-out"
+printf '7-exec-interrupt\n' >&5
+sleep 0.3
+printf '@"partial output' >&6
+sleep 0.3
+check "MI: output that can't be a stop record is passed on before its line ends" '@"partial output' "$(cat "$tmp/out")"
+printf '"\n%s' "${stop0:0:30}" >&6
+sleep 0.3
+printf '%s\n' "${stop0:30}" >&6
+exec 5>&- 6>&-
+wait "$pump"
+check "MI: a stop record split across reads is still rewritten" "$(printf '%s\n' '@"partial output"' "$stop_int")" "$(cat "$tmp/out")"
+replies dap "$(dap '{"seq":1,"command":"pause"}')" '{"seq":2,"type":"event","body":"signal-name=\"0\""}'
+check "DAP: replies pass unchanged" '{"seq":2,"type":"event","body":"signal-name=\"0\""}' "$(cat "$tmp/out")"
+# A DAP launch request without arguments gets those given after the program (Zed's gdb_args); one
+# with its own keeps them, and other requests pass unchanged.
+launch_args() {  # Usage: launch_args <request> <program argument...>: GDB's request's args, joined by |
+  local request="$1"
+  shift
+  dap "$request" | perl "$input_pump" dap c9 /dev/null -- "$@" 3>/dev/null | perl -MJSON::PP -0777 -ne '
+    my ($length, $body) = /\AContent-Length: (\d+)\r\n\r\n(.*)\z/s or die "not one DAP message: $_";
+    $length == length($body) or die "Content-Length $length for " . length($body) . " bytes";
+    my $m = JSON::PP->new->utf8->decode($body);
+    binmode STDOUT, ":utf8";
+    print "$m->{command}:", join("|", @{$m->{arguments}{args} // []});'
+}
+check "DAP: a launch without args gets the program's arguments, UTF-8 and quotes intact" \
+  'launch:count|two words|say "hi"|é' "$(launch_args '{"seq":2,"command":"launch","arguments":{"program":"/p"}}' count "two words" 'say "hi"' é)"
+check "DAP: a launch with an empty args list gets them too" \
+  'launch:a|b' "$(launch_args '{"seq":2,"command":"launch","arguments":{"program":"/p","args":[]}}' a b)"
+check "DAP: a launch with args of its own keeps them" \
+  'launch:mine' "$(launch_args '{"seq":2,"command":"launch","arguments":{"program":"/p","args":["mine"]}}' a b)"
+check "DAP: other requests are unchanged" 'configurationDone:' \
+  "$(launch_args '{"seq":3,"command":"configurationDone","arguments":{"launch":1}}' a b)"
+check "DAP: no arguments to give: the launch is unchanged" \
+  "$(dap '{"seq":2,"command":"launch","arguments":{"program":"/p"}}')" \
+  "$(dap '{"seq":2,"command":"launch","arguments":{"program":"/p"}}' | perl "$input_pump" dap c9 /dev/null -- 3>/dev/null)"
+
+# qnx-mac's SIGINT reaches GDB through the pump, which counts it as a pause asked for.
+pump_reset
+rm -f "$tmp/req" "$tmp/gdb-out" && mkfifo "$tmp/req" "$tmp/gdb-out"
+perl "$input_pump" mi2 c8 "$tmp/gdb-out" <"$tmp/req" >/dev/null 3>"$tmp/out" &
+pump=$!
+exec 5>"$tmp/req" 6>"$tmp/gdb-out"
+sleep 0.3
+kill -USR1 "$pump"
+sleep 0.3
+printf '%s\n' "$stop0" >&6
+exec 5>&- 6>&-
+wait "$pump"
+check "MI: SIGUSR1 signals GDB" 2 "$(grep -c '^signal INT c8' "$tmp/docker-signals")"
+check "MI: and the stop after it says SIGINT" "$stop_int" "$(cat "$tmp/out")"
+
 # ------------------------------------------------------------------------------------- the editor wrapper
 wrapper="$root/bin/qnx-gdb"
 mkdir -p "$tmp/wrap/bin"
@@ -523,6 +811,15 @@ check "the wrapper: drops VS Code's -x .gdbinit" "$(printf '[debug]\n[--interpre
   "$(wrapped --interpreter=mi /p/prog -x /p/.gdbinit)"
 check "the wrapper: DAP, as Zed starts it" "$(printf '[debug]\n[--interpreter]\n[dap]\n[--file]\n[lib.so]\n[/p/prog]')" \
   "$(wrapped -i=dap --file lib.so /p/prog)"
+check "the wrapper: -x and -i after the program are the program's" \
+  "$(printf '[debug]\n[--interpreter]\n[mi2]\n[/p/prog]\n[-x]\n[out.txt]\n[-v]\n[-i]\n[5]')" \
+  "$(wrapped --interpreter=mi /p/prog -x out.txt -v -i 5)"
+check "the wrapper: -x before the program is dropped, and VS Code's at the end" \
+  "$(printf '[debug]\n[--interpreter]\n[mi2]\n[/p/prog]\n[one]')" \
+  "$(wrapped -x /p/early.gdb --interpreter=mi /p/prog one -x "/p/my project/.gdbinit")"
+check "the wrapper: Zed's arguments after the program" \
+  "$(printf '[debug]\n[--interpreter]\n[dap]\n[/p/prog]\n[count]\n[two words]')" \
+  "$(wrapped -i=dap /p/prog count "two words")"
 wrapped /p/prog >"$tmp/out" 2>"$tmp/err"
 check "the wrapper: no interpreter: 126" 126 "$?"
 check "the real wrapper file is what bin/qnx-gdb runs" "$root/libexec/qnx-mac/qnx-gdb" "$(readlink -f "$wrapper")"

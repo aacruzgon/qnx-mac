@@ -349,7 +349,8 @@ vscode_writes() {
 }
 check "--vscode writes .vscode/settings.json and extensions.json" vscode_writes
 # The launch configuration: valid JSON with comments, the extension's debugger, the wrapper as GDB, the
-# program asked for at launch, and no launch steps of the extension's own.
+# program asked for at launch, and no launch steps of the extension's own: the custom launch steps
+# replace them, and must not be empty, since the extension ignores an empty list.
 vscode_launch_file() {
   # shellcheck disable=SC2016  # VS Code's own variables
   local program='${workspaceFolder}/${input:qnxProgram}' cfg
@@ -358,8 +359,10 @@ vscode_launch_file() {
 import json, sys
 d = json.load(sys.stdin)
 c = d["configurations"][0]
-print(c["type"], c["request"], c["MIMode"], c["miDebuggerPath"], c["customLaunchSetupCommands"], c["stopAtEntry"], c["program"] , c["miDebuggerArgs"], c["miDebuggerServerAddress"], c["launchCompleteCommand"], [i["id"] for i in d["inputs"]])')"
-  [[ "$cfg" == "cppdbg launch gdb $root/bin/qnx-gdb [] False $program \"$program\" qnx-mac exec-run ['qnxProgram']" ]] || { echo "configuration: $cfg"; return 1; }
+steps = c["customLaunchSetupCommands"]
+harmless = bool(steps) and all(s["text"].startswith("-gdb-set ") for s in steps)
+print(c["type"], c["request"], c["MIMode"], c["miDebuggerPath"], "custom-steps-" + ("harmless" if harmless else repr(steps)), c["stopAtEntry"], c["program"] , c["miDebuggerArgs"], c["miDebuggerServerAddress"], c["launchCompleteCommand"], [i["id"] for i in d["inputs"]])')"
+  [[ "$cfg" == "cppdbg launch gdb $root/bin/qnx-gdb custom-steps-harmless False $program \"$program\" qnx-mac exec-run ['qnxProgram']" ]] || { echo "configuration: $cfg"; return 1; }
 }
 check "--vscode writes launch.json: cppdbg, the wrapper, the program prompted for" vscode_launch_file
 vscode_launch_settings_stay() {
@@ -410,6 +413,22 @@ zed_not_dir() {
   [[ $status != 0 && ! -s zn/.zed ]] && grep -q "isn't a directory" zn.log
 }
 check "--zed refuses a .zed that isn't a directory" zed_not_dir
+# Adding an editor's files to a project set up with plain qnx-mac editor needs no --force when its
+# .clangd is exactly what would be written; a .clangd that differs is still refused.
+editor_files_later() {
+  local before
+  mkdir -p later && printf 'int main(void) { return 0; }\n' > later/m.c &&
+    "$root/bin/qnx-mac" editor later 2> /dev/null || return 1
+  before="$(cat later/.clangd)"
+  "$root/bin/qnx-mac" editor --vscode later 2> later.log || { cat later.log; return 1; }
+  "$root/bin/qnx-mac" editor --zed later 2>> later.log || { cat later.log; return 1; }
+  grep -q 'later/.clangd is up to date' later.log && [[ -f later/.vscode/launch.json && -f later/.zed/debug.json ]] &&
+    [[ "$(cat later/.clangd)" == "$before" ]] || { echo "not up to date"; cat later.log; return 1; }
+  echo '# mine' >> later/.clangd
+  ! "$root/bin/qnx-mac" editor --zed later 2> later2.log && grep -q 'already exists' later2.log &&
+    [[ "$(tail -1 later/.clangd)" == '# mine' ]] || { echo "a different .clangd: not refused"; cat later2.log; return 1; }
+}
+check "--vscode and --zed take an identical .clangd as up to date, and refuse a different one" editor_files_later
 vscode_rewrites_own() {
   echo '// Written by qnx-mac editor --vscode, an older version' > vs/.vscode/settings.json &&
     "$root/bin/qnx-mac" editor --force --vscode vs 2> /dev/null &&

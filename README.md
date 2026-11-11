@@ -74,7 +74,7 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac build [--json] <args>` | Compiles and links with `qnx-clang`, or `qnx-clang++` when there is a C++ source file or `-x c++`, then reports the binary's architecture, size and libraries. `--json` gives a machine-readable result, with the compiler's output, for scripts and coding agents. To link C++ object files with no C++ source on the command line, run `qnx-clang++` directly. |
 | `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, and `--json` prints one result object for scripts and coding agents. |
 | `qnx-mac vm start\|stop\|status\|shell` | Runs a persistent QNX VM, so that `qnx-mac run` deploys into it in under a second instead of booting. See [The persistent VM](#the-persistent-vm). |
-| `qnx-mac debug [options] <program> [args...]` | Debugs a program running on QNX in the persistent VM with the SDP's GDB, stopped at `main`; also `--attach <pid>`, `--core <file>` and `--interpreter mi2\|dap` for editors. See [Debugging](#debugging). |
+| `qnx-mac debug [options] <program> [args...]` | Debugs a program running on QNX in the persistent VM with the SDP's GDB, stopped at `main`; also `--attach <pid>`, `--core <file>` and `--interpreter mi2\|dap` for editors. Exits with GDB's status, or 126 if the session couldn't start, which includes arguments GDB can't pass as given. See [Debugging](#debugging). |
 | `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces an existing `.clangd`, `--headers c\|c++` says how to read `.h` files, `--print` prints the configuration and writes nothing, `--vscode` also writes VS Code's settings for it (see [VS Code](#vs-code)), and `--zed` writes a Zed debug configuration (see [Debugging](#debugging)). |
 | `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
 | `qnx-mac env` | Prints exports for `PATH`, `CC`, `CXX`, `AR`, `RANLIB`, `STRIP`, `NM` and `QNX_MAC_CMAKE_TOOLCHAIN` (the [CMake toolchain file](#cmake)): `eval "$(bin/qnx-mac env)"`. |
@@ -196,7 +196,9 @@ carries on: the project's `.clangd` works without it.
 
 The `.clangd` contains absolute paths to your target files, so keep it out of version control, and
 run `qnx-mac editor --force` again after moving them or updating qnx-mac. qnx-mac never replaces an
-existing `.clangd` without `--force`, and never writes through a `.clangd` that is a symbolic link,
+existing `.clangd` without `--force`. With `--vscode` or `--zed`, a `.clangd` that already holds
+exactly what it would write is up to date, so those files can be added to a project set up before
+without `--force`. It never writes through a `.clangd` that is a symbolic link,
 or over a directory, even with `--force`. `--print` prints the configuration for you to merge into
 your own, and writes nothing. It doesn't write a `compile_commands.json`, so it never touches yours.
 
@@ -263,8 +265,8 @@ think twice before committing these files to a shared repository.
 ## Debugging
 
 `qnx-mac debug` debugs a program running on QNX, with source lines, threads and variables. It runs the
-SDP's own `ntoaarch64-gdb` in the container and `pdebug` on QNX, and connects them through a port
-forwarded on `127.0.0.1` over the VM's SSH; native LLDB can't talk to `pdebug`. It needs a running
+SDP's own `ntoaarch64-gdb` in the container and `pdebug` on QNX, and connects them over the VM's SSH,
+with an `ssh` that GDB runs in the container; native LLDB can't talk to `pdebug`. It needs a running
 [persistent VM](#the-persistent-vm), and doesn't start one for you:
 
 ```sh
@@ -277,25 +279,63 @@ qnx-mac debug --core /data/var/dumper/app.core app   # a crash: a path on QNX
 qnx-mac debug --core app.core app    # the same, on the Mac; needs no VM
 ```
 
-Sources are found because the program's source directories, and the target files, are mounted in
-the container read-only at the same paths as on the Mac, so a path with a space works too. Only those
-directories are mounted, never your whole home directory, and QNX's libraries are found with
+GDB reads its commands a line at a time, so a program argument, the program's path, a `--file` path
+or a `--core` path with a control character in it, such as a newline, is refused with status 126:
+it would end one GDB command and start another. A tab in an argument is fine. A core file's path on
+QNX may have spaces or quotes in it.
+
+Program arguments reach the program as `qnx-mac run` passes them, spaces, quotes, backslashes and
+shell characters included, with two exceptions that GDB's QNX target can't pass, quoted or not, and
+that `qnx-mac debug` refuses with 126: an empty argument, which the target drops along with every
+argument after it, and an argument that starts with `<`, `>` or `2>` (so `>>` and `2>&1` too), which
+it takes for a redirection of the program's input or output. `x<y`, `1>x` and ` <x` are passed.
+
+Sources are found because they, and the target files, are mounted in the container read-only at
+the same paths as on the Mac, so a path with a space works too. QNX's libraries are found with
 symbols: `info sharedlibrary` shows `Yes`. A library installed with `--file` resolves the same way.
 
-The session owns what it starts: a directory in `/tmp` on QNX, `pdebug` on a free port, the forward,
-and a container, so two sessions at once work. They all go away when GDB exits, whether it quits, the
-terminal closes or qnx-mac is killed outright; the VM stays up. `qnx-mac debug` exits with GDB's status,
-or 126 if it couldn't start the session.
+The source paths come from the program's debug information, which whoever built the program
+chooses, so qnx-mac doesn't trust them to say what to mount:
+
+- a source's directory is mounted whole only if it is inside the program's directory or the current
+  directory, and neither of those is your home directory or a folder above it;
+- any other source file is mounted alone, as that one file, up to 256 of them;
+- nothing inside your home directory's own dot-folders (`~/.ssh`, `~/.config`) or `~/Library` is
+  mounted at all, nor your home directory itself, nor anything in a dot-folder inside the project
+  (`.git`) or, outside the project, in any dot-folder. The project itself may be inside one, as a git
+  worktree in `.claude/worktrees` is, if that isn't one of your home directory's own.
+
+So run `qnx-mac debug` from the project's directory, or keep the program in it, to have the
+project's sources mounted whole. A source that GDB can't show is one of the excluded ones: move it
+out of the dot-folder, or copy it into the project, and build again. For VS Code the current
+directory is qnx-mac's `bin`, so sources outside the program's directory are mounted file by file.
+
+The session owns what it starts: a directory in `/tmp` on QNX, `pdebug` on a free port, and a
+container, so two sessions at once work. They all go away when GDB exits, whether it quits, the
+terminal closes or qnx-mac is killed outright; the VM stays up. If qnx-mac's whole process group is
+killed at once, QNX is still cleaned up, and the next session removes what is left on the Mac. A
+session cut short by `qnx-mac vm stop` or a QEMU crash leaves its directory in `/tmp` on QNX, which
+is on the VM's persistent disk, until the next `qnx-mac vm start`. `qnx-mac debug` exits with GDB's
+status, or 126 if it couldn't start the session.
+
+From a script, feed GDB its commands on standard input. While the program runs, GDB reads no input,
+the end of input included, as plain GDB does; a program that never reaches a breakpoint keeps the
+session open. Give such a script a time limit: `perl -e 'alarm 120; exec @ARGV' qnx-mac debug app <
+commands.gdb` ends it after two minutes, and leaves nothing behind.
 
 In a terminal, Ctrl-C belongs to GDB as usual: it stops the running program at a `(gdb)` prompt. It
 ends the session only before GDB has started. `quit` ends the session. If an interrupt leaves the
 program stopped with `Program stopped.` in a system call, that is the normal effect of interrupting
 a blocked program; `continue` carries on.
 
-The container reaches the forwarded port on the Mac through `host.docker.internal`, which OrbStack
-and Docker Desktop forward to ports bound to `127.0.0.1` (tested with OrbStack); `host.lima.internal`
-is tried next for Colima and Lima. If neither works, set `QNX_MAC_DEBUG_HOST` to a name or address
-that reaches the Mac from a container.
+`pdebug` serves the first client that connects, with root's rights on QNX, so its port is never
+opened on the Mac, where any local process could connect to it before GDB. GDB connects with
+`target qnx | ssh -W`: the `ssh` runs in GDB's container, with the VM's key and host key mounted
+read-only (they are never put in the image), and goes to the VM's SSH port on the Mac. It finds the
+Mac at `host.docker.internal`, which OrbStack and Docker Desktop forward to ports bound to
+`127.0.0.1` (tested with OrbStack); `host.lima.internal` is tried next for Colima and Lima. If neither
+works, set `QNX_MAC_DEBUG_HOST` to a name or address that reaches the Mac from a container. If GDB
+can't connect to `pdebug`, the session ends with 126 and says so.
 
 GDB prints the program's output itself, on standard error when it isn't a terminal. libc++ has no GDB
 pretty printers in the SDP, so a `std::string` prints as its internal representation, in which the
@@ -310,18 +350,40 @@ mi2` or `dap`, and the protocol is the only thing on standard output. Start the 
 with `qnx-mac vm start`. Your program needs to be built with `-g`.
 
 **VS Code**: `qnx-mac editor --vscode` adds the "QNX: debug a program" configuration to
-`.vscode/launch.json` and recommends the Microsoft C/C++ extension for its debugger. Choose it in Run
-and Debug: VS Code asks for the program's path each time, relative to the project. It is passed
-twice in the file, as `program` and as the wrapper's argument in `miDebuggerArgs`; arguments for your
-program go after it in `miDebuggerArgs`. Breakpoints, stepping and variables work; the Pause button
-reaches GDB, which then shows the program stopped at `Signal 0`, not `SIGINT`, because of how `pdebug`
-reports it.
+`.vscode/launch.json` and recommends the Microsoft C/C++ extension for its debugger. To debug:
+
+1. Start the VM: `qnx-mac vm start`. Build the program with `-g`, for example `qnx-clang++ -g -O0
+   main.cpp -o app`.
+2. In the project directory, run `qnx-mac editor --vscode` once, then open the folder in VS Code,
+   trust it, and install the recommended extensions when VS Code offers them.
+3. Open Run and Debug, choose "QNX: debug a program" and press F5 (Run > Start Debugging). VS Code asks
+   for the program's path, relative to the project: `app`.
+
+Breakpoints, stepping, variables, watches and Stop work. The path you give is passed twice, as
+`program` and as the wrapper's argument in `miDebuggerArgs`. Arguments for your program go after it
+in `miDebuggerArgs`, for example `"\"${workspaceFolder}/${input:qnxProgram}\" one two"`; VS Code's
+`args` key isn't used, because the extension's own launch steps, which would pass it, are replaced
+by one harmless command (`customLaunchSetupCommands`): GDB is already connected and has the program
+loaded. The extension may warn that the debugger `qnx-gdb` isn't signed; it is a shell script,
+and the note is harmless. The Pause button stops the program, and a breakpoint added while the
+program runs takes effect without leaving it stopped. (GDB reports a program it stopped as having
+received signal 0, because of how `pdebug` reports it; the extension would take that for a signal
+the program got, so `qnx-mac debug` reports it as `SIGINT`, the pause the extension asked for.)
 
 **Zed**: `qnx-mac editor --zed` writes `.zed/debug.json`, using Zed's GDB adapter. Replace `a.out` in
-`gdb_args` with your program's path; Zed has no prompt for that. `program` there is a fixed path, not
-your program: GDB's DAP interface runs `file` on it without quoting, so a path with a space can't be
-given to it directly. **Pause doesn't work in Zed**: GDB's DAP interface runs the program synchronously
-against this target, and interrupting it doesn't stop the program. Set breakpoints before running.
+`gdb_args` with your program's path; Zed has no prompt for that. Your program's arguments go after
+it in `gdb_args`, for example `["-i=dap", "$ZED_WORKTREE_ROOT/build/app", "one", "two words"]`; an
+`args` list in the configuration, if you add one, is used instead. `program` there is a fixed path,
+not your program: GDB's DAP interface runs `file` on it without quoting, so a path with a space can't
+be given to it directly. Breakpoints, stepping, variables and the end of the session work.
+
+Two things don't work in Zed, both limits of GDB 14.2's DAP interface with QNX's `pdebug` target:
+
+- **Pause**: GDB's DAP interface runs the program synchronously against this target, and
+  interrupting it doesn't stop the program. Set breakpoints before running.
+- **The program's output** doesn't reach Zed: GDB's DAP interface drops what the target forwards,
+  and sends only GDB's own messages to Zed's console. Debug from the terminal or VS Code to see it,
+  or have the program write to a file and read it with `qnx-mac vm shell`.
 
 ## Coding agents
 
@@ -546,9 +608,11 @@ the VM and a second one at the same time fails as busy. It is off unless you set
   real QNX: deploy, statuses, timeouts, concurrent runs, shared libraries, `vm shell` and recovery
   after `kill -9`.
 - `tests/debug-host.sh` tests `qnx-mac debug` on the Mac with fake docker, ssh and QEMU: argument
-  handling, the mounts, the protocol stream, exit statuses and cleanup. `tests/debug-tests.sh` tests it
-  on real QNX: a two-thread C++ program, a shared library, attach, core files, a path with a space, MI
-  and DAP spoken as an editor speaks them, two sessions at once, and cleanup however a session ends.
+  handling, the mounts, the protocol stream, exit statuses and cleanup. Two copies can run at once.
+  `tests/debug-tests.sh` tests it on real QNX: a two-thread C++ program, a shared library, attach, core
+  files, a path with a space, MI and DAP spoken as an editor speaks them, VS Code's own launch sequence
+  replayed from its debugger's source, two sessions at once, that `pdebug` can't be reached from the
+  Mac, and cleanup however a session ends.
 
 ## Status
 
@@ -561,7 +625,9 @@ Not yet:
 
 - Static linking (`-static`), LTO and sanitizers.
 - x86-64 QNX targets.
-- Debugging with GDB or LLDB.
+- Debugging with LLDB, which can't talk to QNX's `pdebug`; debugging uses the SDP's GDB.
+- Seeing a program's output, and pausing it, when debugging from Zed (see
+  [Debugging from an editor](#debugging-from-an-editor)).
 - QEMU with Apple's hardware virtualization (HVF); QEMU currently emulates the CPU.
 
 ## License

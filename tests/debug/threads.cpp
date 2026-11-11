@@ -41,6 +41,10 @@ int main(int argc, char **argv) {
         for (int i = 2; i < argc; i++) printf("arg %d [%s]\n", i - 2, argv[i]);
         return 0;
     }
+    if (argc > 1 && strcmp(argv[1], "count") == 0) {
+        // For a client that can't see the output: the number of arguments after "count" is the status.
+        return argc - 2;
+    }
     if (argc > 1 && strcmp(argv[1], "crash") == 0) {
         raise(SIGSEGV);
     }

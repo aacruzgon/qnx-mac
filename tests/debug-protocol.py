@@ -4,6 +4,15 @@ step, disconnect, or pause. Standard output must be nothing but the protocol. Pr
 what it saw and exits 0 if every step behaved.
 
 Usage: debug-protocol.py <mi2|dap> <qnx-mac> <program> <source file> <line> [qnx-mac debug option...]
+       debug-protocol.py vscode <launch.json> <program> <source file> <line>
+
+vscode replays what VS Code's C/C++ extension sends with the configuration in launch.json, as
+qnx-mac editor --vscode writes it: it starts the miDebuggerPath (bin/qnx-gdb) with the arguments MIEngine
+gives it and sends MIEngine's launch commands, which depend on that configuration. They are taken from
+MIEngine's source, github.com/microsoft/MIEngine at commit 79558558 (2026-10-23, version 18.10):
+LocalTransport.cs and LaunchOptions.cs (the command line), DebuggedProcess.cs GetInitializeCommands
+and ResumeFromLaunch (the launch steps), Debugger.cs CmdBreakInternal and CmdTerminate (pause and stop),
+and MICommandFactory.cs (the commands after a stop). The program is ${workspaceFolder}/${input:qnxProgram}.
 """
 import json
 import os
@@ -15,12 +24,15 @@ import sys
 import threading
 import time
 
-mode, qnx_mac, program, source, line = sys.argv[1:6]
+mode, target, program, source, line = sys.argv[1:6]
+qnx_mac = target
 line = int(line)
 extra = sys.argv[6:]
 # Set to a command line word, QNX_MAC_TEST_PAUSE tests a program left running instead: it runs the program
 # with that argument, waits a moment, and with mi2 pauses it and quits; with dap it just disconnects.
 pause_arg = os.environ.get("QNX_MAC_TEST_PAUSE")
+# Set to a JSON list, QNX_MAC_TEST_ARGS gives the program arguments after it on the command line (dap).
+extra_args = json.loads(os.environ.get("QNX_MAC_TEST_ARGS", "[]"))
 TIMEOUT = 120
 result = {"mode": mode, "clean": True, "stray_output": []}
 failures = []
@@ -30,14 +42,72 @@ def fail(what):
     failures.append(what)
 
 
+def dotnet_split(text):
+    """Splits a command line as .NET's Process does on Unix (Windows rules): double quotes group, and a
+    backslash escapes only a double quote or the backslashes before one."""
+    words, word, in_word, quoted, i = [], "", False, False, 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\":
+            n = 0
+            while i < len(text) and text[i] == "\\":
+                n += 1
+                i += 1
+            if i < len(text) and text[i] == '"':
+                word += "\\" * (n // 2)
+                if n % 2:
+                    word += '"'
+                    i += 1
+            else:
+                word += "\\" * n
+            in_word = True
+            continue
+        if c == '"':
+            quoted = not quoted
+            in_word = True
+        elif c in " \t" and not quoted:
+            if in_word:
+                words.append(word)
+            word, in_word = "", False
+        else:
+            word += c
+            in_word = True
+        i += 1
+    if in_word:
+        words.append(word)
+    return words
+
+
+if mode == "vscode":
+    with open(target) as f:
+        launch_json = json.loads("".join(l for l in f if not l.lstrip().startswith("//")))
+    config = launch_json["configurations"][0]
+    workspace = os.path.dirname(program)
+
+    def expand(value):
+        return value.replace("${workspaceFolder}", workspace).replace("${input:qnxProgram}", os.path.basename(program))
+
+    cwd = expand(config.get("cwd", workspace))
+    debugger_args = expand(config.get("miDebuggerArgs", ""))
+    if pause_arg:
+        # What a user adds after the program in miDebuggerArgs.
+        debugger_args += " " + pause_arg
+    # LaunchOptions.GetMiDebuggerArgs, then LocalTransport.InitStreams, which adds a .gdbinit in cwd.
+    command_line = [expand(config["miDebuggerPath"]), "--interpreter=mi", *dotnet_split(debugger_args)]
+    if os.path.exists(os.path.join(cwd, ".gdbinit")):
+        command_line += ["-x", os.path.join(cwd, ".gdbinit")]
+    result["command_line"] = command_line[1:]
+else:
+    command_line = [qnx_mac, "debug", "--interpreter", mode, *extra, program, *([pause_arg] if pause_arg else []), *extra_args]
+
 # If qnx-mac exits early, writing to it fails: report what it said instead of a traceback.
 sys.excepthook = lambda *exc: (
-    print(json.dumps({"mode": mode, "fatal": repr(exc[1]), "stderr": "".join(stderr_lines)[-2000:], "qnx_mac_status": proc.poll()}, indent=2)),
+    print(json.dumps({"mode": mode, "fatal": repr(exc[1]), "stderr": "".join(stderr_lines)[-2000:], "qnx_mac_status": proc.poll(), "failures": failures}, indent=2)),
     sys.exit(1),
 )
 stderr_lines = []
 proc = subprocess.Popen(
-    [qnx_mac, "debug", "--interpreter", mode, *extra, program, *([pause_arg] if pause_arg else [])],
+    command_line,
     stdin=subprocess.PIPE,
     stdout=subprocess.PIPE,
     stderr=subprocess.PIPE,
@@ -54,7 +124,7 @@ def wait_exit():
         return None
 
 
-if mode == "mi2":
+if mode in ("mi2", "vscode"):
     # GDB's own -x session, its messages and the program's output are stream records; each line of the
     # MI protocol starts with one of these, optionally after a token.
     MI_LINE = re.compile(r"^(\d*[\^*=+~@&])|^\(gdb\) ?$")
@@ -116,8 +186,177 @@ if mode == "mi2":
         result[name + "_reply"] = reply
         if not stopped or "signal-received" not in stopped:
             fail(f"{name}: the program didn't stop")
+        elif 'signal-name="SIGINT"' not in stopped:
+            fail(f"{name}: the stop doesn't say SIGINT")
         if reply != f"{token}^done":
             fail(f"{name}: -exec-interrupt got {reply}")
+
+    if mode == "vscode":
+        # Every line, kept so that a reply and a *stopped record are found whatever their order.
+        record = []
+
+        def take(pattern, start, timeout=TIMEOUT):
+            """The first line from index start on that matches, and its index."""
+            end = time.time() + timeout
+            while time.time() < end:
+                while True:
+                    try:
+                        text = lines.get(timeout=0.2)
+                    except queue.Empty:
+                        break
+                    if text is None:
+                        record.append(None)
+                        break
+                    record.append(text)
+                for i in range(start, len(record)):
+                    if record[i] is None:
+                        return None, i
+                    if re.search(pattern, record[i]):
+                        return record[i], i
+            return None, len(record)
+
+        token = [1000]
+
+        def mi(text, ignore=False, timeout=TIMEOUT):
+            """Sends a command with a token, as MIEngine does, and returns its result record."""
+            token[0] += 1
+            start = len(record)
+            send(f"{token[0]}{text}")
+            result.setdefault("sent", []).append(f"{token[0]}{text}")
+            got, _ = take(rf"^{token[0]}\^", start, timeout)
+            if got is None or (got.startswith(f"{token[0]}^error") and not ignore):
+                fail(f"{token[0]}{text}: {got}")
+            return got or ""
+
+        def launch_command(entry):
+            # LaunchCommand: an MI command starts with "-"; anything else goes through the console.
+            text = entry["text"]
+            if not text.startswith("-"):
+                text = '-interpreter-exec console "' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+            return mi(text, ignore=entry.get("ignoreFailures", False))
+
+        stops = [0]
+
+        def stopped(timeout=TIMEOUT):
+            got, i = take(r"^\*stopped", stops[0], timeout)
+            stops[0] = i + 1
+            return got
+
+        def break_insert():
+            # MICommandFactory.BuildBreakInsert and PreparePath: a path with a space is quoted.
+            where = f"{source}:{line}"
+            return mi("-break-insert -f " + (f'"{where}"' if " " in where else where))
+
+        def interrupt(name):
+            """Debugger.CmdBreakInternal on a remote target: -exec-interrupt, then the *stopped record."""
+            reply = mi("-exec-interrupt", timeout=30)
+            got = stopped(30)
+            result[name] = got
+            result[name + "_reply"] = reply
+            if not got or 'reason="signal-received"' not in got:
+                fail(f"{name}: the program didn't stop")
+            elif 'signal-name="SIGINT"' not in got:
+                # MIEngine takes any other signal for one the program received, not for its pause.
+                fail(f"{name}: the stop doesn't say SIGINT")
+            return got
+
+        def finish():
+            if failures:
+                result["last_lines"] = [l for l in record[-20:] if l is not None]
+            proc.stdin.close()
+            status = wait_exit()
+            result["qnx_mac_status"] = status
+            result["stderr"] = "".join(stderr_lines)[-2000:]
+            if status is None:
+                fail("qnx-mac debug did not exit after -gdb-exit")
+            result["failures"] = failures
+            print(json.dumps(result, indent=2))
+            sys.exit(1 if failures or not result["clean"] else 0)
+
+        # Debugger.WaitForConsoleDebuggerInitialize: the first prompt.
+        take(r"^\(gdb\)", 0)
+        # GdbMICommandFactory.EnableTargetAsyncOption.
+        if "^error" in mi("-gdb-set mi-async on", ignore=True):
+            mi("-gdb-set target-async on", ignore=True)
+        # DebuggedProcess.GetInitializeCommands, for GDB.
+        for entry in config.get("setupCommands", []):
+            launch_command(entry)
+        mi('-interpreter-exec console "set pagination off"')
+        mi('-interpreter-exec console "set debuginfod enabled off"', ignore=True)
+        mi("-gdb-set auto-solib-add on")
+        exe = expand(config["program"])
+        mi(f"-gdb-set solib-search-path {os.path.dirname(exe)}:")
+        custom = config.get("customLaunchSetupCommands")
+        # LaunchOptions.cs: an empty list is the same as none (CustomLaunchSetupCommands.Any()).
+        if custom:
+            for entry in custom:
+                launch_command(entry)
+        else:
+            # MIEngine's own launch steps for a remote target, which qnx-mac's session has already done.
+            mi(f"-environment-cd {cwd}")
+            mi(f"-file-exec-and-symbols {exe}")
+            mi("-break-insert -f main", ignore=True)
+            server = config.get("miDebuggerServerAddress")
+            if server:
+                mi(f"-target-select remote {server}")
+            fail("customLaunchSetupCommands is empty: MIEngine ran its own launch steps")
+        if failures:
+            # MIEngine gives up on the launch at the first command that fails.
+            finish()
+        if not pause_arg:
+            break_insert()
+        # ResumeFromLaunch: the launchCompleteCommand.
+        if config.get("launchCompleteCommand", "exec-run") == "exec-run":
+            mi("-exec-run")
+        if pause_arg:
+            time.sleep(float(os.environ.get("QNX_MAC_TEST_PAUSE_WAIT", "6")))
+            interrupt("paused")
+            mi("-thread-info")
+            mi("-exec-continue")
+            time.sleep(2)
+            # A breakpoint added while the program runs: an internal pause, the breakpoint, and on again.
+            interrupt("internal_pause")
+            break_insert()
+            mi("-exec-continue")
+            time.sleep(2)
+            # Stop (Debugger.CmdTerminate): pause, kill, then end GDB.
+            interrupt("stop_pause")
+            mi("kill", ignore=True)
+            send(f"{token[0] + 1}-gdb-exit")
+            take(r"^\d*\^exit", 0, 30)
+            finish()
+        stop = stopped()
+        result["stopped"] = stop
+        if not stop or 'reason="breakpoint-hit"' not in stop:
+            fail("no breakpoint hit")
+            finish()
+        thread = (re.search(r'thread-id="(\d+)"', stop) or [None, "1"])[1]
+        # What MIEngine asks for at a stop (MICommandFactory): threads, frames, locals, a watch.
+        mi("-thread-info")
+        frames = mi(f"-stack-list-frames --thread {thread} 0 1000")
+        result["stack_function"] = (re.search(r'func="([^"]*)"', frames) or [None, None])[1]
+        variables = mi(f"-stack-list-variables --thread {thread} --frame 0 --simple-values")
+        result["variables"] = re.findall(r'name="(\w+)"', variables)
+        if "value" not in result["variables"]:
+            fail("no local variable named value")
+        watch = mi(f'-var-create --thread {thread} --frame 0 - * "value"')
+        if "^done" not in watch:
+            fail("no watch")
+        mi(f"-exec-next --thread {thread}")
+        stop = stopped(60)
+        result["step_stopped"] = stop
+        if not stop or 'reason="end-stepping-range"' not in stop:
+            fail("no step")
+        mi("-break-delete")
+        mi("-exec-continue")
+        stop = stopped()
+        result["exit_stopped"] = stop
+        if not stop or 'reason="exited' not in stop:
+            fail("the program didn't run to its end")
+        result["program_output"] = [l for l in record if l and l.startswith("@")]
+        send(f"{token[0] + 1}-gdb-exit")
+        take(r"^\d*\^exit", 0, 30)
+        finish()
 
     # The prompt appears once GDB has read the session file.
     until(r"^\(gdb\)")
@@ -231,6 +470,24 @@ else:
         return wait(lambda m: m.get("type") == "event" and m.get("event") == "stopped", timeout)
 
     request("initialize", {"adapterID": "qnx-mac", "linesStartAt1": True, "columnsStartAt1": True})
+    if extra_args:
+        # Arguments after the program, as Zed's gdb_args gives them, and none in the launch request:
+        # the program (threads count ...) exits with their number.
+        launch = send("launch", {"program": "/opt/qnx-mac-debug/program", "cwd": "/tmp"})
+        if not wait(lambda m: m.get("type") == "event" and m.get("event") == "initialized"):
+            fail("no initialized event")
+        request("configurationDone")
+        response(launch)
+        exited = wait(lambda m: m.get("type") == "event" and m.get("event") == "exited", 60)
+        result["exit_code"] = exited.get("body", {}).get("exitCode") if exited else None
+        if result["exit_code"] != len(extra_args) - 1:
+            fail(f"the program got other arguments: exit code {result['exit_code']}, not {len(extra_args) - 1}")
+        request("disconnect", {"terminateDebuggee": True})
+        status = wait_exit()
+        result["qnx_mac_status"] = status
+        result["failures"] = failures
+        print(json.dumps(result, indent=2))
+        sys.exit(1 if failures or not result["clean"] else 0)
     if pause_arg:
         launch = send("launch", {"program": "/opt/qnx-mac-debug/program", "cwd": "/tmp"})
         if not wait(lambda m: m.get("type") == "event" and m.get("event") == "initialized"):
