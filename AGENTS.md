@@ -18,8 +18,9 @@ runs QNX.
 | `bin/qnx-{ar,ranlib,strip,nm,objcopy,objdump,readelf}` | Symlinks to `libexec/qnx-mac/qnx-llvm-tool`, which runs the LLVM tool |
 | `libexec/qnx-mac/config.sh` | Settings shared by every script, each one overridable from the environment |
 | `libexec/qnx-mac/watch-console.pl` | Follows QEMU's console log during `qnx-mac run` and prints the result |
+| `share/qnx-mac/include/aarch64/atomic.h` | qnx-mac's replacement for the one SDP header Clang can't compile; the only file in that directory |
 | `container/` | The tools image (`Dockerfile`), the SDP install (`install-sdp.sh`) and the target-file copy (`sync-target.sh`) |
-| `tests/` | Test scripts, `gonogo.c` and `gonogo.cpp` (programs that run on QNX), and `fake-docker` |
+| `tests/` | Test scripts, the `gonogo` programs that run on QNX (`gonogo.c`, `gonogo.cpp`, `gonogo-shared.*`, `gonogo-atomic.c`), and `fake-docker` |
 | `tests/editor/` | Programs that `tests/editor.sh` checks with clangd: a pulse, a resource manager, ABI checks |
 | `examples/hello/` | A small program and Makefile |
 | `skills/qnx-mac/` | The Agent Skill for using qnx-mac; `.claude/skills/` and `.agents/skills/` link to it |
@@ -69,7 +70,7 @@ drivers, `qnx-mac run`, the container or the image:
 
 ```sh
 /bin/bash tests/abi-check.sh     # every ABI macro matches qcc's, for C and C++
-/bin/bash tests/target-tests.sh  # gonogo.c and gonogo.cpp pass on QNX in QEMU, about a minute
+/bin/bash tests/target-tests.sh  # the gonogo programs pass on QNX in QEMU, about four minutes
 make -C examples/hello && bin/qnx-mac run examples/hello/hello
 ```
 

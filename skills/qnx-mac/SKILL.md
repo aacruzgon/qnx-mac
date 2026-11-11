@@ -82,6 +82,8 @@ cmake -S . -B build -DCMAKE_SYSTEM_NAME=QNX -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
   Objects you link into one need `-fPIC` or `-shared` when you compile them. Install it with the
   program using `qnx-mac run --file libfoo.so.1 prog`.
 - `-lpthread`, `-lrt` and `-ldl` are accepted and dropped, because QNX's libc has those functions.
+- `<atomic.h>` works, in C and C++: `atomic_add()`, `atomic_add_value()` and the rest are QNX's libc
+  functions. qnx-mac provides its own `<aarch64/atomic.h>`, because the SDP's doesn't compile with Clang.
   Sockets need `-lsocket`.
 - Strict standards (`-std=c11`, `-std=c++17`) hide POSIX and QNX declarations such as
   `CLOCK_MONOTONIC` and `getpid`, with qcc too. Use `-std=gnu11` or `-std=gnu++17`, or define

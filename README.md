@@ -105,6 +105,11 @@ qnx-clang main.c libfoo.so.1 -o main
 qnx-mac run --file libfoo.so.1 main
 ```
 
+`<atomic.h>` works as it does with qcc. Its header for this CPU, `<aarch64/atomic.h>`, has inline
+assembly that GCC accepts and Clang rejects, so the drivers use their own copy,
+`share/qnx-mac/include/aarch64/atomic.h`, written with compiler builtins and at least as strong in
+memory ordering. `atomic_add()` and the other public functions are still the ones in QNX's libc.
+
 `-lpthread`, `-lrt` and `-ldl` are accepted and dropped, because QNX's libc provides those
 functions and the libraries don't exist. Set `QNX_MAC_VERBOSE=1` to see the commands that run.
 
@@ -303,9 +308,11 @@ probable, because a program that calls `exit(139)` gives the same status.
   math, QNX message passing (`MsgSend`, `MsgReceive`, `MsgReply`), FIFO scheduling and
   `ClockCycles`. `tests/gonogo-shared.c` and `tests/gonogo-shared.cpp` do the same for shared
   libraries: linked into a program and loaded with `dlopen`, with constructors, thread-local data,
-  exceptions and RTTI across the boundary. `tests/target-tests.sh` builds them natively and runs
-  them with `qnx-mac run`; all pass on QNX 8.0.0 aarch64le in QEMU's `virt` board, as does the qcc
-  build of `gonogo.cpp`.
+  exceptions and RTTI across the boundary. `tests/gonogo-atomic.c` runs every `<atomic.h>` function
+  on fixed inputs and from four threads; `tests/target-tests.sh` compares its results between the
+  `qnx-clang` and `qcc` builds. `tests/target-tests.sh` builds all of them natively and runs them
+  with `qnx-mac run`; all pass on QNX 8.0.0 aarch64le in QEMU's `virt` board, as does the qcc build
+  of `gonogo.cpp`.
 
 ## Status
 

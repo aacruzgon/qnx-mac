@@ -25,6 +25,13 @@ build_shared() {
 build_shared c qnx-clang "$root/tests/gonogo-shared.c" gnu17
 build_shared cpp qnx-clang++ "$root/tests/gonogo-shared.cpp" gnu++17 -D_QNX_SOURCE
 
+# <atomic.h>: the same program built by qnx-clang (as C and as C++) and by qcc, compared on QNX.
+"$root/bin/qnx-clang" -std=gnu17 -O2 -Wall -Wextra "$root/tests/gonogo-atomic.c" -o "$out/gonogo-atomic-c"
+"$root/bin/qnx-clang++" -std=gnu++17 -D_QNX_SOURCE -O2 -Wall -Wextra -x c++ "$root/tests/gonogo-atomic.c" \
+  -o "$out/gonogo-atomic-cpp"
+(cd "$root" && bin/qnx-mac container qcc -Vgcc_ntoaarch64le -std=gnu17 -O2 -Wall -Wextra tests/gonogo-atomic.c \
+  -o build/tests/gonogo-atomic-qcc)
+
 failed=()
 for program in gonogo-c gonogo-cpp; do
   if ! "$root/bin/qnx-mac" run "$out/$program"; then
@@ -36,6 +43,24 @@ for suffix in c cpp; do
   if ! "$root/bin/qnx-mac" run --file "$out/libgonogo-shared-$suffix.so.1" \
     --file "$out/libgonogo-plugin-$suffix.so" "$out/gonogo-shared-$suffix"; then
     failed+=("gonogo-shared-$suffix")
+  fi
+done
+
+# Each build's results must pass its own checks and match qcc's line for line.
+for program in gonogo-atomic-c gonogo-atomic-cpp gonogo-atomic-qcc; do
+  if ! "$root/bin/qnx-mac" run "$out/$program" | tee "$out/$program.out"; then
+    failed+=("$program")
+  fi
+done
+grep '^atomic-table:' "$out/gonogo-atomic-qcc.out" > "$out/atomic-table-qcc" || true
+qcc_results="$(wc -l < "$out/atomic-table-qcc" | tr -d ' ')"
+for program in gonogo-atomic-c gonogo-atomic-cpp; do
+  grep '^atomic-table:' "$out/$program.out" > "$out/atomic-table-$program" || true
+  if [[ "$qcc_results" -ge 500 ]] && diff "$out/atomic-table-qcc" "$out/atomic-table-$program" >/dev/null; then
+    echo "target-tests: ok $program results match qcc ($qcc_results lines)"
+  else
+    echo "target-tests: FAIL $program results differ from qcc ($qcc_results lines)"
+    failed+=("$program-versus-qcc")
   fi
 done
 

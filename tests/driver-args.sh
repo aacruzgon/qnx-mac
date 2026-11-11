@@ -216,19 +216,21 @@ headers_only() {
 }
 check "--print-compile-flags doesn't need crt1.o" headers_only
 
-# The SDP's headers come first, libc++'s before the C library's, and Clang's own (stddef.h,
-# arm_neon.h) last; nothing from the Mac.
+# The SDP's headers come first, libc++'s before the C library's and qnx-mac's <aarch64/atomic.h>
+# before both of the SDP's directories' C headers, and Clang's own (stddef.h, arm_neon.h) last;
+# nothing from the Mac.
 search_order() {
   local list
   list="$("$bin/qnx-clang++" -E -v -x c++ /dev/null -o /dev/null 2>&1 |
     sed -n '/^#include <...> search starts here:$/,/^End of search list\.$/p' | sed '1d;$d;s/^ //')"
   printf '%s\n' "$list"
   [[ "$(sed -n 1p <<< "$list")" == */target/qnx/usr/include/c++/v1 &&
-    "$(sed -n 2p <<< "$list")" == */target/qnx/usr/include &&
-    "$(sed -n 3p <<< "$list")" == "${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}"/lib/clang/*/include &&
-    "$(wc -l <<< "$list" | tr -d ' ')" == 3 ]]
+    "$(sed -n 2p <<< "$list")" == "$root/share/qnx-mac/include" &&
+    "$(sed -n 3p <<< "$list")" == */target/qnx/usr/include &&
+    "$(sed -n 4p <<< "$list")" == "${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}"/lib/clang/*/include &&
+    "$(wc -l <<< "$list" | tr -d ' ')" == 4 ]]
 }
-check "include search order: libc++, the SDP, Clang's own headers" search_order
+check "include search order: libc++, qnx-mac's override, the SDP, Clang's own headers" search_order
 
 # Shared libraries: what qcc -shared does, by comparing -v output and readelf. Its link line has
 # crti.o and crtbegin.o but no crt1.o, the libraries an executable gets, and no program interpreter.
@@ -316,6 +318,61 @@ shared_response_file() {
   printf -- '-shared b.c -o from-rsp.so\n' > shared.rsp && "$bin/qnx-clang" @shared.rsp && is_qnx_library from-rsp.so
 }
 check "-shared in a response file" shared_response_file
+
+# qnx-mac's <aarch64/atomic.h>: the only file in its directory, ahead of the SDP's headers. The
+# whole API: the libc functions and the two inline families, with their exact types.
+atomic_header() {
+  local files
+  files="$(cd "$root/share/qnx-mac/include" && find . -type f)" || return 1
+  [[ "$files" == ./aarch64/atomic.h ]] || { echo "unexpected files: $files"; return 1; }
+}
+check "the override directory holds only <aarch64/atomic.h>" atomic_header
+{
+  echo '#include <atomic.h>'
+  echo 'typedef void plain(volatile unsigned *, unsigned);'
+  echo 'typedef unsigned value(volatile unsigned *, unsigned);'
+  for family in atomic llsc_atomic lse_atomic; do
+    for op in add sub set clr toggle; do
+      echo "_Static_assert(__builtin_types_compatible_p(__typeof__(${family}_$op), plain), \"${family}_$op\");"
+      echo "_Static_assert(__builtin_types_compatible_p(__typeof__(${family}_${op}_value), value), \"${family}_${op}_value\");"
+      echo "void use_${family}_$op(volatile unsigned *w) { ${family}_$op(w, 1); }"
+      echo "unsigned use_${family}_${op}_value(volatile unsigned *w) { return ${family}_${op}_value(w, 1); }"
+    done
+  done
+} > "$work/atomic-api.c"
+check "<atomic.h>: every function compiles, with the right types (C)" \
+  "$bin/qnx-clang" -Wall -Wextra -Werror -c atomic-api.c -o atomic-api.o
+printf '#include <atomic.h>\nvoid f(volatile unsigned *w) { atomic_add(w, 1); llsc_atomic_toggle(w, 2); }\n' > "$work/atomic-api.cpp"
+check "<atomic.h> compiles as C++" "$bin/qnx-clang++" -Wall -Wextra -Werror -c atomic-api.cpp -o atomic-api-cpp.o
+atomic_direct() {
+  printf '#include <aarch64/atomic.h>\n' > direct.c &&
+    ! "$bin/qnx-clang" -c direct.c -o direct.o > direct.log 2>&1 && grep -q 'Include <atomic.h>' direct.log
+}
+check "<aarch64/atomic.h> included directly gives an error" atomic_direct
+# The instructions decide the memory ordering: acquire and release, as the SDP's header has.
+atomic_ordering() {
+  local march="$1" disassembly
+  shift
+  printf '#include <atomic.h>\nunsigned f(volatile unsigned *w) { return llsc_atomic_add_value(w, 1) + lse_atomic_clr_value(w, 2) + llsc_atomic_set_value(w, 4) + lse_atomic_toggle_value(w, 8) + llsc_atomic_sub_value(w, 16); }\n' > atomic-order.c
+  "$bin/qnx-clang" -O2 -march="$march" -c atomic-order.c -o "atomic-order-$march.o" &&
+    disassembly="$("$bin/qnx-objdump" -d "atomic-order-$march.o")" || return 1
+  local instruction
+  for instruction in "$@"; do
+    grep -q "$instruction" <<< "$disassembly" || { echo "no $instruction in: $disassembly"; return 1; }
+  done
+}
+check "atomic operations keep acquire and release (armv8-a: ldaxr, stlxr)" atomic_ordering armv8-a ldaxr stlxr
+check "atomic operations keep acquire and release (armv8.1-a: -al instructions)" \
+  atomic_ordering armv8.1-a ldaddal ldclral ldsetal ldeoral
+atomic_macros() {
+  printf '#include <atomic.h>\n' > atomic-include.c &&
+    "$bin/qnx-clang" -E -dM -x c /dev/null | LC_ALL=C sort > before.txt &&
+    "$bin/qnx-clang" -E -dM atomic-include.c | LC_ALL=C sort > after.txt &&
+    grep -q '^#define _AARCH64_ATOMIC_H_INCLUDED' after.txt &&
+    { ! grep -q '__QNX_MAC' after.txt; } &&
+    [[ -z "$(LC_ALL=C comm -23 before.txt after.txt)" ]]
+}
+check "including <atomic.h> changes no predefined macro" atomic_macros
 
 # Options that change the target are refused in every mode.
 refused() {

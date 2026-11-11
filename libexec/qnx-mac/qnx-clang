@@ -14,6 +14,8 @@ set -euo pipefail
 self="$(readlink -f "${BASH_SOURCE[0]}")"
 # shellcheck source=config.sh
 source "$(dirname "$self")/config.sh"
+# The directory this checkout or installation is in: this script is in libexec/qnx-mac under it.
+prefix="${self%/libexec/qnx-mac/*}"
 
 name="$(basename "$0")"
 case "$name" in
@@ -138,7 +140,10 @@ else
   compile_flags+=(-D__LANGUAGE_C -D_LANGUAGE_C)
   driver="$clang"
 fi
-compile_flags+=(-isystem "$target/usr/include" ${builtin_include[@]+"${builtin_include[@]}"})
+# qnx-mac's <aarch64/atomic.h> comes first: the SDP's doesn't compile with Clang. It's the only file
+# in that directory, so this changes nothing else.
+compile_flags+=(-isystem "$prefix/share/qnx-mac/include" -isystem "$target/usr/include"
+  ${builtin_include[@]+"${builtin_include[@]}"})
 
 if [[ "$print_flags" == true ]]; then
   printf '%s\n' "${compile_flags[@]}"
