@@ -44,7 +44,8 @@ if [[ "$status" == 0 && "$*" == *mkqnximage* ]]; then
   while [[ $# -gt 0 && "$1" != -w ]]; do shift; done
   mkdir -p "$2/output"
   echo fake-image > "$2/output/ifs.bin"
-  echo fake-disk > "$2/output/disk-qemu.vmdk"
+  echo fake-disk > "$2/output/disk-qemu"
+  echo fake-descriptor > "$2/output/disk-qemu.vmdk"
 fi
 exit "$status"
 EOF
@@ -212,6 +213,8 @@ check "JSON signal for exit 1" null "$(json_field signal)"
 devices="$(grep -E '^virtio-(blk|net|rng)-device' "$tmp/qemu-args" | sed 's/,.*//')"
 check "devices in slot order" "$(printf '%s\n' virtio-blk-device virtio-net-device virtio-rng-device)" "$devices"
 check "the network is isolated" 1 "$(grep -c '^user,id=net0,restrict=on$' "$tmp/qemu-args")"
+# QEMU rewrites a .vmdk descriptor on every boot; the flat disk it points at is read as raw instead.
+check "the disk is read as raw" 1 "$(grep -c "^file=$home/vm/image/output/disk-qemu,format=raw," "$tmp/qemu-args")"
 check "no -nic none" "" "$(grep -x -- '-nic' "$tmp/qemu-args")"
 
 # The payload: its own directory, and arguments that the C preprocessor or $(...) would change.
@@ -422,6 +425,7 @@ check "SSH is forwarded on 127.0.0.1 only, to the port in the state" 1 \
   "$(grep -c "^user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:$port-:22$" "$tmp/qemu-args")"
 check "the state file records the port" "$port" "$(sed -n 's/^ssh_port=//p' "$vm/state")"
 check "the private key is mode 600" 600 "$(stat -f %Lp "$vm/id_ed25519")"
+check "the VM's disk is read as raw" 1 "$(grep -c "^file=$vm/image/output/disk-qemu,format=raw," "$tmp/qemu-args")"
 check "the public key is mode 600" 600 "$(stat -f %Lp "$vm/id_ed25519.pub")"
 check "the image build has this VM's key" 1 "$(grep -c -- "--ssh-ident=$vm/id_ed25519.pub" "$tmp/docker-args")"
 check "the image build names sshd-auth" 1 "$(grep -c 'sshd-auth' "$tmp/docker-args" | head -1)"

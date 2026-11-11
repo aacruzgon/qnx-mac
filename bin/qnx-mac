@@ -777,14 +777,16 @@ EOF
   fi
 
   # The machine and CPU that QNX's own QEMU scripts use. QEMU emulates the CPU (TCG): QNX 8.0 doesn't
-  # boot under Apple's hardware virtualization in QEMU yet.
+  # boot under Apple's hardware virtualization in QEMU yet. The disk is mkqnximage's flat file, read
+  # as raw: QEMU rewrites the .vmdk descriptor that points at it on every boot, adding a line each
+  # time, until after about twenty boots the descriptor no longer fits in its 512 bytes.
   say "booting QNX 8.0 in QEMU"
   rm -f "$vm/console.log"
   # In a session of its own, so that Ctrl-C at the terminal reaches qnx-mac and the watcher, which
   # report it, rather than QEMU, which would just stop. The trap stops it.
   perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV or exit 127' qemu-system-aarch64 -machine virt-8.2 -cpu cortex-a710 -accel tcg -smp 2 -m 1G \
     -no-reboot -display none -monitor none \
-    -drive file="$vm/image/output/disk-qemu.vmdk",if=none,id=drv0 -device virtio-blk-device,drive=drv0 \
+    -drive file="$vm/image/output/disk-qemu",format=raw,if=none,id=drv0 -device virtio-blk-device,drive=drv0 \
     -netdev user,id=net0,restrict=on -device virtio-net-device,netdev=net0 \
     -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-device,rng=rng0 \
     -kernel "$vm/image/output/ifs.bin" -serial file:"$vm/console.log" </dev/null >"$vm/qemu.log" 2>&1 6>&- 7>&- 9>&- &
@@ -1397,7 +1399,8 @@ vm_start() {
   trap - EXIT INT TERM HUP
 }
 
-# Starts QEMU in the background and records it. QEMU inherits file descriptor 9, the VM lock. It
+# Starts QEMU in the background and records it, with the disk read as raw (see run_program). QEMU
+# inherits file descriptor 9, the VM lock. It
 # runs in a session of its own, so that the VM outlives the terminal it was started from, and Ctrl-C
 # or a hangup meant for vm start, or for a script that ran it, doesn't reach it: QEMU stops on
 # SIGINT and SIGHUP even when they are ignored. vm stop, and vm start's own cleanup, stop it by pid.
@@ -1410,7 +1413,7 @@ vm_start_qemu() {
     exec 6>&- 7>&-
     exec perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV or exit 127' qemu-system-aarch64 -machine virt-8.2 -cpu cortex-a710 -accel tcg -smp 2 -m 1G \
       -no-reboot -display none -monitor none \
-      -drive file="$VM_P/image/output/disk-qemu.vmdk",if=none,id=drv0 -device virtio-blk-device,drive=drv0 \
+      -drive file="$VM_P/image/output/disk-qemu",format=raw,if=none,id=drv0 -device virtio-blk-device,drive=drv0 \
       -netdev "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:$port-:22" -device virtio-net-device,netdev=net0 \
       -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-device,rng=rng0 \
       -kernel "$VM_P/image/output/ifs.bin" -serial file:"$VM_P/console.log" </dev/null >"$VM_P/qemu.log" 2>&1

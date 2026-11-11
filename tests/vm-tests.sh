@@ -215,7 +215,11 @@ check "vm status: exit non-zero when stopped" 1 "$?"
 check "vm status: state" stopped "$(json "$result" state)"
 
 # A killed QEMU leaves stale state, which status and start recover from. No rebuild of the image.
+# Booting doesn't change the image's files: QEMU would grow a .vmdk descriptor it boots from by a
+# line each time, until it breaks.
+image_files="$(shasum "${QNX_MAC_HOME:-$HOME/.qnx-mac}/vm/persistent/image/output/"*.vmdk)"
 "$qnx_mac" vm start --json >"$result" 2>/dev/null
+check "vm start again: the image's descriptor is unchanged" "$image_files" "$(shasum "${QNX_MAC_HOME:-$HOME/.qnx-mac}/vm/persistent/image/output/"*.vmdk)"
 check "vm start again: no image rebuild" false "$(json "$result" image_built)"
 qemu="$(json "$result" pid)"
 kill -9 "$qemu"
