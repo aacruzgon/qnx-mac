@@ -149,6 +149,14 @@ sleep 1
 check "timeout: nothing left running on QNX" "" "$(grep -E 'vm-probe' "$out/vm-tests.pidin" || true)"
 check "timeout: the VM stays up" 0 "$("$qnx_mac" vm status >/dev/null; echo $?)"
 
+# A child the program leaves running in its process group is killed when the program exits. One that
+# moved to a session of its own (setsid) escapes, as documented; vm stop ends it.
+run "$probe" orphan
+check "a child left running: the run's status" 0 "$status"
+sleep 1
+"$qnx_mac" vm shell -- /proc/boot/pidin -f an >"$out/vm-tests.pidin" 2>&1
+check "a child left running is killed" "" "$(grep -E 'vm-probe' "$out/vm-tests.pidin" || true)"
+
 # Ctrl-C (SIGINT to the process group, as a terminal sends it) and SIGTERM to qnx-mac alone, as a
 # harness that kills its child sends it: the program and its child are killed on QNX, the run's
 # directory is removed, and exactly one JSON result comes out with the signal's status.

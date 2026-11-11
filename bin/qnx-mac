@@ -1011,13 +1011,16 @@ run_in_vm() {
   for arg in "$@"; do
     command_line+=" $(shell_quote "$arg")"
   done
-  # Once the program has been started, its process group is this shell's, so a timeout can kill
-  # the group. Its own messages (for a program killed by a signal) stay out of the program's stderr.
+  # The shell starts the program in a process group of its own (set -m), so that when it exits, or
+  # the run times out or is interrupted, the group is killed: nothing it started is left behind on
+  # QNX, unless it moved to a session of its own (setsid). The shell's own messages (job control
+  # without a terminal, a program killed by a signal) stay out of the program's stderr.
   local remote
+  remote="d='$remote_dir'; cd \"\$d\" || exit 126; echo \$\$ > .qnx-mac-shell; exec 3>&2 2>/dev/null; set -m; "
   # As in a one-shot run, libraries installed with the program are found on the library path.
-  remote="d='$remote_dir'; cd \"\$d\" || exit 126; echo \$\$ > .qnx-mac-pid; exec 3>&2 2>/dev/null; "
   remote+="LD_LIBRARY_PATH=\"\$d\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}\"; export LD_LIBRARY_PATH; "
-  remote+="( exec $command_line </dev/null 2>&3 3>&- ); s=\$?; cd /; rm -rf \"\$d\"; echo \"$token exit \$s\" >&3"
+  remote+="$command_line </dev/null 2>&3 3>&- & p=\$!; echo \$p > .qnx-mac-pid; wait \$p; s=\$?; "
+  remote+="kill -KILL -- -\$p 2>/dev/null; cd /; rm -rf \"\$d\"; echo \"$token exit \$s\" >&3"
   vm_ssh_options
   port="$(state_get ssh_port)"
   [[ "$console" != 1 ]] || say "--console has no effect: the persistent VM's console is in $VM_P/console.log"

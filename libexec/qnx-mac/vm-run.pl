@@ -8,7 +8,8 @@
 # run copies <run dir>/files to <remote dir> and runs the program; stop only stops a program that an
 # earlier vm-run.pl run, killed outright, left on QNX. The timeout counts from <start>, in seconds
 # since the epoch. The remote command must print "<token> exit <status>" as its last line on standard
-# error, and write its own process id to <remote dir>/.qnx-mac-pid. Just before it gives its result,
+# error, write its own process id to <remote dir>/.qnx-mac-shell and the program's, which leads a
+# process group of its own, to <remote dir>/.qnx-mac-pid. Just before it gives its result,
 # vm-run.pl creates <run dir>/result, so that qnx-mac can tell when it was killed before that.
 # Exit status: the program's, or 124 (timeout: the program is killed, the VM stays up), 125 (QEMU
 # stopped), 126 (qnx-mac couldn't run the program), or 130, 143 or 129 (interrupted by SIGINT,
@@ -139,13 +140,21 @@ sub deploy {
     return 0;
 }
 
-# Kills the program and everything it started (their process group), then removes the deploy
-# directory. A program killed this way leaves its status to the caller.
+# Kills the program and everything it started (their process group), and the shell that runs it,
+# then removes the deploy directory. A program killed this way leaves its status to the caller. The
+# shell is stopped first, so that it can't start the program meanwhile; if it started it but hadn't
+# yet written its process id, the program is found as the shell's child.
 sub stop_remote_program {
-    my $quoted = $remote_dir;
-    my $command = 'p=$(cat ' . "'$quoted/.qnx-mac-pid'" . ' 2>/dev/null);'
-        . ' if [ -n "$p" ]; then kill -KILL -- "-$p" 2>/dev/null; kill -KILL "$p" 2>/dev/null; fi;'
-        . " rm -rf '$quoted'";
+    my $command = join(' ',
+        qq{d='$remote_dir'; s=\$(cat "\$d/.qnx-mac-shell" 2>/dev/null);},
+        q{if [ -n "$s" ]; then},
+        q{kill -STOP "$s" 2>/dev/null;},
+        q{p=$(cat "$d/.qnx-mac-pid" 2>/dev/null);},
+        q{[ -n "$p" ] || p=$(pidin -F '%a %e' 2>/dev/null | awk -v s="$s" '$2 == s { print $1; exit }');},
+        q{if [ -n "$p" ]; then kill -KILL -- "-$p" 2>/dev/null; kill -KILL "$p" 2>/dev/null; fi;},
+        q{kill -KILL "$s" 2>/dev/null;},
+        q{fi;},
+        q{rm -rf "$d"});
     run_until(time + 10, undef, 0, ssh_argv($command));
 }
 
@@ -207,14 +216,21 @@ sub launch {
     my ($out_r, $err_r, $ssh, $attempt) = @_;
     $attempt //= 1;
     my $select = IO::Select->new($out_r, $err_r);
-    while (!defined $status && $select->count) {
+    my $drain_until;
+    while ($select->count) {
+        # The status comes on standard error, maybe before the end of standard output: read that,
+        # for a moment, up to the end.
+        if (defined $status) {
+            $drain_until //= time + 1;
+            last if time >= $drain_until || !grep { $_ == $out_r } $select->handles;
+        }
         my $now = time;
-        if (stopping()) {
+        if (stopping() && !defined $status) {
             stop_remote_program();
             interrupted_failure();
             last;
         }
-        if ($now >= $deadline) {
+        if ($now >= $deadline && !defined $status) {
             stop_remote_program();
             $failure = "the program didn't finish within ${timeout}s";
             $status = 124;

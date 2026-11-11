@@ -144,6 +144,8 @@ case "${FAKE_PROG:-exit:0}" in
   sleep) echo "$$" > "$FAKE_DIR/fake-prog-pid"; echo waiting; sleep 120 ;;
   cwd) pwd ;;
   libpath) printf '%s\n%s\n' "$PWD" "$LD_LIBRARY_PATH" ;;
+  orphan) sleep 60 & echo "$!" > "$FAKE_DIR/fake-orphan-pid"; echo left ;;
+  big) head -c 3000000 /dev/zero | tr '\0' x; echo; echo done >&2 ;;
 esac
 EOF
 chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog"
@@ -481,6 +483,16 @@ check "run: the deploy directory is on the library path" "$deployed" "$(json_fie
 LD_LIBRARY_PATH=/other FAKE_PROG=libpath run --json "$tmp/prog"
 deployed="$(json_field stdout | sed -n 1p)"
 check "run: the existing library path is kept after it" "$deployed:/other" "$(json_field stdout | sed -n 2p)"
+
+# What the program leaves running in its process group is killed when it exits.
+rm -f "$tmp/fake-orphan-pid"
+FAKE_PROG=orphan run --json "$tmp/prog"
+check "run: a child left running: the run's status" 0 "$status"
+sleep 0.3
+check "run: a child left running is killed" stopped "$(qemu_left2 "$(cat "$tmp/fake-orphan-pid")")"
+# All of standard output arrives, although the status comes first on standard error.
+FAKE_PROG=big run --json "$tmp/prog"
+check "run: 3 MB of output, all of it" 3000000 "$(json_field stdout | wc -c | tr -d ' ')"
 
 # A crash keeps its status; a timeout kills the program on the VM and leaves the VM up.
 FAKE_PROG=exit:134 run --json "$tmp/prog"

@@ -395,6 +395,10 @@ when the VM was running and healthy, `"one-shot"` when it booted as usual. In th
 run gets a directory of its own (`/tmp/qnx-mac-<unique>`, also the working directory), so several
 `run`s at once don't interfere, and the directory is removed afterwards, also after a failure.
 `--timeout` still applies: it kills the program on QNX, not just the connection, and the VM stays up.
+The program runs in a process group of its own: when it exits, times out or is interrupted, whatever
+is still running in that group (children it forked and didn't wait for) is killed, so nothing piles
+up in the VM. A process that moved to a session of its own (it called `setsid`, as daemons do)
+escapes that and keeps running until `qnx-mac vm stop`.
 The run's directory is first on `LD_LIBRARY_PATH`, so shared libraries installed with `--file` are
 found, as in a one-shot run.
 

@@ -179,7 +179,9 @@ How a run works, and what it means for testing:
 - In a persistent VM, stdout is a pipe, so `stdio` buffers it: call `fflush` or `setvbuf` before a
   crash you want to see output from. A timeout kills the program but keeps the VM running.
 - Output is collected until the program exits. Output from a background process it started is
-  lost after that, so wait for children before returning.
+  lost after that, so wait for children before returning. In a persistent VM, children still
+  running in the program's process group are then killed; a daemon that called `setsid` escapes
+  and runs until `qnx-mac vm stop`.
 - QEMU emulates the CPU, so time measured inside QNX doesn't reflect real hardware. Don't treat
   timings as benchmarks.
 - If the tool you run commands with has a timeout, make it longer than `--timeout` (default 300
