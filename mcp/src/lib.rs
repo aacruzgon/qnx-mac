@@ -12,6 +12,7 @@ pub mod build_args;
 pub mod cli;
 pub mod debug;
 pub mod ids;
+pub mod jobs;
 pub mod limits;
 pub mod options;
 pub mod paths;
