@@ -207,6 +207,16 @@ running it exits 126 naming `qnx-mac vm start`: start one, don't work around it.
 GDB's; 126 means the session couldn't start. Everything the session started on QNX and in the
 container goes away when it ends, and the VM stays up; don't run `qnx-mac vm stop` during a session.
 
+## 6. Through MCP instead
+
+If your client has qnx-mac's MCP server (tools named `qnx_doctor`, `qnx_build`, `qnx_run`,
+`qnx_debug_start` and so on), you can use those instead of the CLI: they take the same programs and
+return the same JSON fields. A call that would take longer than 45 seconds returns a job or session
+id with `"state": "running"`; call `qnx_job_wait` or `qnx_debug_wait` with it until it is done. Paths
+must be inside the server's root directories (`qnx_status` lists them). The person adds the server
+with `qnx-mac mcp install --client <client>`; see the README's "The MCP server" section. Don't
+install it yourself unless they ask.
+
 ## Example loop
 
 ```sh

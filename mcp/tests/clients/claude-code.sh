@@ -27,7 +27,7 @@ chmod +x "$work/serve"
 
 prompt="Call the qnx_status tool of the qnx-mac server, then answer with one line: the VM's state as status reports it, then the number of root directories, like 'VM=stopped ROOTS=1'."
 if [[ "${1:-}" == --run ]]; then
-  prompt="Use the qnx-mac tools: build examples/hello/hello.c into build/mcp-client/hello with qnx_build, run it on QNX with qnx_run (wait with qnx_job_wait while it is running), and answer with the program's first line of output only."
+  prompt="Use the qnx-mac tools: build examples/hello/hello.cpp into build/mcp-client/hello with qnx_build, run it on QNX with qnx_run (wait with qnx_job_wait while it is running), and answer with the program's first line of output only."
 fi
 answer="$(cd "$root" && claude -p --strict-mcp-config --mcp-config "$work/mcp.json" --allowedTools 'mcp__qnx-mac__*' "$prompt" 2>&1)"
 echo "claude said: $answer"

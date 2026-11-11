@@ -13,7 +13,7 @@ runs QNX.
 
 | Path | What it is |
 | --- | --- |
-| `bin/qnx-mac` | The CLI: `doctor`, `setup`, `build`, `run`, `vm`, `debug`, `editor`, `container`, `env` |
+| `bin/qnx-mac` | The CLI: `doctor`, `setup`, `build`, `run`, `vm`, `debug`, `editor`, `mcp`, `container`, `env` |
 | `bin/qnx-gdb` | Symlink to `libexec/qnx-mac/qnx-gdb`, what an editor runs as GDB; it runs `qnx-mac debug --interpreter` |
 | `bin/qnx-clang`, `bin/qnx-clang++` | Symlinks to `libexec/qnx-mac/qnx-clang`, the gcc-style compiler driver (mode from the name) |
 | `bin/qnx-{ar,ranlib,strip,nm,objcopy,objdump,readelf}` | Symlinks to `libexec/qnx-mac/qnx-llvm-tool`, which runs the LLVM tool |
@@ -28,12 +28,13 @@ runs QNX.
 | `libexec/qnx-mac/debug-input.pl` | Passes an editor's requests to GDB, interrupting it when it can't read them because the program is running, and GDB's replies back, with a pause reported as SIGINT |
 | `container/gdb-session.sh` | Runs GDB in the container for `qnx-mac debug`, after finding the host name that reaches the Mac |
 | `libexec/qnx-mac/RunResult.pm` | JSON and signal-name code shared by the two `run` back ends |
+| `tests/mcp-golden.sh`, `tests/mcp-cli.sh` | Write `mcp/tests/golden/` from the real `bin/qnx-mac` with fakes; test `qnx-mac mcp` with a fake cargo |
 | `tests/` | Test scripts, the programs that run on QNX (`gonogo.c`, `gonogo.cpp`, `gonogo-shared.*`, `gonogo-atomic.c`, `sockets.c`, `vm-probe.c`, `debug/`), and `fake-docker` |
 | `tests/editor/` | Programs that `tests/editor.sh` checks with clangd: a pulse, a resource manager, ABI checks |
 | `tests/cmake/` | The project `tests/cmake.sh` builds with the toolchain file |
 | `examples/hello/` | A small program and Makefile |
 | `skills/qnx-mac/` | The Agent Skill for using qnx-mac; `.claude/skills/` and `.agents/skills/` link to it |
-| `mcp/` | The MCP server (`qnx-mac-mcp`), a Rust crate; not written yet |
+| `mcp/` | The MCP server (`qnx-mac-mcp`), a Rust crate that `qnx-mac mcp` builds and runs; `mcp/tests/fake-qnx-mac` is the stand-in its tests drive it with, `mcp/tests/golden/` the JSON of the real `bin/qnx-mac` |
 | `docs/mcp.md` | The MCP server's design: protocol, clients, tools, debug sessions, tests |
 | `docs/rust-style.md` | The house style for Rust code, with the crate's lint table and checks |
 
@@ -69,17 +70,20 @@ Run these before you finish a change. All take a few seconds except `target-test
 
 ```sh
 shellcheck bin/qnx-mac libexec/qnx-mac/qnx-clang libexec/qnx-mac/qnx-llvm-tool libexec/qnx-mac/qnx-gdb \
-  libexec/qnx-mac/config.sh container/*.sh tests/*.sh
+  libexec/qnx-mac/config.sh container/*.sh tests/*.sh mcp/tests/clients/*.sh
 perl -c libexec/qnx-mac/watch-console.pl
 perl -c libexec/qnx-mac/vm-run.pl
 perl -c libexec/qnx-mac/debug-sources.pl
 perl -c libexec/qnx-mac/debug-input.pl
+perl -c mcp/tests/fake-qnx-mac
 /bin/bash tests/driver-args.sh   # driver argument handling; needs LLVM and the target files
 /bin/bash tests/cli.sh           # setup, build, container with a fake docker
 /bin/bash tests/run-host.sh      # qnx-mac run and vm with fake docker, QEMU, ssh and scp
 /bin/bash tests/editor.sh        # qnx-mac editor: clangd --check finds no errors; needs the target files
 /bin/bash tests/debug-host.sh    # qnx-mac debug with fake docker, QEMU and ssh; needs LLVM and the target files
 /bin/bash tests/cmake.sh         # the CMake toolchain file; skipped if cmake isn't installed
+/bin/bash tests/mcp-cli.sh       # qnx-mac mcp build, serve and install, with a fake cargo
+/bin/bash tests/mcp-golden.sh    # qnx-mac's JSON for the MCP server: fails if mcp/tests/golden changed; needs LLVM and the target files
 ```
 
 These need the installed SDP (`bin/qnx-mac doctor` shows all `ok`). Run them when you change the
@@ -93,7 +97,7 @@ drivers, `qnx-mac run`, the container or the image:
 make -C examples/hello && bin/qnx-mac run examples/hello/hello
 ```
 
-For the Rust code in `mcp/` (once it exists), run these in `mcp/` whenever you change it; the
+For the Rust code in `mcp/`, run these in `mcp/` whenever you change it; the
 reasons are in [docs/rust-style.md](docs/rust-style.md#checks). None of them needs
 QNX.
 
