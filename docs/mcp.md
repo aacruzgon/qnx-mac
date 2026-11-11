@@ -1,0 +1,1045 @@
+# qnx-mac's MCP server: design
+
+This is the specification for `qnx-mac-mcp`, a Model Context Protocol server that lets an AI client
+drive qnx-mac: check the setup, start and stop the persistent QNX VM, build, run programs on QNX, and
+debug them with GDB across tool calls. It is written for the worker who implements it and the
+auditor who checks it; [rust-style.md](rust-style.md) is the house style it is checked against.
+Nothing here is implemented yet. Every decision is made; the few the owner should confirm are listed
+in [Decisions to confirm](#decisions-to-confirm).
+
+Claims are labelled: **[tested]** means run on this Mac on 2026-11-11 (spikes in a scratch
+directory, not committed), **[source]** means read in the named source code, **[docs]** means read in
+the named documentation, and **[unverified]** means neither.
+
+## Contents
+
+- [At a glance](#at-a-glance)
+- [Sources](#sources)
+- [The protocol](#the-protocol)
+- [rmcp](#rmcp)
+- [The clients](#the-clients)
+- [Architecture](#architecture)
+- [Shipping and installing](#shipping-and-installing)
+- [Environment](#environment)
+- [Tool conventions](#tool-conventions)
+- [The tools](#the-tools)
+- [Debug sessions](#debug-sessions)
+- [Concurrency, limits and safety](#concurrency-limits-and-safety)
+- [Cancellation](#cancellation)
+- [Shutdown and cleanup](#shutdown-and-cleanup)
+- [Testing](#testing)
+- [Changes to bin/qnx-mac](#changes-to-binqnx-mac)
+- [Dependencies](#dependencies)
+- [Decisions to confirm](#decisions-to-confirm)
+- [Not verified](#not-verified)
+
+## At a glance
+
+- A Rust crate in `mcp/`, binary `qnx-mac-mcp`, on **rmcp 3.9.0**. It speaks MCP over stdio only.
+- It serves both protocol eras: the `initialize` handshake (2024-11-05 to 2025-11-25) that Codex,
+  Zed and most clients use, and the stateless **2026-07-28** revision that Claude Code uses. rmcp
+  does both on one stdio connection **[tested]**.
+- Only **tools**. Resources, prompts, completion, sampling, elicitation, roots, logging and the
+  tasks extension are not used: the clients this must work in either don't support them or don't
+  show them to the model (see [The protocol](#the-protocol)).
+- **No tool call lasts more than 45 seconds.** Codex and Zed end a tool call after 60 seconds by
+  default **[source]**, and Claude Desktop is reported to as well. A run, a VM start, a build or a
+  debug session that takes longer becomes a job or a session the model waits on with a second call.
+  Progress notifications are sent while waiting, for clients that show them.
+- The server calls `bin/qnx-mac` for everything, reading its `--json` output, and reimplements
+  nothing. The debugger is `qnx-mac debug --interpreter mi2`, one child process per session, driven
+  by a GDB/MI parser and a sans-I/O state machine.
+- 19 tools by default, 21 with the two opt-in ones: a root command on QNX (`qnx_vm_shell`) and raw
+  GDB commands (`qnx_debug_console`) are listed only when the user turns them on in the server's
+  command line.
+- `qnx-mac mcp build` builds it with cargo; `qnx-mac mcp serve` is what clients run;
+  `qnx-mac mcp install --client <name>` writes a client's configuration.
+
+## Sources
+
+| Source | Version, date | Used for |
+| --- | --- | --- |
+| [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28), repository [modelcontextprotocol/modelcontextprotocol](https://github.com/modelcontextprotocol/modelcontextprotocol) | 2026-07-28 (latest, tag `2026-07-28`); draft at commit `0b22bfe`, 2026-11-11 | the protocol |
+| Earlier revisions in the same repository | 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25 | what legacy clients negotiate |
+| [rmcp](https://crates.io/crates/rmcp), [modelcontextprotocol/rust-sdk](https://github.com/modelcontextprotocol/rust-sdk) | 3.9.0, 2026-11-05 (tag `rmcp-v3.9.0`); open issues as of 2026-11-11 | the SDK |
+| [Codex MCP docs](https://developers.openai.com/codex/mcp), [config reference](https://developers.openai.com/codex/config-reference); [openai/codex](https://github.com/openai/codex) `codex-rs/rmcp-client`, `codex-rs/codex-mcp` | fetched 2026-11-11; source at commit `392ced7`; CLI 0.166.0 installed | Codex |
+| [Claude Code MCP docs](https://code.claude.com/docs/en/mcp) | fetched 2026-11-11; CLI 2.1.322 installed | Claude Code |
+| [Connect local servers](https://modelcontextprotocol.io/docs/develop/connect-local-servers), [MCPB](https://claude.com/docs/connectors/building/mcpb) | fetched 2026-11-11 | Claude Desktop |
+| [Cursor MCP](https://cursor.com/docs/mcp), [install links](https://cursor.com/docs/mcp/install-links); Cursor forum on the 40-tool limit | fetched 2026-11-11 | Cursor |
+| [VS Code MCP configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration), [MCP support in Copilot](https://code.visualstudio.com/api/extension-guides/ai/mcp) | fetched 2026-11-11; VS Code 1.145.3 installed | VS Code |
+| [Zed MCP docs](https://zed.dev/docs/ai/mcp); [zed-industries/zed](https://github.com/zed-industries/zed) `crates/context_server`, `crates/settings_content` | fetched 2026-11-11, `main`; Zed 1.27.0 installed | Zed |
+| GDB in `qnx-mac-tools:8.0` | `ntoaarch64-gdb` 14.2 (`qnx800-gdb-14.2-release-55-g85f1a3`) **[tested]** | the debugger |
+| `bin/qnx-mac`, `libexec/qnx-mac/*`, `tests/debug-protocol.py` in this repository | branch `agent/fix-debug` at `98e0583`; `agent/fix-vm` at `d101887` for run and vm | what the server calls |
+
+No page or repository read for this design asked the reader to do anything.
+
+## The protocol
+
+### Versions
+
+The latest released revision is **2026-07-28**. Its changelog against 2025-11-25 **[docs]**:
+
+- the protocol is stateless: no `initialize` handshake and no session; every request carries its
+  protocol version and client capabilities in `_meta` (`io.modelcontextprotocol/protocolVersion`,
+  `.../clientCapabilities`), and servers must implement `server/discover`;
+- `ping`, `logging/setLevel`, `resources/subscribe` and `notifications/roots/list_changed` are
+  removed; change notifications move to one long-lived `subscriptions/listen` request;
+- server-to-client requests (sampling, elicitation, roots) are replaced by multi round-trip
+  requests: a result of `resultType: "input_required"` that the client answers by retrying;
+- tasks move out of the core into the `io.modelcontextprotocol/tasks` extension;
+- every result carries `resultType`; `outputSchema` and `structuredContent` may be any JSON
+  Schema and any JSON value;
+- roots, sampling and logging are deprecated, with "log to stderr" as the replacement for logging.
+
+The draft after it has only small schema fixes so far. A server for today's clients must also speak
+the legacy revisions: Codex 0.166 negotiates **2025-06-18** **[tested]**, Zed offers
+**2025-11-25** **[source]**, and only Claude Code connects with 2026-07-28 **[tested]**. rmcp 3.9.0
+is dual-era on stdio: it answers `initialize` with the client's version if it supports it, and
+serves a request with modern `_meta` statelessly; `server/discover` is a probe that leaves either
+era open **[source]** (`crates/rmcp/src/service/server.rs`). The server keeps rmcp's default list of
+supported versions, all five.
+
+Design rule: nothing in the server depends on the era. It never reads the client's `peer_info()`
+(it is empty in the modern era **[tested]**), keeps no per-connection state other than what the
+stdio process holds anyway, and identifies sessions and jobs by ids it hands out, as the
+2026-07-28 tools page recommends for stateful tools.
+
+### Features
+
+| Feature | Use it? | Why |
+| --- | --- | --- |
+| stdio transport | **Yes**, the only one | Every client runs local servers this way; the server needs the user's Mac, docker and the VM. |
+| Streamable HTTP | No | A network listener for something that drives a root shell on QNX is a risk with no client that needs it. |
+| Authorization | No | Only for HTTP. |
+| Lifecycle, version negotiation, `server/discover` | Yes, through rmcp | Both eras, as above. |
+| Tools, `inputSchema`, `outputSchema`, `structuredContent` | **Yes** | The one feature every client supports and shows to the model. Each tool has an output schema and returns structured content plus the same JSON as text, for clients that read only text (rmcp does both **[tested]**). |
+| Tool annotations | Yes | `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint` (always false). Codex's `writes` approval mode and Claude Code's parallel read-only calls use them **[docs]**; they are hints, not permissions. |
+| Tool errors (`isError`) vs protocol errors | Yes | See [Errors](#errors). |
+| Server `instructions` | Yes | A short guide to the tool workflow (VM first, `-g`, waiting on jobs). Claude Code reads them **[docs]**; others ignore them harmlessly. |
+| Progress notifications | Yes, when the request has a `progressToken` | While a tool waits on a job or a debug session. Claude Code's idle timeout is reset by them **[docs]**; Codex's and Zed's 60-second limits are not, so they are a courtesy, not a way past timeouts. |
+| Cancellation (`notifications/cancelled`) | Yes | Per tool, see [Cancellation](#cancellation). |
+| Ping | Through rmcp | Answered automatically in the legacy era. |
+| Pagination | Through rmcp | 21 tools fit one page. |
+| Resources and subscriptions | No | VS Code's Copilot doesn't show a native server's resources to the model, Zed doesn't support them **[docs]**; the session state they would hold is returned by `qnx_status` and `qnx_debug_wait` instead. |
+| Prompts | No | Zed and Claude Code would show them; VS Code's Copilot doesn't **[docs]**. The skill in `skills/qnx-mac` already teaches the workflow. A later version may add one or two. |
+| Completion | No | Only for prompts and resource templates. |
+| Logging (`notifications/message`) | No | Deprecated in 2026-07-28, which says to log to stderr. The server logs with `tracing` to stderr, which every client keeps in its MCP log. |
+| Sampling, roots, elicitation | No | Sampling and roots are deprecated; elicitation would only confirm what clients already confirm with their own tool approval, and Zed and Codex don't support it. Paths come from tool arguments and the server's `--root` options. |
+| Tasks extension | No | Claude Code supports it on 2026-07-28 connections, Claude Desktop and Codex don't **[docs]**. Jobs with a wait tool work in every client. rmcp has a `TaskManager`, so tasks can be added later for clients that declare the extension, with jobs as the fallback. |
+| `list_changed` notifications | No | The tool list is fixed for the life of the process. |
+| MCP Apps and other extensions | No | |
+
+### What a long-lived GDB session needs from the protocol
+
+A debug session outlives every tool call. The protocol gives no session object that all clients
+keep (2026-07-28 removed protocol sessions entirely), so the server mints a session id, returns it
+in structured content and in the text, and takes it as an argument in every debug tool. The stdio
+process is the session's lifetime: when the client exits, the server stops every session. A client
+that ignores progress notifications sees nothing different; one that ignores cancellation lets a
+wait run to its own end (at most 45 seconds); one that ignores annotations still works. Nothing
+relies on server-to-client requests, which 2026-07-28 removed.
+
+## rmcp
+
+**Version: 3.9.0**, released 2026-11-05, pinned exactly (`=3.9.0`); its minor releases change APIs
+(3.4 to 3.9 in two months). It implements 2026-07-28 and every earlier revision
+(`ProtocolVersion::LATEST` is 2026-07-28, `LATEST_WITH_INITIALIZE` 2025-11-25) **[source]**.
+
+Features used: `server`, `macros`, `transport-io`, `schemars` (pulled in by `server`); for tests,
+`client` and `transport-child-process`. Default features are turned off (`base64` isn't needed).
+
+What the spike established **[tested]** (a server and an rmcp client, both lifecycles):
+
+- `#[tool_router]`, `#[tool]` and `#[tool_handler(router = self.tool_router)]` generate the tool list
+  and dispatch. A handler can take `Parameters<T>` and `RequestContext<RoleServer>`, which carries the
+  request's cancellation token (`ct`), its `_meta` (`meta.get_progress_token()`) and the peer for
+  notifications. `ToolRouter::remove_route` drops a tool before serving, which is how the opt-in tools
+  stay unlisted.
+- Returning `Json<T>` publishes an `outputSchema` from `T` and returns `structuredContent` plus the
+  same JSON as text. The schema uses `$defs`/`$ref` for nested types unless they are inlined
+  (rust-style rule 16).
+- `#[serde(deny_unknown_fields)]` on the parameters makes an unknown argument an in-band tool error
+  (`isError: true`, "unknown field `extra`, expected ..."), which the model can correct.
+- Progress notifications sent with `peer.notify_progress` reach the client; rmcp's client attaches a
+  progress token to every request by itself.
+- `notifications/cancelled` fires `ctx.ct`, and the handler's cleanup ran (it killed its child).
+- When the client closes standard input, `waiting()` returns `QuitReason::Closed` and the process
+  exits, in both eras.
+- With clippy's `pedantic` group, `#[tool_handler]` generates code that trips
+  `unused_async_trait_impl`, which the lint table allows; nothing else in the macros trips the table.
+
+Gaps and how the design handles them:
+
+| Gap | Handling |
+| --- | --- |
+| No long-running-call support that every client honours (tasks are an extension few clients have) | Jobs and sessions with wait tools. |
+| rmcp issue [#1395](https://github.com/modelcontextprotocol/rust-sdk/issues/1395): a request line over 16 MiB is dropped without an answer | No tool takes large inputs: paths, not file contents. The client would see a timeout; documented. |
+| rmcp issue [#1337](https://github.com/modelcontextprotocol/rust-sdk/issues/1337): a non-object `outputSchema` is sent to legacy clients | Every output type is an object at the root (rust-style rule 16). |
+| rmcp declares Rust 1.88, but the tree it locks to needs 1.89 (`uuid` 1.29.2) **[tested]** | `rust-version = "1.92"`, checked **[tested]**. |
+| No built-in shutdown hook for in-flight work | The server's own `shutdown(deadline)` after `waiting()` returns or a signal arrives. |
+| Signals are not handled by rmcp | `tokio::signal::unix` for SIGTERM, SIGINT, SIGHUP. |
+
+## The clients
+
+What the docs and the source say, and what was run here. "60 s" means a hard per-call limit that
+progress notifications don't extend.
+
+| Client | Local server config | Protocol | Tool-call limit | Notes | Testable here |
+| --- | --- | --- | --- | --- | --- |
+| **Claude Code** 2.1.322 | `claude mcp add-json --scope user qnx-mac '<json>'`, or `.mcp.json` (`mcpServers`) in a project **[docs]** | 2026-07-28 on its v2 runtime **[tested]**; 2025-11-25 on v1 | none by default (`MCP_TOOL_TIMEOUT`, per-server `timeout`); a 30-minute idle limit for stdio, reset by progress **[docs]** | Output over 25,000 tokens is cut and text over 50,000 characters goes to a file unless the tool sets `_meta["anthropic/maxResultSizeChars"]` (up to 500,000) **[docs]**; read-only tools run in parallel; a tool whose full name `mcp__<server>__<tool>` passes 128 characters is dropped **[docs]**; supports elicitation, tasks, `list_changed` | **Yes**: `claude -p --strict-mcp-config --mcp-config '<json>' --allowedTools 'mcp__qnx-mac__*' "<prompt>"` connected to a spike and called a tool **[tested]** (uses the account's tokens) |
+| **Codex** CLI 0.166.0 | `codex mcp add qnx-mac --env PATH=... -- <command>`, or `[mcp_servers.qnx-mac]` in `~/.codex/config.toml` (`command`, `args`, `env`, `env_vars`, `cwd`, `tool_timeout_sec`, `default_tools_approval_mode`, ...) **[docs]** | 2025-06-18 **[tested]**, 2026-07-28 behind a feature flag **[source]** | **60 s** (`tool_timeout_sec`); start-up 10 s (`startup_timeout_sec`) **[docs]** | Passes only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `USER`, `__CF_USER_TEXT_ENCODING`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR`, `TZ` plus `env` and `env_vars` **[source]**; tool names up to 128 characters with the namespace; stops a server with SIGTERM to its process group, then SIGKILL after 2 s **[source]**; reads structured content **[tested]** | **Yes**: `codex exec -s read-only -c 'mcp_servers.qnx-mac.command="..."' -c 'mcp_servers.qnx-mac.default_tools_approval_mode="approve"' "<prompt>"` called a spike's tool **[tested]** (uses the account's tokens); `CODEX_HOME=<tmp> codex mcp add ...` then `codex mcp list --json` checks an installed config with no model call **[tested]** |
+| **VS Code** 1.145.3, GitHub Copilot | For the Copilot agent: `mcpServers` in `~/.copilot/mcp-config.json` (user) or `.mcp.json` at the workspace root; `.vscode/mcp.json` and `code --add-mcp` belong to the deprecated "Local" harness **[docs]** | unknown **[unverified]** | unknown **[unverified]** | Native servers' resources and prompts aren't shown in Copilot sessions; tools, elicitation, sampling, roots are supported; annotations don't bypass approval **[docs]** | Installed, but Copilot needs a sign-in and its chat UI: **by hand** |
+| **Zed** 1.27.0 | `context_servers` in `~/.config/zed/settings.json`: `{"qnx-mac": {"command": ..., "args": [...], "env": {...}, "timeout": 60}}`; the file is JSON with comments **[docs][source]** | 2025-11-25 **[source]** | **60 s** default (`timeout` per server, or `context_server_timeout`) **[source]** | Tools and prompts only; reloads on `tools/list_changed`; tool permissions are `mcp:<server>:<tool>` **[docs]** | Installed, but its agent is a GUI with a model sign-in: **by hand** |
+| **Claude Desktop** | `mcpServers` in `~/Library/Application Support/Claude/claude_desktop_config.json`; restart the app; logs in `~/Library/Logs/Claude/mcp*.log` **[docs]**. Or an `.mcpb` bundle (a zip with `manifest.json`), installed by double-click **[docs]** | unknown **[unverified]** | about 60 s by community reports, not configurable **[unverified]** | Started from the Dock with launchd's `PATH` (no Homebrew) **[unverified, but the reason for [Environment](#environment)]** | Not installed: **by hand** |
+| **Cursor** | `mcpServers` in `~/.cursor/mcp.json` or `.cursor/mcp.json` (`type`, `command`, `args`, `env`, `envFile`) **[docs]**; install link `cursor://anysphere.cursor-deeplink/mcp/install?name=qnx-mac&config=<base64 JSON>` **[docs]** | unknown **[unverified]** | unclear: forum reports range from 30 s to none **[unverified]** | Supports tools, prompts, resources, roots, elicitation, images **[docs]**; sends only the first **40 tools** across all servers to the model (forum, staff answer) **[unverified in docs]** | Not installed: **by hand** |
+
+Design consequences, the lowest common denominator:
+
+- tools only, each answering within 45 seconds, with jobs and sessions for longer work;
+- tool names of letters, digits and `_`, prefixed `qnx_`, at most 25 characters, so
+  `mcp__qnx-mac__<tool>` stays far below every limit and the names mean something in clients that
+  show them without the server's name;
+- 19 tools by default, well under Cursor's 40 even with a few other servers;
+- an explicit `PATH` in every configuration, and a fallback in the server;
+- results as structured content and JSON text, with long text cut to a limit that fits Claude Code's
+  default (see [Output limits](#limits)).
+
+## Architecture
+
+```
+mcp/
+  Cargo.toml  Cargo.lock  clippy.toml  README.md
+  src/
+    main.rs          command line (serve, install), logging, runtime
+    lib.rs           module tree, crate docs
+    server.rs        the rmcp ServerHandler: tool router, instructions; converts results and errors
+    tools/           one module per tool family: setup.rs (doctor, status), vm.rs, build.rs,
+                     run.rs, jobs.rs, debug.rs, shell.rs; parameter and output types with schemas
+    cli.rs           runs bin/qnx-mac and parses its JSON into typed results (the goldens' reader)
+    jobs.rs          the job table: start, wait, cancel, retention (sans-I/O core + tokio driver)
+    debug/
+      mi.rs          GDB/MI parser and command builder (sans-I/O)
+      machine.rs     the session state machine (sans-I/O)
+      actor.rs       the tokio task that owns one qnx-mac debug child and drives the machine
+      manager.rs     the session table: ids, limits, idle timeouts
+    process.rs       starting and stopping children: process groups, environment, deadlines
+    paths.rs         root checks and path normalisation
+    build_args.rs    the compiler-argument allowlist
+    limits.rs        every limit, as named constants
+    install.rs       qnx-mac mcp install: client configuration files
+    shutdown.rs      signals and the shutdown sequence
+  tests/
+    fake-qnx-mac     a Perl stand-in for bin/qnx-mac (run, vm, build, doctor, debug with a scripted GDB/MI)
+    golden/          JSON from the real bin/qnx-mac, written by the shell tests
+    client.rs        an rmcp client that speaks MCP to the built binary
+    e2e.rs           the same against real QNX, behind QNX_MAC_MCP_E2E=1
+```
+
+One tokio multi-thread runtime with two worker threads. The rmcp service owns standard input and
+output. A `Supervisor` owns the job table and the session manager; tool handlers send it messages
+and await replies. Every child process is owned by a job task or a session actor (rust-style rules
+19 and 21).
+
+### Calling bin/qnx-mac rather than reimplementing it
+
+Everything goes through `bin/qnx-mac`. Its run, VM and debug code is where the hard-won behaviour
+lives: the VM lock, stale state, `pdebug` never exposed on the Mac, cleanup through traps and a
+watchdog, argument checks, the `SIGINT` rewrite for pauses. Reimplementing any of it would split one
+behaviour into two that drift. The cost is a process start per call (tens of milliseconds) and
+parsing JSON, which the golden files keep honest. The server adds only what the CLI has no reason
+to have: jobs, output caps, path roots, the build-argument allowlist and the GDB/MI session.
+
+## Shipping and installing
+
+qnx-mac is used from a git checkout, so the server is built from that checkout.
+
+- `qnx-mac mcp build`: runs `cargo build --release --locked --manifest-path "$root/mcp/Cargo.toml"`.
+  The binary is `mcp/target/release/qnx-mac-mcp` (`mcp/target/` is in `.gitignore`). Without cargo
+  it says: "the MCP server is built with Rust 1.92 or later: brew install rust, or install rustup".
+  Rust is needed only for the MCP server; the README's requirements say so.
+- `qnx-mac mcp serve [server options]`: what client configurations run. It execs the binary with
+  `--qnx-mac "$root/bin/qnx-mac"` and the given options. It never builds: building takes about a
+  minute and Codex gives a server 10 seconds to start. If the binary is missing it exits 1 with
+  "the MCP server isn't built yet: run qnx-mac mcp build" on standard error, which clients show in
+  their logs. If any file under `mcp/src`, `mcp/Cargo.toml` or `mcp/Cargo.lock` is newer than the
+  binary, it warns on standard error and runs it anyway (the JSON it reads only gains fields).
+- `qnx-mac mcp install --client <name> [options]`: builds the server if it is missing or stale, then
+  writes the client's configuration (below). It is `qnx-mac-mcp install`, in Rust, so JSON is merged
+  with a real parser.
+- No release binaries or Homebrew formula: qnx-mac has neither today. A signed release binary and
+  an `.mcpb` bundle for Claude Desktop are possible later; see [Decisions](#decisions-to-confirm).
+
+The configuration always runs the absolute path of `bin/qnx-mac` with `mcp serve`, so it survives
+rebuilds and works without `PATH`.
+
+### Server command line
+
+```
+qnx-mac-mcp serve --qnx-mac <path> [--root <dir>]... [--allow-vm-shell] [--allow-gdb-console]
+                  [--max-sessions <n>] [--max-runs <n>] [--session-idle-timeout <duration>]
+qnx-mac-mcp install --client <client> [--scope user|project] [--root <dir>]...
+                    [--allow-vm-shell] [--allow-gdb-console] [--print] [--force]
+```
+
+- `--root <dir>`: a directory the server may read programs, files and sources from and write build
+  output to (see [Paths](#paths)). Repeatable. Without one, the server's working directory is the
+  root, unless it is `/` or the home directory, in which case there is none and path-taking tools
+  say how to add one.
+- `--allow-vm-shell`, `--allow-gdb-console`: list the opt-in tools. Off by default.
+- `--max-sessions` (default 2, at most 4), `--max-runs` (default 4, at most 8),
+  `--session-idle-timeout` (default `30m`, humantime-style `30s`, `10m`, `1h`).
+- Logging: `QNX_MAC_MCP_LOG=error|warn|info|debug|trace` (default `info`), to standard error.
+
+### What install writes
+
+The server entry is always named `qnx-mac`. `<cmd>` is the absolute path of `bin/qnx-mac`; `<args>`
+is `["mcp", "serve", ...options]`; `<path>` is the [PATH](#environment) computed at install time.
+
+| `--client` | User scope (default) | Project scope | How |
+| --- | --- | --- | --- |
+| `claude-code` | `claude mcp add-json --scope user qnx-mac '{"type":"stdio","command":"<cmd>","args":<args>,"env":{"PATH":"<path>"}}'` | the same entry in `./.mcp.json` | runs the `claude` CLI; prints the command if it isn't on `PATH` |
+| `codex` | `codex mcp add qnx-mac --env PATH=<path> -- <cmd> <args...>`, which writes `[mcp_servers.qnx-mac]` with `command`, `args` and an `env` table to `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`) **[tested]** | not offered: `codex mcp add` writes only the user file, so install prints the `[mcp_servers.qnx-mac]` table for `.codex/config.toml` | runs the `codex` CLI; prints the TOML if it isn't on `PATH` |
+| `claude-desktop` | `mcpServers.qnx-mac` in `~/Library/Application Support/Claude/claude_desktop_config.json` | not offered | JSON merge; tells the user to quit and reopen Claude |
+| `cursor` | `mcpServers.qnx-mac` with `"type":"stdio"` in `~/.cursor/mcp.json` | `.cursor/mcp.json` | JSON merge; also prints the install link |
+| `vscode` | `mcpServers.qnx-mac` with `"type":"stdio"` in `~/.copilot/mcp-config.json` (or `$COPILOT_HOME/mcp-config.json`) | `./.mcp.json` | JSON merge |
+| `zed` | prints the `context_servers` entry, with `"timeout": 60`, to paste into Zed's settings | the same, for `.zed/settings.json` | Zed's settings are JSON with comments, which can't be rewritten without losing them, so nothing is written |
+
+Rules for every file it writes: parse it as strict JSON (with `serde_json`'s `preserve_order`, so
+keys keep their order); if it doesn't parse, write nothing and print the entry to paste. Replace an
+existing `qnx-mac` entry only if its `command` ends in `/bin/qnx-mac`, or with `--force`. Keep a copy
+of the original as `<file>.qnx-mac-backup` the first time, write to a temporary file in the same
+directory and rename it, and keep the file's mode. `--print` writes nothing and prints what it would
+write. A user-scope entry gets the `--root` options given to install, or the current directory if it
+is a real project (not `/` or the home directory), or none, with a note. A project-scope entry gets
+no `--root`: clients start project servers in the project directory **[docs: Claude Code; unverified
+for the others]**. Any `QNX_MAC_*` variable set when install runs (a custom `QNX_MAC_HOME`, say) is
+copied into `env`.
+
+## Environment
+
+GUI apps on macOS start servers with launchd's environment: `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, no
+Homebrew, and often no `LANG`. qnx-mac needs `docker` (OrbStack puts it in `/usr/local/bin`, Docker
+Desktop in `/Applications/Docker.app/Contents/Resources/bin`) and `qemu-system-aarch64`
+(`/opt/homebrew/bin`). A missing locale used to make qnx-mac think no VM was running from an editor
+started from the Dock (commit `a2c0e1a`); that is fixed in qnx-mac itself.
+
+- `install` writes `PATH` into the configuration: the directories that hold `docker`,
+  `qemu-system-aarch64` and `ssh` in the installing shell, then `/usr/bin:/bin:/usr/sbin:/sbin`,
+  without duplicates.
+- At start, if `docker` or `qemu-system-aarch64` is not on its `PATH`, the server appends whichever of
+  `/opt/homebrew/bin`, `/usr/local/bin`, `~/.orbstack/bin` and
+  `/Applications/Docker.app/Contents/Resources/bin` exist, logs what it added, and passes that `PATH`
+  to every child. `qnx_doctor` reports it as the `mcp-path` check.
+- Children get the server's environment with that `PATH`; nothing else is added or removed.
+
+## Tool conventions
+
+### Names and descriptions
+
+`qnx_` then a family and a verb, letters, digits and `_` only. Every description says what the tool
+does, what it needs first (a running VM, a session id), how long it may take and what to call next,
+in two to five sentences. Every parameter and output field has a description.
+
+### Jobs: waiting within 45 seconds
+
+`qnx_run`, `qnx_build` and `qnx_vm_start` start a **job** and wait for it up to `wait_seconds`
+(default 40, 0 to 45). If it finishes in time, the result is in the reply. If not, the reply says
+`"state": "running"` with the job id, and the model calls `qnx_job_wait` (up to 45 seconds a call)
+until it finishes, or `qnx_job_cancel`. While waiting with a progress token, the server sends a
+progress notification every 2 seconds: `progress` is the elapsed seconds, no `total`, and the message
+says what is happening ("booting QNX", "running the program", "building").
+
+Every job reply has this shape, with `result` set once it is finished:
+
+```json
+{"job": "job_7f3a91c2", "kind": "run", "state": "running", "elapsed_seconds": 41.2, "result": null}
+```
+
+`state` is `running`, `finished` or `cancelled`. A finished job is kept for 15 minutes, and at most
+the 32 most recent are kept; after that `qnx_job_wait` says the job is unknown and why.
+
+### Errors
+
+Three kinds, chosen by who can act on them:
+
+1. **Protocol errors** (JSON-RPC errors): an unknown tool, or arguments that don't match the schema
+   at all. rmcp produces them. Parameters that deserialize but break a rule are not protocol errors.
+2. **Refusals** (`isError: true`, text only): the server won't or can't start the operation: a path
+   outside the roots, a build argument not on the allowlist, a limit reached, an unknown session or
+   job, no VM running, a debug command while the program runs. The text is a full sentence that says
+   what to do, naming tools ("start the VM with qnx_vm_start, then call this again").
+3. **Failed operations** (`isError: true`, with structured content): qnx-mac ran but couldn't carry
+   the operation out, meaning a run that ended with status 125 or 126, a VM start or stop with
+   `"ok": false`, or a failed doctor. The structured content is the normal output with qnx-mac's
+   `error`, so the model sees the same fields as on success.
+
+A program that fails, crashes or times out is **not** an error: the run succeeded in telling the
+model what happened (`isError: false`, `ok: false`, `exit_code`, `signal`). A build with compiler
+errors is the same (`ok: false`, `diagnostics`).
+
+### Annotations
+
+| Tool | readOnly | destructive | idempotent |
+| --- | --- | --- | --- |
+| `qnx_doctor`, `qnx_status`, `qnx_vm_processes`, `qnx_job_wait`, `qnx_debug_wait`, `qnx_debug_stack`, `qnx_debug_variables`, `qnx_debug_memory` | true | false | true |
+| `qnx_vm_start` | false | false | true |
+| `qnx_vm_stop`, `qnx_debug_stop` | false | true | true |
+| `qnx_job_cancel` | false | true | true |
+| `qnx_build` | false | false | true |
+| `qnx_run`, `qnx_debug_start`, `qnx_debug_resume`, `qnx_debug_interrupt`, `qnx_debug_breakpoint`, `qnx_debug_evaluate` | false | false | false |
+| `qnx_vm_shell`, `qnx_debug_console` (opt-in) | false | true | false |
+
+`openWorldHint` is false for all: nothing reaches outside the Mac and its VM.
+
+## The tools
+
+Schemas are given as field lists; the implementation derives them from Rust types (`schemars`), with
+the descriptions as doc comments. "Path" means a string checked as in [Paths](#paths). Integers have
+the ranges shown, and the code checks them again.
+
+### qnx_doctor
+
+Checks that everything qnx-mac needs is in place. Calls `qnx-mac doctor --json` (a few seconds: it
+starts a container once).
+
+- **Input**: none.
+- **Output**: `{ok: bool, checks: [{name, status: ok|fail|warn|skip, detail, fix?}]}`: qnx-mac's
+  checks, then the server's own: `mcp-binary` (warn if older than its sources), `mcp-path` (docker
+  and QEMU found on the `PATH` children get), `mcp-roots` (the roots, or warn if there are none).
+- **Errors**: failed operation if qnx-mac's `ok` is false; the description tells the model that
+  `qnx-mac setup` is for the user to run, never the model (it needs the user's myQNX login).
+
+### qnx_status
+
+What is running: the persistent VM, this server's jobs and debug sessions. Calls `qnx-mac vm status
+--json`, which exits 1 when the VM isn't running; its JSON is read either way.
+
+- **Input**: none.
+- **Output**:
+  `{vm: {state: stopped|starting|running|unhealthy, healthy, pid?, console?, image_stale},
+  jobs: [{job, kind: run|build|vm_start, state, elapsed_seconds, program?}],
+  sessions: [{session, state, mode: launch|attach|core, program, pid?, idle_seconds}],
+  server: {version, roots: [path], vm_shell: enabled|disabled, gdb_console: enabled|disabled}}`.
+  The VM's SSH port, user, key and known-hosts paths are left out: the tools are the way in.
+
+### qnx_vm_start
+
+Boots the persistent VM, so that runs deploy over SSH in about a second instead of booting QNX
+each time, and debugging works. Calls `qnx-mac vm start --json --timeout <timeout_seconds>` as a job.
+The VM keeps running after the client exits; `qnx_vm_stop` stops it.
+
+- **Input**: `timeout_seconds` (1 to 900, default 120: image build and boot), `wait_seconds`.
+- **Output**: a job reply; `result` is the VM status above plus `image_built?`, `already_running?`,
+  `seconds?` and `error?`, as `vm start --json` prints them.
+- **Errors**: failed operation if `ok` is false (another run holds the VM, QEMU stopped, the image
+  build failed: qnx-mac's message says which).
+
+### qnx_vm_stop
+
+Shuts the persistent VM down. First stops this server's debug sessions and cancels its runs in the
+VM (they would fail anyway), then calls `qnx-mac vm stop --json`.
+
+- **Input**: none.
+- **Output**: `{was_running: bool, stopped_sessions: [session], cancelled_jobs: [job]}`.
+
+### qnx_vm_processes
+
+Lists processes on QNX, to find a pid for `qnx_debug_start` with `mode: attach`. Runs `qnx-mac vm
+shell -- pidin -F '%a %A'` (the format qnx-mac's own cleanup uses) with a 20-second limit. This uses
+the root shell internally with a fixed command, so it is not opt-in.
+
+- **Input**: `filter?` (a substring of the arguments, at most 200 characters).
+- **Output**: `{processes: [{pid: int, arguments: string}]}`, at most 500 entries, with
+  `omitted: int`.
+- **Errors**: refusal if the VM isn't running.
+
+### qnx_build
+
+Builds a QNX aarch64le program natively with qnx-clang or qnx-clang++. Calls
+`qnx-mac build --json <args>` in `cwd` as a job.
+
+- **Input**: `args` (1 to 256 strings: gcc-style arguments, checked as in
+  [Build arguments](#build-arguments)), `cwd?` (a root or a directory in one; default the first root),
+  `wait_seconds`.
+- **Output**: a job reply; `result` is `build --json`'s object: `ok`, `exit_code`, `seconds`, `output`
+  (path or null), `diagnostics` (cut as in [Limits](#limits), with `diagnostics_omitted_bytes`),
+  and for an ELF file `machine`, `interpreter`, `needed`, `bytes`.
+- **Errors**: refusal for an argument off the allowlist or a path outside the roots. Compiler errors
+  are a normal result.
+
+### qnx_run
+
+Runs a QNX program in the persistent VM if one is running, else in a fresh QEMU boot (a minute or
+more; the description says to start the VM first for repeated runs). Calls `qnx-mac run --json
+--timeout <timeout_seconds> [--file <f>]... <program> [args...]` as a job. Programs run as root on
+QNX.
+
+- **Input**: `program` (path), `args` (at most 256 strings of at most 4,096 bytes; passed as given),
+  `files` (at most 32 paths), `timeout_seconds` (1 to 3,600, default 300: qnx-mac's limit, boot
+  included), `wait_seconds`, `max_output_bytes` (1,024 to 262,144, default 16,384, per stream: `output`, `stdout` and `stderr` together then stay under Claude Code's 25,000-token default).
+- **Output**: a job reply; `result` has `run --json`'s fields: `ok`, `exit_code`, `signal`, `vm`
+  (`one-shot` or `persistent`), `boot_seconds`, `run_seconds`, `deploy_seconds?`, `output`, `stdout`,
+  `stderr`, `error?`, `console_tail?`; plus `omitted_bytes: {output, stdout, stderr}` when cut.
+- `exit_code` keeps qnx-mac's meanings: the program's status, 124 (timeout), 125 (QEMU stopped), 126
+  (qnx-mac couldn't run it), 129/130/143 (interrupted, as after `qnx_job_cancel`).
+- **Errors**: failed operation for 125 and 126; refusal for paths outside the roots or the run
+  limit.
+- One-shot runs are serialised by the server (only one VM boots at a time); while one waits its
+  progress message says so. Runs in the persistent VM run side by side up to `--max-runs`.
+
+### qnx_job_wait
+
+Waits for a job from `qnx_run`, `qnx_build` or `qnx_vm_start`.
+
+- **Input**: `job`, `wait_seconds` (1 to 45, default 40).
+- **Output**: the job reply, with `kind` saying which result it holds.
+- **Errors**: refusal for an unknown or expired job.
+
+### qnx_job_cancel
+
+Stops a job: `SIGTERM` to its qnx-mac's process group, so qnx-mac stops the program on QNX (or the
+boot) and reports what it got so far; then waits up to 15 seconds for that result.
+
+- **Input**: `job`.
+- **Output**: the job reply, `state: cancelled`, with the result if qnx-mac printed one.
+
+### qnx_vm_shell (opt-in: `--allow-vm-shell`)
+
+Runs one command as root on QNX: `qnx-mac vm shell -- <argv...>`. Not listed unless the server was
+started with `--allow-vm-shell`, which the user puts in the client configuration (`install
+--allow-vm-shell`).
+
+- **Input**: `argv` (1 to 256 strings; no shell unless the model names `sh -c` itself),
+  `timeout_seconds` (1 to 45, default 30), `max_output_bytes` (as for runs).
+- **Output**: `{exit_code: int, stdout, stderr, omitted_bytes?}`; 255 is ssh's own failure.
+- On timeout the local `ssh` is stopped; a command that ignores the hang-up may keep running on
+  QNX. The description says so.
+
+### Debug tools
+
+Described in [Debug sessions](#debug-sessions): `qnx_debug_start`, `qnx_debug_wait`,
+`qnx_debug_resume`, `qnx_debug_interrupt`, `qnx_debug_breakpoint`, `qnx_debug_stack`,
+`qnx_debug_variables`, `qnx_debug_evaluate`, `qnx_debug_memory`, `qnx_debug_stop`, and the opt-in
+`qnx_debug_console`.
+
+## Debug sessions
+
+### How it works
+
+One session is one child: `qnx-mac debug --interpreter mi2 [--attach <pid> | --core <file>] [--file
+<f>]... <program> [args...]`, started in its own process group with pipes for standard input,
+output and error. qnx-mac copies the program to QNX, starts `pdebug`, runs the SDP's GDB 14.2 in a
+container connected to it, and keeps standard output for GDB/MI alone. Its `debug-input.pl` already
+solves the hard part of driving GDB on this target: GDB can't read input while the program runs (the
+`qnx` target is synchronous), so it turns `-exec-interrupt` into a `SIGINT` to the container, answers
+it with `^done` under the same token, rewrites the resulting `signal-name="0"` stop to `SIGINT`, and
+interrupts on `-gdb-exit` and at end of input. `tests/debug-protocol.py` shows the sequence working
+on real QNX: breakpoints, `-exec-run`, stops, frames, variables, stepping, pauses, exit.
+
+In the server, a session is:
+
+- a **`SessionId`**, `dbg_` and 8 random hex digits, never reused;
+- an **actor** task that owns the child, reads its standard output line by line into the MI parser,
+  keeps its standard error in a 64 KiB ring, and runs one command at a time;
+- a **state machine** (`debug/machine.rs`, sans-I/O) that the actor feeds with parsed records, child
+  exit, commands from tools and the time, and that answers with actions;
+- a **watch channel** with the session's public state, which `qnx_debug_wait` and `qnx_status` read
+  without queueing behind commands.
+
+### The GDB/MI parser
+
+`debug/mi.rs`, on bytes, following the GDB manual's output syntax:
+
+```
+output   = { out-of-band } [ result-record ] "(gdb)" [" "] nl
+result   = [token] "^" class { "," name "=" value } nl      class: done running connected error exit
+async    = [token] ("*" | "+" | "=") class { "," name "=" value } nl
+stream   = ("~" | "@" | "&") c-string nl                     console, target, log
+value    = c-string | "{" [ result { "," result } ] "}" | "[" [ (value | result) { "," ... } ] "]"
+```
+
+- Tokens are decimal `u64`; the server's tokens start at 1 and increase per session (`MiToken`).
+- c-strings decode `\n \t \r \" \\` and octal `\ooo` into bytes, then UTF-8 with replacement
+  (GDB writes non-ASCII as octal escapes).
+- Tuples and lists of results keep order and allow repeated names (`stack=[frame={...},frame={...}]`):
+  they are `Vec<(String, Value)>`, with lookup helpers.
+- A line may end in `\r\n`. A line over 1 MiB (`limits::MI_LINE_MAX`) is an error that ends the
+  session: GDB never writes one for the commands the server sends.
+- Anything that isn't a record (impossible while qnx-mac keeps standard output clean) is kept as
+  `Unknown(bytes)` and logged, not an error.
+- The command builder `mi::Command` writes `[token]-command [--thread N] [--frame N] [options]
+  [args]`, quoting every free-form argument (an expression, a location, a condition) as a c-string,
+  and refuses any control character in them. It is the only way MI text is made (rust-style rule 17).
+
+### The state machine
+
+Public states, in the tools' output as `state`:
+
+| State | Meaning | Allowed tools |
+| --- | --- | --- |
+| `starting` | qnx-mac is copying the program, starting `pdebug` and GDB, or the program is running to its first stop | wait, stop |
+| `stopped` | the program is stopped; `stop` says where and why | all |
+| `running` | the program runs; GDB reads nothing but an interrupt | wait, interrupt, stop |
+| `exited` | the program ended; GDB is still there | wait, stop, breakpoint `list` |
+| `ended` | GDB or qnx-mac is gone; `ended` says how | wait, stop (both report the end) |
+
+Internally the machine also tracks the command in flight (its token, its kind, its deadline), the
+queue (at most 8 commands, `limits::SESSION_QUEUE`), and an **execution generation** that increases
+with every resume. A `*stopped` record ends the resume of the current generation; one that arrives
+with no resume in flight (a breakpoint hit inside a function called by `qnx_debug_evaluate`) is a new
+stop and bumps the generation itself. `*running` moves to `running`; `*stopped` with
+`reason="exited-normally"`, `"exited"` or `"exited-signalled"` moves to `exited`; end of output or the
+child's exit moves to `ended`.
+
+A tool that needs GDB to read a command while the state is `running` is **refused**, not queued:
+"the program is running; call qnx_debug_interrupt to stop it, or qnx_debug_wait to wait for a
+breakpoint". Queued, it would run at some later stop the model didn't ask for. Commands in `stopped`
+queue behind each other, because Claude Code calls read-only tools in parallel.
+
+### Starting
+
+`qnx_debug_start` input:
+
+- `mode`: `launch` (default), `attach` or `core`;
+- `program` (path; built with `-g` for sources and variables);
+- `args` (launch only; qnx-mac refuses an empty argument, one starting with `<`, `>` or `2>`, and
+  control characters, and its message reaches the model);
+- `files` (paths, installed next to the program as for `qnx_run`);
+- `pid` (attach: a process on QNX, from `qnx_vm_processes`);
+- `core` (core: a path inside the roots, or an absolute path on QNX such as
+  `/data/var/dumper/app.core`);
+- `breakpoints` (launch: at most 32 locations, inserted before the program starts);
+- `stop_at` (launch): `main` (default, a temporary breakpoint at `main`) or `first_breakpoint` (run
+  until one of `breakpoints`, or the end);
+- `wait_seconds` (default 40).
+
+Refused before anything starts: no VM running (except a core file on the Mac), the session limit,
+paths outside the roots.
+
+Sequence, all within one deadline of 180 seconds (`limits::SESSION_START`), which continues across
+`qnx_debug_wait` calls if the first call's `wait_seconds` runs out:
+
+1. Start the child. Read records until the first `(gdb)` prompt, which follows GDB's run of the
+   session file (connect, `set args`; for attach, `attach`; for core, `core-file`). If the child exits
+   first, the session is `ended` with qnx-mac's status and the last lines of its standard error, which
+   say why (status 126: no VM, GDB couldn't connect to `pdebug`, a refused argument).
+2. Set up GDB, each command checked for `^done`: the `$_shell` guard (below);
+   `-gdb-set print elements 200`, `print repeats 10`, `max-value-size 1048576`.
+3. Launch: `-break-insert -f <location>` for each breakpoint (pending allowed, for shared libraries);
+   `-break-insert -t main` for `stop_at: main`; `-exec-run`; wait for the first stop. Attach: the
+   program is stopped already; read `-thread-info` for the stop. Core: read `-stack-list-frames`; the
+   state is `stopped` with `reason: core`, and resuming is refused.
+
+### Output of every debug tool
+
+```json
+{
+  "session": "dbg_4b1e09aa",
+  "state": "stopped",
+  "stop": {
+    "reason": "breakpoint-hit", "thread": 1, "breakpoint": 2,
+    "frame": {"level": 0, "function": "worker", "file": "threads.cpp", "fullname": "/Users/.../threads.cpp",
+              "line": 42, "address": "0x0000000000401234", "library": null},
+    "signal": null, "exit_code": null, "return_value": null,
+    "source": [{"line": 41, "text": "    int value = n * 2;"}, {"line": 42, "text": "    total += value;"}]
+  },
+  "program_output": "started\n",
+  "program_output_omitted_bytes": 0,
+  "ended": null,
+  "elapsed_seconds": 3.4
+}
+```
+
+- `stop.reason` is GDB's (`breakpoint-hit`, `end-stepping-range`, `function-finished`,
+  `signal-received`, `watchpoint-trigger`, `location-reached`, `exited-normally`, ...) plus the
+  server's `attached` and `core`: an enum with `Other(String)`, since GDB owns the set.
+- `signal` is `{name, meaning}` for `signal-received`; an interrupt asked for shows `SIGINT`.
+- `source` is up to 3 lines either side of the stop, read from `fullname` on the Mac when it is inside
+  a root or the target files (`QNX_MAC_SYSROOT`); otherwise empty.
+- `program_output` is what the program wrote (MI `@` records) since the previous reply for this
+  session, at most 16 KiB; the rest is counted in `program_output_omitted_bytes`. The session keeps a
+  256 KiB ring. GDB's own messages (`&` records) go into errors when a command fails.
+- `ended` is `{exit_status, reason, stderr_tail}` once the state is `ended`.
+
+### The operations
+
+All take `session`. Commands that resume take `wait_seconds` (default 30, 0 to 45) and wait for the
+next stop like `qnx_debug_start`. Inspection commands take optional `thread` (GDB's thread id) and
+`frame` (level, default 0) and pass them as `--thread`/`--frame`, so no selection is left behind.
+
+| Tool | Input | GDB/MI | Output |
+| --- | --- | --- | --- |
+| `qnx_debug_wait` | `wait_seconds` (1 to 45, default 40) | none: reads the state | the state; returns at once unless `starting` or `running` |
+| `qnx_debug_resume` | `action`: `continue`, `next`, `step`, `finish`, `until`, `next_instruction`, `step_instruction`; `location` (for `until`); `thread` | `-exec-continue`, `-exec-next`, `-exec-step`, `-exec-finish`, `-exec-until [loc]`, `-exec-next-instruction`, `-exec-step-instruction` | the state; `finish` adds `return_value` |
+| `qnx_debug_interrupt` | `wait_seconds` (1 to 20, default 10) | `-exec-interrupt` (debug-input.pl signals GDB) | the state, stopped with `SIGINT` |
+| `qnx_debug_breakpoint` | `action`: `insert`, `delete`, `enable`, `disable`, `list`; `location` (insert); `kind`: `breakpoint` or `watchpoint`; `watch`: `write`, `read`, `access`; `condition`; `ignore_count` (0 to 1,000,000); `lifetime`: `permanent` or `temporary`; `thread`; `number` (delete, enable, disable) | `-break-insert [-t] [-f] [-c] [-i] [-p] loc`, `-break-watch [-r\|-a] expr`, `-break-delete`, `-break-enable`, `-break-disable`, `-break-list` | `{breakpoints: [{number, kind, enabled, location, function?, file?, line?, address?, condition?, hits, temporary, pending}]}`, the whole list after the change |
+| `qnx_debug_stack` | `threads`: `current` or `all`; `thread`; `max_frames` (1 to 256, default 32) | `-thread-info`, `-stack-list-frames --thread N 0 <max-1>` | `{current_thread, threads: [{id, name?, state, frames: [frame]}], omitted_frames}` |
+| `qnx_debug_variables` | `thread`, `frame`, `max_value_bytes` (64 to 16,384, default 1,024) | `-stack-list-variables --thread N --frame N --all-values` | `{thread, frame, arguments: [{name, type?, value}], locals: [...]}`, values cut with `…` and a `truncated: true` flag, at most 200 of each |
+| `qnx_debug_evaluate` | `expression` (at most 4,096 bytes), `thread`, `frame`, `format`: `natural`, `hex`, `decimal`, `octal`, `binary` | `-data-evaluate-expression [--thread N --frame N] "expr"` (format via `-var-create` and `-var-set-format` for non-natural, then `-var-delete`) | `{value, truncated}`, at most 16 KiB |
+| `qnx_debug_memory` | `address` (an expression), `bytes` (1 to 4,096, default 256) | `-data-read-memory-bytes "addr" N` | `{address, hex, ascii}` (`.` for non-printable) |
+| `qnx_debug_stop` | none | see [Stopping](#stopping-a-session) | `{session, program: killed\|detached\|none, cleanup: clean\|forced, exit_status}` |
+| `qnx_debug_console` (opt-in: `--allow-gdb-console`) | `command` (one line, at most 4,096 bytes) | `-interpreter-exec console "cmd"` | `{output, error?}`: the console stream during the command |
+
+Libc++ has no pretty printers in the SDP, so a `std::string` shows its internal fields; the
+descriptions of `qnx_debug_variables` and `qnx_debug_evaluate` say so, and that `.c_str()` works in
+an expression.
+
+### Timeouts
+
+- A command in `stopped` must answer within 20 seconds (`limits::MI_COMMAND`; an evaluation that
+  calls a function in the program may take that long). If it doesn't, the actor sends
+  `-exec-interrupt` and waits 5 more seconds; if still nothing, the session is broken: it is stopped
+  as in [Stopping](#stopping-a-session), and the tool's reply says GDB stopped answering.
+- Waits are the caller's (`wait_seconds`), never a session limit: a program may run for an hour
+  between breakpoints.
+- A session nobody has called a tool on for `--session-idle-timeout` (30 minutes) is stopped, and
+  `qnx_status` and later calls say it ended for that reason.
+
+### The `$_shell` guard
+
+GDB 14 has a `$_shell(command)` convenience function, and it runs the command in the tools
+container, where the SDP volume (and its license files) is mounted: through
+`-data-evaluate-expression "$_shell(\"...\")"` it ran a command there **[tested]**. Every session
+therefore starts by replacing it with a Python function of the same name that refuses:
+
+```python
+class QnxMacRefused(gdb.Function):
+    def __init__(self, name):
+        super().__init__(name)
+        self.refused = name
+    def invoke(self, *args):
+        raise gdb.GdbError("$" + self.refused + " is turned off by qnx-mac's MCP server")
+QnxMacRefused("_shell")
+```
+
+It is sent as one MI command, `-interpreter-exec console "python exec(<the source as a Python
+literal>)"`, the whole console command quoted as an MI c-string by `mi::Command`. Sent that way, it
+made the same `-data-evaluate-expression` fail with `^error,msg="$_shell is turned off by qnx-mac's
+MCP server"` while other expressions still worked **[tested]**. If it fails, the session is stopped
+with an error: no session runs without it. As defence in depth,
+`qnx_debug_evaluate`, `qnx_debug_memory`, breakpoint conditions and locations are refused if they
+contain `$_shell`. `qnx_debug_console` is the deliberate way around this, and is opt-in. GDB's
+auto-load stays at its default safe path, so scripts in the program's directory don't run.
+
+### Stopping a session
+
+`qnx_debug_stop`, the idle timeout, `qnx_vm_stop` and shutdown all do this, with a 25-second budget:
+
+1. If `running`: `-exec-interrupt`, wait up to 5 seconds for the stop.
+2. Attach: `-target-detach`, so the process keeps running, as `qnx-mac debug --attach` leaves it.
+   Launch: GDB kills the program it started when it exits (`confirm off`).
+3. `-gdb-exit`, then close standard input. qnx-mac's teardown kills the container, closes the SSH
+   connection that tells QNX to kill the program and `pdebug` and remove the session directory, and
+   removes its work directory.
+4. Wait up to 15 seconds for the child to exit (`cleanup: clean`). Otherwise `SIGTERM` to its
+   process group (qnx-mac's trap runs the same teardown), wait 5 seconds, then `SIGKILL`
+   (`cleanup: forced`; qnx-mac's watchdog and the next session's stale cleanup remove what is left).
+
+A stopped or ended session stays in the table for 15 minutes as a record, so a late call gets "the
+session ended: ..." rather than "unknown session".
+
+### When things fail
+
+| Event | What the model sees |
+| --- | --- |
+| The program exits | `state: exited`, `stop.reason: exited-normally` or `exited` with `exit_code`; resuming is refused ("start a new session") |
+| The program is killed by a signal | `stop.reason: signal-received`, `signal` set; inspection works |
+| GDB or qnx-mac dies | `state: ended`, `ended.exit_status`, the last lines of standard error; in-flight and queued calls get the same as a refusal |
+| GDB stops answering | the session is stopped (above), the call says so |
+| The VM stops (`qnx_vm_stop`, QEMU crash) | GDB loses `pdebug`, the session ends; `qnx_vm_stop` stops sessions first |
+| The client cancels a wait | the wait ends, nothing else changes (see [Cancellation](#cancellation)) |
+| The client disconnects or the server is killed | see [Shutdown](#shutdown-and-cleanup) |
+
+## Concurrency, limits and safety
+
+### Concurrency
+
+- **VM**: one per `QNX_MAC_HOME`, enforced by qnx-mac's lock; the server adds nothing.
+- **One-shot runs** (no persistent VM): one at a time, through a server mutex, so parallel calls
+  queue instead of failing with "the VM is busy". At most 4 may queue; more are refused.
+- **Runs in the persistent VM**: at most `--max-runs` (default 4) at once, the same as this repository's
+  memory rule; more are refused with the limit named.
+- **Builds**: at most 2 at once (C++ compiles use a lot of memory).
+- **Debug sessions**: at most `--max-sessions` (default 2): each is an emulated x86-64 GDB in a
+  container.
+- **Per session**: one MI command at a time, 8 queued.
+
+### Limits
+
+`limits.rs`, each a named constant used in code, schema ranges and docs:
+
+| What | Limit | Why |
+| --- | --- | --- |
+| A tool call's own wait | 45 s | Codex's and Zed's 60-second defaults |
+| Run output returned | 16 KiB per stream by default, 256 KiB at most: the first quarter and the last three quarters, cut at line ends, with `omitted_bytes` | Claude Code's 25,000-token default |
+| qnx-mac's JSON line read | 64 MiB, else the job fails "the program's output was too large" | qnx-mac holds all output in memory (see [Changes](#changes-to-binqnx-mac)) |
+| Build diagnostics | 64 KiB | |
+| MI line | 1 MiB | |
+| Program output per debug reply | 16 KiB; 256 KiB ring per session | |
+| Values | 1 KiB per variable by default, 16 KiB per evaluation | |
+| Memory read | 4,096 bytes | |
+| Frames | 256 | |
+| Arguments, files | 256 arguments of 4,096 bytes, 32 files, 32 start breakpoints | |
+| Jobs kept | 32 finished, 15 minutes | |
+| Session start | 180 s | copying, `pdebug`, the container and an emulated GDB |
+
+### Paths
+
+Every path from the client (a program, `files`, a core file on the Mac, build inputs and outputs,
+`cwd`) is checked in `paths.rs`:
+
+1. Refuse control characters and NUL. Relative paths are resolved against the first root (for builds,
+   against `cwd`).
+2. Canonicalise (resolve `..` and symbolic links; for a build output that doesn't exist yet, its
+   parent). The roots are canonicalised at start.
+3. It must be inside a root. Within that, the same rules as `debug-sources.pl`: nothing inside the
+   home directory's own dot-directories (`~/.ssh`, `~/.config`) or `~/Library`, and nothing in a
+   dot-directory inside the root (`.git`), though a root may itself sit in one (a worktree in
+   `.claude/worktrees`).
+4. Pass the canonical path to qnx-mac.
+
+Why: `files` are copied into the VM, where a program can print them back to the model, so an
+unchecked path would let a model read any of the user's files through QNX. Source lines for stop
+events are read only from roots and the target files. A path on QNX (a core file) must be absolute
+and is passed through; qnx-mac quotes it.
+
+### Build arguments
+
+`qnx-mac build` passes its arguments to Clang, which can load plugins and read arbitrary files, so
+`qnx_build` takes only an allowlist (`build_args.rs`):
+
+- **Options without a value**: `-c`, `-S`, `-E`, `-M`, `-MM`, `-MD`, `-MMD`, `-g`, `-g0` to `-g3`,
+  `-ggdb`, `-O0` to `-O3`, `-Os`, `-Oz`, `-Og`, `-pthread`, `-shared`, `-static`, `-pie`, `-no-pie`,
+  `-fPIC`, `-fpic`, `-fPIE`, `-fpie`, `-w`, `-v`, `-pedantic`, `-pedantic-errors`, `-ansi`;
+  `-std=<standard>`; `-W<warning>` except `-Wl,`, `-Wa,` and `-Wp,`; `-f<flag>` and `-fno-<flag>`
+  except `-fplugin*`, `-fpass-plugin*`, `-fprofile-*` with a path, `-fcrash-diagnostics-dir*` and
+  `-fmodules-cache-path*`; `-m<flag>` for `-mcpu=`, `-mtune=`, `-march=`, `-mno-outline-atomics`,
+  `-moutline-atomics`.
+- **Options with a value** (attached or as the next argument): `-D`, `-U` (any text);
+  `-I`, `-isystem`, `-iquote`, `-L`, `-include`, `-MF`, `-o` (a path, checked as above);
+  `-l` (a library name: letters, digits, `_`, `+`, `-`, `.`); `-x` (`c`, `c++`, `c-header`,
+  `c++-header`, `none`); `-MT`, `-MQ` (any text).
+- **Inputs**: any argument not starting with `-`, as a path inside the roots.
+- Everything else is refused, naming the argument: `@file`, `-Xclang`, `-Xlinker`, `-Wl,`, `-B`,
+  `--ld-path`, `-fuse-ld=`, `--config`, `-specs`, `--sysroot`, `-target`, `-load` and any option not
+  listed. The refusal says that a project with a Makefile or CMake should be built with those tools
+  (`qnx-mac env` puts the drivers on `PATH`), outside MCP.
+
+### What the server refuses, in short
+
+Paths outside the roots or in protected directories; build options off the allowlist; debug
+commands while the program runs; `$_shell` in expressions; more than the limits; root commands on
+QNX and raw GDB commands unless turned on; and `qnx-mac setup` in any form, which no tool offers (it
+needs the user's myQNX login).
+
+## Cancellation
+
+| Cancelled call | Effect |
+| --- | --- |
+| `qnx_run`, `qnx_build`, `qnx_vm_start` | Cancels the job: as `qnx_job_cancel`. The client has no job id yet, so stopping the work is the only thing that makes sense. |
+| `qnx_job_wait`, `qnx_debug_wait` | Ends the wait only; the job or program goes on. |
+| `qnx_debug_start` | Stops the session, as `qnx_debug_stop` does: the client has no session id yet. |
+| `qnx_debug_resume` | Ends the wait only; the program keeps running. The model can wait again, interrupt or stop. |
+| `qnx_debug_interrupt`, `qnx_debug_stop`, `qnx_job_cancel`, `qnx_vm_stop` | Ignored: stopping things halfway is worse than finishing. |
+| An inspection command | The reply is dropped when it comes; the command already sent finishes in GDB. |
+| `qnx_vm_shell` | Stops the local `ssh`, as its timeout does. |
+
+rmcp sends no reply for a cancelled request, as the spec requires. Each row has a test.
+
+## Shutdown and cleanup
+
+Triggers: end of standard input (the client closed it, rmcp's `waiting()` returns), `SIGTERM`,
+`SIGINT`, `SIGHUP`. All run `shutdown(deadline)` once, with a 10-second budget:
+
+1. Stop accepting tool calls.
+2. In parallel: every session gets `-gdb-exit`, then its standard input closed and `SIGTERM` to its
+   process group (qnx-mac's trap tears it down); every job's qnx-mac gets `SIGTERM` to its group
+   (qnx-mac stops the program on QNX or the boot, and removes its files).
+3. Keep reading the children's output and wait for them to exit, until the budget is spent. Reading
+   matters: a child's cleanup trap that writes to a closed pipe dies part-way **[tested]**.
+4. Exit 0, or 1 if a child had to be left.
+
+Because each child has its own process group, the client's `SIGKILL` of the server's group (Codex
+sends it 2 seconds after `SIGTERM` **[source]**) doesn't reach them, and their own cleanup finishes.
+If the server is killed outright without a `SIGTERM`, each session's standard input closes, which
+`debug-input.pl` turns into an interrupt and GDB's exit, so the session tears itself down; a run
+goes on until its `timeout_seconds`, which bounds it; a VM start finishes booting. Nothing is left
+that qnx-mac's own stale cleanup doesn't remove. The persistent VM stays up in every case.
+
+What "nothing left" means, checked by the end-to-end tests: no `qnx-mac-debug-*` container
+(`docker ps`), no `pdebug` and no program of the session on QNX (`pidin`), no `/tmp/qnx-mac-*`
+directory of a session on QNX, no `debug.*` or `run.*` directory in `$QNX_MAC_HOME/vm/persistent`,
+no SSH forward or ssh process of a session on the Mac, and no QEMU other than the persistent VM's.
+
+## Testing
+
+### Unit tests (no processes)
+
+- **MI parser**: every record kind; tokens; nested tuples and lists; repeated names; empty tuples and
+  lists; every escape including octal and invalid UTF-8; `\r\n`; a line split across reads; the
+  prompt with and without its space; garbage, which must be an error and never a panic (a `proptest`
+  over random bytes and over records generated from a grammar, printed and parsed back). Fixtures:
+  MI transcripts recorded from `tests/debug-tests.sh` programs on real QNX, with the user's home
+  directory replaced by `/Users/user`, in `mcp/tests/mi/`. They contain no SDP file contents.
+- **Command builder**: quoting of `"`, `\`, spaces and non-ASCII; refusal of a newline in an
+  expression; the `$_shell` guard command matches the one tested in the spike.
+- **State machine**: the start sequence for each mode; a stop for each reason; `exited`; a refused
+  command while running; a queued command in stopped; the generation rule (a late `*stopped` doesn't
+  end the next command; a stop from an evaluation is published); a command timeout leading to an
+  interrupt and then to a broken session; GDB dying with a command in flight and three queued; the
+  idle timeout; stopping from each state. Time is a parameter.
+- **Jobs**: wait budgets, finishing during a wait, retention and expiry, cancellation of each kind.
+- **Limits and truncation**: head and tail at line ends, UTF-8 boundaries, `omitted_bytes` exact.
+- **Paths and build arguments**: each rule both ways (rust-style rule 29): a path accepted inside a
+  root and refused outside; through a symbolic link; `..`; dot-directories; each allowed option and
+  each refused one.
+- **Schemas**: every tool's input and output schema has no `$ref`, an object at the root, a
+  description on every property, and the tool list matches the table in this document (names,
+  annotations, opt-in tools absent without their flags).
+- **Goldens**: the Rust types parse every file in `mcp/tests/golden/` and keep every field.
+
+### Integration tests against a fake qnx-mac
+
+`mcp/tests/fake-qnx-mac` is a Perl script (as `tests/fake-docker` is a shell one) that the server is
+pointed at with `--qnx-mac`. Behaviour is chosen per test through environment variables and files in
+a temporary directory: `vm status` in each state; `run --json` with a given delay, status and output
+size, writing a marker file when it gets `SIGTERM` and printing an interrupted result; `build --json`;
+`doctor --json`; and `debug --interpreter mi2` with a scripted GDB/MI responder: prompt after a delay,
+`-break-insert`, `-exec-run` with a stop later, `-exec-continue` with or without a stop,
+`-exec-interrupt` with a `SIGINT` stop, an exit, dying mid-command, never answering, and reporting
+how it ended (end of input, `SIGTERM`) in a marker file. These tests start the real binary and talk
+to it with the MCP client below.
+
+### MCP client test
+
+`mcp/tests/client.rs` uses rmcp's `client` and `transport-child-process` features, so no downloaded
+tool is needed. It starts the built binary (`env!("CARGO_BIN_EXE_qnx-mac-mcp")`) with the fake
+qnx-mac and checks, in both lifecycles (`serve` for `initialize`, `serve_with_lifecycle(Discover)` for
+2026-07-28):
+
+- the tool list, schemas and annotations; opt-in tools only with their flags;
+- each tool's happy path and refusals; structured content matching the output schema (validated
+  with the schema itself in the test, using a small checker for the subset the schemas use);
+- jobs: a run longer than `wait_seconds` returns `running`, then `qnx_job_wait` gets the result;
+  progress notifications arrive during a wait;
+- cancellation, each row of [the table](#cancellation), with the fake's marker proving the signal
+  arrived, and the same call without cancellation completing;
+- shutdown: closing standard input stops the server within the budget and the fake debug and run
+  record `SIGTERM` or end of input; `SIGTERM` to the server does the same; `SIGKILL` to the server
+  leaves the fake debug seeing end of input; the server's own process group can be killed without
+  touching the children's.
+
+### End-to-end tests on real QNX
+
+`mcp/tests/e2e.rs`, run with `QNX_MAC_MCP_E2E=1 cargo test --locked --test e2e --
+--test-threads=1`, under a scratch `QNX_MAC_HOME` set up like `tests/vm-tests.sh`'s (links to the
+image and target files), refusing to run if a VM is already up there. In a few minutes and with one
+VM: `qnx_vm_start`; `qnx_build` and `qnx_run` of `tests/gonogo.c`; a run longer than one wait; a
+cancelled run; `qnx_debug_start` on `tests/debug/threads.cpp` with a breakpoint, stack, variables,
+evaluate, memory, step, finish, continue to exit; a pause of a running program; attach to a process
+started with `qnx_vm_shell` (opt-in enabled for the test); a core file; the `$_shell` guard; then the
+leftover checks of [Shutdown](#shutdown-and-cleanup), each first shown to see the thing while it
+exists; then the same after closing the server's input mid-session and after `SIGKILL`;
+`qnx_vm_stop`. `AGENTS.md` lists it with the other real-QNX checks.
+
+### The clients
+
+| Client | Check | Who |
+| --- | --- | --- |
+| Claude Code | `mcp/tests/clients/claude-code.sh`: `claude -p --strict-mcp-config --mcp-config` with the built server, asking for `qnx_status` and a build and run of `examples/hello`; checks the answer and the server's log. Uses the account's tokens, so it runs only when asked | worker, here |
+| Codex | `mcp/tests/clients/codex.sh`: `install --client codex` into a scratch `CODEX_HOME`, then `codex mcp list --json` (no model); then `codex exec` with `-c` overrides as above (tokens, only when asked) | worker, here |
+| install for every client | Rust tests of `install` against scratch copies of each file, including a file with comments (refused), an existing foreign `qnx-mac` entry (refused without `--force`) and an existing own entry (replaced) | worker, here |
+| VS Code (Copilot), Zed, Claude Desktop, Cursor | The checklist below | owner, by hand |
+
+The owner's checklist, per client: run `qnx-mac mcp install --client <name>`; start the client from
+the **Dock** (not a terminal), so `PATH` is launchd's; ask it to "check qnx-mac with qnx_doctor",
+"start the QNX VM", "build examples/hello/hello.cpp and run it on QNX", "debug tests/debug/threads.cpp:
+stop in worker, show the stack and locals, step twice, continue to the end"; then quit the client and
+check `docker ps` shows no `qnx-mac-debug-` container and `qnx-mac vm shell -- pidin` shows no
+`pdebug`. For Cursor, also count the tools it shows (19). For Claude Desktop, read
+`~/Library/Logs/Claude/mcp-server-qnx-mac.log` if it doesn't start.
+
+## Changes to bin/qnx-mac
+
+For the worker who owns `bin/qnx-mac` (the `run` and `vm` code is being changed on `agent/fix-vm`;
+its JSON keeps every field and adds statuses 129/130/143 with `"error":"interrupted..."` and the
+output so far, which this design relies on for cancellation):
+
+1. **`qnx-mac mcp build|serve|install`**, as in [Shipping](#shipping-and-installing), with the usage
+   text, README (a "Coding agents" subsection and Rust in Requirements) and `skills/qnx-mac/SKILL.md`
+   (a pointer to the MCP server). `.gitignore` gets `mcp/target/`.
+2. **Bounded run output.** `run --json` keeps all of the program's output in Perl's memory and prints
+   it in one line, so a program that prints gigabytes exhausts the Mac's memory. Add `--max-output
+   <bytes>` (keep the first quarter and the last three quarters of each of `output`, `stdout` and
+   `stderr`, and add `output_omitted_bytes`, `stdout_omitted_bytes`, `stderr_omitted_bytes`); the
+   server passes its `max_output_bytes`. New fields only, so nothing else changes.
+3. **Ignore `SIGPIPE` in cleanup traps** (`run_cleanup`, `vm_start_cleanup`, `debug_cleanup`, and the
+   Perl helpers' exits): with standard output closed, bash stops part-way through an EXIT trap that
+   writes to it **[tested]**, which would skip the rest of the cleanup.
+4. **Golden JSON for the server's tests**: `tests/cli.sh` and `tests/run-host.sh` write the JSON of
+   `doctor`, `build`, `run` (one-shot and persistent, each exit status class), `vm start`, `vm stop`
+   and `vm status` (each state) to `mcp/tests/golden/<command>-<case>.json`, and fail if a file
+   changes without being committed (`git diff --exit-code`).
+5. Nothing else: `qnx-mac debug --interpreter mi2` already does what the server needs.
+
+## Dependencies
+
+| Crate | Version | Features | Why |
+| --- | --- | --- | --- |
+| `rmcp` | `=3.9.0` | `server`, `macros`, `transport-io` (no defaults) | the official SDK |
+| `tokio` | `1.54.1` | `rt-multi-thread`, `macros`, `process`, `io-util`, `io-std`, `time`, `signal`, `sync`, `fs` | children, pipes, timers, signals |
+| `tokio-util` | `0.7.20` | none | `CancellationToken` (rmcp's own) |
+| `serde` | `1.0.229` | `derive` | parameters, outputs, qnx-mac's JSON |
+| `serde_json` | `1.0.154` | `preserve_order` | the same; `install` keeps the order of config files |
+| `schemars` | `1.2.3` | none | the tool schemas, the version rmcp uses |
+| `thiserror` | `2.0.21` | none | typed errors (rust-style rule 8) |
+| `anyhow` | `1.0.104` | none | `main.rs` and `install` (rule 10) |
+| `tracing` | `0.1.44` | none | logs to standard error |
+| `tracing-subscriber` | `0.3.23` | `fmt`, `std` (no `env-filter`: the level is parsed by hand, without regex) | the log writer |
+| `rustix` | `1.1.6` | `process` | `kill_process_group` with `SIGTERM` or `SIGKILL`, without `unsafe` |
+
+Dev-dependencies: `rmcp` with `client` and `transport-child-process`; `tempfile` `3.27.0`;
+`proptest` `1.12.0`.
+
+Session and job ids are 32 random bits read from `/dev/urandom`, written as 8 hex digits: no crate is
+needed for them.
+
+Versions are today's newest. All of them, with these features, built in one spike with Rust 1.99.1
+and 1.92, passed clippy under the lint table, and did their job there: logs on standard error,
+`kill_process_group` delivering `SIGTERM` to a child's group, `preserve_order` keeping key order
+**[tested]**.
+
+## Decisions to confirm
+
+The design picks these; the owner may want them otherwise.
+
+1. **Tool names carry a `qnx_` prefix** although clients add the server's name (`mcp__qnx-mac__qnx_run`).
+   Without it, names like `run` and `build` mean nothing in clients that list tools by name.
+2. **No resources or prompts** in the first version (see [Features](#features)).
+3. **Jobs instead of the tasks extension**, so long work works in every client the same way.
+4. **The VM keeps running after the client exits.** It is persistent by design; a
+   `--stop-vm-on-exit` option would be easy to add.
+5. **Paths limited to roots**, by default the client's working directory. A Claude Desktop user must
+   give `--root` at install time.
+6. **A build-argument allowlist**, so `qnx_build` is for single programs; Makefile and CMake projects
+   are built outside MCP.
+7. **`qnx_vm_processes` uses the root shell internally** without the opt-in, with a fixed command.
+8. **Built from source with cargo**, adding Rust 1.92 to the requirements for MCP users; no release
+   binary or `.mcpb` bundle yet.
+9. **`install` doesn't edit Zed's settings** and doesn't write Codex project files; it prints them.
+10. **Runs in the persistent VM capped at 4 and sessions at 2** by default.
+
+## Not verified
+
+- Claude Desktop's and Cursor's protocol versions, tool-call time limits and environment, and Cursor's
+  40-tool limit in its current documentation: neither is installed here, and the limits come from
+  forum and issue reports.
+- VS Code's Copilot agent: its protocol version and time limit, and that it reads
+  `~/.copilot/mcp-config.json` and starts project servers in the workspace directory, are from its
+  documentation only.
+- That clients other than Claude Code start project-scope servers in the project directory.
+- How long a debug session takes to start (the 180-second budget is a guess with margin), and the
+  GDB/MI behaviour of `-exec-until`, `-exec-finish`'s `return_value`, `-break-watch` and
+  `-data-read-memory-bytes` against `pdebug`: the repository's tests cover breakpoints, run, stops,
+  frames, variables, `-exec-next`, pauses and exit, not these.
+- `pidin -F '%a %A'` output beyond what qnx-mac's cleanup relies on (a pid and the arguments per line).

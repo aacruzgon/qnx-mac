@@ -33,6 +33,8 @@ runs QNX.
 | `tests/cmake/` | The project `tests/cmake.sh` builds with the toolchain file |
 | `examples/hello/` | A small program and Makefile |
 | `skills/qnx-mac/` | The Agent Skill for using qnx-mac; `.claude/skills/` and `.agents/skills/` link to it |
+| `mcp/` | The MCP server (`qnx-mac-mcp`), a Rust crate; not written yet |
+| `docs/mcp.md` | The MCP server's design: protocol, clients, tools, debug sessions, tests |
 | `docs/rust-style.md` | The house style for Rust code, with the crate's lint table and checks |
 
 For clangd in your editor while working on this repository, run `bin/qnx-mac editor` at its root
@@ -136,6 +138,10 @@ bug gets a case in the matching test script. Check that the case fails without t
   VM stays up. Under `--interpreter`, standard output belongs to the protocol: no progress on it.
   `pdebug` gives the first client root on QNX, so its port is never opened on the Mac: GDB reaches it
   with `target qnx | ssh -W` from its own container, with the VM's key mounted read-only.
+- The MCP server's tool names, parameters and output fields are an interface, like `--json`: add
+  rather than rename or remove, and update [docs/mcp.md](docs/mcp.md) in the same change. The server
+  reads `bin/qnx-mac`'s `--json` output, so a change to that output updates the golden files in
+  `mcp/tests/golden/` too.
 - `qnx-mac editor` takes the compile flags from `qnx-clang --print-compile-flags`, so a flag added to
   the driver reaches editors without other changes; users run `qnx-mac editor --force` again to
   pick it up. Keep that mode printing every flag the driver compiles with.
