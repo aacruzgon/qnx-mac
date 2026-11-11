@@ -50,7 +50,10 @@ sub orphaned { return getppid() != $parent }
 sub stopping { return defined $interrupted || orphaned() }
 
 my ($status, $failure, $signal, $program_started);
-my ($stdout, $stderr, $merged, $stderr_line) = ('', '', '', '');
+# With --json the output is kept in files in <run dir> (RunResult::Spool), not in memory. What the
+# messages and the retries need is kept here: whether there was standard output, and the end of
+# standard error.
+my ($spool, $stdout_seen, $stderr_tail, $stderr_line) = (undef, 0, '', '');
 my $deadline = $start + $timeout;
 my $deploy_started = time;
 
@@ -180,9 +183,8 @@ sub vm_going {
 
 sub on_stdout {
     my ($chunk) = @_;
-    $stdout .= $chunk;
-    $merged .= $chunk;
-    print $chunk unless $json;
+    $stdout_seen = 1;
+    if ($spool) { $spool->add('stdout', $chunk) } else { print $chunk }
 }
 
 # ssh's own notice when the VM goes away comes on the program's standard error. It is held back
@@ -216,9 +218,8 @@ sub on_stderr_line {
 
 sub emit_stderr {
     my ($line) = @_;
-    $stderr .= $line;
-    $merged .= $line;
-    print STDERR $line unless $json;
+    $stderr_tail = substr($stderr_tail . $line, -4096);
+    if ($spool) { $spool->add('stderr', $line) } else { print STDERR $line }
 }
 
 sub on_stderr {
@@ -293,9 +294,10 @@ sub launch {
         # The connection ended without the program's status.
         if ($stderr_line ne '') { on_stderr_line($stderr_line); $stderr_line = '' }
         # Refused before the program started: try again, if there's time left.
-        if ($stdout eq '' && is_transient($stderr) && $attempt < 4 && !stopping() && time < $deadline) {
+        if (!$stdout_seen && is_transient($stderr_tail) && $attempt < 4 && !stopping() && time < $deadline) {
             sleep 0.5 * $attempt;
-            ($stderr, $merged, $stderr_line, $held) = ('', '', '', '');
+            ($stderr_tail, $stderr_line, $held) = ('', '', '');
+            $spool->clear if $spool;
             return launch(start_ssh(), $attempt + 1);
         }
         if (stopping()) {
@@ -308,7 +310,7 @@ sub launch {
             $status = 125;
         } else {
             stop_remote_program();
-            my $last = $stderr =~ /([^\n]+)\n*\z/ ? $1 : '';
+            my $last = $stderr_tail =~ /([^\n]+)\n*\z/ ? $1 : '';
             $failure = 'lost the connection to the VM' . ($last ne '' ? ": $last" : '');
             $status = 126;
         }
@@ -319,6 +321,7 @@ if ($mode eq 'stop') {
     stop_remote_program();
     exit 0;
 }
+$spool = RunResult::Spool->new($run_dir) if $json;
 if (deploy()) {
     run_program();
 } elsif (!defined $status) {
@@ -340,8 +343,9 @@ my $end = time;
 my $run_seconds = defined $program_started ? $end - $program_started : undef;
 
 if ($json) {
-    for my $text (\$merged, \$stdout, \$stderr) { $$text =~ s/\n\z// }
-    my @fields = (
+    # Each output field is written straight from its file, without the last newline.
+    $| = 0;
+    print '{' . join(',',
         '"ok":' . ($status == 0 ? 'true' : 'false'),
         "\"exit_code\":$status",
         '"signal":' . (defined $signal ? json_string($signal) : 'null'),
@@ -349,12 +353,13 @@ if ($json) {
         sprintf('"boot_seconds":0.0'),
         sprintf('"run_seconds":%s', defined $run_seconds ? sprintf('%.1f', $run_seconds) : 'null'),
         sprintf('"deploy_seconds":%.2f', (defined $program_started ? $program_started : $end) - $deploy_started),
-        '"output":' . json_string($merged),
-        '"stdout":' . json_string($stdout),
-        '"stderr":' . json_string($stderr),
     );
-    push @fields, '"error":' . json_string($failure) if defined $failure;
-    print '{' . join(',', @fields) . "}\n";
+    for my $name (qw(output stdout stderr)) {
+        print ',';
+        $spool->print_field(\*STDOUT, $name);
+    }
+    print ',"error":' . json_string($failure) if defined $failure;
+    print "}\n";
 } elsif (defined $failure) {
     print STDERR "qnx-mac: $failure\n";
 } else {

@@ -805,9 +805,12 @@ EOF
 
   local status=0
   RUN_RESULT=1
-  rm -f "$vm/watch-result"
+  # With --json the program's output is kept in files here until the result is printed.
+  rm -rf "$vm/watch-result" "$vm/output"
+  mkdir "$vm/output"
+  RUN_STAGE="$vm/output"
   run_wait perl "$root/libexec/qnx-mac/watch-console.pl" "$vm/console.log" "$token" "$QEMU_PID" "$timeout" \
-    "$console" "$json" "$started" "$vm/watch-result" || status=$?
+    "$console" "$json" "$started" "$vm/watch-result" "$vm/output" || status=$?
   [[ -e "$vm/watch-result" ]] ||
     run_fail "qnx-mac's helper watch-console.pl stopped without a result (status $status)"
   if [[ $status == 125 && -s "$vm/qemu.log" ]]; then

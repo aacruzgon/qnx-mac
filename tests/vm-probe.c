@@ -99,6 +99,18 @@ int main(int argc, char** argv) {
         fputs("a\r\nb\rc\n\r\nd\r", stdout);
         return 0;
     }
+    if (strcmp(mode, "big") == 0) {
+        // argv[2] megabytes on standard output, in lines of 64 characters, and a tenth as much on
+        // standard error.
+        long bytes = atol(argv[2]) * 1024 * 1024;
+        char line[65];
+        for (long i = 0; i < bytes / 64; ++i) {
+            snprintf(line, sizeof line, "%010ld %052d", i, 0);
+            line[63] = '\n';
+            fwrite(line, 1, 64, i % 10 == 9 ? stderr : stdout);
+        }
+        return 0;
+    }
     if (strcmp(mode, "whereami") == 0) {
         char cwd[1024] = "";
         getcwd(cwd, sizeof cwd);

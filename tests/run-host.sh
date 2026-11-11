@@ -165,7 +165,7 @@ case "${FAKE_PROG:-exit:0}" in
   libpath) printf '%s\n%s\n' "$PWD" "$LD_LIBRARY_PATH" ;;
   env) env ;;
   orphan) sleep 60 & echo "$!" > "$FAKE_DIR/fake-orphan-pid"; echo left ;;
-  big) head -c 3000000 /dev/zero | tr '\0' x; echo; echo done >&2 ;;
+  big) head -c "${FAKE_BIG_BYTES:-3000000}" /dev/zero | tr '\0' x; echo; echo done >&2 ;;
 esac
 EOF
 chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog"
@@ -192,6 +192,8 @@ qemu_left() {
 valid_json() {
   perl -MJSON::PP -e 'local $/; JSON::PP->new->utf8->decode(<STDIN>); print "valid"' < "$1" 2>/dev/null
 }
+# The peak memory /usr/bin/time -l reported, in MB. Usage: peak_rss <its output>
+peak_rss() { awk '/maximum resident set size/ { printf "%d", $1 / 1048576 }' "$1"; }
 json_field() {
   perl -MJSON::PP -e 'local $/; my $r = JSON::PP->new->utf8->decode(<STDIN>);
     my $v = $r->{$ARGV[0]}; print defined $v ? (JSON::PP::is_bool($v) ? ($v ? "true" : "false") : $v) : "null"' \
@@ -335,6 +337,16 @@ FAKE_DOCKER_STATUS=130 FAKE_QEMU=exit:0 run --json "$tmp/prog"
 check "an interrupted --json: 130" 130 "$status"
 check "an interrupted --json: one JSON result" valid "$(valid_json "$tmp/out")"
 check "an interrupted --json: message" interrupted "$(json_field error)"
+
+# The console watcher keeps a one-shot run's output in files too: 10 MB of console output.
+perl -e 'print "boot\r\nT start\r\n"; for my $i (0 .. 163839) { printf(($i % 10 == 9 ? "T err " : "") . "%010d %052d\r\n", $i, 0) }
+  print "T exit 0\r\n"' > "$tmp/big-console.log"
+mkdir -p "$tmp/spool"
+/usr/bin/time -l perl "$root/libexec/qnx-mac/watch-console.pl" "$tmp/big-console.log" T $$ 60 0 1 "" "$tmp/mark" "$tmp/spool" \
+  >"$tmp/out" 2>"$tmp/time"
+check "one-shot: 10 MB of output, all of it" "147456 16384" \
+  "$(json_field stdout | grep -c .) $(json_field stderr | grep -c .)"
+check "one-shot: 10 MB of output in under 50 MB of memory" yes "$([[ "$(peak_rss "$tmp/time")" -lt 50 ]] && echo yes || echo "no: $(peak_rss "$tmp/time") MB")"
 
 # Many runs at once: exactly one result each, in valid JSON, and never more than one QEMU at a time.
 rm -rf "$home/vm"
@@ -517,6 +529,12 @@ check "run: a child left running is killed" stopped "$(qemu_left2 "$(cat "$tmp/f
 # All of standard output arrives, although the status comes first on standard error.
 FAKE_PROG=big run --json "$tmp/prog"
 check "run: 3 MB of output, all of it" 3000000 "$(json_field stdout | wc -c | tr -d ' ')"
+# With --json, the output is kept in files, not in memory: 10 MB of output (three times over, in
+# output, stdout and stderr) took 150 MB.
+FAKE_PROG=big FAKE_BIG_BYTES=10485760 QNX_MAC_HOME="$home" /usr/bin/time -l "$root/bin/qnx-mac" run --json "$tmp/prog" \
+  >"$tmp/out" 2>"$tmp/time"
+check "run: 10 MB of output, all of it" 10485760 "$(json_field stdout | wc -c | tr -d ' ')"
+check "run: 10 MB of output in under 50 MB of memory" yes "$([[ "$(peak_rss "$tmp/time")" -lt 50 ]] && echo yes || echo "no: $(peak_rss "$tmp/time") MB")"
 
 # A crash keeps its status; a timeout kills the program on the VM and leaves the VM up.
 FAKE_PROG=exit:134 run --json "$tmp/prog"
