@@ -224,11 +224,15 @@ else
 fi
 
 # configure_with <build dir> <setting>...: configure the project with settings of qnx-mac's.
+# Settings that start with -D go to cmake, the others to its environment.
 configure_with() {
-  local dir="$1"
+  local dir="$1" setting settings=() options=()
   shift
-  "${clean_env[@]}" "$@" cmake -G "Unix Makefiles" -S "$root/tests/cmake" -B "$dir" \
-    -DCMAKE_TOOLCHAIN_FILE="$toolchain"
+  for setting in "$@"; do
+    if [[ "$setting" == -D* ]]; then options+=("$setting"); else settings+=("$setting"); fi
+  done
+  "${clean_env[@]}" ${settings[@]+"${settings[@]}"} cmake -G "Unix Makefiles" -S "$root/tests/cmake" -B "$dir" \
+    -DCMAKE_TOOLCHAIN_FILE="$toolchain" ${options[@]+"${options[@]}"}
 }
 
 # QNX_MAC_SYSROOT and QNX_MAC_HOME set the target files as in libexec/qnx-mac/config.sh; an empty
@@ -285,6 +289,19 @@ if [[ "$run_on_qnx" == true ]]; then
     grep -qx 'cmake-test: cmake 42' <<< "$output"
   }
   check "the CMake program runs on QNX" run_output
+
+  # README's recipe: qnx-mac run as CMAKE_CROSSCOMPILING_EMULATOR runs try_run and
+  # check_c_source_runs on QNX, with the program's exit status and standard output.
+  emulator() {
+    # qnx-mac run needs the Mac's PATH: docker and QEMU, when no persistent VM is running.
+    configure_with emulator "PATH=$PATH" "-DCMAKE_CROSSCOMPILING_EMULATOR=$bin/qnx-mac;run" || return 1
+    build="$work/emulator"
+    grep -E '^(TRY_RUN|RUNS_)' "$build/found.txt"
+    [[ "$(result TRY_RUN_COMPILED)" == TRUE && "$(result TRY_RUN_STATUS)" == 5 &&
+      "$(result TRY_RUN_STDOUT)" == "QNX 2 first second|" && "$(result RUNS_ON_QNX)" == 1 &&
+      -z "$(result RUNS_WITH_FAILURE)" ]]
+  }
+  check "try_run and check_c_source_runs run on QNX with qnx-mac run as the emulator" emulator
 fi
 
 if [[ ${#failed[@]} -gt 0 ]]; then

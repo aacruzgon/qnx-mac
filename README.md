@@ -459,6 +459,29 @@ The toolchain file does what a Linux-style project expects on QNX:
   and `check_function_exists(socket)` works.
 - `$<LINK_LIBRARY:WHOLE_ARCHIVE,lib>` works.
 
+`try_run`, `check_c_source_runs` and `check_cxx_source_runs` have to run a QNX program while CMake
+configures, so by default they stop configuration with `try_run() invoked in cross-compiling mode`,
+as with any cross-compiler. The usual fix is to give the results yourself: the variable a check
+sets (`-DHAVE_WORKING_THING=1`), or for `try_run` the cache variables CMake's error names. To have
+them run on QNX instead, make `qnx-mac run` CMake's emulator, after `eval "$(bin/qnx-mac env)"`:
+
+```sh
+qnx-mac vm start    # optional: each run then takes under a second instead of booting QNX
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$QNX_MAC_CMAKE_TOOLCHAIN" \
+  -DCMAKE_CROSSCOMPILING_EMULATOR="$(command -v qnx-mac);run"
+```
+
+A test program that uses the project's own shared library needs it installed next to it on QNX:
+add it to the emulator's command, as in `"$(command -v qnx-mac);run;--file;$PWD/build/libyaml.so"`.
+
+The checks then see the program's exit status and its standard output (`RUN_OUTPUT_STDOUT_VARIABLE`)
+exactly. Its standard error ends with qnx-mac's own `qnx-mac: exit status ...` line, and so does
+`RUN_OUTPUT_VARIABLE`, which holds both. A run that qnx-mac itself couldn't do (status 126, for
+example Docker not running) counts as a failing program, so check CMake's log when a check fails
+unexpectedly. Without a persistent VM, each run boots QNX, about 15 seconds. The setting also makes
+`ctest` run tests on QNX; for `ctest -j`, start the persistent VM, because one-shot runs can't share
+the VM and a second one at the same time fails as busy. It is off unless you set it.
+
 ## Verification
 
 - `tests/abi-check.sh` compares every predefined macro that decides the ABI (type sizes, alignments,
@@ -471,7 +494,9 @@ The toolchain file does what a Linux-style project expects on QNX:
   `container` on the Mac, without QNX; `tests/cli.sh` uses a fake `docker`.
 - `tests/cmake.sh` builds a project with an executable, a static library, a shared library and
   `find_library(socket)` with Makefiles and Ninja, and checks what it found and linked, including
-  that `pkg-config` finds a target package and none of the Mac's.
+  that `pkg-config` finds a target package and none of the Mac's With `--target` (from
+  `tests/target-tests.sh`), it also runs the program on QNX, and `try_run` and
+  `check_c_source_runs` with `qnx-mac run` as the emulator.
 - `tests/editor.sh` runs `qnx-mac editor` in temporary projects and checks with `clangd --check`
   that `tests/gonogo.c`, `tests/gonogo.cpp`, `examples/hello/hello.cpp`, a resource manager, a
   pulse program, static assertions on QNX's macros and type sizes, C and C++ headers, a file of

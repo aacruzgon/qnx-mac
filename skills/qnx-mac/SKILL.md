@@ -70,8 +70,11 @@ make
 cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$QNX_MAC_CMAKE_TOOLCHAIN" && cmake --build build
 ```
 
-With the toolchain file, `find_library`, `find_path` and `find_package` search the target files and
-never the Mac, `-lsocket` is linked only where used, and `$<LINK_LIBRARY:WHOLE_ARCHIVE,lib>` works.
+With the toolchain file, `find_library`, `find_path`, `find_package` and `pkg-config` search the
+target files and never the Mac, `-lsocket` is linked only where used, and
+`$<LINK_LIBRARY:WHOLE_ARCHIVE,lib>` works. `try_run` and `check_c_source_runs` stop configuration
+unless you add `-DCMAKE_CROSSCOMPILING_EMULATOR="$(command -v qnx-mac);run"`, which runs them, and
+`ctest`, on QNX (start `qnx-mac vm start` first to make that fast).
 
 `qnx-clang` and `qnx-clang++` behave like `gcc` and `g++` (`-c`, `-o`, `-I`, `-D`, `-L`, `-l`,
 `-Wl,`, `-MD`, `@file` and so on). Things to know:
