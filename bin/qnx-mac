@@ -42,6 +42,18 @@ Usage:
   qnx-mac vm shell [-- <command> [args...]]
                                    Open a shell on QNX, or run one command with its arguments as
                                    given, and exit with its status
+  qnx-mac debug [options] <program> [args...]
+                                   Debug a program in the running persistent VM with GDB: copies
+                                   the program and --file files to QNX, runs it under pdebug and
+                                   stops at main. Exits with GDB's status, or 126 (qnx-mac
+                                   couldn't start the session)
+      --attach <pid> <program>     Debug a process already running on QNX, instead of starting one
+      --core <core file> <program> Examine a core file, on the Mac or at a path on QNX
+                                   (/data/var/dumper/...); needs no VM if the file is on the Mac
+      --file <file>                Also install a file next to the program, as qnx-mac run does,
+                                   and find libraries in it (repeatable)
+      --interpreter mi2|dap        Speak GDB/MI or DAP on standard input and output, for an editor.
+                                   Nothing else is written to standard output
   qnx-mac editor [options] [<project directory>]
                                    Write a .clangd file in the project (default: the current
                                    directory), so that clangd-based editors read QNX code as
@@ -62,7 +74,7 @@ Usage:
 
 The compiler drivers bin/qnx-clang and bin/qnx-clang++ work like gcc and g++.
 Settings (environment): QNX_MAC_HOME, QNX_MAC_SYSROOT, QNX_MAC_LLVM, QNX_MAC_LLD,
-QNX_MAC_IMAGE, QNX_MAC_VOLUME, QNX_MAC_VERBOSE.
+QNX_MAC_IMAGE, QNX_MAC_VOLUME, QNX_MAC_VERBOSE, QNX_MAC_DEBUG_HOST.
 EOF
 }
 
@@ -1279,6 +1291,464 @@ vm_command() {
   esac
 }
 
+# ----------------------------------------------------------------------------------------------- debug
+
+# qnx-mac debug runs the SDP's ntoaarch64-gdb in the tools container and connects it to pdebug on QNX. Native
+# LLDB can't do this: pdebug speaks QNX's own protocol. Nothing about the session outlives it:
+#   - a directory on QNX with the program and its files (/tmp/qnx-mac-<token>), removed afterwards;
+#   - pdebug on QNX, on a free guest port, killed afterwards along with the program;
+#   - an SSH forward from 127.0.0.1 on the Mac to that guest port, which the container reaches at the
+#     host name gdb-session.sh finds; QEMU's restrict=on stays in place, since the traffic is SSH's;
+#   - a named container for GDB, killed afterwards, because `docker kill` works whatever the client does.
+# Every session has its own directory, port and container, so two can run at once. Teardown runs from
+# the EXIT trap, and from a watchdog if this script alone is killed outright. On QNX, a shell started
+# through an SSH connection that this script keeps open cleans up when the connection closes, so
+# that a session whose Mac side is gone for any reason, even all its processes at once, leaves nothing.
+#
+# An interactive Ctrl-C belongs to GDB, as it does in any GDB: it stops the program. It ends the session
+# only before GDB has started. With --interpreter, a SIGINT is passed to GDB too, since that is
+# how an editor asks to pause.
+
+# The path of the program in the container for a DAP client, which can't be given one with a space.
+DEBUG_DAP_PROGRAM=/opt/qnx-mac-debug/program
+DEBUG_GUEST_PORT_FIRST=40000
+DEBUG_GUEST_PORT_RANGE=16000
+
+debug_fail() {
+  printf 'qnx-mac: %s\n' "$1" >&2
+  exit 126
+}
+
+debug_say() {
+  [[ -n "$DEBUG_INTERPRETER" ]] || printf 'qnx-mac: %s\n' "$*" >&2
+}
+
+# Quotes a string for GDB's own command-line parser (double quotes; only \ and " are special).
+gdb_quote() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  printf '"%s"' "$s"
+}
+
+# The commands that stop the program and pdebug and remove the session's directory, for the QNX shell.
+# The program is found by its path, in the session's own directory; an attached program is left alone.
+debug_remote_cleanup() {
+  local remote=""
+  if [[ -n "${DEBUG_REMOTE_DIR:-}" ]]; then
+    remote+="pidin -F '%a %A' 2>/dev/null | while read -r p a; do case \"\$a\" in '$DEBUG_REMOTE_DIR'/*) kill -KILL \"\$p\" 2>/dev/null;; esac; done; "
+  fi
+  if [[ -n "${DEBUG_PDEBUG_PID:-}" ]]; then
+    remote+="kill -KILL $DEBUG_PDEBUG_PID 2>/dev/null; "
+  fi
+  if [[ -n "${DEBUG_REMOTE_DIR:-}" ]]; then
+    remote+="rm -rf '$DEBUG_REMOTE_DIR'; "
+  fi
+  printf '%s' "$remote"
+}
+
+# Starts the shell on QNX that cleans up when its standard input closes. Its input is a pipe that only
+# this script writes to (descriptor 8), so it ends when the script does, however that happens.
+debug_hold_session() {
+  local fifo="$DEBUG_WORK/hold"
+  mkfifo "$fifo"
+  vm_ssh "trap '' HUP; read -r x; $(debug_remote_cleanup)" <"$fifo" >/dev/null 2>&1 &
+  DEBUG_HOLD_PID=$!
+  exec 8>"$fifo"
+}
+
+# Stops everything the session started. Nothing here may fail or hang: the VM may have gone away.
+debug_teardown() {
+  if [[ -n "${DEBUG_CONTAINER:-}" ]]; then
+    docker kill "$DEBUG_CONTAINER" >/dev/null 2>&1 || true
+  fi
+  if [[ -n "${DEBUG_FORWARD_PID:-}" ]]; then
+    kill "$DEBUG_FORWARD_PID" 2>/dev/null || true
+  fi
+  if [[ -n "${DEBUG_INPUT_PID:-}" ]]; then
+    kill "$DEBUG_INPUT_PID" 2>/dev/null || true
+  fi
+  if [[ -n "${DEBUG_HOLD_PID:-}" ]]; then
+    # Closing the pipe tells QNX to clean up; the connection ends when that is done.
+    exec 8>&- || true
+    local i
+    for ((i = 0; i < 100; i++)); do
+      kill -0 "$DEBUG_HOLD_PID" 2>/dev/null || break
+      sleep 0.1
+    done
+  elif [[ -n "${DEBUG_REMOTE_DIR:-}" || -n "${DEBUG_PDEBUG_PID:-}" ]]; then
+    VM_CONNECT_TIMEOUT=5 vm_ssh "$(debug_remote_cleanup)" </dev/null >/dev/null 2>&1 || true
+  fi
+  if [[ -n "${DEBUG_WORK:-}" ]]; then
+    rm -rf "$DEBUG_WORK" || true
+  fi
+}
+
+# The EXIT trap of qnx-mac debug: exits with the status the session reached.
+debug_cleanup() {
+  local status=$?
+  trap - EXIT INT TERM HUP
+  if [[ -n "${DEBUG_WATCHDOG:-}" ]]; then
+    kill "$DEBUG_WATCHDOG" 2>/dev/null || true
+  fi
+  debug_teardown
+  exit "$status"
+}
+
+# Signals sent to qnx-mac. With --interpreter, SIGINT goes to GDB as a request to stop the program.
+debug_signal() {
+  DEBUG_GOT_SIGNAL=1
+  if [[ "$1" == INT && -n "$DEBUG_INTERPRETER" && -n "$DEBUG_RUNNING" ]]; then
+    docker kill -s INT "$DEBUG_CONTAINER" >/dev/null 2>&1 || true
+    return 0
+  fi
+  case "$1" in
+    INT) exit 130 ;;
+    HUP) exit 129 ;;
+    *) exit 143 ;;
+  esac
+}
+
+# Copies a local directory to a new directory on the VM. Under load the VM's sshd can drop a connection
+# before it starts, so such failures are tried again; nothing has run yet. Usage: vm_copy_dir <local> <remote>
+vm_copy_dir() {
+  local src="$1" dest="$2" attempt error=""
+  vm_ssh_options
+  for attempt in 1 2 3 4; do
+    # A failed attempt may have left part of the directory, and scp copies into an existing one.
+    [[ $attempt == 1 ]] || vm_ssh "rm -rf '$dest'" </dev/null >/dev/null 2>&1 || true
+    if error="$(scp -O -q -r -P "$(state_get ssh_port)" "${VM_SSH_OPTIONS[@]}" "$src" "$VM_USER@127.0.0.1:$dest" 2>&1 </dev/null)"; then
+      return 0
+    fi
+    case "$error" in
+      *kex_exchange_identification* | *"Connection reset"* | *"Connection closed"* | *"lost connection"* | *"Broken pipe"*) ;;
+      *) break ;;
+    esac
+    sleep "$attempt"
+  done
+  printf '%s\n' "$error" >&2
+  return 1
+}
+
+# Starts pdebug on a free guest port, with the session directory on the library path, and sets
+# DEBUG_PDEBUG_PID and DEBUG_GUEST_PORT. The loop retries if another program has the port.
+debug_start_pdebug() {
+  local attempt port pid environment=""
+  if [[ -n "$DEBUG_REMOTE_DIR" ]]; then
+    # shellcheck disable=SC2016  # expanded on QNX
+    environment="LD_LIBRARY_PATH='$DEBUG_REMOTE_DIR'\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH} "
+  fi
+  for attempt in 1 2 3 4 5; do
+    port=$((DEBUG_GUEST_PORT_FIRST + RANDOM % DEBUG_GUEST_PORT_RANGE))
+    # pdebug -f: runs in the foreground of its own shell, so the process id printed is pdebug's.
+    pid="$(vm_start_program "${environment}pdebug -f $port" </dev/null)" || continue
+    [[ "$pid" =~ ^[0-9]+$ ]] || continue
+    # It needs a moment to bind its port; netstat lists listening sockets as *.port.
+    if vm_ssh "i=0; while [ \$i -lt 100 ]; do kill -0 $pid 2>/dev/null || exit 1; netstat -an | grep -q '[.]$port ' && exit 0; sleep 0.1; i=\$((i+1)); done; exit 1" </dev/null >/dev/null 2>&1; then
+      DEBUG_PDEBUG_PID="$pid"
+      DEBUG_GUEST_PORT="$port"
+      return 0
+    fi
+    vm_ssh "kill -KILL $pid 2>/dev/null" </dev/null >/dev/null 2>&1 || true
+  done
+  return 1
+}
+
+# Forwards a free local port to pdebug and sets DEBUG_LOCAL_PORT and DEBUG_FORWARD_PID. A port taken
+# between finding it and binding it makes ssh exit, so that is tried again.
+debug_start_forward() {
+  local attempt forwarded forward_pid i ready
+  for attempt in 1 2 3; do
+    forwarded="$(vm_forward_port "$DEBUG_GUEST_PORT")" || continue
+    read -r DEBUG_LOCAL_PORT forward_pid <<< "$forwarded"
+    DEBUG_FORWARD_PID="$forward_pid"
+    # The forward is ready when ssh is listening; ssh exits at once if it couldn't bind. This must not
+    # connect to it: pdebug takes a connection for a session, and restarts after one that closes at once.
+    ready=false
+    for ((i = 0; i < 150; i++)); do
+      if [[ -n "$(lsof -nP -t -iTCP:"$DEBUG_LOCAL_PORT" -sTCP:LISTEN 2>/dev/null || true)" ]]; then
+        ready=true
+        break
+      fi
+      kill -0 "$DEBUG_FORWARD_PID" 2>/dev/null || break
+      sleep 0.2
+    done
+    [[ "$ready" == false ]] || return 0
+    kill "$DEBUG_FORWARD_PID" 2>/dev/null || true
+    DEBUG_FORWARD_PID=""
+  done
+  return 1
+}
+
+# The docker --mount options that show a Mac path in the container at the same path, read-only.
+# Usage: debug_mount <path>
+debug_mount() {
+  DEBUG_MOUNTS+=(--mount "$(bind_mount "$1" "$1" readonly)")
+}
+
+# Mounts what GDB needs at the same absolute paths as on the Mac: the program, --file files, the
+# target files (the program's DWARF has their paths, so that a header in them opens in the editor) and
+# the program's sources, from the paths in its debug information.
+debug_prepare_mounts() {
+  local sysroot sysroot_real elf file line
+  sysroot="$(cd "$QNX_MAC_SYSROOT" && pwd)"
+  sysroot_real="$(cd "$QNX_MAC_SYSROOT" && pwd -P)"
+  [[ -d "$sysroot" ]] && debug_mount "$sysroot"
+  [[ "$sysroot_real" == "$sysroot" ]] || debug_mount "$sysroot_real"
+  local found_source=false
+  while IFS= read -r line; do
+    if [[ -n "$line" ]]; then
+      debug_mount "$line"
+      found_source=true
+    fi
+  done < <(
+    for elf in "$DEBUG_PROGRAM" ${files[@]+"${files[@]}"}; do
+      "$QNX_MAC_LLVM/bin/llvm-dwarfdump" --show-sources "$elf" 2>/dev/null || true
+    done | LC_ALL=C sort -u | perl "$root/libexec/qnx-mac/debug-sources.pl" "$HOME" "$sysroot" "$sysroot_real"
+  )
+  [[ "$found_source" == true ]] ||
+    debug_say "warning: no source files found for $DEBUG_PROGRAM; build it with -g to see sources and variables"
+  # Mounted individually: the program's own directory needn't otherwise be visible. Docker allows these
+  # inside a directory already mounted above.
+  debug_mount "$DEBUG_PROGRAM"
+  # GDB's DAP launch request runs "file <program>" without quoting it, so a path with a space can't
+  # be passed to it. An editor gives this fixed path instead; see the Zed configuration.
+  DEBUG_MOUNTS+=(--mount "$(bind_mount "$DEBUG_PROGRAM" "$DEBUG_DAP_PROGRAM" readonly)")
+  for file in ${files[@]+"${files[@]}"}; do
+    debug_mount "$file"
+  done
+}
+
+# Writes the GDB commands for the session.
+debug_write_session() {
+  local session="$DEBUG_WORK/session/session.gdb" dirs="" file
+  {
+    if [[ -n "$DEBUG_INTERPRETER" ]]; then
+      echo 'set confirm off'
+    fi
+    for file in ${files[@]+"${files[@]}"}; do
+      case ":$dirs:" in
+        *":$(dirname "$file"):"*) ;;
+        *) dirs="${dirs:+$dirs:}$(dirname "$file")" ;;
+      esac
+    done
+    [[ -z "$dirs" ]] || echo "set solib-search-path $dirs"
+    if [[ -n "$DEBUG_CORE" ]]; then
+      # Unquoted: GDB's core-file command takes its whole argument as the path, spaces included, and
+      # would take quotes for part of a relative file name.
+      echo "core-file $DEBUG_CORE"
+    else
+      if [[ -n "$DEBUG_REMOTE_DIR" ]]; then
+        echo "set nto-cwd $DEBUG_REMOTE_DIR"
+        echo "set nto-executable $DEBUG_REMOTE_DIR/$(basename "$DEBUG_PROGRAM")"
+      fi
+      echo "target qnx @HOST@:$DEBUG_LOCAL_PORT"
+      if [[ -n "$DEBUG_ATTACH" ]]; then
+        echo "attach $DEBUG_ATTACH"
+      else
+        if [[ ${#DEBUG_ARGS[@]} -gt 0 ]]; then
+          local line="set args" arg
+          for arg in "${DEBUG_ARGS[@]}"; do
+            line+=" $(gdb_quote "$arg")"
+          done
+          printf '%s\n' "$line"
+        fi
+        if [[ -z "$DEBUG_INTERPRETER" ]]; then
+          echo 'tbreak main'
+          echo 'run'
+        fi
+      fi
+    fi
+  } > "$session"
+}
+
+debug_command() {
+  DEBUG_INTERPRETER="" DEBUG_ATTACH="" DEBUG_CORE="" DEBUG_RUNNING=""
+  DEBUG_CONTAINER="" DEBUG_FORWARD_PID="" DEBUG_REMOTE_DIR="" DEBUG_PDEBUG_PID="" DEBUG_WORK="" DEBUG_WATCHDOG=""
+  DEBUG_HOLD_PID="" DEBUG_INPUT_PID=""
+  DEBUG_GOT_SIGNAL=0
+  local files=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --attach) [[ $# -ge 2 ]] || debug_fail "--attach needs a process id"; DEBUG_ATTACH="$2"; shift ;;
+      --core) [[ $# -ge 2 ]] || debug_fail "--core needs a core file"; DEBUG_CORE="$2"; shift ;;
+      --file) [[ $# -ge 2 ]] || debug_fail "--file needs a file"; files+=("$2"); shift ;;
+      --interpreter) [[ $# -ge 2 ]] || debug_fail "--interpreter needs mi2 or dap"; DEBUG_INTERPRETER="$2"; shift ;;
+      --interpreter=*) DEBUG_INTERPRETER="${1#*=}" ;;
+      --) shift; break ;;
+      -*) debug_fail "unknown debug option: $1" ;;
+      *) break ;;
+    esac
+    shift
+  done
+  case "$DEBUG_INTERPRETER" in
+    "" | mi2 | dap) ;;
+    *) debug_fail "--interpreter needs mi2 or dap" ;;
+  esac
+  [[ $# -gt 0 ]] || debug_fail "usage: qnx-mac debug [options] <program> [args...]"
+  [[ -z "$DEBUG_ATTACH" || -z "$DEBUG_CORE" ]] || debug_fail "--attach and --core can't be used together"
+  [[ -z "$DEBUG_ATTACH" || "$DEBUG_ATTACH" =~ ^[1-9][0-9]*$ ]] || debug_fail "--attach needs a process id, a whole number above 0"
+  DEBUG_PROGRAM="$1"
+  shift
+  DEBUG_ARGS=("$@")
+  if [[ -n "$DEBUG_ATTACH$DEBUG_CORE" && $# -gt 0 ]]; then
+    debug_fail "arguments can't be given with --attach or --core: there is no program to start"
+  fi
+
+  [[ -f "$DEBUG_PROGRAM" ]] || debug_fail "program not found: $DEBUG_PROGRAM"
+  local headers
+  headers="$("$QNX_MAC_LLVM/bin/llvm-readelf" -h -l "$DEBUG_PROGRAM" 2>/dev/null || true)"
+  if [[ "$headers" != *"Machine:"*"AArch64"* || "$headers" != *"interpreter: /usr/lib/ldqnx-64.so.2"* ]]; then
+    debug_fail "$DEBUG_PROGRAM isn't a QNX aarch64le program; build one with qnx-mac build"
+  fi
+  DEBUG_PROGRAM="$(cd "$(dirname "$DEBUG_PROGRAM")" && pwd)/$(basename "$DEBUG_PROGRAM")"
+  local file base seen=$'\n' absolute=()
+  for file in "$DEBUG_PROGRAM" ${files[@]+"${files[@]}"}; do
+    [[ -f "$file" ]] || debug_fail "file not found: $file"
+    base="$(basename "$file")"
+    [[ "$base" =~ ^[A-Za-z0-9_+-][A-Za-z0-9._+-]*$ ]] ||
+      debug_fail "can't install $file: names on QNX can only use letters, digits and . _ + -, and can't start with a dot"
+    [[ "$seen" != *$'\n'"$base"$'\n'* ]] || debug_fail "two of the files to install are named $base"
+    seen+="$base"$'\n'
+    absolute+=("$(cd "$(dirname "$file")" && pwd)/$base")
+  done
+  files=(${absolute[@]+"${absolute[@]:1}"})
+
+  [[ "$(command -v docker)" ]] || debug_fail "the container runtime isn't running: start OrbStack or Docker Desktop"
+  docker_ready || debug_fail "the container runtime isn't running: start OrbStack or Docker Desktop"
+  image_ready || debug_fail "the tools image isn't built yet: run qnx-mac setup"
+
+  # A core file may be on the Mac or on QNX; a core on the Mac needs no VM at all.
+  local core_on_vm=false
+  if [[ -n "$DEBUG_CORE" ]]; then
+    if [[ -f "$DEBUG_CORE" ]]; then
+      DEBUG_CORE="$(cd "$(dirname "$DEBUG_CORE")" && pwd)/$(basename "$DEBUG_CORE")"
+    elif [[ "$DEBUG_CORE" == /* ]]; then
+      core_on_vm=true
+    else
+      debug_fail "core file not found: $DEBUG_CORE (a path on QNX must be absolute)"
+    fi
+  fi
+  if [[ -z "$DEBUG_CORE" || "$core_on_vm" == true ]]; then
+    # Tried a few times: an emulated VM busy with other sessions can miss one SSH connection.
+    local health="" attempt
+    for attempt in 1 2 3; do
+      health="$(vm_health)"
+      [[ "$health" == unhealthy ]] || break
+      sleep "$attempt"
+    done
+    case "$health" in
+      running) ;;
+      starting) debug_fail "the persistent VM is still starting; wait for qnx-mac vm start to finish, then run this again" ;;
+      unhealthy) debug_fail "the persistent VM isn't answering over SSH; run qnx-mac vm stop, then qnx-mac vm start" ;;
+      *) debug_fail "no persistent VM is running; start one with: qnx-mac vm start" ;;
+    esac
+  fi
+
+  mkdir -p "$VM_P"
+  DEBUG_WORK="$(mktemp -d "$VM_P/debug.XXXXXX")"
+  mkdir -p "$DEBUG_WORK/deploy" "$DEBUG_WORK/session"
+  chmod 755 "$DEBUG_WORK/session"
+  DEBUG_CONTAINER="qnx-mac-debug-$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+
+  # From here on, anything left behind is removed by the EXIT trap. A failing step ends with 126, like
+  # the failures above; a signal ends with its own status.
+  trap debug_cleanup EXIT
+  trap 'debug_signal INT' INT
+  trap 'debug_signal TERM' TERM
+  trap 'debug_signal HUP' HUP
+
+  DEBUG_MOUNTS=()
+  debug_mount "$DEBUG_WORK/session"
+  # The session directory is named the same inside, so that gdb-session.sh sees session.gdb.
+  debug_prepare_mounts
+
+  if [[ -n "$DEBUG_CORE" ]]; then
+    if [[ "$core_on_vm" == true ]]; then
+      debug_say "copying the core file from QNX"
+      vm_ssh_options
+      if ! scp -O -q -P "$(state_get ssh_port)" "${VM_SSH_OPTIONS[@]}" "$VM_USER@127.0.0.1:$DEBUG_CORE" "$DEBUG_WORK/session/core" </dev/null 2>"$DEBUG_WORK/scp.err"; then
+        debug_fail "couldn't copy the core file $DEBUG_CORE from QNX: $(tail -1 "$DEBUG_WORK/scp.err")"
+      fi
+      DEBUG_CORE="$DEBUG_WORK/session/core"
+    else
+      debug_mount "$DEBUG_CORE"
+    fi
+    DEBUG_LOCAL_PORT=""
+  else
+    if [[ -z "$DEBUG_ATTACH" ]]; then
+      debug_say "copying the program to QNX"
+      cp "$DEBUG_PROGRAM" "$DEBUG_WORK/deploy/"
+      for file in ${files[@]+"${files[@]}"}; do
+        cp "$file" "$DEBUG_WORK/deploy/"
+      done
+      chmod -R 755 "$DEBUG_WORK/deploy"
+      DEBUG_REMOTE_DIR="/tmp/qnx-mac-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+      vm_copy_dir "$DEBUG_WORK/deploy" "$DEBUG_REMOTE_DIR" || debug_fail "couldn't copy the program to the VM"
+    fi
+    debug_start_pdebug || debug_fail "couldn't start pdebug on QNX; see the VM's console log: $VM_P/console.log"
+    debug_start_forward || debug_fail "couldn't forward a port to the VM over SSH"
+    debug_hold_session
+  fi
+  debug_write_session
+  chmod 644 "$DEBUG_WORK/session/session.gdb"
+
+  local docker_args=(
+    --name "$DEBUG_CONTAINER" --detach-keys ctrl-@ -w /tmp
+    --add-host=host.docker.internal:host-gateway
+    -e "QNX_MAC_DEBUG_PORT=$DEBUG_LOCAL_PORT"
+    -e "QNX_MAC_DEBUG_PROBE_PORT=$(state_get ssh_port)"
+    -e "QNX_MAC_DEBUG_HOST=${QNX_MAC_DEBUG_HOST:-}"
+  )
+  docker_args+=("${DEBUG_MOUNTS[@]}")
+  # GDB is PID 1 in the container and handles SIGINT itself, so no init process is needed.
+  local gdb_args=()
+  if [[ -n "$DEBUG_INTERPRETER" ]]; then
+    gdb_args+=("--interpreter=$DEBUG_INTERPRETER")
+  elif [[ -t 0 && -t 1 ]]; then
+    docker_args+=(-t -e "TERM=${TERM:-xterm}")
+  fi
+  gdb_args+=("$DEBUG_PROGRAM")
+
+  debug_say "starting GDB in the container"
+  # bash runs a trap only after a foreground command ends, so docker runs in the background and the
+  # script waits for it (see setup). Standard input is passed on explicitly; bash would give a
+  # background command /dev/null otherwise.
+  DEBUG_RUNNING=1
+  if [[ -n "$DEBUG_INTERPRETER" ]]; then
+    # GDB can't read input while a program runs; this watches the editor's requests and interrupts it.
+    # The FIFO's other end is opened by docker just below, and each waits for the other.
+    local input="$DEBUG_WORK/input"
+    mkfifo "$input"
+    perl "$root/libexec/qnx-mac/debug-input.pl" "$DEBUG_INTERPRETER" "$DEBUG_CONTAINER" <&0 >"$input" 8>&- &
+    DEBUG_INPUT_PID=$!
+    in_container "${docker_args[@]}" -- bash /opt/qnx-mac/gdb-session.sh "$DEBUG_WORK/session/session.gdb" "${gdb_args[@]}" <"$input" 8>&- &
+    DEBUG_GDB_PID=$!
+  else
+    in_container "${docker_args[@]}" -- bash /opt/qnx-mac/gdb-session.sh "$DEBUG_WORK/session/session.gdb" "${gdb_args[@]}" <&0 8>&- &
+    DEBUG_GDB_PID=$!
+  fi
+  # A watchdog for kill -9 of this script, which skips the EXIT trap. It holds no open files of the
+  # session, or an editor would not see standard output close when GDB exits.
+  (
+    trap '' INT HUP
+    while kill -0 $$ 2>/dev/null; do sleep 1; done
+    debug_teardown
+  ) </dev/null >/dev/null 2>&1 8>&- &
+  DEBUG_WATCHDOG=$!
+  disown "$DEBUG_WATCHDOG"  # no "Terminated" notice when it is stopped
+
+  local status=0
+  while :; do
+    DEBUG_GOT_SIGNAL=0
+    status=0
+    wait "$DEBUG_GDB_PID" || status=$?
+    [[ "$DEBUG_GOT_SIGNAL" == 1 ]] || break
+  done
+  # An ordinary exit: GDB has already stopped the program it ran. GDB's status is qnx-mac's.
+  return "$status"
+}
+
 # ---------------------------------------------------------------------------------------------- editor
 
 # The first line of every .clangd file qnx-mac writes, so that it can tell its own files from yours.
@@ -1586,6 +2056,7 @@ case "${1:-help}" in
   build) shift; build "$@" ;;
   run) shift; run_program "$@" ;;
   vm) shift; vm_command "$@" ;;
+  debug) shift; debug_command "$@" ;;
   editor) shift; editor "$@" ;;
   container)
     shift

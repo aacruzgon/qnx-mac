@@ -1,0 +1,29 @@
+#!/bin/bash
+# What an editor runs as its GDB: VS Code's miDebuggerPath, Zed's gdb_path. It turns the way an editor
+# starts GDB into a qnx-mac debug command: the protocol option becomes --interpreter, and the rest of
+# the command line is qnx-mac debug's own, normally the program and its arguments.
+#
+# Editors add options of their own: --interpreter=mi or -i=dap, and VS Code's -x <project>/.gdbinit, which
+# makes no sense for GDB in the container, so it is dropped.
+set -euo pipefail
+
+root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)"
+
+interpreter=""
+args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --interpreter=* | -i=*) interpreter="${1#*=}" ;;
+    --interpreter | -i) interpreter="${2:-}"; [[ $# -lt 2 ]] || shift ;;
+    -x) [[ $# -lt 2 ]] || shift ;;
+    *) args+=("$1") ;;
+  esac
+  shift
+done
+
+case "$interpreter" in
+  mi | mi1 | mi2 | mi3) interpreter=mi2 ;;
+  dap) ;;
+  *) echo "qnx-gdb: --interpreter=mi or --interpreter=dap is needed, as an editor passes it" >&2; exit 126 ;;
+esac
+exec "$root/bin/qnx-mac" debug --interpreter "$interpreter" ${args[@]+"${args[@]}"}
