@@ -126,6 +126,18 @@ In the same way, `share/qnx-mac/include/setjmp.h` adds one declaration ahead of 
 `<csetjmp>` gives `longjmp()` on its first declaration, and GCC doesn't. `setjmp()` and `longjmp()`
 are unchanged. The other SDP headers compile with Clang as with qcc.
 
+Known limitation: four barrier helpers in the SDP's `<aarch64/inline.h>` don't compile when a
+program calls them, because their instructions belong to architecture extensions that
+`-march=armv8-a` leaves out: `esb()` (RAS), `psb_csync()` (SPE), `tsb_csync()` (trace) and `sb()`
+(speculation barrier). Including the header, and calling `isb()`, `dmb()`, `dmb_ishst()`, `csdb()`,
+`ssbb()` and `pssbb()`, work. qcc accepts the first three, and refuses `sb()` too. qnx-mac doesn't
+add those extensions, because that would change the architecture macros that must match qcc's. In
+your own code, write the first three as the hint instructions they are, which GNU as also emits and
+which do nothing on a CPU without the extension: `__asm__ __volatile__("hint #16" ::: "memory")` for
+`esb`, `"hint #17"` for `psb csync` and `"hint #18"` for `tsb csync`. `sb` runs only on CPUs that
+have it: put `__attribute__((target("sb")))` on the function that uses `__asm__ __volatile__("sb"
+::: "memory")`.
+
 Include directories are searched in qcc's order, wherever they are on the command line: `-I`, then
 `-isystem` in the order given, then libc++'s headers (C++), qnx-mac's two headers and the SDP's, then
 Clang's own, then `-idirafter`. So a header in your `-isystem` directory, such as a vendored `zlib.h`

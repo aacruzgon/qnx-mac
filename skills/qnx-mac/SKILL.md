@@ -90,6 +90,8 @@ never the Mac, `-lsocket` is linked only where used, and `$<LINK_LIBRARY:WHOLE_A
   functions. qnx-mac provides its own `<aarch64/atomic.h>`, because the SDP's doesn't compile with Clang.
   Sockets need `-lsocket`.
 - `<csetjmp>` and `<setjmp.h>` work in C++: qnx-mac's `<setjmp.h>` adds a declaration ahead of the SDP's.
+- `esb()`, `psb_csync()`, `tsb_csync()` and `sb()` from `<aarch64/inline.h>` don't compile at the
+  default `-march`; README's "Known limitation" gives replacements. Don't add `-march` extensions.
 - Strict standards (`-std=c11`, `-std=c++17`) hide POSIX and QNX declarations such as
   `CLOCK_MONOTONIC` and `getpid`, with qcc too. Use `-std=gnu11` or `-std=gnu++17`, or define
   `_POSIX_C_SOURCE=200809L` before the first include.

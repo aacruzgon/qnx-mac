@@ -201,8 +201,8 @@ dependency_paths() {
 }
 check "-MD names Clang's headers through \$QNX_MAC_LLVM" dependency_paths
 
-# refused_link <arguments>: the link fails.
-refused_link() {
+# fails <arguments>: qnx-clang fails with these arguments.
+fails() {
   ! "$bin/qnx-clang" "$@"
 }
 
@@ -427,7 +427,7 @@ version_script() {
 }
 check "a version script naming a missing symbol links, as with GNU ld" version_script
 check "-Wl,--no-undefined-version still refuses it" \
-  refused_link -shared v.c -Wl,--version-script=v.map -Wl,--no-undefined-version -o v-strict.so
+  fails -shared v.c -Wl,--version-script=v.map -Wl,--no-undefined-version -o v-strict.so
 
 # qcc also compiles an object for -shared with no source: a .o needs -fPIC.
 shared_objects() {
@@ -534,6 +534,26 @@ atomic_macros() {
     [[ -z "$(LC_ALL=C comm -23 before.txt after.txt)" ]]
 }
 check "including <atomic.h> changes no predefined macro" atomic_macros
+
+# <aarch64/inline.h>: README's known limitation. The header and its base helpers compile; the
+# hint forms README gives for esb, psb csync and tsb csync assemble to those instructions, and sb
+# works in a function with the target feature.
+printf '#include <aarch64/inline.h>\nvoid f(void) { isb(); dmb(); dmb_ishst(); csdb(); ssbb(); pssbb(); }\n' \
+  > "$work/inline-base.c"
+check "<aarch64/inline.h>: the base barrier helpers compile" "$bin/qnx-clang" -Werror -c inline-base.c -o inline-base.o
+inline_workarounds() {
+  local code
+  printf '%s\n' 'void hints(void) { __asm__ __volatile__("hint #16" ::: "memory"); __asm__ __volatile__("hint #17" ::: "memory"); __asm__ __volatile__("hint #18" ::: "memory"); }' \
+    '__attribute__((target("sb"))) void barrier(void) { __asm__ __volatile__("sb" ::: "memory"); }' > inline-hints.c &&
+    "$bin/qnx-clang" -Werror -c inline-hints.c -o inline-hints.o &&
+    code="$("$bin/qnx-objdump" -d inline-hints.o)" && printf '%s\n' "$code" || return 1
+  grep -qE '[[:space:]]esb$' <<< "$code" && grep -qE 'psb[[:space:]]+csync' <<< "$code" &&
+    grep -qE 'tsb[[:space:]]+csync' <<< "$code" && grep -qE '[[:space:]]sb$' <<< "$code"
+}
+check "<aarch64/inline.h>: README's replacements for esb, psb csync, tsb csync and sb" inline_workarounds
+# If the drivers ever accept esb() at -march=armv8-a, README's limitation is out of date.
+printf '#include <aarch64/inline.h>\nvoid f(void) { esb(); }\n' > "$work/inline-esb.c"
+check "<aarch64/inline.h>: esb() is still refused, as README says" fails -c inline-esb.c -o inline-esb.o
 
 # Options that change the target are refused in every mode.
 refused() {
