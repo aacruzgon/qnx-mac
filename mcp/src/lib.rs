@@ -18,4 +18,7 @@ pub mod limits;
 pub mod options;
 pub mod paths;
 pub mod process;
+pub mod schema;
+pub mod server;
+pub mod tools;
 pub mod truncate;

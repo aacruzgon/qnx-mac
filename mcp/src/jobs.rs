@@ -144,6 +144,10 @@ pub struct Entry<H> {
     pub program: Option<String>,
     /// When it started.
     pub started: Instant,
+    /// Which limit it waited on.
+    pub slot: Slot,
+    /// For a run, the output kept per stream in its result.
+    pub output_limit: usize,
     /// The live part.
     pub handle: H,
 }
@@ -275,6 +279,10 @@ pub struct JobView {
     pub program: Option<String>,
     /// What it is doing, while it runs.
     pub activity: Option<&'static str>,
+    /// Which limit it waited on.
+    pub slot: Slot,
+    /// For a run, the output kept per stream in its result.
+    pub output_limit: usize,
     /// How it ended.
     pub outcome: Option<Arc<JobOutcome>>,
 }
@@ -336,6 +344,8 @@ pub struct JobSpec {
     pub slot: Slot,
     /// What it does once started, for progress notifications.
     pub activity: &'static str,
+    /// For a run, the output kept per stream in its result.
+    pub output_limit: usize,
 }
 
 impl Jobs {
@@ -424,6 +434,8 @@ impl Jobs {
             kind: spec.kind,
             program: spec.program,
             started: Instant::now(),
+            slot: spec.slot,
+            output_limit: spec.output_limit,
             handle: Live {
                 phase: receiver,
                 cancel,
@@ -454,6 +466,8 @@ impl Jobs {
             elapsed: end.saturating_duration_since(entry.started),
             program: entry.program.clone(),
             activity,
+            slot: entry.slot,
+            output_limit: entry.output_limit,
             outcome,
         }
     }
@@ -474,42 +488,16 @@ impl Jobs {
         table.iter().map(|entry| Self::view(entry, now)).collect()
     }
 
-    /// Waits until the job ends or `budget` passes, calling `progress` every
-    /// [`limits::PROGRESS_INTERVAL`] while it runs.
-    pub async fn wait(
-        &self,
-        id: JobId,
-        budget: Duration,
-        mut progress: impl FnMut(&JobView),
-    ) -> Result<JobView, LookupError> {
-        let deadline = tokio::time::Instant::now() + budget;
+    /// Waits until the job ends or `budget` passes.
+    pub async fn wait(&self, id: JobId, budget: Duration) -> Result<JobView, LookupError> {
         let mut receiver = {
             let mut table = self.table();
             table.prune(Instant::now());
             table.get(id)?.handle.phase.clone()
         };
-        let mut next_progress = tokio::time::Instant::now() + limits::PROGRESS_INTERVAL;
-        loop {
-            if matches!(&*receiver.borrow_and_update(), Phase::Ended(_)) {
-                break;
-            }
-            tokio::select! {
-                changed = receiver.changed() => {
-                    if changed.is_err() {
-                        break;
-                    }
-                }
-                () = tokio::time::sleep_until(next_progress.min(deadline)) => {
-                    if tokio::time::Instant::now() >= deadline {
-                        break;
-                    }
-                    if let Ok(view) = self.get(id) {
-                        progress(&view);
-                    }
-                    next_progress += limits::PROGRESS_INTERVAL;
-                }
-            }
-        }
+        let ended = receiver.wait_for(|phase| matches!(phase, Phase::Ended(_)));
+        // A closed channel means the task has gone; the table says how it ended.
+        let _ended_in_time = tokio::time::timeout(budget, ended).await.is_ok();
         self.get(id)
     }
 
@@ -519,7 +507,7 @@ impl Jobs {
         let cancel = self.table().get(id)?.handle.cancel.clone();
         cancel.cancel();
         let budget = limits::JOB_CANCEL_WAIT + limits::JOB_KILL_WAIT + Duration::from_secs(1);
-        self.wait(id, budget, |_| {}).await
+        self.wait(id, budget).await
     }
 
     /// A token that cancels the job when dropped or cancelled, for a tool call that the client may
@@ -743,6 +731,8 @@ mod tests {
             kind: JobKind::Run,
             program: None,
             started,
+            slot: Slot::None,
+            output_limit: 0,
             handle: Done(finished),
         }
     }
@@ -852,6 +842,7 @@ mod tests {
             program: Some("prog".into()),
             slot: Slot::Persistent,
             activity: "running the program",
+            output_limit: limits::RUN_OUTPUT_DEFAULT_BYTES,
         }
     }
 
@@ -860,16 +851,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let jobs = Jobs::new(fake(dir.path()), 4);
         let id = jobs.start(spec(jobs.qnx_mac(), 10)).unwrap();
-        let view = jobs
-            .wait(id, Duration::from_millis(200), |_| {})
-            .await
-            .unwrap();
+        let view = jobs.wait(id, Duration::from_millis(200)).await.unwrap();
         assert_eq!(view.state, JobState::Running);
         assert_eq!(view.activity, Some("running the program"));
-        let view = jobs
-            .wait(id, Duration::from_secs(10), |_| {})
-            .await
-            .unwrap();
+        let view = jobs.wait(id, Duration::from_secs(10)).await.unwrap();
         assert_eq!(view.state, JobState::Finished);
         let Some(Ok(JobReport::Run(run))) = view.outcome.as_ref().map(|o| o.report.clone()) else {
             panic!("{view:?}")
@@ -905,31 +890,9 @@ mod tests {
             jobs.start(spec(jobs.qnx_mac(), 2)).err(),
             Some(StartError::RunsBusy(1))
         );
-        jobs.wait(first, Duration::from_secs(10), |_| {})
-            .await
-            .unwrap();
+        jobs.wait(first, Duration::from_secs(10)).await.unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(jobs.start(spec(jobs.qnx_mac(), 1)).is_ok());
-    }
-
-    #[tokio::test]
-    async fn progress_is_reported_while_waiting() {
-        let dir = tempfile::tempdir().unwrap();
-        let jobs = Jobs::new(fake(dir.path()), 4);
-        let id = jobs.start(spec(jobs.qnx_mac(), 50)).unwrap();
-        let mut calls = 0;
-        jobs.wait(
-            id,
-            limits::PROGRESS_INTERVAL * 2 + Duration::from_millis(300),
-            |view| {
-                assert_eq!(view.state, JobState::Running);
-                calls += 1;
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(calls, 2);
-        jobs.cancel(id).await.unwrap();
     }
 
     #[tokio::test]

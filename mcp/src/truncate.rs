@@ -5,6 +5,8 @@
 //! line ends where a line end is near enough, and always at character boundaries, and a marker
 //! line shows where the gap is.
 
+use std::collections::VecDeque;
+
 /// Text cut to a limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
@@ -25,39 +27,47 @@ pub fn head_and_tail(text: &str, max: usize) -> Cut {
         };
     }
     let head_budget = max / 4;
-    let tail_budget = max - head_budget;
+    let head_end = head_end(text, head_budget);
+    let tail_start = tail_start(text, max - head_budget).max(head_end);
+    join(
+        text.get(..head_end).unwrap_or_default(),
+        tail_start - head_end,
+        text.get(tail_start..).unwrap_or_default(),
+    )
+}
 
-    // The head ends after the last line end within its budget, if there is one in its second half.
-    let mut head_end = floor_char_boundary(text, head_budget);
-    if let Some(newline) = text.get(..head_end).and_then(|head| head.rfind('\n'))
-        && newline + 1 >= head_end / 2
-    {
-        head_end = newline + 1;
+/// Where a head of at most `budget` bytes ends: after the last line end in its second half, if
+/// there is one, else at a character boundary.
+fn head_end(text: &str, budget: usize) -> usize {
+    let end = floor_char_boundary(text, budget);
+    match text.get(..end).and_then(|head| head.rfind('\n')) {
+        Some(newline) if newline + 1 >= end / 2 => newline + 1,
+        _ => end,
     }
+}
 
-    // The tail starts after the first line end within its budget, if there is one in its first half.
-    let mut tail_start = ceil_char_boundary(text, text.len() - tail_budget);
-    if let Some(offset) = text.get(tail_start..).and_then(|tail| tail.find('\n'))
-        && offset < tail_budget / 2
-    {
-        tail_start += offset + 1;
+/// Where a tail of at most `budget` bytes starts: after the first line end in its first half, if
+/// there is one, else at a character boundary.
+fn tail_start(text: &str, budget: usize) -> usize {
+    let start = ceil_char_boundary(text, text.len().saturating_sub(budget));
+    match text.get(start..).and_then(|tail| tail.find('\n')) {
+        Some(offset) if offset < budget / 2 => start + offset + 1,
+        _ => start,
     }
-    let tail_start = tail_start.max(head_end);
+}
 
-    let omitted_bytes = tail_start - head_end;
-    let head = text.get(..head_end).unwrap_or_default();
-    let tail = text.get(tail_start..).unwrap_or_default();
-    let mut kept = String::with_capacity(head.len() + tail.len() + 64);
-    kept.push_str(head);
+fn join(head: &str, omitted_bytes: usize, tail: &str) -> Cut {
+    let mut text = String::with_capacity(head.len() + tail.len() + 64);
+    text.push_str(head);
     if !head.is_empty() && !head.ends_with('\n') {
-        kept.push('\n');
+        text.push('\n');
     }
-    kept.push_str("[… ");
-    kept.push_str(&omitted_bytes.to_string());
-    kept.push_str(" bytes left out by qnx-mac's MCP server …]\n");
-    kept.push_str(tail);
+    text.push_str("[… ");
+    text.push_str(&omitted_bytes.to_string());
+    text.push_str(" bytes left out by qnx-mac's MCP server …]\n");
+    text.push_str(tail);
     Cut {
-        text: kept,
+        text,
         omitted_bytes,
     }
 }
@@ -78,6 +88,63 @@ fn ceil_char_boundary(text: &str, at: usize) -> usize {
         at += 1;
     }
     at
+}
+
+/// The start and the end of a stream too long to keep whole, collected as it is read, so that a
+/// command printing gigabytes costs a bounded amount of memory.
+#[derive(Debug, Clone)]
+pub struct HeadTail {
+    head: Vec<u8>,
+    tail: VecDeque<u8>,
+    max: usize,
+    total: usize,
+}
+
+impl HeadTail {
+    /// Keeps up to `max` bytes at the start and `max` at the end, for a result of `max` bytes.
+    pub fn new(max: usize) -> Self {
+        Self {
+            head: Vec::new(),
+            tail: VecDeque::new(),
+            max,
+            total: 0,
+        }
+    }
+
+    /// Adds bytes read.
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.total = self.total.saturating_add(bytes.len());
+        let room = self.max.saturating_sub(self.head.len());
+        let (to_head, to_tail) = bytes.split_at(room.min(bytes.len()));
+        self.head.extend_from_slice(to_head);
+        self.tail.extend(to_tail);
+        let excess = self.tail.len().saturating_sub(self.max);
+        self.tail.drain(..excess);
+    }
+
+    /// The text cut to `max` bytes as [`head_and_tail`] cuts it, counting what was never kept as
+    /// left out too.
+    pub fn finish(self) -> Cut {
+        let tail: Vec<u8> = self.tail.into_iter().collect();
+        let dropped = self.total.saturating_sub(self.head.len() + tail.len());
+        if dropped == 0 {
+            let mut whole = self.head;
+            whole.extend_from_slice(&tail);
+            return head_and_tail(&String::from_utf8_lossy(&whole), self.max);
+        }
+        // The middle is gone: the head's first quarter and the tail's last three quarters.
+        let head = String::from_utf8_lossy(&self.head);
+        let tail = String::from_utf8_lossy(&tail);
+        let head_budget = self.max / 4;
+        let head_end = head_end(&head, head_budget);
+        let tail_start = tail_start(&tail, self.max - head_budget);
+        let omitted = (head.len() - head_end) + dropped + tail_start;
+        join(
+            head.get(..head_end).unwrap_or_default(),
+            omitted,
+            tail.get(tail_start..).unwrap_or_default(),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -143,6 +210,33 @@ mod tests {
         );
         assert_eq!(kept.len() + cut.omitted_bytes, text.len());
         assert!(kept.chars().all(|c| c == 'é'));
+    }
+
+    #[test]
+    fn a_stream_keeps_its_ends_and_counts_the_middle() {
+        let mut stream = HeadTail::new(100);
+        let line = "0123456789\n";
+        for _ in 0..10_000 {
+            stream.push(line.as_bytes());
+        }
+        let cut = stream.finish();
+        let kept: usize = cut.text.lines().filter(|l| *l == "0123456789").count() * line.len();
+        assert_eq!(kept + cut.omitted_bytes, 10_000 * line.len());
+        assert!(kept <= 100, "{kept}");
+        assert!(
+            cut.text.starts_with(line) && cut.text.ends_with(line),
+            "{}",
+            cut.text
+        );
+        let mut small = HeadTail::new(100);
+        small.push(b"short\n");
+        assert_eq!(
+            small.finish(),
+            Cut {
+                text: "short\n".into(),
+                omitted_bytes: 0
+            }
+        );
     }
 
     proptest! {
