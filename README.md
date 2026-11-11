@@ -72,7 +72,7 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac doctor [--json]` | Checks the host, LLVM, the container runtime, the installed SDP, your license, the target files and QEMU, and says how to fix anything missing. |
 | `qnx-mac setup` | Builds the tools image, installs SDP 8.0 into the `qnx-mac-sdp` volume, and copies the target files to `~/.qnx-mac/qnx800`. Run again to recopy. `--installer <file>` picks the installer, `--package <id>[,<id>...]` adds SDP packages, `--sync-only` only recopies. |
 | `qnx-mac build [--json] <args>` | Compiles and links with `qnx-clang`, or `qnx-clang++` when there is a C++ source file or `-x c++`, then reports the binary's architecture, size and libraries. `--json` gives a machine-readable result, with the compiler's output, for scripts and coding agents. To link C++ object files with no C++ source on the command line, run `qnx-clang++` directly. |
-| `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0, runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, and `--json` prints one result object for scripts and coding agents. |
+| `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0, runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, and `--json` prints one result object for scripts and coding agents. |
 | `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces an existing `.clangd`, `--headers c\|c++` says how to read `.h` files, `--print` prints the configuration and writes nothing, and `--vscode` also writes VS Code's settings for it (see [VS Code](#vs-code)). |
 | `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
 | `qnx-mac env` | Prints exports for `PATH`, `CC`, `CXX`, `AR`, `RANLIB`, `STRIP` and `NM`: `eval "$(bin/qnx-mac env)"`. |
@@ -254,7 +254,8 @@ data, data), where GNU ld makes two.
 Each `qnx-mac run` builds a fresh image (about 3 seconds, or 11 the first time) and boots it, so a
 run takes about 30 seconds. QEMU emulates the CPU, so timings inside QNX don't reflect real
 hardware. The program runs as root at the end of startup, from `/tmp` (which is `/data/var/tmp` on
-QNX), with no network and no standard input. It and its `--file` files are in `/system/qnx-mac`;
+QNX), with no network and no standard input. It and its `--file` files are in `/system/qnx-mac`,
+which is on `LD_LIBRARY_PATH` so that QNX's loader finds libraries installed with it;
 their names can only use letters, digits and `. _ + -`. qnx-mac stops reading the output when the
 program exits, so output from a background process it started is lost after that. One virtual
 machine runs at a time, and Ctrl-C stops it, also while the image is being built. The image and

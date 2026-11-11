@@ -26,7 +26,8 @@ Usage:
                                    Boot QNX in QEMU with the program installed, run it and show its
                                    output; exits with the program's exit status, or 124 (timeout),
                                    125 (QEMU stopped) or 126 (qnx-mac couldn't run the program)
-      --file <file>                Also install a file next to the program (repeatable)
+      --file <file>                Also install a file next to the program, on the library search
+                                   path (repeatable)
       --timeout <seconds>          Give up after this long, image build and boot included
                                    (default: 300)
       --console                    Also show QNX's boot messages
@@ -552,7 +553,11 @@ run_program() {
   for arg in "$@"; do
     command_line+=" $(shell_quote "$arg")"
   done
-  printf 'cd /tmp 2>/dev/null || cd /\nexec %s </dev/null\n' "$command_line" > "$vm/payload/.qnx-mac-run"
+  # QNX's loader looks for libraries on the library path, not next to the program, so the directory
+  # the program and its --file files went to goes on it: a program finds the libraries installed with it.
+  # shellcheck disable=SC2016  # expanded by the QNX shell
+  printf 'cd /tmp 2>/dev/null || cd /\nLD_LIBRARY_PATH="/system/qnx-mac${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\nexport LD_LIBRARY_PATH\nexec %s </dev/null\n' \
+    "$command_line" > "$vm/payload/.qnx-mac-run"
 
   local token entry
   token="qnx-mac-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"

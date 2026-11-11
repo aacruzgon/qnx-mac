@@ -144,7 +144,8 @@ How a run works, and what it means for testing:
 - The program runs as root from `/data/var/tmp`, with no network and no standard input (reads get
   end of file). Arguments after the program are passed to it.
 - The program and each `--file` are installed in `/system/qnx-mac/`. File names may only use
-  letters, digits and `. _ + -`. Open a data file as `/system/qnx-mac/<name>`.
+  letters, digits and `. _ + -`. Open a data file as `/system/qnx-mac/<name>`. That directory is on
+  `LD_LIBRARY_PATH`, so shared libraries installed with `--file` are found, by `dlopen` too.
 - Output is collected until the program exits. Output from a background process it started is
   lost after that, so wait for children before returning.
 - QEMU emulates the CPU, so time measured inside QNX doesn't reflect real hardware. Don't treat
