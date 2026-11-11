@@ -30,7 +30,7 @@ const FALLBACK_DIRS: [&str; 4] = [
     "/Applications/Docker.app/Contents/Resources/bin",
 ];
 
-/// The programs whose absence makes the server add [`FALLBACK_DIRS`].
+/// The programs whose absence makes the server add the usual directories to `PATH`.
 pub const NEEDED_PROGRAMS: [&str; 2] = ["docker", "qemu-system-aarch64"];
 
 /// The `PATH` children get.
