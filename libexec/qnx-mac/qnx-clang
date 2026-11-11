@@ -376,15 +376,18 @@ else
 fi
 
 # The link line qcc uses, for a program or for a shared library (same libraries, so a shared C++
-# library needs libc++ as qcc's does), with two additions for lld. --no-rosegment is required: without it, lld
-# puts read-only data in a segment of its own and QNX 8.0 refuses to run the binary.
+# library needs libc++ as qcc's does), with three additions for lld. --no-rosegment is required:
+# without it, lld puts read-only data in a segment of its own and QNX 8.0 refuses to run the binary.
 # -z max-page-size=0x1000 isn't required, but aligns segments to 4 KiB as qcc's GNU ld does, instead
 # of lld's 64 KiB. The result has three LOAD segments (code, RELRO data, data); GNU ld makes two.
+# --undefined-version accepts a version script that names a symbol the output doesn't define, as GNU
+# ld does; it comes before the user's options, so a -Wl,--no-undefined-version wins.
 run "$lld" \
   "${output_kind[@]}" \
   --hash-style=gnu --build-id=md5 --eh-frame-hdr \
   -z relro -z now \
   --no-rosegment -z max-page-size=0x1000 \
+  --undefined-version \
   --sysroot="$arch" \
   ${begin[@]+"${begin[@]}"} \
   "${link_inputs[@]}" \

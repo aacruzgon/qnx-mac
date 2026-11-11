@@ -199,6 +199,11 @@ dependency_paths() {
 }
 check "-MD names Clang's headers through \$QNX_MAC_LLVM" dependency_paths
 
+# refused_link <arguments>: the link fails.
+refused_link() {
+  ! "$bin/qnx-clang" "$@"
+}
+
 # refused_value <option>: the option at the end of the command line, without its value, is refused.
 refused_value() {
   ! "$bin/qnx-clang" -c b.c -o t.o "$1" > refused.log 2>&1 && grep -q -e "$1 needs" refused.log
@@ -388,6 +393,20 @@ interposition_macros() {
     diff no-interposition.txt interposition.txt && diff no-interposition-pic.txt interposition-pic.txt
 }
 check "-fsemantic-interposition changes no predefined macro" interposition_macros
+
+# A version script that names a symbol the library doesn't define links, as with GNU ld, and the
+# defined symbols get the version. -Wl,--no-undefined-version still turns the check on.
+printf 'V1 { global: present_one; missing_one; local: *; };\n' > "$work/v.map"
+printf 'int present_one(void) { return 1; }\nint hidden_one(void) { return 2; }\n' > "$work/v.c"
+version_script() {
+  local symbols
+  "$bin/qnx-clang" -shared v.c -Wl,--version-script=v.map -o v.so &&
+    symbols="$("$bin/qnx-readelf" --dyn-syms -W v.so)" && printf '%s\n' "$symbols" &&
+    grep -q 'present_one@@V1' <<< "$symbols" && ! grep -q hidden_one <<< "$symbols"
+}
+check "a version script naming a missing symbol links, as with GNU ld" version_script
+check "-Wl,--no-undefined-version still refuses it" \
+  refused_link -shared v.c -Wl,--version-script=v.map -Wl,--no-undefined-version -o v-strict.so
 
 # qcc also compiles an object for -shared with no source: a .o needs -fPIC.
 shared_objects() {
