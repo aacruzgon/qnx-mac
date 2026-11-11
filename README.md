@@ -74,7 +74,7 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac build [--json] <args>` | Compiles and links with `qnx-clang`, or `qnx-clang++` when there is a C++ source file or `-x c++`, then reports the binary's architecture, size and libraries. `--json` gives a machine-readable result, with the compiler's output, for scripts and coding agents. To link C++ object files with no C++ source on the command line, run `qnx-clang++` directly. |
 | `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, and `--json` prints one result object for scripts and coding agents. |
 | `qnx-mac vm start\|stop\|status\|shell` | Runs a persistent QNX VM, so that `qnx-mac run` deploys into it in under a second instead of booting. See [The persistent VM](#the-persistent-vm). |
-| `qnx-mac debug [options] <program> [args...]` | Debugs a program running on QNX in the persistent VM with the SDP's GDB, stopped at `main`; also `--attach <pid>`, `--core <file>` and `--interpreter mi2\|dap` for editors. See [Debugging](#debugging). |
+| `qnx-mac debug [options] <program> [args...]` | Debugs a program running on QNX in the persistent VM with the SDP's GDB, stopped at `main`; also `--attach <pid>`, `--core <file>` and `--interpreter mi2\|dap` for editors. Exits with GDB's status, or 126 if the session couldn't start, which includes arguments GDB can't pass as given. See [Debugging](#debugging). |
 | `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces an existing `.clangd`, `--headers c\|c++` says how to read `.h` files, `--print` prints the configuration and writes nothing, `--vscode` also writes VS Code's settings for it (see [VS Code](#vs-code)), and `--zed` writes a Zed debug configuration (see [Debugging](#debugging)). |
 | `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
 | `qnx-mac env` | Prints exports for `PATH`, `CC`, `CXX`, `AR`, `RANLIB`, `STRIP`, `NM` and `QNX_MAC_CMAKE_TOOLCHAIN` (the [CMake toolchain file](#cmake)): `eval "$(bin/qnx-mac env)"`. |
@@ -310,8 +310,16 @@ directory is qnx-mac's `bin`, so sources outside the program's directory are mou
 
 The session owns what it starts: a directory in `/tmp` on QNX, `pdebug` on a free port, and a
 container, so two sessions at once work. They all go away when GDB exits, whether it quits, the
-terminal closes or qnx-mac is killed outright; the VM stays up. `qnx-mac debug` exits with GDB's status,
-or 126 if it couldn't start the session.
+terminal closes or qnx-mac is killed outright; the VM stays up. If qnx-mac's whole process group is
+killed at once, QNX is still cleaned up, and the next session removes what is left on the Mac. A
+session cut short by `qnx-mac vm stop` or a QEMU crash leaves its directory in `/tmp` on QNX, which
+is on the VM's persistent disk, until the next `qnx-mac vm start`. `qnx-mac debug` exits with GDB's
+status, or 126 if it couldn't start the session.
+
+From a script, feed GDB its commands on standard input. While the program runs, GDB reads no input,
+the end of input included, as plain GDB does; a program that never reaches a breakpoint keeps the
+session open. Give such a script a time limit: `perl -e 'alarm 120; exec @ARGV' qnx-mac debug app <
+commands.gdb` ends it after two minutes, and leaves nothing behind.
 
 In a terminal, Ctrl-C belongs to GDB as usual: it stops the running program at a `(gdb)` prompt. It
 ends the session only before GDB has started. `quit` ends the session. If an interrupt leaves the
@@ -588,7 +596,9 @@ Not yet:
 
 - Static linking (`-static`), LTO and sanitizers.
 - x86-64 QNX targets.
-- Debugging with GDB or LLDB.
+- Debugging with LLDB, which can't talk to QNX's `pdebug`; debugging uses the SDP's GDB.
+- Seeing a program's output, and pausing it, when debugging from Zed (see
+  [Debugging from an editor](#debugging-from-an-editor)).
 - QEMU with Apple's hardware virtualization (HVF); QEMU currently emulates the CPU.
 
 ## License

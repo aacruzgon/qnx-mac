@@ -46,7 +46,9 @@ Usage:
                                    Debug a program in the running persistent VM with GDB: copies
                                    the program and --file files to QNX, runs it under pdebug and
                                    stops at main. Exits with GDB's status, or 126 (qnx-mac
-                                   couldn't start the session)
+                                   couldn't start the session). Refuses arguments GDB can't pass
+                                   as given: empty ones, ones starting with <, > or 2>, and
+                                   control characters such as a newline, in paths too
       --attach <pid> <program>     Debug a process already running on QNX, instead of starting one
       --core <core file> <program> Examine a core file, on the Mac or at a path on QNX
                                    (/data/var/dumper/...); needs no VM if the file is on the Mac
