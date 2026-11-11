@@ -10,7 +10,9 @@
 use strict;
 use warnings;
 use Time::HiRes qw(time sleep);
-use Encode ();
+use File::Basename ();
+use lib File::Basename::dirname(__FILE__);
+use RunResult qw(json_string signal_name);
 
 my ($log, $token, $qemu_pid, $timeout, $console, $json, $start) = @ARGV;
 $| = 1;
@@ -18,30 +20,16 @@ $| = 1;
 # With --json, the one result this watcher owes must come out even if it fails.
 $SIG{__DIE__} = sub {
     return unless $json;
-    my $message = $_[0];
-    $message =~ s/\s+\z//;
-    $message =~ s/(["\\])/\\$1/g;
-    $message =~ s/([\x00-\x1f])/sprintf('\\u%04x', ord $1)/ge;
-    print qq({"ok":false,"exit_code":126,"error":"$message"}\n);
+    print '{"ok":false,"exit_code":126,"vm":"one-shot","error":', json_string($_[0]), "}\n";
     exit 126;
 };
 
 my $begin = time;
 $start //= $begin;
 my ($booted_at, $status, $failure);
-my (@recent, @output);
+my (@recent, @output, @stdout, @stderr);
 my $buffer = '';
 my $fh;
-
-# The console gives bytes and JSON must be UTF-8, so bytes that aren't valid UTF-8 become U+FFFD.
-sub json_string {
-    my $s = Encode::decode('UTF-8', $_[0], Encode::FB_DEFAULT);
-    $s =~ s/(["\\])/\\$1/g;
-    $s =~ s/\n/\\n/g;
-    $s =~ s/\t/\\t/g;
-    $s =~ s/([\x00-\x1f])/sprintf('\\u%04x', ord $1)/ge;
-    return Encode::encode('UTF-8', qq("$s"));
-}
 
 sub handle_line {
     my ($line) = @_;
@@ -63,13 +51,24 @@ sub handle_line {
         my $before = substr($line, 0, $at);
         if ($before ne '') {
             push @output, $before;
+            push @stdout, $before;
             print "$before\n" unless $json;
         }
         ($status) = substr($line, $at + length("$token exit ")) =~ /(\d+)/;
         $status = 255 if !defined $status || $status > 255;
         return;
     }
+    # With --json, the program's standard error reaches the console through a filter that marks
+    # each line (see the run script in bin/qnx-mac).
+    my $mark = index($line, "$token err ");
+    if ($mark >= 0) {
+        my $text = substr($line, $mark + length("$token err "));
+        push @output, $text;
+        push @stderr, $text;
+        return;
+    }
     push @output, $line;
+    push @stdout, $line;
     print "$line\n" unless $json;
 }
 
@@ -111,14 +110,7 @@ while (!defined $status) {
     sleep 0.1 unless $got;
 }
 
-# QNX's shell reports a program killed by signal N as status 128 + N. A program can also exit with
-# such a status itself, so the name is only probable. The numbers are QNX's, from <signal.h>.
-my @signal_names = (undef, qw(SIGHUP SIGINT SIGQUIT SIGILL SIGTRAP SIGABRT SIGEMT SIGFPE SIGKILL
-    SIGBUS SIGSEGV SIGSYS SIGPIPE SIGALRM SIGTERM SIGUSR1 SIGUSR2 SIGCHLD SIGPWR SIGWINCH SIGURG
-    SIGPOLL SIGSTOP SIGTSTP SIGCONT SIGTTIN SIGTTOU SIGVTALRM SIGPROF SIGXCPU SIGXFSZ SIGDOOM));
-@signal_names[41, 56] = qw(SIGRTMIN SIGRTMAX);
-$signal_names[$_] = 'SIGRTMIN+' . ($_ - 41) for 42 .. 55;
-my $signal = !defined $failure && $status > 128 ? $signal_names[$status - 128] : undef;
+my $signal = !defined $failure ? signal_name($status) : undef;
 
 my $end = time;
 if ($json) {
@@ -129,6 +121,9 @@ if ($json) {
         sprintf('"boot_seconds":%s', defined $booted_at ? sprintf('%.1f', $booted_at - $begin) : 'null'),
         sprintf('"run_seconds":%s', defined $booted_at ? sprintf('%.1f', $end - $booted_at) : 'null'),
         '"output":' . json_string(join("\n", @output)),
+        '"stdout":' . json_string(join("\n", @stdout)),
+        '"stderr":' . json_string(join("\n", @stderr)),
+        '"vm":"one-shot"',
     );
     if (defined $failure) {
         push @fields, '"error":' . json_string($failure);
