@@ -95,6 +95,16 @@ which only handle Mach-O files: a static library made with them links as if it w
 `qnx-mac env` also sets `AR`, `RANLIB`, `STRIP` and `NM`, and CMake finds all seven tools by
 itself because their names share the compiler's `qnx-` prefix.
 
+`-shared` builds a shared library the way `qcc -shared` does: position-independent code, `crti.o`
+and `crtbegin.o` as start files, and the same libraries as an executable, so a C++ library links
+`libc++`. Use `-Wl,-soname,libfoo.so.1` to set its name:
+
+```sh
+qnx-clang -shared foo.c -Wl,-soname,libfoo.so.1 -o libfoo.so.1
+qnx-clang main.c libfoo.so.1 -o main
+qnx-mac run --file libfoo.so.1 main
+```
+
 `-lpthread`, `-lrt` and `-ldl` are accepted and dropped, because QNX's libc provides those
 functions and the libraries don't exist. Set `QNX_MAC_VERBOSE=1` to see the commands that run.
 
@@ -279,7 +289,7 @@ probable, because a program that calls `exit(139)` gives the same status.
 - `tests/abi-check.sh` compares every predefined macro that decides the ABI (type sizes, alignments,
   `char` and `wchar_t` signedness, `long double` format, atomics, PIE, enum size, architecture
   features, the default language standard, QNX and language macros) with qcc's, for C and C++. All
-  137 C and 142 C++ macros match.
+  137 C and 142 C++ macros match. With `-shared` it compares the position-independence macros too.
 - `tests/driver-args.sh` and `tests/cli.sh` check argument handling, `setup`, `build` and
   `container` on the Mac, without QNX; `tests/cli.sh` uses a fake `docker`.
 - `tests/editor.sh` runs `qnx-mac editor` in temporary projects and checks with `clangd --check`
@@ -291,19 +301,22 @@ probable, because a program that calls `exit(139)` gives the same status.
 - `tests/gonogo.cpp` and `tests/gonogo.c` exercise what a mismatched toolchain tends to break: static
   constructors, C++ exceptions, libc++ containers, threads, thread-local storage, floating point,
   math, QNX message passing (`MsgSend`, `MsgReceive`, `MsgReply`), FIFO scheduling and
-  `ClockCycles`. `tests/target-tests.sh` builds both natively and runs them with `qnx-mac run`; both
-  pass on QNX 8.0.0 aarch64le in QEMU's `virt` board, as does the qcc build of `gonogo.cpp`.
+  `ClockCycles`. `tests/gonogo-shared.c` and `tests/gonogo-shared.cpp` do the same for shared
+  libraries: linked into a program and loaded with `dlopen`, with constructors, thread-local data,
+  exceptions and RTTI across the boundary. `tests/target-tests.sh` builds them natively and runs
+  them with `qnx-mac run`; all pass on QNX 8.0.0 aarch64le in QEMU's `virt` board, as does the qcc
+  build of `gonogo.cpp`.
 
 ## Status
 
-Working: setup, doctor, native compiling and linking of C and C++ executables for QNX 8.0
-aarch64le, running them on QNX in QEMU, and editor support through clangd.
+Working: setup, doctor, native compiling and linking of C and C++ executables and shared libraries
+for QNX 8.0 aarch64le, running them on QNX in QEMU, and editor support through clangd.
 
 Not yet:
 
 - A QNX virtual machine that stays running, with programs copied in over the network, so a run
   doesn't have to boot each time.
-- Shared libraries (`-shared`), static linking (`-static`), LTO and sanitizers.
+- Static linking (`-static`), LTO and sanitizers.
 - x86-64 QNX targets.
 - Debugging with GDB or LLDB.
 - QEMU with Apple's hardware virtualization (HVF); QEMU currently emulates the CPU.

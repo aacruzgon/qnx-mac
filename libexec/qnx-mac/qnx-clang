@@ -177,25 +177,39 @@ for arg in "$@"; do
   esac
 done
 
-# Without a link step, every argument goes to Clang unchanged. Skip option values: in
+# Look for -shared and for the options that stop before linking. Skip option values: in
 # `-Xlinker -E`, -E is for the linker, not a request to preprocess.
+compile_only=false
+shared=false
 skip=false
+args=()
 for arg in "$@"; do
   if [[ "$skip" == true ]]; then
     skip=false
-    continue
-  fi
-  if [[ "$arg" == -* ]] && takes_value "$arg"; then
+  elif [[ "$arg" == -* ]] && takes_value "$arg"; then
     skip=true
-    continue
+  else
+    case "$arg" in
+      -c | -S | -E | -M | -MM | -fsyntax-only) compile_only=true ;;
+      -shared) shared=true; continue ;;
+    esac
   fi
-  case "$arg" in
-    -c | -S | -E | -M | -MM | -fsyntax-only)
-      [[ "$verbose" != 0 ]] && set -- -v "$@"
-      exec "$driver" "${compile_flags[@]}" "$@"
-      ;;
-  esac
+  args+=("$arg")
 done
+set -- ${args[@]+"${args[@]}"}
+
+# qcc -shared compiles as position-independent code with -fpic and defines PIC, even with -c, and
+# GCC leaves out __AARCH64_CMODEL_SMALL__ for -fpic. These come before the arguments, so a -fPIC of
+# the user's (which CMake passes) wins. Clang uses the last of -fPIE and -fpic.
+if [[ "$shared" == true ]]; then
+  compile_flags+=(-fpic -DPIC=1 -U__AARCH64_CMODEL_SMALL__)
+fi
+
+# Without a link step, every argument goes to Clang unchanged.
+if [[ "$compile_only" == true ]]; then
+  [[ "$verbose" != 0 ]] && set -- -v "$@"
+  exec "$driver" "${compile_flags[@]}" "$@"
+fi
 
 [[ -x "$lld" ]] || die "ld.lld not found at $lld. Install it with: brew install llvm lld"
 
@@ -231,7 +245,7 @@ while [[ $# -gt 0 ]]; do
     -MF*) dep_file="${arg#-MF}" ;;
     -MT | -MQ) dep_target_given=true; compile_args+=("$arg" "${2:?$arg needs a value}"); shift ;;
     -MT* | -MQ*) dep_target_given=true; compile_args+=("$arg") ;;
-    -shared | -static | -no-pie | -flto* | -fsanitize=*)
+    -static | -no-pie | -flto* | -fsanitize=*)
       die "$arg is not supported yet" ;;
     -lpthread | -lrt | -ldl)
       # QNX's libc provides POSIX threads, real-time and dynamic loading; these libraries don't exist.
@@ -310,7 +324,9 @@ fi
 begin=()
 end=()
 if [[ "$start_files" == true ]]; then
-  begin=("$arch/lib/crt1.o" "$arch/lib/crti.o" "$gcc/crtbegin.o")
+  # A shared library has no entry point, so no crt1.o: the same objects as qcc -shared.
+  [[ "$shared" == true ]] || begin=("$arch/lib/crt1.o")
+  begin+=("$arch/lib/crti.o" "$gcc/crtbegin.o")
   end=("$gcc/crtend.o" "$arch/lib/crtn.o")
 fi
 libs=()
@@ -319,14 +335,21 @@ if [[ "$default_libs" == true ]]; then
   libs+=(-lc -lcS -lgcc_s -lgcc_eh)
 fi
 
-# The link line qcc uses, with two additions for lld. --no-rosegment is required: without it, lld
+if [[ "$shared" == true ]]; then
+  output_kind=(-shared)
+else
+  output_kind=(--dynamic-linker /usr/lib/ldqnx-64.so.2 -pie)
+fi
+
+# The link line qcc uses, for a program or for a shared library (same libraries, so a shared C++
+# library needs libc++ as qcc's does), with two additions for lld. --no-rosegment is required: without it, lld
 # puts read-only data in a segment of its own and QNX 8.0 refuses to run the binary.
 # -z max-page-size=0x1000 isn't required, but aligns segments to 4 KiB as qcc's GNU ld does, instead
 # of lld's 64 KiB. The result has three LOAD segments (code, RELRO data, data); GNU ld makes two.
 run "$lld" \
-  --dynamic-linker /usr/lib/ldqnx-64.so.2 \
+  "${output_kind[@]}" \
   --hash-style=gnu --build-id=md5 --eh-frame-hdr \
-  -z relro -z now -pie \
+  -z relro -z now \
   --no-rosegment -z max-page-size=0x1000 \
   --sysroot="$arch" \
   ${begin[@]+"${begin[@]}"} \

@@ -230,6 +230,93 @@ search_order() {
 }
 check "include search order: libc++, the SDP, Clang's own headers" search_order
 
+# Shared libraries: what qcc -shared does, by comparing -v output and readelf. Its link line has
+# crti.o and crtbegin.o but no crt1.o, the libraries an executable gets, and no program interpreter.
+dynamic_names() {
+  "$bin/qnx-readelf" -d "$2" | sed -n "s/.*($1).*\\[\\(.*\\)\\]/\\1/p" | paste -sd, -
+}
+is_qnx_library() {
+  file -b "$1" | grep -q 'ELF 64-bit LSB shared object, ARM aarch64'
+}
+shared_c() {
+  "$bin/qnx-clang" -shared -Wl,-soname,libb.so.1 b.c -o shared-c.so &&
+    is_qnx_library shared-c.so &&
+    [[ "$(dynamic_names NEEDED shared-c.so)" == libc.so.6,libgcc_s.so.1 ]] &&
+    [[ "$(dynamic_names SONAME shared-c.so)" == libb.so.1 ]] &&
+    ! "$bin/qnx-readelf" -l shared-c.so | grep -q INTERP
+}
+check "-shared: DT_NEEDED, soname and no interpreter match qcc (C)" shared_c
+printf 'int shared_cxx() { try { throw 1; } catch (int value) { return value; } }\n' > "$work/b.cpp"
+shared_cxx() {
+  "$bin/qnx-clang++" -shared -Wl,-soname,libb.so.1 b.cpp -o shared-cxx.so &&
+    is_qnx_library shared-cxx.so &&
+    [[ "$(dynamic_names NEEDED shared-cxx.so)" == libc++.so.2,libm.so.3,libc.so.6,libgcc_s.so.1 ]]
+}
+check "-shared: libc++ and libm are linked as qcc links them (C++)" shared_cxx
+shared_link_line() {
+  local line
+  line="$(QNX_MAC_VERBOSE=1 "$bin/qnx-clang" -shared b.c -o shared-v.so 2>&1)" || return 1
+  line="$(grep 'ld.lld' <<< "$line")"
+  printf '%s\n' "$line"
+  [[ "$line" == *" -shared "* && "$line" == */crti.o\ */crtbegin.o\ * && "$line" == */crtend.o\ */crtn.o ]] &&
+    [[ "$line" != *crt1.o* && "$line" != *" -pie"* && "$line" != *--dynamic-linker* ]]
+}
+check "-shared: start objects are qcc's: crti.o, crtbegin.o, not crt1.o" shared_link_line
+shared_macros() {
+  local macros
+  macros="$("$bin/qnx-clang" -shared -E -dM -x c /dev/null)" || return 1
+  grep -qx '#define __PIC__ 1' <<< "$macros" && grep -qx '#define __pic__ 1' <<< "$macros" &&
+    grep -qx '#define PIC 1' <<< "$macros" && ! grep -q '__PIE__' <<< "$macros" &&
+    ! grep -q '__AARCH64_CMODEL_SMALL__' <<< "$macros"
+}
+check "-shared predefines qcc's PIC macros, without -c" shared_macros
+shared_compile_only() {
+  "$bin/qnx-clang" -shared -Werror -c b.c -o shared-pic.o
+  # A definition reached through the GOT rather than directly is what PIC changes for a global.
+  printf 'int g; int f(void) { return g; }\n' > got.c
+  "$bin/qnx-clang" -shared -c got.c -o got.o || return 1
+  local relocations
+  relocations="$("$bin/qnx-readelf" -r got.o)" && grep -q GOT <<< "$relocations"
+}
+check "-shared -c compiles as PIC and doesn't warn" shared_compile_only
+user_pic_wins() {
+  local macros
+  macros="$("$bin/qnx-clang" -shared -fPIC -E -dM -x c /dev/null)" && grep -qx '#define __PIC__ 2' <<< "$macros"
+}
+check "-shared with the user's -fPIC: the user's wins" user_pic_wins
+linker_value_is_not_shared() {
+  local macros
+  macros="$("$bin/qnx-clang" -Xlinker -shared -E -dM -x c /dev/null)" && grep -q '__PIE__' <<< "$macros"
+}
+check "-Xlinker -shared is left to the linker" linker_value_is_not_shared
+shared_nostartfiles() {
+  local line
+  line="$(QNX_MAC_VERBOSE=1 "$bin/qnx-clang" -shared -nostartfiles b.c -o shared-nostart.so 2>&1)" &&
+    line="$(grep ld.lld <<< "$line")" && [[ "$line" != *crti.o* && "$line" != *crtbegin.o* ]] && is_qnx_library shared-nostart.so
+}
+check "-shared -nostartfiles leaves out the start objects" shared_nostartfiles
+shared_nodefaultlibs() {
+  "$bin/qnx-clang" -shared -nodefaultlibs b.c -o shared-nolibs.so &&
+    [[ -z "$(dynamic_names NEEDED shared-nolibs.so)" ]]
+}
+check "-shared -nodefaultlibs links no libraries" shared_nodefaultlibs
+program_uses_library() {
+  "$bin/qnx-clang" -shared -Wl,-soname,libb.so.1 b.c -o libb.so.1 &&
+    "$bin/qnx-clang" a.c libb.so.1 -o needs-so && is_qnx_program needs-so &&
+    [[ "$(dynamic_names NEEDED needs-so)" == libb.so.1,libc.so.6,libgcc_s.so.1 ]]
+}
+check "a program linked against a -shared library names it by soname" program_uses_library
+# qcc also compiles an object for -shared with no source: a .o needs -fPIC.
+shared_objects() {
+  "$bin/qnx-clang" -fPIC -c b.c -o pic.o && "$bin/qnx-clang" -shared pic.o -o from-objects.so &&
+    is_qnx_library from-objects.so
+}
+check "-shared from -fPIC objects, as CMake does" shared_objects
+shared_response_file() {
+  printf -- '-shared b.c -o from-rsp.so\n' > shared.rsp && "$bin/qnx-clang" @shared.rsp && is_qnx_library from-rsp.so
+}
+check "-shared in a response file" shared_response_file
+
 # Options that change the target are refused in every mode.
 refused() {
   ! "$bin/qnx-clang" "$@" > refused.log 2>&1 && grep -q 'is not supported' refused.log
@@ -237,6 +324,13 @@ refused() {
 check "-c --target=aarch64-linux-gnu is refused" refused -c --target=aarch64-linux-gnu b.c -o t.o
 check "-E -target aarch64-linux-gnu is refused" refused -E -target aarch64-linux-gnu b.c
 check "-arch arm64 is refused when linking" refused -arch arm64 a.c b.c -o t
+
+# What stays unsupported is still refused with a message, before anything is built.
+check "-static is refused" refused -static a.c b.c -o t
+check "-no-pie is refused" refused -no-pie a.c b.c -o t
+check "-flto is refused" refused -flto a.c b.c -o t
+check "-fsanitize=address is refused" refused -fsanitize=address a.c b.c -o t
+check "-shared -static is refused" refused -shared -static b.c -o t
 
 if [[ ${#failed[@]} -gt 0 ]]; then
   echo "driver-args: FAILED ${#failed[@]} of $((passed + ${#failed[@]}))"

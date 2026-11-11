@@ -59,7 +59,7 @@ qnx-mac build --json -std=c++17 -O2 -Wall main.cpp util.cpp -o app
 
 On a failure, `ok` is false, `exit_code` is the compiler's and `diagnostics` has the compiler's
 messages, with file and line numbers as usual. `machine`, `interpreter`, `needed` and `bytes` appear
-only when an executable was written.
+only when an executable or a shared library was written.
 
 For Make, CMake or several commands, put the drivers on `PATH` first:
 
@@ -75,10 +75,12 @@ cmake -S . -B build -DCMAKE_SYSTEM_NAME=QNX -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
 
 - Use `qnx-ar`, `qnx-ranlib`, `qnx-strip` and the other `qnx-` tools, never macOS's `ar`,
   `ranlib` or `strip`: those only handle Mach-O, and a library made with them links as if empty.
-- Refused on purpose: `-shared`, `-static`, `-no-pie`, `-flto`, `-fsanitize=`, and `--target`,
-  `-target` or `-arch`. Build executables (position-independent, dynamically linked against
-  QNX's libc), link your own code as static libraries made with `qnx-ar`, and test without
-  sanitizers. Don't try to get around these refusals.
+- Refused on purpose: `-static`, `-no-pie`, `-flto`, `-fsanitize=`, and `--target`, `-target` or
+  `-arch`. Build position-independent executables or shared libraries, dynamically linked against
+  QNX's libc, and test without sanitizers. Don't try to get around these refusals.
+- `-shared` builds a shared library (`qnx-clang -shared foo.c -Wl,-soname,libfoo.so.1 -o libfoo.so.1`).
+  Objects you link into one need `-fPIC` or `-shared` when you compile them. Install it with the
+  program using `qnx-mac run --file libfoo.so.1 prog`.
 - `-lpthread`, `-lrt` and `-ldl` are accepted and dropped, because QNX's libc has those functions.
   Sockets need `-lsocket`.
 - Strict standards (`-std=c11`, `-std=c++17`) hide POSIX and QNX declarations such as
