@@ -162,7 +162,9 @@ How a run works, and what it means for testing:
   any failed, rather than running many small programs.
 - With a persistent VM up (`qnx-mac vm start`, which takes seconds), `qnx-mac run` deploys into it
   over SSH in about 0.7 seconds, and the JSON says `"vm":"persistent"`. Prefer this for a long
-  build-test-fix loop: start the VM once, stop it with `qnx-mac vm stop` when you finish.
+  build-test-fix loop: start the VM once, stop it with `qnx-mac vm stop` when you finish. `vm stop`
+  ends runs and debug sessions in progress (a run it ends exits 125), so don't stop a VM that
+  another task may be using.
 - One virtual machine at a time: one-shot `qnx-mac run`s run one after another, never in parallel;
   runs into a persistent VM can overlap. `qnx-mac vm start` during a one-shot run, or a one-shot
   run during `vm start`, fails with a clear message: wait and retry, don't kill anything.

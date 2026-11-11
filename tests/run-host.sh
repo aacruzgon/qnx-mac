@@ -665,6 +665,22 @@ check "vm_start_program: sends the command" 1 "$(grep -c '/proc/boot/foo a </dev
 # A running VM keeps its lock across commands, so a one-shot run can't get in.
 check "the lock is held for the VM's life" left "$(lock)"
 
+# vm stop says how many runs and debug sessions it ends (their directories on QNX), and vm start
+# removes what runs and sessions that ended with an earlier VM left in /tmp, which is on the
+# persistent disk.
+mkdir -p "$tmp/remote/qnx-mac-1111" "$tmp/remote/qnx-mac-2222" "$tmp/remote/other"
+vm_cmd stop
+check "vm stop: says it ends runs in progress" 1 "$(grep -c 'ending 2 runs or debug sessions' "$tmp/err")"
+FAKE_QEMU=hang vm_cmd start
+check "vm start: removes directories left in /tmp" other "$(ls "$tmp/remote")"
+rm -rf "$tmp/remote/other"
+mkdir -p "$tmp/remote/qnx-mac-3333"
+vm_cmd stop --json
+check "vm stop --json: active_sessions" 1 "$(json_field active_sessions)"
+rm -rf "$tmp/remote/qnx-mac-3333"
+FAKE_QEMU=hang vm_cmd start
+pid="$(cat "$tmp/qemu-pid")"
+
 # vm stop: the QEMU is gone, even when the guest ignores the shutdown request.
 vm_cmd stop --json
 check "vm stop: valid JSON" valid "$(valid_json "$tmp/out")"

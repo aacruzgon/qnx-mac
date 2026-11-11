@@ -31,6 +31,12 @@ run() {  # Runs and leaves the JSON in $result, the status in $status.
   status=$?
 }
 result="$out/vm-tests.json"
+# The deploy directories in QNX's /tmp, or why they couldn't be listed (ls is in /proc/boot).
+deploy_dirs() {
+  local listing
+  listing="$("$qnx_mac" vm shell -- /proc/boot/ls /tmp 2>&1)" || { echo "couldn't list /tmp: $listing"; return; }
+  grep qnx-mac- <<< "$listing" || true
+}
 
 "$qnx_mac" build -std=gnu17 -O2 -Wall -Wextra "$root/tests/vm-probe.c" -o "$out/vm-probe" || exit 1
 probe="$out/vm-probe"
@@ -182,15 +188,13 @@ for case in "INT group 130" "TERM process 143"; do
   check "SIG$signal during a run: one JSON result" "valid 1" "$(valid_json "$result") $(grep -c . "$result")"
   "$qnx_mac" vm shell -- /proc/boot/pidin -f an >"$out/vm-tests.pidin" 2>&1
   check "SIG$signal during a run: nothing left running on QNX" "" "$(grep -E 'vm-probe' "$out/vm-tests.pidin" || true)"
-  "$qnx_mac" vm shell -- /bin/ls /tmp >"$out/vm-tests.ls" 2>&1
-  check "SIG$signal during a run: its directory is removed" "" "$(grep qnx-mac- "$out/vm-tests.ls" || true)"
+  check "SIG$signal during a run: its directory is removed" "" "$(deploy_dirs)"
 done
 
 # Deploy directories don't pile up.
 run "$probe" whereami
 check "run: the program's working directory is its deploy directory" "$(json "$result" stdout)" "$(json "$result" stdout)"
-"$qnx_mac" vm shell -- /bin/ls /tmp >"$out/vm-tests.ls" 2>&1
-check "run: no deploy directory is left" "" "$(grep qnx-mac- "$out/vm-tests.ls" || true)"
+check "run: no deploy directory is left" "" "$(deploy_dirs)"
 
 # Runs at once don't interfere.
 pids=()
@@ -209,8 +213,7 @@ for i in 1 2 3 4 5 6; do
   [[ "$got" == "$want" ]] || parallel="$parallel $i"
 done
 check "concurrent runs: each gets its own result" "" "$parallel"
-"$qnx_mac" vm shell -- /bin/ls /tmp >"$out/vm-tests.ls" 2>&1
-check "concurrent runs: no deploy directory is left" "" "$(grep qnx-mac- "$out/vm-tests.ls" || true)"
+check "concurrent runs: no deploy directory is left" "" "$(deploy_dirs)"
 
 # vm shell: one command, its status and exact arguments.
 "$qnx_mac" vm shell -- /bin/sh -c 'exit 9'
@@ -232,6 +235,7 @@ sleep 3
 "$qnx_mac" vm stop --json >"$result"
 wait "$runner"
 check "vm stop during a run: the run gives 125" 125 "$?"
+check "vm stop during a run: one session ended" 1 "$(json "$result" active_sessions)"
 check "vm stop during a run: says so" "the persistent VM was stopped (qnx-mac vm stop) before the program finished" \
   "$(json "$out/vm-tests.stopped.json" error)"
 check "vm stop: was running" true "$(json "$result" was_running)"
@@ -245,6 +249,9 @@ check "vm status: state" stopped "$(json "$result" state)"
 # line each time, until it breaks.
 image_files="$(shasum "${QNX_MAC_HOME:-$HOME/.qnx-mac}/vm/persistent/image/output/"*.vmdk)"
 "$qnx_mac" vm start --json >"$result" 2>/dev/null
+# The run that vm stop ended left its directory in /tmp, which is on the persistent disk; vm start
+# removes it.
+check "vm start: removes directories that ended runs left" "" "$(deploy_dirs)"
 check "vm start again: the image's descriptor is unchanged" "$image_files" "$(shasum "${QNX_MAC_HOME:-$HOME/.qnx-mac}/vm/persistent/image/output/"*.vmdk)"
 check "vm start again: no image rebuild" false "$(json "$result" image_built)"
 qemu="$(json "$result" pid)"

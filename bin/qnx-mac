@@ -38,7 +38,7 @@ Usage:
                                    Boot a persistent QNX VM (rebuilding its image if needed); later
                                    qnx-mac runs deploy into it over SSH instead of booting. The
                                    timeout covers the image build and the boot (default: 120)
-  qnx-mac vm stop [--json]         Shut the persistent VM down
+  qnx-mac vm stop [--json]         Shut the persistent VM down, ending runs and debug sessions in it
   qnx-mac vm status [--json]       Show the VM's state; exits 0 only if it is running and answering
   qnx-mac vm shell [-- <command> [args...]]
                                    Open a shell on QNX, or run one command with its arguments as
@@ -1404,6 +1404,9 @@ vm_start() {
     vm_fail "SSH on the persistent VM didn't answer within ${timeout}s; the console log is $VM_P/console.log"
   done
 
+  # What runs and debug sessions left in /tmp, which is on the persistent disk, when they ended with
+  # an earlier VM (stopped or killed while they ran): nothing can be using it yet.
+  vm_ssh 'rm -rf /tmp/qnx-mac-*' </dev/null >/dev/null 2>&1 || true
   vm_state_write state=running "pid=$VM_QEMU_PID" "started=$VM_STARTED_AT" "ssh_port=$port" \
     "ssh_user=$VM_USER" "ssh_key=$VM_KEY" "known_hosts=$VM_KNOWN_HOSTS" "image=$VM_P/image" \
     "console=$VM_P/console.log"
@@ -1472,7 +1475,7 @@ vm_stop() {
   local json=0 timeout=0
   VM_JSON=0
   vm_parse_options "$@"
-  local pid clean=1 was_running=false
+  local pid clean=1 was_running=false active=0
   pid="$(vm_find_qemu)"
   if [[ -n "$pid" ]]; then
     was_running=true
@@ -1480,8 +1483,18 @@ vm_stop() {
     if [[ -f "$VM_STATE" ]]; then
       sed 's/^state=.*/state=stopping/' "$VM_STATE" > "$VM_STATE.$$" && mv -f "$VM_STATE.$$" "$VM_STATE"
     fi
-    # shellcheck disable=SC2015  # either way the QEMU is then killed
-    vm_ssh_answers && clean=1 || clean=0
+    # Each run or debug session in progress has its directory in /tmp (vm start removed older ones).
+    if active="$(vm_ssh 'ls -d /tmp/qnx-mac-* 2>/dev/null | wc -l' </dev/null 2>/dev/null)"; then
+      active="$(printf '%s' "$active" | tr -dc 0-9)"
+      active="${active:-0}"
+    else
+      active=0 clean=0
+    fi
+    if [[ "$json" != 1 && "$active" == 1 ]]; then
+      echo "qnx-mac: ending the run or debug session in progress in the VM" >&2
+    elif [[ "$json" != 1 && "$active" != 0 ]]; then
+      echo "qnx-mac: ending $active runs or debug sessions in progress in the VM" >&2
+    fi
     vm_kill_qemu "$pid" "$clean"
     if kill -0 "$pid" 2>/dev/null; then
       vm_fail "couldn't stop the VM's QEMU (process $pid)"
@@ -1489,7 +1502,7 @@ vm_stop() {
   fi
   rm -f "$VM_STATE" "$VM_KNOWN_HOSTS"
   if [[ "$json" == 1 ]]; then
-    printf '{"ok":true,"was_running":%s}\n' "$was_running"
+    printf '{"ok":true,"was_running":%s,"active_sessions":%d}\n' "$was_running" "$active"
   else
     [[ "$was_running" == true ]] && echo "qnx-mac: the persistent VM has been stopped" >&2 || echo "qnx-mac: no persistent VM is running" >&2
   fi

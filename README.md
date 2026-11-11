@@ -390,6 +390,10 @@ qnx-mac vm shell -- ls -l /proc/boot   # one command; arguments are passed as gi
 qnx-mac vm stop                        # clean shutdown; leaves no QEMU behind
 ```
 
+`vm stop` during runs or `qnx-mac debug` sessions says how many it ends (`active_sessions` with
+`--json`); a run it ends exits 125. `vm start` removes the directories that runs and sessions which
+ended with an earlier VM left in its `/tmp`.
+
 `qnx-mac run` keeps its options and exit statuses, and its JSON adds a `vm` field: `"persistent"`
 when the VM was running and healthy, `"one-shot"` when it booted as usual. In the persistent VM each
 run gets a directory of its own (`/tmp/qnx-mac-<unique>`, also the working directory), so several
