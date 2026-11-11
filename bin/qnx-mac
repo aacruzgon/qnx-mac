@@ -583,6 +583,7 @@ run_program() {
     [[ "$seen" != *$'\n'"$base"$'\n'* ]] || run_fail "two of the files to install are named $base"
     seen+="$base"$'\n'
   done
+  vm_clear_stale
   if vm_usable; then
     run_in_vm "$@"
     return $?
@@ -721,9 +722,9 @@ EOF
 # Everything about it lives in $QNX_MAC_HOME/vm/persistent:
 #   state          what other commands read: one key=value per line, no quoting, written atomically.
 #                  Keys: state (starting|running), pid and started (the QEMU's process id and start
-#                  time from ps -o lstart= in the C locale), owner (process id of vm start while
-#                  booting), ssh_port, ssh_user, ssh_key, known_hosts, image, console. Read it with
-#                  state_get or `qnx-mac vm status --json`.
+#                  time from ps -o lstart= in the C locale), owner and owner_started (process id
+#                  and start time of vm start while booting), ssh_port, ssh_user, ssh_key,
+#                  known_hosts, image, console. Read it with state_get or `qnx-mac vm status --json`.
 #   id_ed25519     the SSH key pair for this VM, mode 600
 #   known_hosts    the VM's host key, recorded on first contact after each start
 #   image/         the image, rebuilt only when its fingerprint changes (see vm_fingerprint)
@@ -805,24 +806,52 @@ vm_ssh_answers() {
   vm_ssh true </dev/null >/dev/null 2>&1
 }
 
+# Succeeds if the vm start that wrote a "starting" state is still at work: its process is alive, and
+# is still that vm start (same start time), not a later process that got its id.
+vm_owner_alive() {
+  local owner owner_started
+  owner="$(state_get owner)"
+  owner_started="$(state_get owner_started)"
+  [[ -n "$owner" ]] && kill -0 "$owner" 2>/dev/null || return 1
+  [[ -z "$owner_started" || "$(started_at "$owner")" == "$owner_started" ]]
+}
+
+# Succeeds if the state is a "starting" that nobody will finish: the vm start that wrote it was
+# killed (kill -9, a crash). Its QEMU may still be running, holding the lock.
+vm_state_stale() {
+  [[ "$(state_get state)" == starting ]] && ! vm_owner_alive
+}
+
+# Clears a stale "starting" state: stops its QEMU, which no vm start will hand over, and removes the
+# state, so that status, start and run see no VM rather than one that can't be used.
+vm_clear_stale() {
+  vm_state_stale || return 0
+  local pid
+  pid="$(state_get pid)"
+  if qemu_is_alive "$pid" "$(state_get started)"; then
+    echo "qnx-mac: stopping a VM left by a qnx-mac vm start that was killed (QEMU process $pid)" >&2
+    vm_kill_qemu "$pid" 0
+  fi
+  vm_state_stale && rm -f "$VM_STATE"
+  return 0
+}
+
 # The state of the persistent VM, printed as one word: stopped, starting, running or unhealthy.
-# Checks that the process in the state file is really that QEMU, and that SSH answers.
+# Checks that the process in the state file is really that QEMU, and that SSH answers. A stale
+# "starting" state is stopped.
 vm_health() {
-  local state pid started owner
+  local state pid started
   state="$(state_get state)"
   [[ -n "$state" ]] || { echo stopped; return 0; }
   pid="$(state_get pid)"
   started="$(state_get started)"
-  owner="$(state_get owner)"
   if ! qemu_is_alive "$pid" "$started"; then
     echo stopped
     return 0
   fi
-  local answers=false
-  vm_ssh_answers && answers=true
-  if [[ "$state" == starting && -n "$owner" ]] && kill -0 "$owner" 2>/dev/null; then
-    echo starting
-  elif [[ "$answers" == true ]]; then
+  if [[ "$state" == starting ]]; then
+    vm_owner_alive && echo starting || echo stopped
+  elif vm_ssh_answers; then
     echo running
   else
     echo unhealthy
@@ -831,15 +860,14 @@ vm_health() {
 
 # The same without an SSH round trip, for the error message of a run that found the VM busy.
 vm_health_quick() {
-  local state pid started owner
+  local state pid started
   state="$(state_get state)"
   [[ -n "$state" ]] || { echo stopped; return 0; }
   pid="$(state_get pid)"
   started="$(state_get started)"
-  owner="$(state_get owner)"
   qemu_is_alive "$pid" "$started" || { echo stopped; return 0; }
-  if [[ "$state" == starting && -n "$owner" ]] && kill -0 "$owner" 2>/dev/null; then
-    echo starting
+  if [[ "$state" == starting ]]; then
+    vm_owner_alive && echo starting || echo stopped
   else
     echo running
   fi
@@ -1154,6 +1182,7 @@ vm_start() {
   mkdir -p "$VM_P"
 
   # A previous start that didn't finish: if its starter has died the VM is stale; start over.
+  vm_clear_stale
   local health
   health="$(vm_health)"
   case "$health" in
@@ -1243,7 +1272,8 @@ vm_start_qemu() {
   VM_QEMU_PID=$!
   disown
   VM_STARTED_AT="$(started_at "$VM_QEMU_PID")"
-  vm_state_write state=starting "pid=$VM_QEMU_PID" "started=$VM_STARTED_AT" "owner=$$" "ssh_port=$port" \
+  vm_state_write state=starting "pid=$VM_QEMU_PID" "started=$VM_STARTED_AT" "owner=$$" \
+    "owner_started=$(started_at $$)" "ssh_port=$port" \
     "ssh_user=$VM_USER" "ssh_key=$VM_KEY" "known_hosts=$VM_KNOWN_HOSTS" "image=$VM_P/image" \
     "console=$VM_P/console.log"
   # Only QEMU holds the lock from now on; if vm start is killed, the VM keeps its lock until it is
@@ -1301,6 +1331,7 @@ vm_status() {
   local json=0 timeout=0 health
   VM_JSON=0
   vm_parse_options "$@"
+  vm_clear_stale
   health="$(vm_health)"
   vm_print_status "$health" "$json"
   [[ "$health" == running ]]

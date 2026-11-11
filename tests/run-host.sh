@@ -587,18 +587,42 @@ FAKE_QEMU=hang vm_cmd start --json
 check "after a reboot: vm start works" running "$(vm_field state)"
 pid="$(cat "$tmp/qemu-pid")"
 vm_cmd stop
-# The starter died during boot: QEMU is alive, nobody finished starting it. Status isn't "running".
-FAKE_QEMU=hang qemu vm start >/dev/null 2>&1
-pid="$(cat "$tmp/qemu-pid")"
-state_started="$(ps -p "$pid" -o lstart=)"
-(exit 0) &
-dead_owner=$!
-wait "$dead_owner"
-{ echo state=starting; echo "pid=$pid"; echo "started=$state_started"; echo "owner=$dead_owner"; echo "ssh_port=$port"; } > "$vm/state"
+# The starter died during boot (kill -9): QEMU is alive, nobody will finish starting it. status,
+# start and run all take it for stale, whether SSH answers or not, and stop the leftover QEMU. So
+# does an owner whose process id now belongs to another process.
+stale_start() {  # Usage: stale_start dead|reused
+  FAKE_QEMU=hang qemu vm start >/dev/null 2>&1
+  pid="$(cat "$tmp/qemu-pid")"
+  local owner owner_started
+  if [[ $1 == dead ]]; then
+    (exit 0) &
+    owner=$!
+    wait "$owner"
+    owner_started=""
+  else
+    owner=$$ owner_started="Mon Jan  1 00:00:00 2024"
+  fi
+  sed -i '' -e 's/^state=running/state=starting/' "$vm/state"
+  printf 'owner=%s\nowner_started=%s\n' "$owner" "$owner_started" >> "$vm/state"
+}
+stale_start dead
+vm_cmd status --json
+check "a dead starter: status says stopped" stopped "$(vm_field state)"
+check "a dead starter: status exits 1" 1 "$status"
+check "a dead starter: status stops the leftover VM" stopped "$(qemu_left2 "$pid")"
+stale_start dead
 FAKE_SSH=down vm_cmd status --json
-check "a dead starter: not running" unhealthy "$(vm_field state)"
-FAKE_QEMU=hang FAKE_SSH=down vm_cmd start --timeout 1
+check "a dead starter, SSH down: status says stopped" stopped "$(vm_field state)"
+stale_start dead
+FAKE_QEMU=hang vm_cmd start --json
+check "a dead starter: vm start starts a VM" false "$(vm_field already_running)"
 check "a dead starter: vm start stops the leftover VM" stopped "$(qemu_left2 "$pid")"
+vm_cmd stop
+stale_start reused
+FAKE_QEMU=exit:0 run --json "$tmp/prog"
+check "a reused owner pid: run boots a one-shot VM" one-shot "$(json_field vm)"
+check "a reused owner pid: run succeeds" 0 "$status"
+check "a reused owner pid: run stops the leftover VM" stopped "$(qemu_left2 "$pid")"
 vm_stop_all
 
 # Ctrl-C during vm start leaves no QEMU, no state and no lock. A background process ignores SIGINT

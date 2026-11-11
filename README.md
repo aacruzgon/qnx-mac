@@ -415,7 +415,8 @@ The VM and one-shot `run`s use one lock. `vm start` while a one-shot run holds t
 one-shot `run` while `vm start` is booting, fails with a clear message. The lock is a kernel `flock`
 that the VM's QEMU holds, so a killed QEMU, a killed `vm start` or a rebooted Mac can't leave it
 stuck: `vm status` checks the QEMU process is really that QEMU and that SSH answers, and `vm start`
-recovers from stale state by itself. Ctrl-C during `vm start` leaves no QEMU behind.
+recovers from stale state by itself. A `vm start` killed while booting leaves a VM nobody will hand
+over; `vm status`, `vm start` and `run` take it for stopped and stop its QEMU. Ctrl-C during `vm start` leaves no QEMU behind.
 
 `vm start` rebuilds the image when its inputs change: the settings (the options passed to
 `mkqnximage`, what is added to the image, `sshd`'s options among them, the SSH key, the tools image's
