@@ -126,6 +126,11 @@ In the same way, `share/qnx-mac/include/setjmp.h` adds one declaration ahead of 
 `<csetjmp>` gives `longjmp()` on its first declaration, and GCC doesn't. `setjmp()` and `longjmp()`
 are unchanged. The other SDP headers compile with Clang as with qcc.
 
+Include directories are searched in qcc's order, wherever they are on the command line: `-I`, then
+`-isystem` in the order given, then libc++'s headers (C++), qnx-mac's two headers and the SDP's, then
+Clang's own, then `-idirafter`. So a header in your `-isystem` directory, such as a vendored `zlib.h`
+in a CMake `SYSTEM` include directory, replaces the SDP's of the same name, as it would with qcc.
+
 `-lpthread`, `-lrt` and `-ldl` are accepted and dropped, because QNX's libc provides those
 functions and the libraries don't exist. Set `QNX_MAC_VERBOSE=1` to see the commands that run.
 

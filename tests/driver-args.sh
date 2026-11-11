@@ -6,6 +6,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 bin="$root/bin"
+sysroot="${QNX_MAC_SYSROOT:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/qnx800}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -198,13 +199,57 @@ dependency_paths() {
 }
 check "-MD names Clang's headers through \$QNX_MAC_LLVM" dependency_paths
 
-# A user's -isystem comes after Clang's own headers, as before, and a user's -nostdinc is harmless.
-user_isystem() {
-  mkdir -p user-sys && echo '#define USER_FLOAT_H 1' > user-sys/float.h &&
-    printf '#include <float.h>\n#ifdef USER_FLOAT_H\n#error the user float.h won\n#endif\n' > user-sys.c &&
-    "$bin/qnx-clang" -isystem user-sys -c user-sys.c -o user-sys.o
+# refused_value <option>: the option at the end of the command line, without its value, is refused.
+refused_value() {
+  ! "$bin/qnx-clang" -c b.c -o t.o "$1" > refused.log 2>&1 && grep -q -e "$1 needs" refused.log
 }
-check "a user's -isystem comes after Clang's headers" user_isystem
+
+# The user's include directories go where qcc puts them, wherever they are on the command line:
+# -I first, then -isystem in order, then libc++'s and the SDP's headers, the compiler's own, and
+# -idirafter last; -iquote only for "...". qnx-mac's override directory comes just before the SDP's.
+mkdir -p "$work/order/inc" "$work/order/sys1" "$work/order/sys2" "$work/order/quote" "$work/order/after"
+user_search_order() {
+  local driver="$1" lang="$2" list expected
+  shift 2
+  list="$("$bin/$driver" -isystem order/sys1 -I order/inc -iquote order/quote -idirafter order/after \
+    -isystemorder/sys2 "$@" -E -v -x "$lang" /dev/null -o /dev/null 2>&1 |
+    sed -n '/^#include "..." search starts here:$/,/^End of search list\.$/p' | sed 's/^ //')"
+  printf '%s\n' "$list"
+  expected="$(printf '%s\n' '#include "..." search starts here:' order/quote '#include <...> search starts here:' \
+    order/inc order/sys1 order/sys2)"
+  [[ "$lang" == c++ ]] && expected="$expected"$'\n'"$sysroot/target/qnx/usr/include/c++/v1"
+  expected="$expected"$'\n'"$root/share/qnx-mac/include"$'\n'"$sysroot/target/qnx/usr/include"
+  expected="$expected"$'\n'"$(sed -n '/lib\/clang\/[^/]*\/include$/p' <<< "$list")"$'\n'order/after$'\n''End of search list.'
+  diff <(echo "$expected") <(echo "$list")
+}
+check "the user's -I, -iquote, -isystem and -idirafter are where qcc puts them (C)" user_search_order qnx-clang c
+check "the user's -I, -iquote, -isystem and -idirafter are where qcc puts them (C++)" user_search_order qnx-clang++ c++
+check "the user's include directories are where qcc puts them, with -c" user_search_order qnx-clang c -c
+# A one-step build compiles with the same order.
+user_isystem_link() {
+  local line
+  line="$(QNX_MAC_VERBOSE=1 "$bin/qnx-clang" -isystem order/sys1 c-main.c -o isystem-link 2>&1)" || return 1
+  line="$(grep -- ' -c ' <<< "$line")"
+  printf '%s\n' "$line"
+  [[ "$line" == *"-isystem order/sys1 -isystem $root/share/qnx-mac/include -isystem "* ]]
+}
+check "a one-step build puts the user's -isystem before the driver's" user_isystem_link
+check "-isystem without a directory is refused" refused_value -isystem
+# As with qcc, a header in the user's -isystem replaces the SDP's and the compiler's of that name,
+# such as a vendored zlib.h from a CMake imported target, and a user's -I or -isystem
+# <aarch64/atomic.h> replaces qnx-mac's.
+mkdir -p "$work/vendor/aarch64"
+echo '#define VENDORED_ZLIB 1' > "$work/vendor/zlib.h"
+echo '#define USER_FLOAT_H 1' > "$work/vendor/float.h"
+printf '#define USER_ATOMIC 1\n' > "$work/vendor/aarch64/atomic.h"
+printf '#include <zlib.h>\n#include <float.h>\n#ifndef VENDORED_ZLIB\n#error the SDP zlib.h won\n#endif\n#ifndef USER_FLOAT_H\n#error the compiler float.h won\n#endif\n' \
+  > "$work/vendor.c"
+check "a user's -isystem header replaces the SDP's and the compiler's" "$bin/qnx-clang" -isystem vendor -c vendor.c -o vendor.o
+printf '#include <atomic.h>\n#ifndef USER_ATOMIC\n#error qnx-mac aarch64/atomic.h won\n#endif\n' > "$work/user-atomic.c"
+check "a user's -isystem <aarch64/atomic.h> replaces qnx-mac's" "$bin/qnx-clang" -isystem vendor -c user-atomic.c -o user-atomic.o
+check "a user's -I <aarch64/atomic.h> replaces qnx-mac's" "$bin/qnx-clang" -I vendor -c user-atomic.c -o user-atomic.o
+check "a user's -isystem <aarch64/atomic.h> replaces qnx-mac's (C++)" \
+  "$bin/qnx-clang++" -isystem vendor -x c++ -c user-atomic.c -o user-atomic.o
 check "a user's -nostdinc doesn't warn" "$bin/qnx-clang" -nostdinc -Werror -c deps.c -o nostdinc.o
 
 # Printing the flags needs the headers, not the libraries.

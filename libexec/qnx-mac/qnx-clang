@@ -131,10 +131,13 @@ compile_flags=(
   -D__unix
   -D__LITTLEENDIAN__
 )
+# The directories searched for <...> after the user's -I and -isystem, in qcc's order: libc++'s
+# headers for C++, then the SDP's, then the compiler's own.
+include_flags=()
 if [[ "$lang" == c++ ]]; then
   # QNX_LIBM_BUILTINS selects the branch of QNX's libc++ <cmath> headers that works with Clang.
-  compile_flags+=(-nostdinc++ -fexceptions -D__DEPRECATED -DQNX_LIBM_BUILTINS
-    -isystem "$target/usr/include/c++/v1")
+  compile_flags+=(-nostdinc++ -fexceptions -D__DEPRECATED -DQNX_LIBM_BUILTINS)
+  include_flags=(-isystem "$target/usr/include/c++/v1")
   driver="$QNX_MAC_LLVM/bin/clang++"
 else
   # GCC lets a program's definition of a function replace a shared library's, even for calls from
@@ -148,11 +151,11 @@ fi
 # qnx-mac's headers come before the SDP's: <aarch64/atomic.h>, because the SDP's doesn't compile
 # with Clang, and <setjmp.h>, which declares longjmp() so that libc++'s <csetjmp> compiles with Clang,
 # then includes the SDP's. They are the only files in that directory, so this changes nothing else.
-compile_flags+=(-isystem "$prefix/share/qnx-mac/include" -isystem "$target/usr/include"
+include_flags+=(-isystem "$prefix/share/qnx-mac/include" -isystem "$target/usr/include"
   ${builtin_include[@]+"${builtin_include[@]}"})
 
 if [[ "$print_flags" == true ]]; then
-  printf '%s\n' "${compile_flags[@]}"
+  printf '%s\n' "${compile_flags[@]}" "${include_flags[@]}"
   exit 0
 fi
 
@@ -188,15 +191,28 @@ for arg in "$@"; do
   esac
 done
 
-# Look for -shared and for the options that stop before linking. Skip option values: in
-# `-Xlinker -E`, -E is for the linker, not a request to preprocess.
+# Look for -shared and for the options that stop before linking, and take out the user's -isystem
+# directories. Skip option values: in `-Xlinker -E`, -E is for the linker, not a request to
+# preprocess.
 compile_only=false
 shared=false
 skip=false
+user_isystem=()
+isystem_value=false
 args=()
 for arg in "$@"; do
-  if [[ "$skip" == true ]]; then
+  if [[ "$isystem_value" == true ]]; then
+    isystem_value=false
+    user_isystem+=(-isystem "$arg")
+    continue
+  elif [[ "$skip" == true ]]; then
     skip=false
+  elif [[ "$arg" == -isystem ]]; then
+    isystem_value=true
+    continue
+  elif [[ "$arg" == -isystem?* ]]; then
+    user_isystem+=(-isystem "${arg#-isystem}")
+    continue
   elif [[ "$arg" == -* ]] && takes_value "$arg"; then
     skip=true
   else
@@ -207,7 +223,14 @@ for arg in "$@"; do
   fi
   args+=("$arg")
 done
+[[ "$isystem_value" == false ]] || die "-isystem needs a directory"
 set -- ${args[@]+"${args[@]}"}
+
+# qcc searches the user's -isystem directories, in their order, before its own: before libc++'s and
+# the SDP's headers, and before qnx-mac's overrides, so that a user's <aarch64/atomic.h> wins as it
+# would with qcc. -I comes before both and -idirafter after both, as with qcc, wherever they are on
+# the command line. --print-compile-flags prints the same flags without the user's.
+compile_flags+=(${user_isystem[@]+"${user_isystem[@]}"} "${include_flags[@]}")
 
 # qcc -shared compiles as position-independent code with -fpic and defines PIC, even with -c, and
 # GCC leaves out __AARCH64_CMODEL_SMALL__ for -fpic. These come before the arguments, so a -fPIC of
