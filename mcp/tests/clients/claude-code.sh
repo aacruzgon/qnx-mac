@@ -29,7 +29,7 @@ prompt="Call the qnx_status tool of the qnx-mac server, then answer with one lin
 if [[ "${1:-}" == --run ]]; then
   prompt="Use the qnx-mac tools: build examples/hello/hello.cpp into build/mcp-client/hello with qnx_build, run it on QNX with qnx_run (wait with qnx_job_wait while it is running), and answer with the program's first line of output only."
 fi
-answer="$(cd "$root" && claude -p --strict-mcp-config --mcp-config "$work/mcp.json" --allowedTools 'mcp__qnx-mac__*' "$prompt" 2>&1)"
+answer="$(cd "$root" && claude -p "$prompt" --strict-mcp-config --mcp-config "$work/mcp.json" --allowedTools 'mcp__qnx-mac__*' 2>&1)"
 echo "claude said: $answer"
 if [[ "${1:-}" == --run ]]; then
   check "the program's output came back" "Hello" "$answer"

@@ -27,7 +27,35 @@ fn generate<T: JsonSchema>(settings: SchemaSettings) -> Arc<JsonObject> {
     if object.get("type").is_none() {
         object.insert("type".into(), serde_json::Value::String("object".into()));
     }
-    Arc::new(object)
+    let mut value = serde_json::Value::Object(object);
+    drop_number_formats(&mut value);
+    match value {
+        serde_json::Value::Object(object) => Arc::new(object),
+        _ => Arc::new(JsonObject::new()),
+    }
+}
+
+/// Removes the number formats schemars writes (`uint32`, `int64`, `double`): they come from `OpenAPI`,
+/// not JSON Schema, and validators such as Claude Code's warn about each one they don't know.
+fn drop_number_formats(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(object) => {
+            let number_format = object
+                .get("format")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|format| {
+                    ["int", "uint", "float", "double"]
+                        .iter()
+                        .any(|kind| format.starts_with(kind))
+                });
+            if number_format {
+                object.remove("format");
+            }
+            object.values_mut().for_each(drop_number_formats);
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(drop_number_formats),
+        _ => {}
+    }
 }
 
 /// The input schema for a tool taking `T`: what `T` accepts.
@@ -58,6 +86,14 @@ fn walk(value: &serde_json::Value, path: &str, found: &mut Vec<String>) {
                 let here = format!("{path}/{key}");
                 if key == "$ref" || key == "$defs" || key == "definitions" {
                     found.push(format!("{here} is a reference"));
+                }
+                if key == "format"
+                    && let Some(format) = child.as_str()
+                    && !["date-time", "uri", "email"].contains(&format)
+                {
+                    found.push(format!(
+                        "{here} is a format JSON Schema doesn't define: {format}"
+                    ));
                 }
                 if key == "properties"
                     && let Some(properties) = child.as_object()
@@ -101,6 +137,8 @@ mod tests {
     struct Inner {
         /// A number.
         n: u32,
+        /// Another.
+        f: f64,
     }
 
     #[derive(JsonSchema, serde::Serialize)]
@@ -115,6 +153,14 @@ mod tests {
         assert!(schema.get("title").is_none());
         let text = serde_json::to_string(&*schema).unwrap();
         assert!(!text.contains("$ref"), "{text}");
+        assert!(
+            !text.contains("format"),
+            "number formats are dropped: {text}"
+        );
+        assert!(
+            text.contains("\"minimum\":0"),
+            "a u32 keeps its minimum: {text}"
+        );
     }
 
     #[test]
