@@ -452,7 +452,9 @@ The toolchain file does what a Linux-style project expects on QNX:
 - `tests/abi-check.sh` compares every predefined macro that decides the ABI (type sizes, alignments,
   `char` and `wchar_t` signedness, `long double` format, atomics, PIE, enum size, architecture
   features, the default language standard, QNX and language macros) with qcc's, for C and C++. All
-  137 C and 142 C++ macros match. With `-shared` it compares the position-independence macros too.
+  137 C and 142 C++ macros match. It also compares the position-independence and code-model macros
+  for 16 combinations of `-shared`, `-fpic`, `-fPIC`, `-fpie`, `-fno-pic` and `-mcmodel`, and the
+  macros that `<atomic.h>`, `<setjmp.h>` and `<csetjmp>` add.
 - `tests/driver-args.sh` and `tests/cli.sh` check argument handling, `setup`, `build` and
   `container` on the Mac, without QNX; `tests/cli.sh` uses a fake `docker`.
 - `tests/cmake.sh` builds a project with an executable, a static library, a shared library and

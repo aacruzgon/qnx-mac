@@ -339,6 +339,24 @@ user_pic_wins() {
   macros="$("$bin/qnx-clang" -shared -fPIC -E -dM -x c /dev/null)" && grep -qx '#define __PIC__ 2' <<< "$macros"
 }
 check "-shared with the user's -fPIC: the user's wins" user_pic_wins
+# __AARCH64_CMODEL_SMALL__, as qcc defines it: not when the last of the PIC options is -fpic or -fpie
+# (-shared counts as -fpic before the user's), and not for another code model. tests/abi-check.sh
+# compares these with qcc's.
+cmodel_small() {
+  local expected="$1" macros
+  shift
+  macros="$("$bin/qnx-clang" "$@" -E -dM -x c /dev/null)" || return 1
+  if [[ "$expected" == yes ]]; then
+    grep -qx '#define __AARCH64_CMODEL_SMALL__ 1' <<< "$macros"
+  elif grep -q '__AARCH64_CMODEL_SMALL__' <<< "$macros"; then
+    return 1
+  fi
+}
+check "__AARCH64_CMODEL_SMALL__ with -shared -fPIC, as qcc" cmodel_small yes -shared -fPIC
+check "__AARCH64_CMODEL_SMALL__ with -shared -fno-pic, as qcc" cmodel_small yes -shared -fno-pic
+check "no __AARCH64_CMODEL_SMALL__ with -fpic, as qcc" cmodel_small no -fpic
+check "no __AARCH64_CMODEL_SMALL__ with -fPIC -fpie, as qcc" cmodel_small no -fPIC -fpie
+check "no __AARCH64_CMODEL_SMALL__ with -mcmodel=tiny -fPIC" cmodel_small no -mcmodel=tiny -fPIC
 linker_value_is_not_shared() {
   local macros
   macros="$("$bin/qnx-clang" -Xlinker -shared -E -dM -x c /dev/null)" && grep -q '__PIE__' <<< "$macros"

@@ -56,23 +56,35 @@ for lang in c c++; do
   fi
 done
 
-# qcc -shared compiles position-independent code instead of position-independent executables.
-shared_macros() {
-  grep -E '^#define (__PIC__|__pic__|__PIE__|__pie__|__AARCH64_CMODEL_SMALL__|PIC) ' | LC_ALL=C sort
-}
+# The position-independence and code-model macros, which depend on -shared and on the last of
+# -fpic, -fPIC, -fpie, -fPIE and their -fno- forms: GCC leaves out __AARCH64_CMODEL_SMALL__ with
+# -fpic or -fpie. CMake compiles a shared library's objects with -fPIC and links with -shared.
+pic_options=("-shared" "-shared -fPIC" "-shared -fpic" "-shared -fPIE" "-shared -fno-pic" "-shared -fno-pie"
+  "-fpic" "-fPIC" "-fpie" "-fPIC -fpic" "-fpic -fPIE" "-fpic -fno-pie" "-fno-pic" "-mcmodel=small -fpic"
+  "-mcmodel=tiny" "-mcmodel=tiny -fpic")
+printf '%s\n' "${pic_options[@]}" > "$workdir/pic-options.txt"
+# The macros for each line of pic-options.txt, one line each, for qcc in the container and for
+# qnx-clang here. The options are split into words on purpose.
+cat > "$workdir/pic-macros.sh" <<'EOF'
+while IFS= read -r options; do
+  printf '%s|' "$options"
+  "$@" $options -E -dM empty.c 2>&1 | grep -E '^#define (__AARCH64_CMODEL_[A-Z_]*__|__PIC__|__pic__|__PIE__|__pie__|PIC) ' |
+    LC_ALL=C sort | tr '\n' ' '
+  echo
+done < pic-options.txt
+EOF
 (
   cd "$workdir"
-  "$root/bin/qnx-mac" container qcc -Vgcc_ntoaarch64le -shared -E -dM empty.c </dev/null > qcc-shared.txt
+  "$root/bin/qnx-mac" container sh pic-macros.sh qcc -Vgcc_ntoaarch64le </dev/null > qcc-pic.txt
+  sh pic-macros.sh "$root/bin/qnx-clang" > clang-pic.txt
 )
-"$root/bin/qnx-clang" -shared -E -dM -x c "$workdir/empty.c" > "$workdir/clang-shared.txt"
-shared_macros < "$workdir/qcc-shared.txt" > "$workdir/q"
-shared_macros < "$workdir/clang-shared.txt" > "$workdir/k"
-count="$(wc -l < "$workdir/q" | tr -d ' ')"
-if [[ "$count" -ge 3 ]] && diff -q "$workdir/q" "$workdir/k" >/dev/null; then
-  echo "abi-check: ok -shared ($count position-independence macros match qcc)"
+count="$(grep -c 'CMODEL' "$workdir/qcc-pic.txt" || true)"
+if [[ "$(wc -l < "$workdir/qcc-pic.txt" | tr -d ' ')" == "${#pic_options[@]}" && "$count" -ge 3 ]] &&
+  diff -q "$workdir/qcc-pic.txt" "$workdir/clang-pic.txt" >/dev/null; then
+  echo "abi-check: ok position-independence and code-model macros match qcc for ${#pic_options[@]} option sets"
 else
-  echo "abi-check: FAIL -shared (< qcc, > qnx-clang, $count macros)"
-  diff "$workdir/q" "$workdir/k" | grep '^[<>]' || true
+  echo "abi-check: FAIL position-independence and code-model macros (< qcc, > qnx-clang)"
+  diff "$workdir/qcc-pic.txt" "$workdir/clang-pic.txt" | grep '^[<>]' || true
   status=1
 fi
 

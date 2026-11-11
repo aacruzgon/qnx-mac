@@ -199,6 +199,8 @@ shared=false
 skip=false
 user_isystem=()
 isystem_value=false
+pic_level=""
+code_model=small
 args=()
 for arg in "$@"; do
   if [[ "$isystem_value" == true ]]; then
@@ -219,6 +221,10 @@ for arg in "$@"; do
     case "$arg" in
       -c | -S | -E | -M | -MM | -fsyntax-only) compile_only=true ;;
       -shared) shared=true; continue ;;
+      -fpic | -fpie) pic_level=1 ;;
+      -fPIC | -fPIE) pic_level=2 ;;
+      -fno-pic | -fno-PIC | -fno-pie | -fno-PIE) pic_level=0 ;;
+      -mcmodel=*) code_model="${arg#-mcmodel=}" ;;
     esac
   fi
   args+=("$arg")
@@ -232,11 +238,18 @@ set -- ${args[@]+"${args[@]}"}
 # the command line. --print-compile-flags prints the same flags without the user's.
 compile_flags+=(${user_isystem[@]+"${user_isystem[@]}"} "${include_flags[@]}")
 
-# qcc -shared compiles as position-independent code with -fpic and defines PIC, even with -c, and
-# GCC leaves out __AARCH64_CMODEL_SMALL__ for -fpic. These come before the arguments, so a -fPIC of
-# the user's (which CMake passes) wins. Clang uses the last of -fPIE and -fpic.
+# qcc -shared compiles as position-independent code with -fpic and defines PIC, even with -c. These
+# come before the arguments, so a -fPIC of the user's (which CMake passes) wins: Clang and GCC use the
+# last of -fpic, -fPIC, -fpie, -fPIE and their -fno- forms.
 if [[ "$shared" == true ]]; then
-  compile_flags+=(-fpic -DPIC=1 -U__AARCH64_CMODEL_SMALL__)
+  compile_flags+=(-fpic -DPIC=1)
+  [[ -n "$pic_level" ]] || pic_level=1
+fi
+# GCC's small code model with -fpic or -fpie (the 4 GiB GOT of level 2 replaced by a 32 KiB one) is
+# a model of its own, for which it leaves out __AARCH64_CMODEL_SMALL__. Clang defines it for every
+# PIC level.
+if [[ "$pic_level" == 1 && "$code_model" == small ]]; then
+  compile_flags+=(-U__AARCH64_CMODEL_SMALL__)
 fi
 
 # Without a link step, every argument goes to Clang unchanged.
