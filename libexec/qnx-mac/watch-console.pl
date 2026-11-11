@@ -48,8 +48,11 @@ my $fh;
 
 sub handle_line {
     my ($line) = @_;
-    $line =~ s/\r+$//;    # the console ends lines with \r\n
+    # The console turns each \n into \r\n: one \r goes, so that a program's own \r at the end of a
+    # line stays, as in a persistent VM.
+    $line =~ s/\r$//;
     if (!defined $booted_at) {
+        $line =~ s/\r+$//;
         if (index($line, "$token start") >= 0) {
             $booted_at = time;
             printf STDERR "qnx-mac: QNX booted in %.0fs, running the program\n", $booted_at - $begin

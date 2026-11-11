@@ -402,10 +402,21 @@ escapes that and keeps running until `qnx-mac vm stop`.
 The run's directory is first on `LD_LIBRARY_PATH`, so shared libraries installed with `--file` are
 found, as in a one-shot run.
 
-Differences from a one-shot run: the program's standard output is a pipe, so C `stdio` buffers it
-(flush, or use `setvbuf`, to see output before a crash); `--console` has no effect; and files the
-program writes outside its run directory stay in the VM until it stops. Programs in the persistent
-VM can use `127.0.0.1` too; the network stays isolated (`restrict=on`).
+A program sees the same environment in both modes (the variables `sshd` adds, such as
+`SSH_CONNECTION` and `USER`, are removed, and `LD_LIBRARY_PATH` is its directory followed by QNX's
+usual path), and its output comes back the same: in a one-shot run only the `\r` that QNX's console
+adds before each `\n` is removed, so a program's own `\r` stays in both. What still differs:
+
+- Standard output is a pipe, not a terminal, so C `stdio` buffers it in blocks rather than lines:
+  output still in the buffer when the program crashes is lost (`printf("x\n"); abort();` shows `x`
+  in a one-shot run and nothing here). Call `fflush`, or `setvbuf(stdout, NULL, _IOLBF, 0)`.
+- `argv[0]` is `/tmp/qnx-mac-<unique>/<name>` rather than `/system/qnx-mac/<name>`, and the working
+  directory is that directory rather than `/data/var/tmp`.
+- `--console` has no effect.
+- Files the program writes outside its run directory stay on the VM's disk, also across `vm stop`
+  and `vm start` (`/tmp` is on the persistent `/data` partition), until the image is rebuilt.
+
+Programs in the persistent VM can use `127.0.0.1` too; the network stays isolated (`restrict=on`).
 
 SSH is forwarded on a free port on `127.0.0.1` only, never on other interfaces, with a key pair that
 qnx-mac generates under `$QNX_MAC_HOME/vm/persistent` (mode 600) and a known-hosts file of its own, so

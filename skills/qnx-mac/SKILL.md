@@ -141,7 +141,7 @@ same status as `exit_code`, so `$?` works in scripts too.
 | `signal` | For a status of 128 plus a signal number, the signal it probably was (`"SIGSEGV"` for 139), else null |
 | `vm` | Where it ran: `"persistent"` (deployed into a running VM from `qnx-mac vm start`) or `"one-shot"` (booted for this run) |
 | `boot_seconds`, `run_seconds` | Time to boot QNX (0 in a persistent VM) and time the program ran; null if it didn't get that far |
-| `output` | The program's stdout and stderr, interleaved, with `\r\n` turned into `\n` |
+| `output` | The program's stdout and stderr, interleaved, as it wrote them (a one-shot run removes only the `\r` QNX's console adds before each `\n`) |
 | `stdout`, `stderr` | The two streams separately; invalid UTF-8 becomes U+FFFD |
 | `deploy_seconds` | Persistent VM only: time to copy the program in |
 | `error` | Only on 124, 125, 126 or an interrupt: what went wrong |
@@ -176,8 +176,11 @@ How a run works, and what it means for testing:
   letters, digits and `. _ + -`. To find a data file in both modes, open `<dirname of argv[0]>/<name>`.
   That directory is on `LD_LIBRARY_PATH` in both modes, so shared libraries installed with `--file`
   are found, by `dlopen` too.
-- In a persistent VM, stdout is a pipe, so `stdio` buffers it: call `fflush` or `setvbuf` before a
-  crash you want to see output from. A timeout kills the program but keeps the VM running.
+- In a persistent VM, stdout is a pipe, not a terminal, so `stdio` buffers it in blocks: output not
+  yet flushed when the program crashes is lost. Call `fflush`, or `setvbuf(stdout, NULL, _IOLBF, 0)`
+  at the start, when you need output from before a crash. `argv[0]` is under `/tmp/qnx-mac-<unique>/`
+  there; the environment is the same as in a one-shot run. A timeout kills the program but keeps
+  the VM running. Files written outside the run's directory stay on the VM's disk across restarts.
 - Output is collected until the program exits. Output from a background process it started is
   lost after that, so wait for children before returning. In a persistent VM, children still
   running in the program's process group are then killed; a daemon that called `setsid` escapes

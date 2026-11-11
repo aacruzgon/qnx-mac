@@ -128,6 +128,16 @@ check "run: invalid UTF-8 and control characters give valid JSON" valid "$(valid
 run "$probe" stdin
 check "run: stdin is empty" "stdin was empty" "$(json "$result" stdout)"
 
+# The same output and environment as in a one-shot run (checked again below): carriage returns kept,
+# and none of the variables sshd adds.
+cr_output="$(printf 'a\r\nb\rc\n\r\nd\r')"
+run "$probe" cr
+check "run: carriage returns are kept" "$cr_output" "$(json "$result" stdout)"
+run "$probe" env
+check "run: no variables from sshd" "" "$(json "$result" stdout | grep -E '^(SSH_[A-Z_]*|USER|LOGNAME|SHELL|MAIL)=' || true)"
+check "run: QNX's library path after the run's directory" 1 \
+  "$(json "$result" stdout | grep -cE '^LD_LIBRARY_PATH=/tmp/qnx-mac-[0-9a-f]+:/proc/boot:/system/lib:/system/lib/dll$')"
+
 run "$probe" abort
 check "run: a crash gives 128+signal" 134 "$status"
 check "run: the signal is named" SIGABRT "$(json "$result" signal)"
@@ -257,6 +267,11 @@ check "one-shot --json: shared library, one-shot VM" one-shot "$(json "$result" 
 run "$probe" streams
 check "one-shot: separate stderr" "to stderr" "$(json "$result" stderr)"
 check "one-shot: separate stdout" "to stdout" "$(json "$result" stdout)"
+run "$probe" cr
+check "one-shot: carriage returns are kept" "$cr_output" "$(json "$result" stdout)"
+run "$probe" abort
+check "one-shot: a crash gives 128+signal" 134 "$status"
+check "one-shot: the shell's message stays out" "" "$(json "$result" stderr)"
 
 if [[ $failures -gt 0 ]]; then
   echo "vm-tests: $failures FAILED"

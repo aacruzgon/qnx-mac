@@ -61,7 +61,7 @@ if [[ "$FAKE_QEMU" == exit:* ]]; then
   for arg in "$@"; do [[ "$arg" == file:* ]] && console="${arg#file:}"; done
   token="$(sed -n 's/^echo "\(qnx-mac-[0-9a-f]*\) start"$/\1/p' \
     "$QNX_MAC_HOME/vm/image/local/snippets/post_start.custom")"
-  printf 'booting\r\n%s start\r\na\rb\r\n\xff\xfe\r\n%s err from stderr\r\n%s exit %s\r\n' \
+  printf 'booting\r\n%s start\r\na\rb\r\n\xff\xfe\r\nc\r\r\n%s err from stderr\r\n%s exit %s\r\n' \
     "$token" "$token" "$token" "${FAKE_QEMU#exit:}" > "$console"
 fi
 # Like QEMU, it stops on SIGTERM, SIGINT and SIGHUP even if they were ignored when it started.
@@ -163,6 +163,7 @@ case "${FAKE_PROG:-exit:0}" in
   sleep) echo "$$" > "$FAKE_DIR/fake-prog-pid"; echo waiting; sleep 120 ;;
   cwd) pwd ;;
   libpath) printf '%s\n%s\n' "$PWD" "$LD_LIBRARY_PATH" ;;
+  env) env ;;
   orphan) sleep 60 & echo "$!" > "$FAKE_DIR/fake-orphan-pid"; echo left ;;
   big) head -c 3000000 /dev/zero | tr '\0' x; echo; echo done >&2 ;;
 esac
@@ -220,9 +221,9 @@ check "the lock is removed after the run" removed "$(lock)"
 FAKE_QEMU=exit:139 run --json "$tmp/prog"
 check "invalid UTF-8 output: valid JSON" valid "$(valid_json "$tmp/out")"
 check "JSON signal" SIGSEGV "$(json_field signal)"
-check "JSON stdout" "$(printf 'a\rb\n\xef\xbf\xbd\xef\xbf\xbd')" "$(json_field stdout)"
+check "JSON stdout" "$(printf 'a\rb\n\xef\xbf\xbd\xef\xbf\xbd\nc\r')" "$(json_field stdout)"
 check "JSON stderr" "from stderr" "$(json_field stderr)"
-check "JSON output has both" "$(printf 'a\rb\n\xef\xbf\xbd\xef\xbf\xbd\nfrom stderr')" "$(json_field output)"
+check "JSON output has both" "$(printf 'a\rb\n\xef\xbf\xbd\xef\xbf\xbd\nc\r\nfrom stderr')" "$(json_field output)"
 check "JSON vm field" one-shot "$(json_field vm)"
 check "with --json too, the install directory is on the library path" /system/qnx-mac \
   "$(env -u LD_LIBRARY_PATH /bin/sh -c "$(sed -n '2,3p' "$home/vm/payload/.qnx-mac-run"); printf %s \"\$LD_LIBRARY_PATH\"")"
@@ -246,7 +247,7 @@ snippets="$home/vm/image/local/snippets"
 check "the program goes in /system/qnx-mac" 1 "$(grep -c "^\[perms=755\] qnx-mac/prog=" "$snippets/system_files.custom")"
 check "no arguments in the preprocessed snippet" "" "$(grep -e BIN_PATH -e define "$snippets/post_start.custom")"
 check "arguments reach the command line verbatim" "$(printf '[%s]\n' /system/qnx-mac/prog "${args[@]}")" \
-  "$(sed -e '1,3d' -e "s/^exec /printf '[%s]\\\\n' /" "$home/vm/payload/.qnx-mac-run" | /bin/sh)"
+  "$(sed -e '1,6d' -e '$d' -e "s/^exec /printf '[%s]\\\\n' /" "$home/vm/payload/.qnx-mac-run" | /bin/sh)"
 # A library installed with --file is next to the program, where QNX's loader doesn't look.
 check "the install directory goes on the library path" /system/qnx-mac:/other \
   "$(LD_LIBRARY_PATH=/other /bin/sh -c "$(sed -n '2,3p' "$home/vm/payload/.qnx-mac-run"); printf %s \"\$LD_LIBRARY_PATH\"")"
@@ -496,9 +497,13 @@ FAKE_SSH_REFUSE=2 FAKE_PROG=exit:0 run --json "$tmp/prog"
 check "run: survives connections refused under load" 0 "$status"
 
 # The deploy directory goes first on the library path, as /system/qnx-mac does in a one-shot run.
-FAKE_PROG=libpath run --json "$tmp/prog"
+env -u LD_LIBRARY_PATH FAKE_PROG=libpath QNX_MAC_HOME="$home" "$root/bin/qnx-mac" run --json "$tmp/prog" >"$tmp/out" 2>"$tmp/err"
 deployed="$(json_field stdout | sed -n 1p)"
-check "run: the deploy directory is on the library path" "$deployed" "$(json_field stdout | sed -n 2p)"
+check "run: the deploy directory is on QNX's library path" "$deployed:/proc/boot:/system/lib:/system/lib/dll" \
+  "$(json_field stdout | sed -n 2p)"
+# The program's environment is a one-shot run's, without the variables sshd adds.
+SSH_CLIENT=x SSH_CONNECTION=x USER=x LOGNAME=x SHELL=/bin/sh FAKE_PROG=env run --json "$tmp/prog"
+check "run: no variables from sshd" "" "$(json_field stdout | grep -E '^(SSH_[A-Z_]*|USER|LOGNAME|SHELL|MAIL)=')"
 LD_LIBRARY_PATH=/other FAKE_PROG=libpath run --json "$tmp/prog"
 deployed="$(json_field stdout | sed -n 1p)"
 check "run: the existing library path is kept after it" "$deployed:/other" "$(json_field stdout | sed -n 2p)"
