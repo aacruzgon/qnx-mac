@@ -50,6 +50,11 @@ if command -v ninja >/dev/null; then
   tools_path="$(dirname "$(command -v ninja)"):$tools_path"
 fi
 clean_env=(env -i HOME="$HOME" PATH="$tools_path" TMPDIR="${TMPDIR:-/tmp}")
+# qnx-mac's own settings pass through: the toolchain file and the drivers must find the same target
+# files as $sysroot.
+for setting in QNX_MAC_HOME QNX_MAC_SYSROOT QNX_MAC_LLVM QNX_MAC_LLD; do
+  [[ -z "${!setting:-}" ]] || clean_env+=("$setting=${!setting}")
+done
 
 # qnx-mac env is how a user finds the file without knowing where qnx-mac is.
 toolchain_from_env() {
@@ -216,15 +221,18 @@ else
   echo "skip Ninja (ninja isn't installed)"
 fi
 
-# configure_with <setting> <build dir>: configure the project with a setting of qnx-mac's.
+# configure_with <build dir> <setting>...: configure the project with settings of qnx-mac's.
 configure_with() {
-  "${clean_env[@]}" "$1" cmake -G "Unix Makefiles" -S "$root/tests/cmake" -B "$2" \
+  local dir="$1"
+  shift
+  "${clean_env[@]}" "$@" cmake -G "Unix Makefiles" -S "$root/tests/cmake" -B "$dir" \
     -DCMAKE_TOOLCHAIN_FILE="$toolchain"
 }
 
-# QNX_MAC_SYSROOT and QNX_MAC_HOME set the target files as in libexec/qnx-mac/config.sh.
+# QNX_MAC_SYSROOT and QNX_MAC_HOME set the target files as in libexec/qnx-mac/config.sh; an empty
+# QNX_MAC_SYSROOT counts as unset.
 moved_sysroot() {
-  ln -s "$sysroot" moved-sysroot && configure_with "QNX_MAC_SYSROOT=$work/moved-sysroot" moved
+  ln -s "$sysroot" moved-sysroot && configure_with moved "QNX_MAC_SYSROOT=$work/moved-sysroot"
   build="$work/moved"
   [[ "$(result SOCKET_LIBRARY)" == "$work/moved-sysroot/target/qnx/"* ]]
 }
@@ -232,7 +240,7 @@ check "QNX_MAC_SYSROOT moves the target files" moved_sysroot
 
 moved_home() {
   mkdir -p fake-home && ln -s "$sysroot" fake-home/qnx800 &&
-    configure_with "QNX_MAC_HOME=$work/fake-home" moved-home
+    configure_with moved-home "QNX_MAC_HOME=$work/fake-home" QNX_MAC_SYSROOT=
   build="$work/moved-home"
   [[ "$(result SOCKET_LIBRARY)" == "$work/fake-home/qnx800/target/qnx/"* ]]
 }
@@ -252,7 +260,7 @@ target_pkg_config() {
   mkdir -p "$dir/aarch64le/usr/lib/pkgconfig" &&
     printf 'prefix=/usr\nincludedir=${prefix}/include/qnxmac\n\nName: t\nDescription: test\nVersion: 1.0\nCflags: -I${includedir}\n' \
       > "$dir/aarch64le/usr/lib/pkgconfig/qnxmac-target.pc" &&
-    configure_with "QNX_MAC_SYSROOT=$work/pc-sysroot" pc-target || return 1
+    configure_with pc-target "QNX_MAC_SYSROOT=$work/pc-sysroot" || return 1
   build="$work/pc-target"
   echo "TARGET_PC_FOUND=$(result TARGET_PC_FOUND) TARGET_PC_INCLUDE_DIRS=$(result TARGET_PC_INCLUDE_DIRS)"
   [[ "$(result TARGET_PC_FOUND)" == 1 && "$(result TARGET_PC_INCLUDE_DIRS)" == "$dir/usr/include/qnxmac" ]]
@@ -261,7 +269,7 @@ check "pkg-config finds a package in the target files" target_pkg_config
 
 missing_sysroot() {
   local log
-  log="$(configure_with "QNX_MAC_SYSROOT=$work/no-such-sysroot" bad 2>&1)" && return 1
+  log="$(configure_with bad "QNX_MAC_SYSROOT=$work/no-such-sysroot" 2>&1)" && return 1
   grep -q "QNX target files not found" <<< "$log"
 }
 check "a missing sysroot gives a clear error" missing_sysroot
