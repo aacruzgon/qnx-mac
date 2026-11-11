@@ -595,8 +595,9 @@ EOF
   say "booting QNX 8.0 in QEMU"
   rm -f "$vm/console.log"
   qemu-system-aarch64 -machine virt-8.2 -cpu cortex-a710 -accel tcg -smp 2 -m 1G \
-    -no-reboot -display none -monitor none -nic none \
+    -no-reboot -display none -monitor none \
     -drive file="$vm/image/output/disk-qemu.vmdk",if=none,id=drv0 -device virtio-blk-device,drive=drv0 \
+    -netdev user,id=net0,restrict=on -device virtio-net-device,netdev=net0 \
     -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-device,rng=rng0 \
     -kernel "$vm/image/output/ifs.bin" -serial file:"$vm/console.log" </dev/null >"$vm/qemu.log" 2>&1 &
   QEMU_PID=$!

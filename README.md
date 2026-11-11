@@ -53,7 +53,7 @@ bin/qnx-mac run hello
 ```text
 qnx-mac: building the QNX image
 qnx-mac: booting QNX 8.0 in QEMU
-qnx-mac: QNX booted in 25s, running the program
+qnx-mac: QNX booted in 2s, running the program
 Hello from QNX 8.0.0 on QEMU_virt (qnx-mac)
 CPU clock: 62500000 cycles per second
 qnx-mac: exit status 0 after 0.0s
@@ -252,9 +252,12 @@ data, data), where GNU ld makes two.
 ### Running programs
 
 Each `qnx-mac run` builds a fresh image (about 3 seconds, or 11 the first time) and boots it, so a
-run takes about 30 seconds. QEMU emulates the CPU, so timings inside QNX don't reflect real
+run takes about 8 seconds. QEMU emulates the CPU, so timings inside QNX don't reflect real
 hardware. The program runs as root at the end of startup, from `/tmp` (which is `/data/var/tmp` on
-QNX), with no network and no standard input. It and its `--file` files are in `/system/qnx-mac`;
+QNX), with no standard input. Sockets work: QNX has a virtual network card and a loopback
+interface, so a program can talk to itself over `127.0.0.1`, but the network is isolated
+(QEMU's `restrict=on`), so it can't reach the Mac or the internet. It and its `--file` files are
+in `/system/qnx-mac`;
 their names can only use letters, digits and `. _ + -`. qnx-mac stops reading the output when the
 program exits, so output from a background process it started is lost after that. One virtual
 machine runs at a time, and Ctrl-C stops it, also while the image is being built. The image and

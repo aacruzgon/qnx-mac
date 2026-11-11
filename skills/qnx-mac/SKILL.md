@@ -115,7 +115,7 @@ qnx-mac run --json [--file <file>]... [--timeout <seconds>] <program> [args...]
 same status as `exit_code`, so `$?` works in scripts too.
 
 ```json
-{"ok":true,"exit_code":0,"signal":null,"boot_seconds":25.0,"run_seconds":0.0,"output":"three=3"}
+{"ok":true,"exit_code":0,"signal":null,"boot_seconds":2.1,"run_seconds":0.0,"output":"three=3"}
 ```
 
 | Field | Meaning |
@@ -137,12 +137,15 @@ same status as `exit_code`, so `$?` works in scripts too.
 
 How a run works, and what it means for testing:
 
-- Every run builds a fresh image and boots QNX, about 30 seconds, under CPU emulation. Put many
+- Every run builds a fresh image and boots QNX, about 8 seconds, under CPU emulation. Put many
   checks in one test program that prints a line per check and exits non-zero if any failed,
   rather than running many small programs.
 - One virtual machine at a time: run qnx-mac runs one after another, never in parallel.
-- The program runs as root from `/data/var/tmp`, with no network and no standard input (reads get
-  end of file). Arguments after the program are passed to it.
+- The program runs as root from `/data/var/tmp`, with no standard input (reads get end of file).
+  Arguments after the program are passed to it.
+- Sockets work (link with `-lsocket`): a program can use `127.0.0.1` for local TCP and UDP. The
+  network is isolated, so it can't reach the Mac or the internet, and it never gets a request from
+  outside.
 - The program and each `--file` are installed in `/system/qnx-mac/`. File names may only use
   letters, digits and `. _ + -`. Open a data file as `/system/qnx-mac/<name>`.
 - Output is collected until the program exits. Output from a background process it started is

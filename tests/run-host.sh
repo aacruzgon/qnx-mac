@@ -36,6 +36,7 @@ EOF
 cat > "$tmp/bin/qemu-system-aarch64" <<'EOF'
 #!/bin/bash
 echo $$ > "$FAKE_DIR/qemu-pid"
+printf '%s\n' "$@" > "$FAKE_DIR/qemu-args"
 [[ "$FAKE_QEMU" == die ]] && exit 1
 trap 'trap - TERM; kill -TERM $$' TERM
 if [[ "$FAKE_QEMU" == exit:* ]]; then
@@ -97,6 +98,13 @@ check "JSON signal" SIGSEGV "$(json_field signal)"
 check "JSON output" "$(printf 'a\rb\n\xef\xbf\xbd\xef\xbf\xbd')" "$(json_field output)"
 FAKE_QEMU=exit:1 run --json "$tmp/prog"
 check "JSON signal for exit 1" null "$(json_field signal)"
+
+# The virtual devices: QEMU hands out the virtio slots in reverse order, and the image's fixed
+# addresses need the disk, the network and the random number generator in that order.
+devices="$(grep -E '^virtio-(blk|net|rng)-device' "$tmp/qemu-args" | sed 's/,.*//')"
+check "devices in slot order" "$(printf '%s\n' virtio-blk-device virtio-net-device virtio-rng-device)" "$devices"
+check "the network is isolated" 1 "$(grep -c '^user,id=net0,restrict=on$' "$tmp/qemu-args")"
+check "no -nic none" "" "$(grep -x -- '-nic' "$tmp/qemu-args")"
 
 # The payload: its own directory, and arguments that the C preprocessor or $(...) would change.
 # shellcheck disable=SC2016  # $HOME and the backticks are meant literally
