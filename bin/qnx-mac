@@ -70,6 +70,26 @@ Usage:
                                    clangd, turns off the Microsoft C/C++ extension's IntelliSense,
                                    and can debug a QNX program with qnx-mac debug
       --zed                        Also write .zed/debug.json, a debug configuration for Zed
+  qnx-mac mcp build                Build the MCP server for coding agents (needs Rust 1.92 or later)
+  qnx-mac mcp serve [options]      Run the MCP server on standard input and output, as MCP clients
+                                   do; never builds it
+      --root <dir>                 A directory its tools may use (repeatable; default: the
+                                   working directory, unless it is / or the home directory)
+      --allow-vm-shell             List qnx_vm_shell, which runs commands as root on QNX
+      --allow-gdb-console          List qnx_debug_console, which runs any GDB command
+      --max-sessions <n>           Debug sessions at once (default 2, at most 4)
+      --max-runs <n>               Runs in the persistent VM at once (default 4, at most 8)
+      --session-idle-timeout <t>   Stop a debug session unused this long (default 30m)
+  qnx-mac mcp install --client <client> [options]
+                                   Add qnx-mac to an MCP client's configuration, building the
+                                   server first if needed. Clients: claude-code, codex,
+                                   claude-desktop, vscode, zed
+      --scope user|project         The user's configuration (default) or the current project's
+      --root <dir>                 As for serve; Claude Desktop needs one
+      --allow-vm-shell, --allow-gdb-console
+                                   As for serve
+      --print                      Print what would be written, and write nothing
+      --force                      Replace a qnx-mac entry that something else wrote
   qnx-mac container <command> [args...]
                                    Run an SDP host tool (qcc, mkifs, mkqnximage) in the container,
                                    in the current directory
@@ -79,7 +99,8 @@ Usage:
 
 The compiler drivers bin/qnx-clang and bin/qnx-clang++ work like gcc and g++.
 Settings (environment): QNX_MAC_HOME, QNX_MAC_SYSROOT, QNX_MAC_LLVM, QNX_MAC_LLD,
-QNX_MAC_IMAGE, QNX_MAC_VOLUME, QNX_MAC_VERBOSE, QNX_MAC_DEBUG_HOST.
+QNX_MAC_IMAGE, QNX_MAC_VOLUME, QNX_MAC_VERBOSE, QNX_MAC_DEBUG_HOST, QNX_MAC_MCP_TARGET,
+QNX_MAC_MCP_LOG.
 EOF
 }
 
@@ -2241,6 +2262,60 @@ or qnx-mac editor --print to print the configuration and merge it in yourself."
   [[ "$zed" == false ]] || write_zed "$dir"
 }
 
+# ------------------------------------------------------------------------------------------------ mcp
+
+# The MCP server for coding agents is the Rust program in mcp/, built from this checkout: there is no
+# release binary. Clients run `qnx-mac mcp serve`, which never builds, since building takes a minute
+# and Codex gives a server ten seconds to start. QNX_MAC_MCP_TARGET is cargo's target directory for
+# it; install copies QNX_MAC_* settings into the client's configuration, so serve finds the same one.
+mcp_command() {
+  local target="${QNX_MAC_MCP_TARGET:-$root/mcp/target}"
+  local binary="$target/release/qnx-mac-mcp"
+  mcp_build() {
+    local cargo
+    cargo="$(command -v cargo || true)"
+    if [[ -z "$cargo" && -x "$HOME/.cargo/bin/cargo" ]]; then
+      cargo="$HOME/.cargo/bin/cargo"
+    fi
+    [[ -n "$cargo" ]] || die "the MCP server is built with Rust 1.92 or later: brew install rust, or install rustup (https://rustup.rs)"
+    echo "qnx-mac: building the MCP server (a minute the first time)" >&2
+    # cargo's messages go to standard error, which keeps install --print's output clean.
+    "$cargo" build --release --locked --manifest-path "$root/mcp/Cargo.toml" --target-dir "$target" >&2 ||
+      die "building the MCP server failed; cargo's messages are above"
+  }
+  # Succeeds if a source of the server is newer than its binary.
+  mcp_stale() {
+    local newer
+    newer="$(find "$root/mcp/src" "$root/mcp/Cargo.toml" "$root/mcp/Cargo.lock" -newer "$binary" 2>/dev/null || true)"
+    [[ -n "$newer" ]]
+  }
+  case "${1:-}" in
+    build)
+      shift
+      [[ $# -eq 0 ]] || die "usage: qnx-mac mcp build"
+      mcp_build
+      echo "qnx-mac: built $binary" >&2
+      ;;
+    serve)
+      shift
+      # Standard output belongs to MCP from here on: messages go to standard error, which clients log.
+      [[ -x "$binary" ]] || die "the MCP server isn't built yet: run qnx-mac mcp build"
+      if mcp_stale; then
+        echo "qnx-mac: the MCP server is older than its sources; run qnx-mac mcp build, then restart the client" >&2
+      fi
+      exec "$binary" serve --qnx-mac "$root/bin/qnx-mac" "$@"
+      ;;
+    install)
+      shift
+      if [[ ! -x "$binary" ]] || mcp_stale; then
+        mcp_build
+      fi
+      exec "$binary" install --qnx-mac "$root/bin/qnx-mac" "$@"
+      ;;
+    *) usage >&2; exit 2 ;;
+  esac
+}
+
 # ------------------------------------------------------------------------------------------- commands
 
 # Sourced by a test that calls the internal functions directly: don't run a command.
@@ -2254,6 +2329,7 @@ case "${1:-help}" in
   vm) shift; vm_command "$@" ;;
   debug) shift; debug_command "$@" ;;
   editor) shift; editor "$@" ;;
+  mcp) shift; mcp_command "$@" ;;
   container)
     shift
     [[ $# -gt 0 ]] || die "usage: qnx-mac container <command> [args...]"
