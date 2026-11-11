@@ -778,6 +778,15 @@ check "the wrapper: drops VS Code's -x .gdbinit" "$(printf '[debug]\n[--interpre
   "$(wrapped --interpreter=mi /p/prog -x /p/.gdbinit)"
 check "the wrapper: DAP, as Zed starts it" "$(printf '[debug]\n[--interpreter]\n[dap]\n[--file]\n[lib.so]\n[/p/prog]')" \
   "$(wrapped -i=dap --file lib.so /p/prog)"
+check "the wrapper: -x and -i after the program are the program's" \
+  "$(printf '[debug]\n[--interpreter]\n[mi2]\n[/p/prog]\n[-x]\n[out.txt]\n[-v]\n[-i]\n[5]')" \
+  "$(wrapped --interpreter=mi /p/prog -x out.txt -v -i 5)"
+check "the wrapper: -x before the program is dropped, and VS Code's at the end" \
+  "$(printf '[debug]\n[--interpreter]\n[mi2]\n[/p/prog]\n[one]')" \
+  "$(wrapped -x /p/early.gdb --interpreter=mi /p/prog one -x "/p/my project/.gdbinit")"
+check "the wrapper: Zed's arguments after the program" \
+  "$(printf '[debug]\n[--interpreter]\n[dap]\n[/p/prog]\n[count]\n[two words]')" \
+  "$(wrapped -i=dap /p/prog count "two words")"
 wrapped /p/prog >"$tmp/out" 2>"$tmp/err"
 check "the wrapper: no interpreter: 126" 126 "$?"
 check "the real wrapper file is what bin/qnx-gdb runs" "$root/libexec/qnx-mac/qnx-gdb" "$(readlink -f "$wrapper")"
