@@ -73,6 +73,8 @@ pub struct StatusOutput {
     pub vm_error: Option<String>,
     /// This server's jobs, oldest first: running ones, and finished ones for 15 minutes.
     pub jobs: Vec<JobSummary>,
+    /// This server's debug sessions: open ones, and ended ones for 15 minutes.
+    pub sessions: Vec<super::debug::SessionSummary>,
     /// The server.
     pub server: ServerSummary,
 }
@@ -274,6 +276,7 @@ impl Server {
             vm,
             vm_error,
             jobs,
+            sessions: self.session_summaries(),
             server: ServerSummary {
                 version: VERSION.to_owned(),
                 roots: context

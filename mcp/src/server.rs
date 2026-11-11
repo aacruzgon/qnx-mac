@@ -21,6 +21,7 @@ use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt as _, tool_handler};
 use serde::Serialize;
 
 use crate::cli::QnxMac;
+use crate::debug::manager::Sessions;
 use crate::jobs::Jobs;
 use crate::limits;
 use crate::options::{OptIn, ServeOptions};
@@ -51,6 +52,8 @@ pub struct Context {
     pub roots: Roots,
     /// The jobs.
     pub jobs: Jobs,
+    /// The debug sessions.
+    pub sessions: Sessions,
     /// Whether `qnx_vm_shell` is listed.
     pub vm_shell: OptIn,
     /// Whether `qnx_debug_console` is listed.
@@ -79,7 +82,8 @@ impl Server {
             + Self::vm_tools()
             + Self::build_tools()
             + Self::run_tools()
-            + Self::job_tools();
+            + Self::job_tools()
+            + Self::debug_tools();
         if context.vm_shell == OptIn::Disabled {
             router.remove_route("qnx_vm_shell");
         }
@@ -254,6 +258,11 @@ pub fn context(options: &ServeOptions) -> Result<Context, ServeError> {
 
     Ok(Context {
         jobs: Jobs::new(qnx_mac.clone(), options.max_runs),
+        sessions: Sessions::new(
+            qnx_mac.clone(),
+            options.max_sessions,
+            options.session_idle_timeout,
+        ),
         qnx_mac,
         roots,
         vm_shell: options.vm_shell,
@@ -310,7 +319,11 @@ pub async fn serve(options: ServeOptions) -> Result<Served, ServeError> {
 /// them within [`limits::SHUTDOWN_BUDGET`].
 pub async fn shutdown(context: &Context) -> Served {
     let deadline = tokio::time::Instant::now() + limits::SHUTDOWN_BUDGET;
-    let children_left = context.jobs.shutdown(deadline).await;
+    let (jobs, sessions) = tokio::join!(
+        context.jobs.shutdown(deadline),
+        context.sessions.shutdown(deadline)
+    );
+    let children_left = jobs + sessions;
     if children_left == 0 {
         tracing::info!("shut down; every child has exited");
     } else {
@@ -339,6 +352,17 @@ mod tests {
         ("qnx_build", false, false, true),
         ("qnx_run", false, false, false),
         ("qnx_vm_shell", false, true, false),
+        ("qnx_debug_wait", true, false, true),
+        ("qnx_debug_stack", true, false, true),
+        ("qnx_debug_variables", true, false, true),
+        ("qnx_debug_memory", true, false, true),
+        ("qnx_debug_stop", false, true, true),
+        ("qnx_debug_start", false, false, false),
+        ("qnx_debug_resume", false, false, false),
+        ("qnx_debug_interrupt", false, false, false),
+        ("qnx_debug_breakpoint", false, false, false),
+        ("qnx_debug_evaluate", false, false, false),
+        ("qnx_debug_console", false, true, false),
     ];
 
     pub(crate) fn context(vm_shell: OptIn, gdb_console: OptIn) -> Arc<Context> {
@@ -346,6 +370,11 @@ mod tests {
         let qnx_mac = QnxMac::new(PathBuf::from("/nonexistent/bin/qnx-mac"), environment);
         Arc::new(Context {
             jobs: Jobs::new(qnx_mac.clone(), limits::RUNS_DEFAULT),
+            sessions: Sessions::new(
+                qnx_mac.clone(),
+                limits::SESSIONS_DEFAULT,
+                limits::SESSION_IDLE_DEFAULT,
+            ),
             qnx_mac,
             roots: Roots::default(),
             vm_shell,
@@ -436,8 +465,20 @@ mod tests {
             .into_iter()
             .map(|t| t.name.into_owned())
             .collect();
-        assert!(all.contains(&"qnx_vm_shell".to_owned()));
-        assert!(!default.contains(&"qnx_vm_shell".to_owned()));
-        assert_eq!(all.len(), default.len() + 1);
+        for (tool, _) in OPT_IN_TOOLS {
+            assert!(all.contains(&tool.to_owned()));
+            assert!(!default.contains(&tool.to_owned()));
+        }
+        // The design's counts: 19 by default, 21 with the two opt-in tools.
+        assert_eq!((default.len(), all.len()), (19, 21));
+        let shell_only: Vec<String> = Server::new(context(OptIn::Enabled, OptIn::Disabled))
+            .tools()
+            .into_iter()
+            .map(|t| t.name.into_owned())
+            .collect();
+        assert!(
+            shell_only.contains(&"qnx_vm_shell".to_owned())
+                && !shell_only.contains(&"qnx_debug_console".to_owned())
+        );
     }
 }

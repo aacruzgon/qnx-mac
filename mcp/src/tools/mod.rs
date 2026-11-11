@@ -7,6 +7,7 @@
 
 pub mod advice;
 pub mod build;
+pub mod debug;
 pub mod jobs;
 pub mod run;
 pub mod setup;

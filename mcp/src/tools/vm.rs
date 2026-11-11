@@ -14,7 +14,7 @@ use tokio::io::{AsyncRead, AsyncReadExt as _};
 use super::jobs::start_and_wait;
 use super::{JobReply, NoParams, VmView, advice, default_wait, in_range};
 use crate::cli::{VmOutcome, VmState, VmStatus};
-use crate::ids::JobId;
+use crate::ids::{JobId, SessionId};
 use crate::jobs::{JobKind, JobSpec, JobState, Slot, persistent_vm_running};
 use crate::limits;
 use crate::process::{Signal, Spawn};
@@ -115,7 +115,7 @@ pub struct VmStopOutput {
     /// Whether a VM was running.
     pub was_running: bool,
     /// Debug sessions of this server stopped first.
-    pub stopped_sessions: Vec<String>,
+    pub stopped_sessions: Vec<SessionId>,
     /// Runs of this server in the VM cancelled first.
     pub cancelled_jobs: Vec<JobId>,
     /// Why the VM couldn't be stopped, if it couldn't.
@@ -360,7 +360,7 @@ impl Server {
             })
             .map(|view| view.id)
             .collect();
-        let stopped_sessions = Vec::new();
+        let stopped_sessions = self.stop_sessions_for_vm().await;
         let mut cancelled_jobs = Vec::new();
         for id in runs {
             if jobs.cancel(id).await.is_ok() {
