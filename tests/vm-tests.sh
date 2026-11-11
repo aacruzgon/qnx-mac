@@ -191,9 +191,14 @@ for case in "INT group 130" "TERM process 143"; do
   check "SIG$signal during a run: its directory is removed" "" "$(deploy_dirs)"
 done
 
-# Deploy directories don't pile up.
+# The working directory is the deploy directory, argv[0]'s: /tmp/qnx-mac-<unique>, which getcwd
+# gives as /data/var/tmp/qnx-mac-<unique>, since /tmp is a link to it.
 run "$probe" whereami
-check "run: the program's working directory is its deploy directory" "$(json "$result" stdout)" "$(json "$result" stdout)"
+argv0="$(json "$result" stdout | sed -n 1p)"
+deploy_dir="${argv0%/*}"
+check "run: argv[0] is in a deploy directory" yes "$([[ "$deploy_dir" == /tmp/qnx-mac-* ]] && echo yes || echo "no: $argv0")"
+check "run: the program's working directory is its deploy directory" "/data/var$deploy_dir" "$(json "$result" stdout | sed -n 2p)"
+# Deploy directories don't pile up.
 check "run: no deploy directory is left" "" "$(deploy_dirs)"
 
 # Runs at once don't interfere.

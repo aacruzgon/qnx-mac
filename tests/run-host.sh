@@ -508,6 +508,11 @@ rm -f "$tmp/ssh-log" "$tmp/refused"
 FAKE_SSH_REFUSE=2 FAKE_PROG=exit:0 run --json "$tmp/prog"
 check "run: survives connections refused under load" 0 "$status"
 
+# The program runs in its deploy directory.
+FAKE_PROG=cwd run --json "$tmp/prog"
+check "run: the working directory is the deploy directory" yes \
+  "$([[ "$(json_field stdout)" == "$tmp/remote/qnx-mac-"* ]] && echo yes || echo "no: $(json_field stdout)")"
+
 # The deploy directory goes first on the library path, as /system/qnx-mac does in a one-shot run.
 env -u LD_LIBRARY_PATH FAKE_PROG=libpath QNX_MAC_HOME="$home" "$root/bin/qnx-mac" run --json "$tmp/prog" >"$tmp/out" 2>"$tmp/err"
 deployed="$(json_field stdout | sed -n 1p)"
