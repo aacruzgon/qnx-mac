@@ -213,7 +213,12 @@ snippets="$home/vm/image/local/snippets"
 check "the program goes in /system/qnx-mac" 1 "$(grep -c "^\[perms=755\] qnx-mac/prog=" "$snippets/system_files.custom")"
 check "no arguments in the preprocessed snippet" "" "$(grep -e BIN_PATH -e define "$snippets/post_start.custom")"
 check "arguments reach the command line verbatim" "$(printf '[%s]\n' /system/qnx-mac/prog "${args[@]}")" \
-  "$(sed -e '1d' -e "2s/^exec /printf '[%s]\\\\n' /" "$home/vm/payload/.qnx-mac-run" | /bin/sh)"
+  "$(sed -e '1,3d' -e "s/^exec /printf '[%s]\\\\n' /" "$home/vm/payload/.qnx-mac-run" | /bin/sh)"
+# A library installed with --file is next to the program, where QNX's loader doesn't look.
+check "the install directory goes on the library path" /system/qnx-mac:/other \
+  "$(LD_LIBRARY_PATH=/other /bin/sh -c "$(sed -n '2,3p' "$home/vm/payload/.qnx-mac-run"); printf %s \"\$LD_LIBRARY_PATH\"")"
+check "the library path is set when it was empty" /system/qnx-mac \
+  "$(env -u LD_LIBRARY_PATH /bin/sh -c "$(sed -n '2,3p' "$home/vm/payload/.qnx-mac-run"); printf %s \"\$LD_LIBRARY_PATH\"")"
 
 # Names in the image.
 mkdir "$tmp/other"

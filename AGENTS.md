@@ -18,11 +18,14 @@ runs QNX.
 | `bin/qnx-{ar,ranlib,strip,nm,objcopy,objdump,readelf}` | Symlinks to `libexec/qnx-mac/qnx-llvm-tool`, which runs the LLVM tool |
 | `libexec/qnx-mac/config.sh` | Settings shared by every script, each one overridable from the environment |
 | `libexec/qnx-mac/watch-console.pl` | Follows QEMU's console log during `qnx-mac run` and prints the result |
+| `share/qnx-mac/include/aarch64/atomic.h` | qnx-mac's replacement for the one SDP header Clang can't compile; the only file in that directory |
+| `share/qnx-mac/qnx-mac.toolchain.cmake` | CMake toolchain file; `qnx-mac env` prints its path |
 | `container/` | The tools image (`Dockerfile`), the SDP install (`install-sdp.sh`) and the target-file copy (`sync-target.sh`) |
 | `libexec/qnx-mac/vm-run.pl` | Deploys into the persistent VM over SSH during `qnx-mac run` and prints the result |
 | `libexec/qnx-mac/RunResult.pm` | JSON and signal-name code shared by the two `run` back ends |
-| `tests/` | Test scripts, `gonogo.c`, `gonogo.cpp`, `sockets.c` and `vm-probe.c` (programs that run on QNX), and `fake-docker` |
+| `tests/` | Test scripts, the programs that run on QNX (`gonogo.c`, `gonogo.cpp`, `gonogo-shared.*`, `gonogo-atomic.c`, `sockets.c`, `vm-probe.c`), and `fake-docker` |
 | `tests/editor/` | Programs that `tests/editor.sh` checks with clangd: a pulse, a resource manager, ABI checks |
+| `tests/cmake/` | The project `tests/cmake.sh` builds with the toolchain file |
 | `examples/hello/` | A small program and Makefile |
 | `skills/qnx-mac/` | The Agent Skill for using qnx-mac; `.claude/skills/` and `.agents/skills/` link to it |
 
@@ -65,6 +68,7 @@ perl -c libexec/qnx-mac/vm-run.pl
 /bin/bash tests/cli.sh           # setup, build, container with a fake docker
 /bin/bash tests/run-host.sh      # qnx-mac run and vm with fake docker, QEMU, ssh and scp
 /bin/bash tests/editor.sh        # qnx-mac editor: clangd --check finds no errors; needs the target files
+/bin/bash tests/cmake.sh         # the CMake toolchain file; skipped if cmake isn't installed
 ```
 
 These need the installed SDP (`bin/qnx-mac doctor` shows all `ok`). Run them when you change the
@@ -72,7 +76,7 @@ drivers, `qnx-mac run`, the container or the image:
 
 ```sh
 /bin/bash tests/abi-check.sh     # every ABI macro matches qcc's, for C and C++
-/bin/bash tests/target-tests.sh  # gonogo and sockets pass on QNX in QEMU, with or without a persistent VM
+/bin/bash tests/target-tests.sh  # the gonogo programs and sockets pass on QNX in QEMU, with or without a persistent VM
 /bin/bash tests/vm-tests.sh      # the persistent VM on real QNX: deploys, timeouts, vm shell; a minute or two
 make -C examples/hello && bin/qnx-mac run examples/hello/hello
 ```

@@ -72,11 +72,11 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac doctor [--json]` | Checks the host, LLVM, the container runtime, the installed SDP, your license, the target files and QEMU, and says how to fix anything missing. |
 | `qnx-mac setup` | Builds the tools image, installs SDP 8.0 into the `qnx-mac-sdp` volume, and copies the target files to `~/.qnx-mac/qnx800`. Run again to recopy. `--installer <file>` picks the installer, `--package <id>[,<id>...]` adds SDP packages, `--sync-only` only recopies. |
 | `qnx-mac build [--json] <args>` | Compiles and links with `qnx-clang`, or `qnx-clang++` when there is a C++ source file or `-x c++`, then reports the binary's architecture, size and libraries. `--json` gives a machine-readable result, with the compiler's output, for scripts and coding agents. To link C++ object files with no C++ source on the command line, run `qnx-clang++` directly. |
-| `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, and `--json` prints one result object for scripts and coding agents. |
+| `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, and `--json` prints one result object for scripts and coding agents. |
 | `qnx-mac vm start\|stop\|status\|shell` | Runs a persistent QNX VM, so that `qnx-mac run` deploys into it in under a second instead of booting. See [The persistent VM](#the-persistent-vm). |
 | `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces an existing `.clangd`, `--headers c\|c++` says how to read `.h` files, `--print` prints the configuration and writes nothing, and `--vscode` also writes VS Code's settings for it (see [VS Code](#vs-code)). |
 | `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
-| `qnx-mac env` | Prints exports for `PATH`, `CC`, `CXX`, `AR`, `RANLIB`, `STRIP` and `NM`: `eval "$(bin/qnx-mac env)"`. |
+| `qnx-mac env` | Prints exports for `PATH`, `CC`, `CXX`, `AR`, `RANLIB`, `STRIP`, `NM` and `QNX_MAC_CMAKE_TOOLCHAIN` (the [CMake toolchain file](#cmake)): `eval "$(bin/qnx-mac env)"`. |
 
 ### Compiler drivers
 
@@ -93,8 +93,23 @@ make -C examples/hello
 `qnx-ar`, `qnx-ranlib`, `qnx-strip`, `qnx-nm`, `qnx-objcopy`, `qnx-objdump` and `qnx-readelf` run
 LLVM's `llvm-ar`, `llvm-ranlib` and so on. Use them instead of macOS's `ar`, `ranlib` and `strip`,
 which only handle Mach-O files: a static library made with them links as if it were empty.
-`qnx-mac env` also sets `AR`, `RANLIB`, `STRIP` and `NM`, and CMake finds all seven tools by
-itself because their names share the compiler's `qnx-` prefix.
+`qnx-mac env` also sets `AR`, `RANLIB`, `STRIP` and `NM`. For CMake, use the
+[toolchain file](#cmake).
+
+`-shared` builds a shared library the way `qcc -shared` does: position-independent code, `crti.o`
+and `crtbegin.o` as start files, and the same libraries as an executable, so a C++ library links
+`libc++`. Use `-Wl,-soname,libfoo.so.1` to set its name:
+
+```sh
+qnx-clang -shared foo.c -Wl,-soname,libfoo.so.1 -o libfoo.so.1
+qnx-clang main.c libfoo.so.1 -o main
+qnx-mac run --file libfoo.so.1 main
+```
+
+`<atomic.h>` works as it does with qcc. Its header for this CPU, `<aarch64/atomic.h>`, has inline
+assembly that GCC accepts and Clang rejects, so the drivers use their own copy,
+`share/qnx-mac/include/aarch64/atomic.h`, written with compiler builtins and at least as strong in
+memory ordering. `atomic_add()` and the other public functions are still the ones in QNX's libc.
 
 `-lpthread`, `-lrt` and `-ldl` are accepted and dropped, because QNX's libc provides those
 functions and the libraries don't exist. Set `QNX_MAC_VERBOSE=1` to see the commands that run.
@@ -258,7 +273,8 @@ hardware. The program runs as root at the end of startup, from `/tmp` (which is 
 QNX), with no standard input. Sockets work: QNX has a virtual network card and a loopback
 interface, so a program can talk to itself over `127.0.0.1`, but the network is isolated
 (QEMU's `restrict=on`), so it can't reach the Mac or the internet. It and its `--file` files are
-in `/system/qnx-mac`;
+in `/system/qnx-mac`, which is on `LD_LIBRARY_PATH` so that QNX's loader finds libraries installed
+with it;
 their names can only use letters, digits and `. _ + -`. qnx-mac stops reading the output when the
 program exits, so output from a background process it started is lost after that. One virtual
 machine runs at a time, and Ctrl-C stops it, also while the image is being built. The image and
@@ -321,14 +337,39 @@ gives 139. For such a status qnx-mac names the signal it probably was, for examp
 `exit status 139 (probably SIGSEGV)`, and `--json` gives `"signal":"SIGSEGV"`. It can only be
 probable, because a program that calls `exit(139)` gives the same status.
 
+### CMake
+
+`share/qnx-mac/qnx-mac.toolchain.cmake` builds a CMake project for QNX 8.0 aarch64le. It finds the
+drivers relative to its own location, so `qnx-mac env` isn't needed, though it prints the path:
+
+```sh
+eval "$(bin/qnx-mac env)"
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$QNX_MAC_CMAKE_TOOLCHAIN"
+cmake --build build
+bin/qnx-mac run --file build/libfoo.so.1 build/app
+```
+
+The toolchain file does what a Linux-style project expects on QNX:
+
+- It uses `QNX_MAC_SYSROOT`, with the same default as the drivers. `find_library`, `find_path`,
+  `find_package` and `pkg-config` find the target files and never anything on the Mac, even with
+  `CMAKE_PREFIX_PATH` pointing at a Mac directory. Programs such as `ninja` are the Mac's own.
+  To add your own target dependencies, also pass `-DCMAKE_FIND_ROOT_PATH=<dir>`.
+- `-lsocket` is linked with `--as-needed` for every target, because QNX keeps the socket API in a
+  library Linux projects never link. Programs that don't use sockets get no `DT_NEEDED` for it,
+  and `check_function_exists(socket)` works.
+- `$<LINK_LIBRARY:WHOLE_ARCHIVE,lib>` works.
+
 ## Verification
 
 - `tests/abi-check.sh` compares every predefined macro that decides the ABI (type sizes, alignments,
   `char` and `wchar_t` signedness, `long double` format, atomics, PIE, enum size, architecture
   features, the default language standard, QNX and language macros) with qcc's, for C and C++. All
-  137 C and 142 C++ macros match.
+  137 C and 142 C++ macros match. With `-shared` it compares the position-independence macros too.
 - `tests/driver-args.sh` and `tests/cli.sh` check argument handling, `setup`, `build` and
   `container` on the Mac, without QNX; `tests/cli.sh` uses a fake `docker`.
+- `tests/cmake.sh` builds a project with an executable, a static library, a shared library and
+  `find_library(socket)` with Makefiles and Ninja, and checks what it found and linked.
 - `tests/editor.sh` runs `qnx-mac editor` in temporary projects and checks with `clangd --check`
   that `tests/gonogo.c`, `tests/gonogo.cpp`, `examples/hello/hello.cpp`, a resource manager, a
   pulse program, static assertions on QNX's macros and type sizes, C and C++ headers, a file of
@@ -338,22 +379,28 @@ probable, because a program that calls `exit(139)` gives the same status.
 - `tests/gonogo.cpp` and `tests/gonogo.c` exercise what a mismatched toolchain tends to break: static
   constructors, C++ exceptions, libc++ containers, threads, thread-local storage, floating point,
   math, QNX message passing (`MsgSend`, `MsgReceive`, `MsgReply`), FIFO scheduling and
-  `ClockCycles`. `tests/target-tests.sh` builds both natively and runs them with `qnx-mac run`; both
-  pass on QNX 8.0.0 aarch64le in QEMU's `virt` board, as does the qcc build of `gonogo.cpp`.
-  `tests/sockets.c` checks TCP and UDP over loopback and that the network stays closed.
+  `ClockCycles`. `tests/gonogo-shared.c` and `tests/gonogo-shared.cpp` do the same for shared
+  libraries: linked into a program and loaded with `dlopen`, with constructors, thread-local data,
+  exceptions and RTTI across the boundary. `tests/gonogo-atomic.c` runs every `<atomic.h>` function
+  on fixed inputs and from four threads; `tests/target-tests.sh` compares its results between the
+  `qnx-clang` and `qcc` builds. `tests/target-tests.sh` builds all of them natively and runs them
+  with `qnx-mac run`, with or without a persistent VM; all pass on QNX 8.0.0 aarch64le in QEMU's
+  `virt` board, as does the qcc build of `gonogo.cpp`. `tests/sockets.c` checks TCP and UDP over
+  loopback and that the network stays closed.
 - `tests/run-host.sh` tests `qnx-mac run` and `qnx-mac vm` on the Mac with fake docker, QEMU, ssh and
   scp, including the lock, stale state and Ctrl-C. `tests/vm-tests.sh` tests the persistent VM on
-  real QNX: deploy, statuses, timeouts, concurrent runs, `vm shell` and recovery after `kill -9`.
+  real QNX: deploy, statuses, timeouts, concurrent runs, shared libraries, `vm shell` and recovery
+  after `kill -9`.
 
 ## Status
 
-Working: setup, doctor, native compiling and linking of C and C++ executables for QNX 8.0
-aarch64le, running them on QNX in QEMU (one-shot or in a persistent VM with fast deploys over SSH),
-and editor support through clangd.
+Working: setup, doctor, native compiling and linking of C and C++ executables and shared libraries
+for QNX 8.0 aarch64le, running them on QNX in QEMU (one-shot or in a persistent VM with fast deploys
+over SSH), CMake projects with the toolchain file, and editor support through clangd.
 
 Not yet:
 
-- Shared libraries (`-shared`), static linking (`-static`), LTO and sanitizers.
+- Static linking (`-static`), LTO and sanitizers.
 - x86-64 QNX targets.
 - Debugging with GDB or LLDB.
 - QEMU with Apple's hardware virtualization (HVF); QEMU currently emulates the CPU.
