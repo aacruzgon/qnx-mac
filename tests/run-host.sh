@@ -85,6 +85,8 @@ done
 remote="${args[*]:1}"
 echo "ssh ${args[0]:-} $remote" >> "$FAKE_DIR/ssh-log"
 if [[ "${FAKE_SSH:-up}" == down ]]; then
+  # A booting VM takes a while to fail a connection.
+  sleep "${FAKE_SSH_DELAY:-0}"
   echo "ssh: connect to host 127.0.0.1 port 22: Connection refused" >&2
   exit 255
 fi
@@ -342,6 +344,35 @@ check "timeout: QEMU stopped" stopped "$(qemu_left)"
 check "timeout: lock removed" removed "$(lock)"
 check "timeout: no job message from bash" "" "$(grep -i terminated "$tmp/err")"
 
+# A one-shot run interrupted while booting, or while the image is built: one JSON result with the
+# signal's status, and QEMU stopped. Usage: interrupt_oneshot <signal> group|process <seconds> [run options...]
+interrupt_oneshot() {
+  local signal="$1" target="$2" delay="$3"
+  shift 3
+  rm -f "$tmp/qemu-pid"
+  perl -e 'setpgrp(0, 0); exec @ARGV' /bin/bash -c 'QNX_MAC_HOME="$1" exec "${@:2}"' _ "$home" \
+    "$root/bin/qnx-mac" run "$@" "$tmp/prog" >"$tmp/out" 2>"$tmp/err" &
+  local runner=$!
+  sleep "$delay"
+  if [[ "$target" == group ]]; then kill -"$signal" -- "-$runner"; else kill -"$signal" "$runner"; fi
+  wait "$runner" 2>/dev/null
+  status=$?
+}
+for case in "INT group 130" "TERM process 143" "HUP process 129"; do
+  read -r signal target code <<< "$case"
+  FAKE_QEMU=hang interrupt_oneshot "$signal" "$target" 1 --json
+  check "one-shot, SIG$signal while booting: status $code" "$code" "$status"
+  check "one-shot, SIG$signal while booting: one JSON result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
+  check "one-shot, SIG$signal while booting: QEMU stopped" stopped "$(qemu_left)"
+  check "one-shot, SIG$signal while booting: lock removed" removed "$(lock)"
+done
+FAKE_DOCKER_SLEEP=5 FAKE_QEMU=hang interrupt_oneshot TERM process 1 --json
+check "one-shot, SIGTERM during the image build: 143" 143 "$status"
+check "one-shot, SIGTERM during the image build: one JSON result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
+check "one-shot, SIGTERM during the image build: no boot" "not started" "$(qemu_left)"
+sleep 0.3
+check "one-shot, SIGTERM during the image build: the build is stopped" "" "$(pgrep -f "$tmp/bin/docker .*mkqnximage")"
+
 # ------------------------------------------------------------------------------------- persistent VM
 vm="$home/vm/persistent"
 qemu() { QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot" "$root/bin/qnx-mac" "$@"; }
@@ -442,6 +473,54 @@ check "timeout: its directory is removed" "" "$(ls "$tmp/remote")"
 FAKE_QEMU=hang vm_cmd status
 check "timeout: the VM is still up" 0 "$status"
 rm -f "$tmp/refused"
+
+# Ctrl-C (SIGINT to the process group, as a terminal sends it), SIGTERM and SIGHUP to qnx-mac alone,
+# as a harness that kills its child sends them: the program and what it started are killed on QNX,
+# its directory is removed, one JSON result comes out with the signal's status, and no helper is
+# left to print another one later. Usage: interrupt <signal> group|process [run options...]
+interrupt() {
+  local signal="$1" target="$2" i
+  shift 2
+  rm -f "$tmp/fake-prog-pid"
+  perl -e 'setpgrp(0, 0); exec @ARGV' /bin/bash -c 'QNX_MAC_HOME="$1" FAKE_PROG=sleep exec "${@:2}"' _ "$home" \
+    "$root/bin/qnx-mac" run "$@" "$tmp/prog" >"$tmp/out" 2>"$tmp/err" &
+  local runner=$!
+  for i in $(seq 1 50); do [[ -s "$tmp/fake-prog-pid" ]] && break; sleep 0.1; done
+  if [[ "$target" == group ]]; then kill -"$signal" -- "-$runner"; else kill -"$signal" "$runner"; fi
+  wait "$runner" 2>/dev/null
+  status=$?
+  sleep 0.5
+}
+leftovers() {  # what a run left: the program, its directory, helpers on the Mac
+  local left=""
+  kill -0 "$(cat "$tmp/fake-prog-pid" 2>/dev/null)" 2>/dev/null && left+=" program"
+  [[ -z "$(ls "$tmp/remote")" ]] || left+=" directory"
+  pgrep -f "vm-run.pl .*$vm/" >/dev/null && left+=" vm-run.pl"
+  pgrep -f "$vm/run\." >/dev/null && left+=" ssh"
+  ls -d "$vm"/run.* >/dev/null 2>&1 && left+=" staging"
+  echo "${left# }"
+}
+for case in "INT group 130 interrupted" "TERM process 143 interrupted_by_SIGTERM" "HUP process 129 interrupted_by_SIGHUP"; do
+  read -r signal target code error <<< "$case"
+  interrupt "$signal" "$target" --json
+  check "SIG$signal during a run: status $code" "$code" "$status"
+  check "SIG$signal during a run: one JSON result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
+  check "SIG$signal during a run: error" "${error//_/ }" "$(json_field error)"
+  check "SIG$signal during a run: the output so far" waiting "$(json_field stdout)"
+  check "SIG$signal during a run: nothing left" "" "$(leftovers)"
+done
+interrupt TERM process
+check "SIGTERM without --json: 143" 143 "$status"
+check "SIGTERM without --json: says so" 1 "$(grep -c 'qnx-mac: interrupted by SIGTERM' "$tmp/err")"
+check "SIGTERM without --json: nothing left" "" "$(leftovers)"
+interrupt INT group --json --timeout 5
+sleep 5
+check "Ctrl-C: still one JSON result after the timeout would have passed" 1 "$(grep -c . "$tmp/out")"
+# kill -9 of qnx-mac: the helper notices that its parent is gone, stops the program and leaves.
+interrupt KILL process --json
+sleep 1
+check "kill -9 of qnx-mac: no result from a leftover helper" "" "$(cat "$tmp/out")"
+check "kill -9 of qnx-mac: nothing left" "" "$(leftovers)"
 
 # Runs at once don't interfere: each gets its own deploy directory, and its own status.
 pids=()
@@ -649,6 +728,35 @@ check "Ctrl-C while booting: QEMU stopped" stopped "$(qemu_left2 "$pid")"
 check "Ctrl-C while booting: state gone" no "$([[ -e "$vm/state" ]] && echo yes || echo no)"
 sleep 0.1
 check "Ctrl-C while booting: lock free" removed "$(lock)"
+# SIGTERM during the image build stops the build too.
+rm -rf "$vm/image"
+FAKE_DOCKER_SLEEP=5 FAKE_QEMU=hang QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot" "$root/bin/qnx-mac" vm start --json >"$tmp/out" 2>"$tmp/err" &
+starter=$!
+sleep 1
+kill -TERM "$starter"
+wait "$starter"
+check "SIGTERM during vm start's image build: 143" 143 "$?"
+check "SIGTERM during vm start's image build: one result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
+sleep 0.3
+check "SIGTERM during vm start's image build: the build is stopped" "" "$(pgrep -f "$tmp/bin/docker .*mkqnximage")"
+# With --json, each interrupt gives one JSON result, at any moment of the boot; SIGTERM and SIGHUP too.
+# vm start polls SSH with its output sent to /dev/null; a signal then must still give a result.
+for case in "INT 130 0.2" "INT 130 0.5" "INT 130 0.9" "TERM 143 0.5" "HUP 129 0.5"; do
+  read -r signal code delay <<< "$case"
+  rm -f "$tmp/qemu-pid"
+  # In a process group of its own, which gets the signal as a terminal's foreground group does.
+  FAKE_SSH=down FAKE_SSH_DELAY=0.6 FAKE_QEMU=hang QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot" perl -e '$SIG{INT} = "DEFAULT";
+    setpgrp(0, 0); exec @ARGV' "$root/bin/qnx-mac" vm start --json >"$tmp/out" 2>"$tmp/err" &
+  starter=$!
+  for _ in $(seq 1 30); do [[ -e "$tmp/qemu-pid" && -e "$vm/state" ]] && break; sleep 0.1; done
+  sleep "$delay"
+  pid="$(cat "$tmp/qemu-pid")"
+  kill -"$signal" -- "-$starter"
+  wait "$starter" 2>/dev/null
+  check "SIG$signal while booting (after ${delay}s), --json: $code" "$code" "$?"
+  check "SIG$signal while booting (after ${delay}s), --json: one result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
+  check "SIG$signal while booting (after ${delay}s): QEMU stopped" stopped "$(sleep 0.3; qemu_left2 "$pid")"
+done
 
 # QEMU runs in a session of its own: Ctrl-C or a hangup meant for the terminal, or for a script that
 # ran vm start earlier, doesn't reach the VM.

@@ -26,7 +26,8 @@ Usage:
                                    Boot QNX in QEMU with the program installed, or deploy it over
                                    SSH if a persistent VM is running, run it and show its output;
                                    exits with the program's exit status, or 124 (timeout), 125
-                                   (QEMU stopped) or 126 (qnx-mac couldn't run the program)
+                                   (QEMU stopped), 126 (qnx-mac couldn't run the program), or
+                                   130, 143 or 129 (interrupted by SIGINT, SIGTERM or SIGHUP)
       --file <file>                Also install a file next to the program, on the library search
                                    path (repeatable)
       --timeout <seconds>          Give up after this long, image build and boot included
@@ -528,17 +529,24 @@ stop_orphan_qemu() {
 # can't report its program's status, so anything other than an interrupt becomes 126.
 run_cleanup() {
   local status=$?
+  trap '' INT TERM HUP
+  if [[ -n "${RUN_CHILD:-}" ]]; then
+    [[ "${RUN_CHILD_FUNCTION:-0}" == 0 ]] || pkill -TERM -P "$RUN_CHILD" 2>/dev/null || true
+    kill -TERM "$RUN_CHILD" 2>/dev/null || true
+  fi
   if [[ -n "${QEMU_PID:-}" ]]; then kill "$QEMU_PID" 2>/dev/null || true; fi
   if [[ -n "${RUN_VM:-}" ]]; then rm -f "$RUN_VM/oneshot-qemu" || true; fi
   if [[ -n "${RUN_STAGE:-}" ]]; then rm -rf "$RUN_STAGE" || true; fi
   if [[ "${RUN_RESULT:-0}" == 0 && $status != 0 ]]; then
     local error
     case "$status" in
-      130 | 143) error="interrupted" ;;
+      130) error="interrupted" ;;
+      143) error="interrupted by SIGTERM" ;;
+      129) error="interrupted by SIGHUP" ;;
       *) status=126; error="qnx-mac stopped before it could run the program; see its standard error" ;;
     esac
     if [[ "${RUN_JSON:-0}" == 1 ]]; then
-      printf '{"ok":false,"exit_code":%d,"error":%s}\n' "$status" "$(json_string "$error")" || true
+      printf '{"ok":false,"exit_code":%d,"error":%s}\n' "$status" "$(json_string "$error")" >&6 || true
     fi
   fi
   exit "$status"
@@ -556,6 +564,50 @@ run_fail() {
   exit 126
 }
 
+# The signal traps of a run. While a helper runs (RUN_CHILD), the signal is passed on to it: the
+# helpers stop the program, also on QNX, and report the signal's status (130, 143 or 129) themselves.
+# Otherwise the run ends here, and run_cleanup reports it. Usage: run_signal INT|TERM|HUP
+run_signal() {
+  RUN_SIGNALS=$((RUN_SIGNALS + 1))
+  RUN_SIGNAL="$1"
+  if [[ -n "$RUN_CHILD" ]]; then
+    # A function runs in a subshell of its own, which waits for the real command (docker).
+    [[ "$RUN_CHILD_FUNCTION" == 0 ]] || pkill -"$1" -P "$RUN_CHILD" 2>/dev/null || true
+    kill -"$1" "$RUN_CHILD" 2>/dev/null || true
+    return 0
+  fi
+  run_signal_exit
+}
+
+# Exits with the status of the signal that interrupted the run.
+run_signal_exit() {
+  case "$RUN_SIGNAL" in
+    INT) exit 130 ;;
+    TERM) exit 143 ;;
+    HUP) exit 129 ;;
+  esac
+}
+
+# Runs a command in the background and waits for it: bash runs a trap only once the foreground
+# command has finished, so a signal for qnx-mac would wait for the whole run. Returns the command's
+# status. Usage: run_wait <command> [args...]
+run_wait() {
+  RUN_CHILD_FUNCTION=0
+  if declare -F "$1" >/dev/null; then RUN_CHILD_FUNCTION=1; fi
+  "$@" &
+  RUN_CHILD=$!
+  local status signals
+  while :; do
+    signals=$RUN_SIGNALS
+    status=0
+    wait "$RUN_CHILD" || status=$?
+    # A trap cut the wait short; the command is still running, or its status is still to be read.
+    [[ $status -gt 128 && $RUN_SIGNALS != "$signals" ]] || break
+  done
+  RUN_CHILD=""
+  return "$status"
+}
+
 run_program() {
   local timeout=300 console=0 json=0 files=() unknown=""
   say() {
@@ -563,8 +615,14 @@ run_program() {
   }
   # From here on the run ends through run_cleanup, which reads these globals: the trap runs after this
   # function returns.
-  RUN_JSON=0 RUN_RESULT=0 QEMU_PID="" RUN_VM="" RUN_STAGE=""
+  RUN_JSON=0 RUN_RESULT=0 QEMU_PID="" RUN_VM="" RUN_STAGE="" RUN_CHILD="" RUN_CHILD_FUNCTION=0 RUN_SIGNAL="" RUN_SIGNALS=0
   trap run_cleanup EXIT
+  # A trap can run while a command's output is redirected, so run_cleanup writes to copies of the
+  # run's standard output and error. Commands that may outlive qnx-mac don't get them.
+  exec 6>&1 7>&2
+  trap 'run_signal INT' INT
+  trap 'run_signal TERM' TERM
+  trap 'run_signal HUP' HUP
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --timeout) [[ $# -ge 2 ]] || run_fail "--timeout needs a number of seconds"; timeout="$2"; shift ;;
@@ -696,11 +754,12 @@ EOF
   # building. With --init and this setting, tini passes it to all of them.
   local build_status=0
   # shellcheck disable=SC2016  # expanded in the container
-  in_container --init -e TINI_KILL_PROCESS_GROUP=1 --mount "$(bind_mount "$vm" "$vm")" -w "$vm/image" -- bash -c \
+  run_wait in_container --init -e TINI_KILL_PROCESS_GROUP=1 --mount "$(bind_mount "$vm" "$vm")" -w "$vm/image" -- bash -c \
     'source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null; exec mkqnximage "$@"' _ \
     --type=qemu --arch=aarch64le --noprompt --ssh-ident=none --hostname=qnx-mac ${force[@]+"${force[@]}"} --build \
-    </dev/null >"$vm/image-build.log" 2>&1 9>&- || build_status=$?
+    </dev/null >"$vm/image-build.log" 2>&1 6>&- 7>&- 9>&- || build_status=$?
   # docker then exits 130 rather than dying of the signal, so bash wouldn't stop by itself.
+  [[ -z "$RUN_SIGNAL" ]] || run_signal_exit
   [[ $build_status != 130 ]] || exit 130
   if [[ $build_status != 0 ]]; then
     [[ "$json" == 1 ]] || tail -20 "$vm/image-build.log" >&2
@@ -711,12 +770,14 @@ EOF
   # boot under Apple's hardware virtualization in QEMU yet.
   say "booting QNX 8.0 in QEMU"
   rm -f "$vm/console.log"
-  qemu-system-aarch64 -machine virt-8.2 -cpu cortex-a710 -accel tcg -smp 2 -m 1G \
+  # In a session of its own, so that Ctrl-C at the terminal reaches qnx-mac and the watcher, which
+  # report it, rather than QEMU, which would just stop. The trap stops it.
+  perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV or exit 127' qemu-system-aarch64 -machine virt-8.2 -cpu cortex-a710 -accel tcg -smp 2 -m 1G \
     -no-reboot -display none -monitor none \
     -drive file="$vm/image/output/disk-qemu.vmdk",if=none,id=drv0 -device virtio-blk-device,drive=drv0 \
     -netdev user,id=net0,restrict=on -device virtio-net-device,netdev=net0 \
     -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-device,rng=rng0 \
-    -kernel "$vm/image/output/ifs.bin" -serial file:"$vm/console.log" </dev/null >"$vm/qemu.log" 2>&1 9>&- &
+    -kernel "$vm/image/output/ifs.bin" -serial file:"$vm/console.log" </dev/null >"$vm/qemu.log" 2>&1 6>&- 7>&- 9>&- &
   QEMU_PID=$!
   # Stop bash from tracking QEMU as a job, so that it doesn't print "Terminated: 15 qemu-system-..."
   # when the watcher or the trap kills it. qnx-mac only ever kills it by PID.
@@ -725,9 +786,9 @@ EOF
   { echo "$QEMU_PID"; started_at "$QEMU_PID"; } > "$vm/oneshot-qemu"
 
   local status=0
-  perl "$root/libexec/qnx-mac/watch-console.pl" "$vm/console.log" "$token" "$QEMU_PID" "$timeout" \
-    "$console" "$json" "$started" 9>&- || status=$?
   RUN_RESULT=1
+  run_wait perl "$root/libexec/qnx-mac/watch-console.pl" "$vm/console.log" "$token" "$QEMU_PID" "$timeout" \
+    "$console" "$json" "$started" 6>&- 7>&- 9>&- || status=$?
   if [[ $status == 125 && -s "$vm/qemu.log" ]]; then
     sed 's/^/qemu: /' "$vm/qemu.log" >&2
   fi
@@ -929,9 +990,9 @@ run_in_vm() {
   [[ "$console" != 1 ]] || say "--console has no effect: the persistent VM's console is in $VM_P/console.log"
   local status=0 started
   started="$(perl -MTime::HiRes=time -e 'printf "%.3f", time')"
-  perl "$root/libexec/qnx-mac/vm-run.pl" "$json" "$timeout" "$started" "$(state_get pid)" \
-    "$stage" "$remote_dir" "$token" "$remote" "$port" "${VM_SSH_OPTIONS[@]}" || status=$?
   RUN_RESULT=1
+  run_wait perl "$root/libexec/qnx-mac/vm-run.pl" "$json" "$timeout" "$started" "$(state_get pid)" \
+    "$stage" "$remote_dir" "$token" "$remote" "$port" "${VM_SSH_OPTIONS[@]}" 6>&- 7>&- || status=$?
   return "$status"
 }
 
@@ -1040,11 +1101,13 @@ vm_build_image() {
   in_container --init -e TINI_KILL_PROCESS_GROUP=1 --mount "$(bind_mount "$VM_HOME" "$VM_HOME")" -w "$VM_P/image" -- bash -c \
     'source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null; exec mkqnximage "$@"' _ \
     "${VM_MKQNXIMAGE_OPTIONS[@]}" --ssh-ident="$VM_KEY.pub" ${force[@]+"${force[@]}"} --build \
-    </dev/null >"$VM_P/image-build.log" 2>&1 9>&- &
+    </dev/null >"$VM_P/image-build.log" 2>&1 6>&- 7>&- 9>&- &
   build_pid=$!
+  VM_BUILD_PID=$build_pid
   wait "$build_pid" || build_status=$?
+  VM_BUILD_PID=""
   if [[ $build_status == 130 ]]; then
-    vm_interrupted
+    vm_interrupted 130
   elif [[ $build_status != 0 ]]; then
     [[ "${VM_JSON:-0}" == 1 ]] || tail -20 "$VM_P/image-build.log" >&2
     vm_fail "building the persistent VM's image failed; the log is $VM_P/image-build.log"
@@ -1107,18 +1170,24 @@ vm_fail() {
   exit 1
 }
 
+# Ends vm start after a signal: 130 (SIGINT), 143 (SIGTERM) or 129 (SIGHUP). Usage: vm_interrupted <status>
 vm_interrupted() {
   VM_RESULT=1
   if [[ "${VM_JSON:-0}" == 1 ]]; then
-    printf '{"ok":false,"error":"interrupted"}\n'
+    printf '{"ok":false,"error":"interrupted"}\n' >&6
   fi
-  exit 130
+  exit "$1"
 }
 
 # The EXIT trap of vm start: a start that didn't finish leaves no QEMU behind. The lock goes with the
 # QEMU; nothing here may fail.
 vm_start_cleanup() {
   local status=$?
+  # An image build still running: docker passes SIGTERM on to the container.
+  if [[ -n "${VM_BUILD_PID:-}" ]]; then
+    pkill -TERM -P "$VM_BUILD_PID" 2>/dev/null || true
+    kill -TERM "$VM_BUILD_PID" 2>/dev/null || true
+  fi
   if [[ "${VM_STARTED:-0}" != 1 && -n "${VM_QEMU_PID:-}" ]]; then
     kill "$VM_QEMU_PID" 2>/dev/null || true
     sleep 0.2
@@ -1126,10 +1195,14 @@ vm_start_cleanup() {
   fi
   if [[ "${VM_STARTED:-0}" != 1 ]]; then
     rm -f "$VM_STATE" || true
+    # A command killed by Ctrl-C makes set -e end vm start with its status before the INT trap runs.
     if [[ "${VM_RESULT:-0}" != 1 && "${VM_JSON:-0}" == 1 && $status != 0 ]]; then
-      printf '{"ok":false,"error":%s}\n' "$(json_string "vm start stopped unexpectedly; see its standard error")" || true
+      case "$status" in
+        130 | 143 | 129) printf '{"ok":false,"error":"interrupted"}\n' >&6 || true ;;
+        *) printf '{"ok":false,"error":%s}\n' "$(json_string "vm start stopped unexpectedly; see its standard error")" >&6 || true ;;
+      esac
     fi
-    [[ $status == 130 ]] || status=1
+    [[ $status == 130 || $status == 143 || $status == 129 ]] || status=1
   fi
   exit "$status"
 }
@@ -1212,9 +1285,14 @@ vm_start() {
       vm_fail "another qnx-mac vm start is still booting the VM (process $(state_get owner))" ;;
   esac
 
-  VM_STARTED=0 VM_QEMU_PID="" VM_RESULT=0
+  VM_STARTED=0 VM_QEMU_PID="" VM_RESULT=0 VM_BUILD_PID=""
   trap vm_start_cleanup EXIT
-  trap 'vm_interrupted' INT TERM
+  # The traps can run while a command's output is redirected (to /dev/null, while SSH is polled), so
+  # they write to copies of vm start's standard output. QEMU and the image build don't get them.
+  exec 6>&1 7>&2
+  trap 'vm_interrupted 130' INT
+  trap 'vm_interrupted 143' TERM
+  trap 'vm_interrupted 129' HUP
 
   if ! vm_lock_take; then
     if [[ "$health" == unhealthy ]]; then
@@ -1274,7 +1352,7 @@ vm_start() {
   local seconds
   seconds="$(perl -MTime::HiRes=time -e "printf '%.1f', time - $begin")"
   vm_print_status running "$json" "$VM_IMAGE_BUILT" false "$seconds"
-  trap - EXIT INT TERM
+  trap - EXIT INT TERM HUP
 }
 
 # Starts QEMU in the background and records it. QEMU inherits file descriptor 9, the VM lock. It
@@ -1290,7 +1368,7 @@ vm_start_qemu() {
       -drive file="$VM_P/image/output/disk-qemu.vmdk",if=none,id=drv0 -device virtio-blk-device,drive=drv0 \
       -netdev "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:$port-:22" -device virtio-net-device,netdev=net0 \
       -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-device,rng=rng0 \
-      -kernel "$VM_P/image/output/ifs.bin" -serial file:"$VM_P/console.log" </dev/null >"$VM_P/qemu.log" 2>&1
+      -kernel "$VM_P/image/output/ifs.bin" -serial file:"$VM_P/console.log" </dev/null >"$VM_P/qemu.log" 2>&1 6>&- 7>&-
   ) &
   VM_QEMU_PID=$!
   disown

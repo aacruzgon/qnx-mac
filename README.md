@@ -434,6 +434,7 @@ qnx-mac exits with the program's exit status, or with one of its own:
 | 125 | QEMU stopped before the program finished. If QNX didn't finish booting, qnx-mac also shows the last console lines. |
 | 124 (persistent VM) | The timeout passed; it counts from the start of the deploy. The program is killed on QNX and the VM stays up. |
 | 126 | qnx-mac couldn't run the program: a bad option, a busy virtual machine, Docker not running, a failed image build, and so on. With `--json`, it prints `{"ok":false,"exit_code":126,"error":"..."}`. |
+| 130, 143, 129 | qnx-mac was interrupted by SIGINT (Ctrl-C), SIGTERM or SIGHUP. The program and everything in its process group are stopped, on QNX too, and its directory in a persistent VM is removed. With `--json`, the one result says `"error":"interrupted"` (or `"interrupted by SIGTERM"`, `"interrupted by SIGHUP"`) and has the output so far. |
 
 QNX's shell gives a program killed by a signal the status 128 plus the signal number, so a segfault
 gives 139. For such a status qnx-mac names the signal it probably was, for example

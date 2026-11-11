@@ -6,7 +6,10 @@
 # Usage: watch-console.pl <log> <token> <qemu pid> <timeout seconds> <console 0|1> <json 0|1> [<start>]
 #   console 1 also prints the boot messages; json 1 prints one JSON object at the end instead.
 #   The timeout counts from <start> (seconds since the epoch), or from when the watcher starts.
-# Exit status: the program's, or 124 on timeout, or 125 if QEMU stopped before the program finished.
+# Exit status: the program's, or 124 on timeout, or 125 if QEMU stopped before the program finished,
+# or 130, 143 or 129 if interrupted by SIGINT, SIGTERM or SIGHUP (qnx-mac then stops QEMU). If the
+# process that started it dies, it stops QEMU and exits without a result, since nobody is left to
+# read one.
 use strict;
 use warnings;
 use Time::HiRes qw(time sleep);
@@ -16,6 +19,13 @@ use RunResult qw(json_string signal_name);
 
 my ($log, $token, $qemu_pid, $timeout, $console, $json, $start) = @ARGV;
 $| = 1;
+
+my %signal_status = (INT => 130, TERM => 143, HUP => 129);
+my $interrupted;
+for my $name (keys %signal_status) {
+    $SIG{$name} = sub { $interrupted //= $name };
+}
+my $parent = getppid();
 
 # With --json, the one result this watcher owes must come out even if it fails.
 $SIG{__DIE__} = sub {
@@ -91,6 +101,16 @@ while (!defined $status) {
         seek($fh, 0, 1);    # clear EOF so later writes are read
     }
     last if defined $status;
+    if (getppid() != $parent) {
+        kill 'TERM', $qemu_pid;
+        exit 1;
+    }
+    if (defined $interrupted) {
+        handle_line($buffer) if defined $booted_at && $buffer ne '';
+        $failure = $interrupted eq 'INT' ? 'interrupted' : "interrupted by SIG$interrupted";
+        $status = $signal_status{$interrupted};
+        last;
+    }
     if (time - $start > $timeout) {
         # Show output the program wrote without a final newline before it stopped responding.
         handle_line($buffer) if defined $booted_at && $buffer ne '';

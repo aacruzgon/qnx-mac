@@ -137,14 +137,14 @@ same status as `exit_code`, so `$?` works in scripts too.
 | Field | Meaning |
 | --- | --- |
 | `ok` | true only when the program exited 0 |
-| `exit_code` | The program's exit status, or 124, 125 or 126 below |
+| `exit_code` | The program's exit status, or 124, 125, 126 or an interrupt's status below |
 | `signal` | For a status of 128 plus a signal number, the signal it probably was (`"SIGSEGV"` for 139), else null |
 | `vm` | Where it ran: `"persistent"` (deployed into a running VM from `qnx-mac vm start`) or `"one-shot"` (booted for this run) |
 | `boot_seconds`, `run_seconds` | Time to boot QNX (0 in a persistent VM) and time the program ran; null if it didn't get that far |
 | `output` | The program's stdout and stderr, interleaved, with `\r\n` turned into `\n` |
 | `stdout`, `stderr` | The two streams separately; invalid UTF-8 becomes U+FFFD |
 | `deploy_seconds` | Persistent VM only: time to copy the program in |
-| `error` | Only on 124, 125 or 126: what went wrong |
+| `error` | Only on 124, 125, 126 or an interrupt: what went wrong |
 | `console_tail` | Only when QNX didn't finish booting: its last console lines, to see how far it got |
 
 | Exit status | Meaning | What to do |
@@ -153,6 +153,7 @@ same status as `exit_code`, so `$?` works in scripts too.
 | 124 | The timeout passed, counted from the start of the image build | Look for a hang or deadlock in the program; raise `--timeout` only if it's slow on purpose |
 | 125 | QEMU stopped before the program finished | Read `error` and `console_tail`; the program may have shut down or rebooted QNX |
 | 126 | qnx-mac couldn't run it: bad option, VM busy, Docker not running, image build failed | Read `error`; for "another qnx-mac run ... is using the virtual machine", wait and retry, don't kill it |
+| 130, 143, 129 | qnx-mac got SIGINT, SIGTERM or SIGHUP (your tool's timeout, say); the program was stopped, on QNX too | Run it again, with a longer timeout in your tool if that is what stopped it |
 
 How a run works, and what it means for testing:
 

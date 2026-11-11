@@ -149,6 +149,25 @@ sleep 1
 check "timeout: nothing left running on QNX" "" "$(grep -E 'vm-probe' "$out/vm-tests.pidin" || true)"
 check "timeout: the VM stays up" 0 "$("$qnx_mac" vm status >/dev/null; echo $?)"
 
+# Ctrl-C (SIGINT to the process group, as a terminal sends it) and SIGTERM to qnx-mac alone, as a
+# harness that kills its child sends it: the program and its child are killed on QNX, the run's
+# directory is removed, and exactly one JSON result comes out with the signal's status.
+for case in "INT group 130" "TERM process 143"; do
+  read -r signal target code <<< "$case"
+  perl -e 'setpgrp(0, 0); exec @ARGV' "$qnx_mac" run --json "$probe" sleep >"$result" 2>"$out/vm-tests.err" &
+  runner=$!
+  sleep 4  # the deploy takes under a second
+  if [[ "$target" == group ]]; then kill -"$signal" -- "-$runner"; else kill -"$signal" "$runner"; fi
+  wait "$runner"
+  check "SIG$signal during a run: status $code" "$code" "$?"
+  sleep 1
+  check "SIG$signal during a run: one JSON result" "valid 1" "$(valid_json "$result") $(grep -c . "$result")"
+  "$qnx_mac" vm shell -- /proc/boot/pidin -f an >"$out/vm-tests.pidin" 2>&1
+  check "SIG$signal during a run: nothing left running on QNX" "" "$(grep -E 'vm-probe' "$out/vm-tests.pidin" || true)"
+  "$qnx_mac" vm shell -- /bin/ls /tmp >"$out/vm-tests.ls" 2>&1
+  check "SIG$signal during a run: its directory is removed" "" "$(grep qnx-mac- "$out/vm-tests.ls" || true)"
+done
+
 # Deploy directories don't pile up.
 run "$probe" whereami
 check "run: the program's working directory is its deploy directory" "$(json "$result" stdout)" "$(json "$result" stdout)"
