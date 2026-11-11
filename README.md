@@ -310,12 +310,23 @@ mi2` or `dap`, and the protocol is the only thing on standard output. Start the 
 with `qnx-mac vm start`. Your program needs to be built with `-g`.
 
 **VS Code**: `qnx-mac editor --vscode` adds the "QNX: debug a program" configuration to
-`.vscode/launch.json` and recommends the Microsoft C/C++ extension for its debugger. Choose it in Run
-and Debug: VS Code asks for the program's path each time, relative to the project. It is passed
-twice in the file, as `program` and as the wrapper's argument in `miDebuggerArgs`; arguments for your
-program go after it in `miDebuggerArgs`. Breakpoints, stepping and variables work; the Pause button
-reaches GDB, which then shows the program stopped at `Signal 0`, not `SIGINT`, because of how `pdebug`
-reports it.
+`.vscode/launch.json` and recommends the Microsoft C/C++ extension for its debugger. To debug:
+
+1. Start the VM: `qnx-mac vm start`. Build the program with `-g`, for example `qnx-clang++ -g -O0
+   main.cpp -o app`.
+2. In the project directory, run `qnx-mac editor --vscode` once, then open the folder in VS Code,
+   trust it, and install the recommended extensions when VS Code offers them.
+3. Open Run and Debug, choose "QNX: debug a program" and press F5 (Run > Start Debugging). VS Code asks
+   for the program's path, relative to the project: `app`.
+
+Breakpoints, stepping, variables, watches and Stop work. The path you give is passed twice, as
+`program` and as the wrapper's argument in `miDebuggerArgs`. Arguments for your program go after it
+in `miDebuggerArgs`, for example `"\"${workspaceFolder}/${input:qnxProgram}\" one two"`; VS Code's
+`args` key isn't used, because the extension's own launch steps, which would pass it, are replaced
+by one harmless command (`customLaunchSetupCommands`): GDB is already connected and has the program
+loaded. The extension may warn that the debugger `qnx-gdb` isn't signed; it is a shell script,
+and the note is harmless. The Pause button reaches GDB, which then shows the program stopped at
+`Signal 0`, not `SIGINT`, because of how `pdebug` reports it.
 
 **Zed**: `qnx-mac editor --zed` writes `.zed/debug.json`, using Zed's GDB adapter. Replace `a.out` in
 `gdb_args` with your program's path; Zed has no prompt for that. `program` there is a fixed path, not

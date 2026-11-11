@@ -190,6 +190,18 @@ for mode in mi2 dap; do
   check "$mode: nothing else on stdout" true "$(python3 -c 'import json,sys; print(str(json.load(open(sys.argv[1]))["clean"]).lower())' "$out/$mode.json")"
 done
 nothing_left "protocols"
+# VS Code: what its C/C++ extension sends with the launch.json that qnx-mac editor --vscode writes, from
+# the project directory, which has a .gdbinit that the extension passes with -x after the program.
+"$qnx_mac" editor --print --vscode "$space" 2>/dev/null | awk '/^==> .vscode\/launch.json <==$/ { found = 1; next } found' >"$out/launch.json"
+printf 'echo a .gdbinit that is not for the container\n' >"$space/.gdbinit"
+python3 "$root/tests/debug-protocol.py" vscode "$out/launch.json" "$threads" "$space/threads.cpp" "$compute_line" >"$out/vscode.json" 2>&1
+check "VS Code: the launch, a breakpoint, stack, locals, a watch, a step and the end" 0 "$?"
+grep -q '"failures": \[\]' "$out/vscode.json" || sed 's/^/    /' "$out/vscode.json" | head -40
+QNX_MAC_TEST_PAUSE="wait" python3 "$root/tests/debug-protocol.py" vscode "$out/launch.json" "$threads" "$space/threads.cpp" "$compute_line" >"$out/pause-vscode.json" 2>&1
+check "VS Code: Pause, a breakpoint added while running, and Stop" 0 "$?"
+grep -q '"failures": \[\]' "$out/pause-vscode.json" || sed 's/^/    /' "$out/pause-vscode.json" | head -40
+rm -f "$space/.gdbinit"
+nothing_left "VS Code"
 for mode in mi2 dap; do
   QNX_MAC_TEST_PAUSE="wait" python3 "$root/tests/debug-protocol.py" "$mode" "$qnx_mac" "$threads" "$space/threads.cpp" 0 >"$out/pause-$mode.json" 2>&1
   check "$mode: a running program: Pause (mi2) and ending the session work" 0 "$?"

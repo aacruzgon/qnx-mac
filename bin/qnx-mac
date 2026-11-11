@@ -1933,16 +1933,21 @@ vscode_extensions() {
 # .vscode/launch.json: debug a QNX program from VS Code through qnx-mac debug. VS Code asks for the
 # program each time (a promptString input, used twice below). The Microsoft C/C++ extension starts the
 # bin/qnx-gdb wrapper as its GDB, which runs qnx-mac debug: GDB is already connected and has loaded
-# the program, so the extension's own launch steps are replaced by none. The miDebuggerServerAddress
-# is never connected to; naming one makes the extension ask GDB to pause with -exec-interrupt, rather
-# than by signalling the process id of a QNX program as if it were on the Mac.
+# the program, so the extension's own launch steps (which would load the program again and connect to
+# miDebuggerServerAddress) are replaced by one harmless command. The extension ignores an empty list
+# and runs its own steps anyway. The miDebuggerServerAddress is never connected to; naming one makes
+# the extension ask GDB to pause with -exec-interrupt, rather than by signalling the process id of a
+# QNX program as if it were on the Mac. With custom launch steps the extension doesn't pass VS Code's
+# "args" on, so the program's arguments go after it in miDebuggerArgs.
 vscode_launch() {
   # shellcheck disable=SC2016  # VS Code's own variables
   local wrapper program='${workspaceFolder}/${input:qnxProgram}'
   wrapper="$(json_string "$root/bin/qnx-gdb")"
   printf '%s. Debugs a QNX program with qnx-mac debug: start the\n' "$VSCODE_MARK"
   printf '// persistent VM first (qnx-mac vm start), then choose "QNX: debug a program" and give the program'"'"'s\n'
-  printf '// path, relative to the project. To keep qnx-mac editor from rewriting this file, delete this comment.\n'
+  printf '// path, relative to the project. Program arguments go after the program in miDebuggerArgs, not in\n'
+  printf '// "args", which this configuration doesn'"'"'t use. To keep qnx-mac editor from rewriting this file,\n'
+  printf '// delete this comment.\n'
   cat <<EOF
 {
   "version": "0.2.0",
@@ -1957,7 +1962,7 @@ vscode_launch() {
       "miDebuggerPath": $wrapper,
       "miDebuggerArgs": "\"$program\"",
       "miDebuggerServerAddress": "qnx-mac",
-      "customLaunchSetupCommands": [],
+      "customLaunchSetupCommands": [{"text": "-gdb-set confirm off"}],
       "launchCompleteCommand": "exec-run",
       "stopAtEntry": false
     }
