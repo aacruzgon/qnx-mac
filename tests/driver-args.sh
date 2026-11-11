@@ -323,11 +323,12 @@ shared_macros() {
 }
 check "-shared predefines qcc's PIC macros, without -c" shared_macros
 shared_compile_only() {
-  "$bin/qnx-clang" -shared -Werror -c b.c -o shared-pic.o
+  local relocations
+  # -Werror: Clang warns that -shared is unused when compiling, so the driver mustn't pass it on.
+  "$bin/qnx-clang" -shared -Werror -c b.c -o shared-pic.o || return 1
   # A definition reached through the GOT rather than directly is what PIC changes for a global.
   printf 'int g; int f(void) { return g; }\n' > got.c
-  "$bin/qnx-clang" -shared -c got.c -o got.o || return 1
-  local relocations
+  "$bin/qnx-clang" -shared -Werror -c got.c -o got.o || return 1
   relocations="$("$bin/qnx-readelf" -r got.o)" && grep -q GOT <<< "$relocations"
 }
 check "-shared -c compiles as PIC and doesn't warn" shared_compile_only
