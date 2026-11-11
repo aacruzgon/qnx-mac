@@ -45,9 +45,15 @@ set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
-# find_package(PkgConfig) would otherwise find the Mac's pkg-config and report the Mac's libraries.
+# pkg-config is the Mac's, and would otherwise report the Mac's packages: point it at the target
+# files only. PKG_CONFIG_LIBDIR replaces its default directories. PKG_CONFIG_PATH and the
+# <prefix>/lib/pkgconfig directories that FindPkgConfig adds for CMAKE_PREFIX_PATH come before them,
+# so a Homebrew directory in either would win, with paths that PKG_CONFIG_SYSROOT_DIR then sends
+# nowhere. Clear the one and turn the other off.
 set(ENV{PKG_CONFIG_LIBDIR} "${_qnx_mac_sysroot}/target/qnx/aarch64le/usr/lib/pkgconfig")
 set(ENV{PKG_CONFIG_SYSROOT_DIR} "${_qnx_mac_sysroot}/target/qnx")
+set(ENV{PKG_CONFIG_PATH} "")
+set(PKG_CONFIG_USE_CMAKE_PREFIX_PATH OFF)
 
 # QNX puts the socket API in libsocket, which projects written for Linux never link. --as-needed adds
 # a DT_NEEDED for it only to a program or library that uses it. The _INIT variables give the default

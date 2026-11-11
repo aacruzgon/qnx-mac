@@ -39,6 +39,15 @@ find_library(MAC_PREFIX_LIBRARY maconly)
 find_path(MAC_PREFIX_HEADER maconly.h)
 find_package(MacOnly QUIET CONFIG)
 find_package(Threads REQUIRED)
+# pkg-config packages: tests/cmake.sh puts Mac ones in PKG_CONFIG_PATH, PKG_CONFIG_LIBDIR and the
+# CMAKE_PREFIX_PATH prefix, which must stay unfound, and a target one in a copy of the sysroot.
+find_package(PkgConfig QUIET)
+if(PKG_CONFIG_FOUND)
+  pkg_check_modules(MAC_PC_PATH QUIET qnxmac-mac-path)
+  pkg_check_modules(MAC_PC_LIBDIR QUIET qnxmac-mac-libdir)
+  pkg_check_modules(MAC_PC_PREFIX QUIET qnxmac-mac-prefix)
+  pkg_check_modules(TARGET_PC QUIET qnxmac-target)
+endif()
 
 # The configure checks Linux-style projects use: they link -lsocket through the toolchain file.
 include(CheckFunctionExists)
@@ -54,7 +63,9 @@ endif()
 set(results "")
 foreach(name SOCKET_LIBRARY C_LIBRARY ZLIB_FROM_FIND ZLIB_FOUND ZLIB_LIBRARIES ZLIB_INCLUDE_DIRS
     MAC_ONLY_LIBRARY MAC_FRAMEWORK MAC_PREFIX_LIBRARY MAC_PREFIX_HEADER MacOnly_FOUND STDIO_DIR NEUTRINO_DIR MAC_ONLY_HEADER CMAKE_THREAD_LIBS_INIT
-    HAVE_SOCKET_FUNCTION HAVE_SOCKET_SYMBOL CMAKE_C_COMPILER CMAKE_CXX_COMPILER CMAKE_AR CMAKE_C_COMPILER_ID)
+    HAVE_SOCKET_FUNCTION HAVE_SOCKET_SYMBOL CMAKE_C_COMPILER CMAKE_CXX_COMPILER CMAKE_AR CMAKE_C_COMPILER_ID
+    PKG_CONFIG_FOUND MAC_PC_PATH_FOUND MAC_PC_LIBDIR_FOUND MAC_PC_PREFIX_FOUND TARGET_PC_FOUND
+    TARGET_PC_INCLUDE_DIRS)
   string(APPEND results "${name}=${${name}}\n")
 endforeach()
 file(WRITE "${CMAKE_BINARY_DIR}/found.txt" "${results}")

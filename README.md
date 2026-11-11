@@ -420,8 +420,9 @@ The toolchain file does what a Linux-style project expects on QNX:
 
 - It uses `QNX_MAC_SYSROOT`, with the same default as the drivers. `find_library`, `find_path`,
   `find_package` and `pkg-config` find the target files and never anything on the Mac, even with
-  `CMAKE_PREFIX_PATH` pointing at a Mac directory. Programs such as `ninja` are the Mac's own.
-  To add your own target dependencies, also pass `-DCMAKE_FIND_ROOT_PATH=<dir>`.
+  `CMAKE_PREFIX_PATH`, `PKG_CONFIG_PATH` or `PKG_CONFIG_LIBDIR` pointing at a Mac directory.
+  Programs such as `ninja` are the Mac's own. To add your own target dependencies, also pass
+  `-DCMAKE_FIND_ROOT_PATH=<dir>`.
 - `-lsocket` is linked with `--as-needed` for every target, because QNX keeps the socket API in a
   library Linux projects never link. Programs that don't use sockets get no `DT_NEEDED` for it,
   and `check_function_exists(socket)` works.
@@ -436,7 +437,8 @@ The toolchain file does what a Linux-style project expects on QNX:
 - `tests/driver-args.sh` and `tests/cli.sh` check argument handling, `setup`, `build` and
   `container` on the Mac, without QNX; `tests/cli.sh` uses a fake `docker`.
 - `tests/cmake.sh` builds a project with an executable, a static library, a shared library and
-  `find_library(socket)` with Makefiles and Ninja, and checks what it found and linked.
+  `find_library(socket)` with Makefiles and Ninja, and checks what it found and linked, including
+  that `pkg-config` finds a target package and none of the Mac's.
 - `tests/editor.sh` runs `qnx-mac editor` in temporary projects and checks with `clangd --check`
   that `tests/gonogo.c`, `tests/gonogo.cpp`, `examples/hello/hello.cpp`, a resource manager, a
   pulse program, static assertions on QNX's macros and type sizes, C and C++ headers, a file of

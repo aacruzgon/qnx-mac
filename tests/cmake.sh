@@ -86,8 +86,23 @@ mkdir -p "$work/mac-prefix/lib/cmake/MacOnly" "$work/mac-prefix/include"
 : > "$work/mac-prefix/include/maconly.h"
 : > "$work/mac-prefix/lib/cmake/MacOnly/MacOnlyConfig.cmake"
 
+# pkg-config packages on the Mac, one for each way pkg-config could be pointed at them: the
+# environment's PKG_CONFIG_PATH and PKG_CONFIG_LIBDIR, and the prefix in CMAKE_PREFIX_PATH. The
+# toolchain file must keep all three out.
+# write_pc <file> <name>: a pkg-config file for a package whose headers are on the Mac.
+write_pc() {
+  mkdir -p "$(dirname "$1")"
+  # shellcheck disable=SC2016 # ${prefix} is pkg-config's, not the shell's
+  printf 'prefix=%s\nincludedir=${prefix}/include\n\nName: %s\nDescription: test\nVersion: 1.0\nCflags: -I${includedir}\n' \
+    "$work/mac-prefix" "$2" > "$1"
+}
+write_pc "$work/mac-pc-path/qnxmac-mac-path.pc" qnxmac-mac-path
+write_pc "$work/mac-pc-libdir/qnxmac-mac-libdir.pc" qnxmac-mac-libdir
+write_pc "$work/mac-prefix/lib/pkgconfig/qnxmac-mac-prefix.pc" qnxmac-mac-prefix
+
 configure_and_build() {
-  "${clean_env[@]}" cmake -G "$generator" -S "$root/tests/cmake" -B "$build" \
+  "${clean_env[@]}" PKG_CONFIG_PATH="$work/mac-pc-path" PKG_CONFIG_LIBDIR="$work/mac-pc-libdir" \
+    cmake -G "$generator" -S "$root/tests/cmake" -B "$build" \
     -DCMAKE_TOOLCHAIN_FILE="$toolchain" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$work/mac-prefix"
   "${clean_env[@]}" cmake --build "$build"
 }
@@ -116,6 +131,13 @@ not_found_on_the_mac() {
 
 socket_detected() {
   [[ "$(result HAVE_SOCKET_FUNCTION)" == 1 && "$(result HAVE_SOCKET_SYMBOL)" == 1 ]]
+}
+
+# Each Mac package is unfound. pkg-config must have been found, or this would prove nothing.
+no_mac_pkg_config() {
+  [[ "$(result PKG_CONFIG_FOUND)" == TRUE || "$(result PKG_CONFIG_FOUND)" == 1 ]] ||
+    { echo "pkg-config wasn't found: brew install pkgconf"; return 1; }
+  not_found_on_the_mac "MAC_PC_$1_FOUND"
 }
 
 drivers_from_toolchain() {
@@ -174,6 +196,9 @@ check_generator() {
   check "$generator: find_path in a Mac prefix finds nothing" not_found_on_the_mac MAC_PREFIX_HEADER
   check "$generator: find_package in a Mac prefix finds nothing" not_found_on_the_mac MacOnly_FOUND
   check "$generator: find_path(mach-o/dyld.h) finds nothing" not_found_on_the_mac MAC_ONLY_HEADER
+  check "$generator: pkg-config finds no package in PKG_CONFIG_PATH" no_mac_pkg_config PATH
+  check "$generator: pkg-config finds no package in PKG_CONFIG_LIBDIR" no_mac_pkg_config LIBDIR
+  check "$generator: pkg-config finds no package in a CMAKE_PREFIX_PATH prefix" no_mac_pkg_config PREFIX
   check "$generator: check_function_exists(socket) links libsocket" socket_detected
   check "$generator: the compiler and tools are qnx-mac's" drivers_from_toolchain
   check "$generator: a program without sockets has no DT_NEEDED for libsocket" no_dt_needed_socket
@@ -212,6 +237,27 @@ moved_home() {
   [[ "$(result SOCKET_LIBRARY)" == "$work/fake-home/qnx800/target/qnx/"* ]]
 }
 check "QNX_MAC_HOME moves the default" moved_home
+
+# A package in the target files is found, with its paths under them. The SDP has no .pc files, so
+# this uses a copy of the sysroot made of links, with one added.
+# shellcheck disable=SC2016 # ${prefix} is pkg-config's, not the shell's
+target_pkg_config() {
+  local dir="$work/pc-sysroot/target/qnx" entry
+  mkdir -p "$dir/aarch64le/usr/lib" || return 1
+  ln -s "$sysroot/gcc" "$work/pc-sysroot/gcc" && ln -s "$sysroot/target/qnx/usr" "$dir/usr" &&
+    ln -s "$sysroot/target/qnx/aarch64le/lib" "$dir/aarch64le/lib" || return 1
+  for entry in "$sysroot/target/qnx/aarch64le/usr/lib"/*; do
+    ln -s "$entry" "$dir/aarch64le/usr/lib/" || return 1
+  done
+  mkdir -p "$dir/aarch64le/usr/lib/pkgconfig" &&
+    printf 'prefix=/usr\nincludedir=${prefix}/include/qnxmac\n\nName: t\nDescription: test\nVersion: 1.0\nCflags: -I${includedir}\n' \
+      > "$dir/aarch64le/usr/lib/pkgconfig/qnxmac-target.pc" &&
+    configure_with "QNX_MAC_SYSROOT=$work/pc-sysroot" pc-target || return 1
+  build="$work/pc-target"
+  echo "TARGET_PC_FOUND=$(result TARGET_PC_FOUND) TARGET_PC_INCLUDE_DIRS=$(result TARGET_PC_INCLUDE_DIRS)"
+  [[ "$(result TARGET_PC_FOUND)" == 1 && "$(result TARGET_PC_INCLUDE_DIRS)" == "$dir/usr/include/qnxmac" ]]
+}
+check "pkg-config finds a package in the target files" target_pkg_config
 
 missing_sysroot() {
   local log
