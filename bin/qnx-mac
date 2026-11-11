@@ -473,12 +473,21 @@ vm_lock_take() {
 
 # Whether a process is still the QEMU recorded earlier: same process id, same start time, same
 # program. A bare process id isn't enough: after a reboot it may be something else entirely.
-# Usage: qemu_is_alive <process id> <start time from ps -o lstart=>
+# ps writes the start time in the locale's format, so it is recorded in the C locale (started_at),
+# for a qnx-mac run from another environment, such as a build tool's, to recognise the VM. A time in
+# the current locale's format, as earlier versions recorded it, is accepted too.
+# Usage: qemu_is_alive <process id> <start time from started_at>
 qemu_is_alive() {
-  local info
+  local info local_info
   [[ -n "$1" && -n "$2" ]] || return 1
-  info="$(ps -p "$1" -o lstart=,command= 2>/dev/null || true)"
-  [[ -n "$info" && "$info" == "$2"* && "$info" == *qemu-system-aarch64* ]]
+  info="$(LC_ALL=C ps -p "$1" -o lstart=,command= 2>/dev/null || true)"
+  local_info="$(ps -p "$1" -o lstart=,command= 2>/dev/null || true)"
+  [[ -n "$info" && ("$info" == "$2"* || "$local_info" == "$2"*) && "$info" == *qemu-system-aarch64* ]]
+}
+
+# Usage: started_at <process id>: its start time, as qemu_is_alive compares it.
+started_at() {
+  LC_ALL=C ps -p "$1" -o lstart= 2>/dev/null || true
 }
 
 # Stops a QEMU a one-shot run left behind when something killed it outright. Only an exclusive lock
@@ -693,7 +702,7 @@ EOF
   # when the watcher or the trap kills it. qnx-mac only ever kills it by PID.
   disown
   # Recorded so that the next run can stop this QEMU if this one is killed outright.
-  { echo "$QEMU_PID"; ps -p "$QEMU_PID" -o lstart= 2>/dev/null || true; } > "$vm/oneshot-qemu"
+  { echo "$QEMU_PID"; started_at "$QEMU_PID"; } > "$vm/oneshot-qemu"
 
   local status=0
   perl "$root/libexec/qnx-mac/watch-console.pl" "$vm/console.log" "$token" "$QEMU_PID" "$timeout" \
@@ -712,9 +721,9 @@ EOF
 # Everything about it lives in $QNX_MAC_HOME/vm/persistent:
 #   state          what other commands read: one key=value per line, no quoting, written atomically.
 #                  Keys: state (starting|running), pid and started (the QEMU's process id and start
-#                  time from ps -o lstart=), owner (process id of vm start while booting), ssh_port,
-#                  ssh_user, ssh_key, known_hosts, image, console. Read it with state_get or
-#                  `qnx-mac vm status --json`.
+#                  time from ps -o lstart= in the C locale), owner (process id of vm start while
+#                  booting), ssh_port, ssh_user, ssh_key, known_hosts, image, console. Read it with
+#                  state_get or `qnx-mac vm status --json`.
 #   id_ed25519     the SSH key pair for this VM, mode 600
 #   known_hosts    the VM's host key, recorded on first contact after each start
 #   image/         the image, rebuilt only when its fingerprint changes (see vm_fingerprint)
@@ -1197,7 +1206,7 @@ vm_start_qemu() {
   ) &
   VM_QEMU_PID=$!
   disown
-  VM_STARTED_AT="$(ps -p "$VM_QEMU_PID" -o lstart= 2>/dev/null || true)"
+  VM_STARTED_AT="$(started_at "$VM_QEMU_PID")"
   vm_state_write state=starting "pid=$VM_QEMU_PID" "started=$VM_STARTED_AT" "owner=$$" "ssh_port=$port" \
     "ssh_user=$VM_USER" "ssh_key=$VM_KEY" "known_hosts=$VM_KNOWN_HOSTS" "image=$VM_P/image" \
     "console=$VM_P/console.log"

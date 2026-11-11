@@ -530,6 +530,19 @@ FAKE_QEMU=hang vm_cmd start --json
 check "after kill -9: vm start recovers" running "$(vm_field state)"
 pid="$(cat "$tmp/qemu-pid")"
 vm_cmd stop
+# The VM's start time is compared whatever the locale: a VM started in one is running in another,
+# as when a build tool runs qnx-mac with a clean environment. A state recorded in the locale's own
+# format, as earlier versions did, is still recognised in that locale.
+LC_ALL=en_GB.UTF-8 FAKE_QEMU=hang vm_cmd start --json
+pid="$(cat "$tmp/qemu-pid")"
+LC_ALL=C vm_cmd status --json
+check "started in en_GB, status in C: running" running "$(vm_field state)"
+LC_ALL=de_DE.UTF-8 vm_cmd status --json
+check "started in en_GB, status in de_DE: running" running "$(vm_field state)"
+sed -i '' "s/^started=.*/started=$(LC_ALL=en_GB.UTF-8 ps -p "$pid" -o lstart=)/" "$vm/state"
+LC_ALL=en_GB.UTF-8 vm_cmd status --json
+check "a start time recorded in the locale's format: running" running "$(vm_field state)"
+vm_cmd stop
 # A reboot: the state survives, its process is gone (a Mac that restarted, with reused pids).
 { echo state=running; echo "pid=$$"; echo "started=Mon  1 Jan 00:00:00 2024"; echo "ssh_port=1"; } > "$vm/state"
 vm_cmd status --json
