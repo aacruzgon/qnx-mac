@@ -382,6 +382,11 @@ for form in "--interpreter mi2" "--interpreter=mi2" "--interpreter dap"; do
   lacks "$form: doesn't stop at main itself" "tbreak main" "$tmp/session.gdb"
 done
 
+# GDB exits while the editor still holds its end open: the teardown stops the input pump, silently.
+reset_logs
+{ sleep 3; } | FAKE_GDB=output "$root/bin/qnx-mac" debug --interpreter dap "$program" >"$tmp/out" 2>"$tmp/err"
+lacks "GDB gone before the editor: no Terminated notice on stderr" "Terminated" "$tmp/err"
+
 # --------------------------------------------------------------------------------- attach and core
 FAKE_GDB=exit:0 debug --attach 12345 "$program"
 contains "attach: GDB attaches" "attach 12345" "$tmp/session.gdb"
@@ -640,6 +645,68 @@ pump_reset
 message='{"seq":9,"command":"terminate"}'
 { printf 'Content-Length: %d\r\n' "${#message}"; sleep 0.2; printf '\r\n%s' "$message"; } | perl "$input_pump" dap c5 > "$tmp/out"
 check "DAP: a message split across reads" 2 "$(grep -c '^signal INT c5' "$tmp/docker-signals")"
+
+# GDB's replies: after an interrupt asked for, the stop that GDB reports as signal 0 says SIGINT, which
+# VS Code's debugger takes for the pause it asked for. Other lines, and other stops, are unchanged.
+stop0='*stopped,reason="signal-received",signal-name="0",signal-meaning="Signal 0",frame={func="nanosleep"},thread-id="1"'
+stop_int='*stopped,reason="signal-received",signal-name="SIGINT",signal-meaning="Interrupt",frame={func="nanosleep"},thread-id="1"'
+replies() {  # Usage: replies <mode> <requests> <GDB's lines>: GDB's lines come after the requests.
+  pump_reset
+  rm -f "$tmp/req" "$tmp/gdb-out" && mkfifo "$tmp/req" "$tmp/gdb-out"
+  perl "$input_pump" "$1" c6 "$tmp/gdb-out" <"$tmp/req" >/dev/null 3>"$tmp/out" &
+  local pump=$!
+  exec 5>"$tmp/req" 6>"$tmp/gdb-out"
+  printf '%s' "$2" >&5
+  sleep 0.3
+  printf '%s' "$3" >&6
+  sleep 0.2
+  exec 5>&- 6>&-
+  wait "$pump"
+}
+replies mi2 $'7-exec-interrupt\n' "$(printf '%s\n' '=thread-created,id="1"' '7^done' "$stop0" "$stop0" '(gdb) ')"$'\n'
+check "MI: the stop after a pause says SIGINT, the next one is GDB's own, the rest unchanged" \
+  "$(printf '%s\n' '=thread-created,id="1"' '7^done' "$stop_int" "$stop0" '(gdb) ')" "$(cat "$tmp/out")"
+replies mi2 '' "$stop0"$'\n'
+check "MI: a stop with no pause asked for is unchanged" "$stop0" "$(cat "$tmp/out")"
+replies mi2 $'7-exec-interrupt\n' "$(printf '%s\n' '*stopped,reason="breakpoint-hit",bkptno="1"' "$stop0")"$'\n'
+check "MI: a pause answered by another stop is used up by it" \
+  "$(printf '%s\n' '*stopped,reason="breakpoint-hit",bkptno="1"' "$stop0")" "$(cat "$tmp/out")"
+replies mi2 $'7-exec-interrupt\n' "$(printf '%s\n' '*stopped,reason="signal-received",signal-name="SIGSEGV",signal-meaning="Segmentation fault"')"$'\n'
+check "MI: a real signal is left alone" \
+  '*stopped,reason="signal-received",signal-name="SIGSEGV",signal-meaning="Segmentation fault"' "$(cat "$tmp/out")"
+# A record split across reads, and output that isn't one, waiting for nothing.
+pump_reset
+rm -f "$tmp/req" "$tmp/gdb-out" && mkfifo "$tmp/req" "$tmp/gdb-out"
+perl "$input_pump" mi2 c7 "$tmp/gdb-out" <"$tmp/req" >/dev/null 3>"$tmp/out" &
+pump=$!
+exec 5>"$tmp/req" 6>"$tmp/gdb-out"
+printf '7-exec-interrupt\n' >&5
+sleep 0.3
+printf '@"partial output' >&6
+sleep 0.3
+check "MI: output that can't be a stop record is passed on before its line ends" '@"partial output' "$(cat "$tmp/out")"
+printf '"\n%s' "${stop0:0:30}" >&6
+sleep 0.3
+printf '%s\n' "${stop0:30}" >&6
+exec 5>&- 6>&-
+wait "$pump"
+check "MI: a stop record split across reads is still rewritten" "$(printf '%s\n' '@"partial output"' "$stop_int")" "$(cat "$tmp/out")"
+replies dap "$(dap '{"seq":1,"command":"pause"}')" '{"seq":2,"type":"event","body":"signal-name=\"0\""}'
+check "DAP: replies pass unchanged" '{"seq":2,"type":"event","body":"signal-name=\"0\""}' "$(cat "$tmp/out")"
+# qnx-mac's SIGINT reaches GDB through the pump, which counts it as a pause asked for.
+pump_reset
+rm -f "$tmp/req" "$tmp/gdb-out" && mkfifo "$tmp/req" "$tmp/gdb-out"
+perl "$input_pump" mi2 c8 "$tmp/gdb-out" <"$tmp/req" >/dev/null 3>"$tmp/out" &
+pump=$!
+exec 5>"$tmp/req" 6>"$tmp/gdb-out"
+sleep 0.3
+kill -USR1 "$pump"
+sleep 0.3
+printf '%s\n' "$stop0" >&6
+exec 5>&- 6>&-
+wait "$pump"
+check "MI: SIGUSR1 signals GDB" 2 "$(grep -c '^signal INT c8' "$tmp/docker-signals")"
+check "MI: and the stop after it says SIGINT" "$stop_int" "$(cat "$tmp/out")"
 
 # ------------------------------------------------------------------------------------- the editor wrapper
 wrapper="$root/bin/qnx-gdb"

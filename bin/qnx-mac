@@ -1424,7 +1424,8 @@ debug_cleanup() {
 debug_signal() {
   DEBUG_GOT_SIGNAL=1
   if [[ "$1" == INT && -n "$DEBUG_INTERPRETER" && -n "$DEBUG_RUNNING" ]]; then
-    docker kill -s INT "$DEBUG_CONTAINER" >/dev/null 2>&1 || true
+    # debug-input.pl signals GDB, and knows the stop that follows is the pause asked for.
+    kill -USR1 "$DEBUG_INPUT_PID" 2>/dev/null || docker kill -s INT "$DEBUG_CONTAINER" >/dev/null 2>&1 || true
     return 0
   fi
   case "$1" in
@@ -1755,13 +1756,15 @@ debug_command() {
   # background command /dev/null otherwise.
   DEBUG_RUNNING=1
   if [[ -n "$DEBUG_INTERPRETER" ]]; then
-    # GDB can't read input while a program runs; this watches the editor's requests and interrupts it.
-    # The FIFO's other end is opened by docker just below, and each waits for the other.
-    local input="$DEBUG_WORK/input"
-    mkfifo "$input"
-    perl "$root/libexec/qnx-mac/debug-input.pl" "$DEBUG_INTERPRETER" "$DEBUG_CONTAINER" <&0 >"$input" 8>&- &
+    # GDB can't read input while a program runs; debug-input.pl watches the editor's requests and
+    # interrupts it, and passes GDB's replies back. The FIFOs' other ends are opened by docker just
+    # below, and each waits for the other.
+    local input="$DEBUG_WORK/input" output="$DEBUG_WORK/output"
+    mkfifo "$input" "$output"
+    perl "$root/libexec/qnx-mac/debug-input.pl" "$DEBUG_INTERPRETER" "$DEBUG_CONTAINER" "$output" <&0 3>&1 >"$input" 8>&- &
     DEBUG_INPUT_PID=$!
-    in_container "${docker_args[@]}" -- bash /opt/qnx-mac/gdb-session.sh "$DEBUG_WORK/session/session.gdb" "${gdb_args[@]}" <"$input" 8>&- &
+    disown "$DEBUG_INPUT_PID"  # no "Terminated" notice when the teardown stops it
+    in_container "${docker_args[@]}" -- bash /opt/qnx-mac/gdb-session.sh "$DEBUG_WORK/session/session.gdb" "${gdb_args[@]}" <"$input" >"$output" 8>&- &
     DEBUG_GDB_PID=$!
   else
     in_container "${docker_args[@]}" -- bash /opt/qnx-mac/gdb-session.sh "$DEBUG_WORK/session/session.gdb" "${gdb_args[@]}" <&0 8>&- &

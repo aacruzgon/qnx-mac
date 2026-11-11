@@ -347,8 +347,10 @@ in `miDebuggerArgs`, for example `"\"${workspaceFolder}/${input:qnxProgram}\" on
 `args` key isn't used, because the extension's own launch steps, which would pass it, are replaced
 by one harmless command (`customLaunchSetupCommands`): GDB is already connected and has the program
 loaded. The extension may warn that the debugger `qnx-gdb` isn't signed; it is a shell script,
-and the note is harmless. The Pause button reaches GDB, which then shows the program stopped at
-`Signal 0`, not `SIGINT`, because of how `pdebug` reports it.
+and the note is harmless. The Pause button stops the program, and a breakpoint added while the
+program runs takes effect without leaving it stopped. (GDB reports a program it stopped as having
+received signal 0, because of how `pdebug` reports it; the extension would take that for a signal
+the program got, so `qnx-mac debug` reports it as `SIGINT`, the pause the extension asked for.)
 
 **Zed**: `qnx-mac editor --zed` writes `.zed/debug.json`, using Zed's GDB adapter. Replace `a.out` in
 `gdb_args` with your program's path; Zed has no prompt for that. `program` there is a fixed path, not

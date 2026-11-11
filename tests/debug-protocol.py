@@ -184,6 +184,8 @@ if mode in ("mi2", "vscode"):
         result[name + "_reply"] = reply
         if not stopped or "signal-received" not in stopped:
             fail(f"{name}: the program didn't stop")
+        elif 'signal-name="SIGINT"' not in stopped:
+            fail(f"{name}: the stop doesn't say SIGINT")
         if reply != f"{token}^done":
             fail(f"{name}: -exec-interrupt got {reply}")
 
@@ -251,6 +253,9 @@ if mode in ("mi2", "vscode"):
             result[name + "_reply"] = reply
             if not got or 'reason="signal-received"' not in got:
                 fail(f"{name}: the program didn't stop")
+            elif 'signal-name="SIGINT"' not in got:
+                # MIEngine takes any other signal for one the program received, not for its pause.
+                fail(f"{name}: the stop doesn't say SIGINT")
             return got
 
         def finish():
