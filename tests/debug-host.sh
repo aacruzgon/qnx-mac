@@ -239,6 +239,21 @@ contains "container runtime down: says so" "container runtime" "$tmp/err"
 FAKE_IMAGE_MISSING=1 debug "$program"
 contains "no image: says so" "qnx-mac setup" "$tmp/err"
 
+# An editor started from the Dock has no LANG or LC_ALL, while the VM was started from a terminal that
+# has them, and ps writes the QEMU's start time in the locale's format: the session must still find it.
+rm -f "$tmp/qemu-pid"
+LANG=en_GB.UTF-8 LC_ALL=en_GB.UTF-8 FAKE_GDB=exit:0 "$root/bin/qnx-mac" vm start >/dev/null 2>&1
+check "the fake VM is up, started in en_GB" 0 "$("$root/bin/qnx-mac" vm status >/dev/null 2>&1; echo $?)"
+reset_logs
+env -u LANG -u LC_ALL -u LC_CTYPE -u LC_TIME FAKE_GDB=exit:0 "$root/bin/qnx-mac" debug "$program" </dev/null >"$tmp/out" 2>"$tmp/err"
+check "no LANG or LC_ALL: qnx-mac debug finds the VM" 0 "$?"
+lacks "no LANG or LC_ALL: no 'no persistent VM'" "no persistent VM" "$tmp/err"
+reset_logs
+env -u LANG -u LC_ALL -u LC_CTYPE -u LC_TIME FAKE_GDB=exit:0 "$root/bin/qnx-gdb" -i=dap "$program" </dev/null >"$tmp/out" 2>"$tmp/err"
+check "no LANG or LC_ALL: bin/qnx-gdb finds the VM" 0 "$?"
+lacks "no LANG or LC_ALL: bin/qnx-gdb: no 'no persistent VM'" "no persistent VM" "$tmp/err"
+"$root/bin/qnx-mac" vm stop >/dev/null 2>&1
+
 vm_start
 check "the fake VM is up" 0 "$("$root/bin/qnx-mac" vm status >/dev/null 2>&1; echo $?)"
 FAKE_SSH=down debug "$program"
