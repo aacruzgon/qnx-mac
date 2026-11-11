@@ -195,18 +195,24 @@ session_was_torn_down() {  # Usage: session_was_torn_down <name>
 }
 
 # ---------------------------------------------------------------------------------- arguments, no VM
-for bad in "--bogus $program" "--attach" "--attach abc $program" "--core" "--interpreter" "--interpreter vim $program" \
-  "--file"; do
+# Each with the message it must give: every later failure is also 126, so the status alone proves nothing.
+for case in "--bogus $program|unknown debug option" "--attach|--attach needs a process id" \
+  "--attach abc $program|a whole number above 0" "--core|--core needs a core file" \
+  "--interpreter|--interpreter needs mi2 or dap" "--interpreter vim $program|--interpreter needs mi2 or dap" \
+  "--file|--file needs a file"; do
+  bad="${case%%|*}"
   # shellcheck disable=SC2086  # split on purpose
   debug $bad
   check "'qnx-mac debug $bad': 126" 126 "$status"
   check "'qnx-mac debug $bad': nothing on stdout" "" "$(cat "$tmp/out")"
+  contains "'qnx-mac debug $bad': says so" "${case#*|}" "$tmp/err"
 done
 debug
 check "no arguments: 126" 126 "$status"
 contains "no arguments: usage" "usage: qnx-mac debug" "$tmp/err"
 debug --attach 12 --core /x "$program"
 check "--attach and --core together: 126" 126 "$status"
+contains "--attach and --core together: says so" "can't be used together" "$tmp/err"
 debug --attach 12 "$program" arg
 contains "--attach with arguments: says so" "arguments can't be given" "$tmp/err"
 debug "$tmp/project/does-not-exist"
@@ -330,7 +336,7 @@ lacks "core on the Mac: no target" "target qnx" "$tmp/session.gdb"
 lacks "core on the Mac: no pdebug" "pdebug" "$tmp/ssh-log"
 FAKE_GDB=exit:0 debug --core /data/var/dumper/prog.core "$program"
 contains "core on QNX: copied from the VM" "root@127.0.0.1:/data/var/dumper/prog.core" "$tmp/ssh-log"
-contains "core on QNX: GDB loads the copy" "core-file" "$tmp/session.gdb"
+contains "core on QNX: GDB loads the copy" "/session/core" "$tmp/session.gdb"
 FAKE_CORE=missing FAKE_GDB=exit:0 debug --core /data/x "$program"
 check "core on QNX, missing: 126" 126 "$status"
 contains "core on QNX, missing: says so" "couldn't copy the core file" "$tmp/err"
