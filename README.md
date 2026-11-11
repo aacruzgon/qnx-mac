@@ -300,8 +300,10 @@ chooses, so qnx-mac doesn't trust them to say what to mount:
 - a source's directory is mounted whole only if it is inside the program's directory or the current
   directory, and neither of those is your home directory or a folder above it;
 - any other source file is mounted alone, as that one file, up to 256 of them;
-- nothing inside a folder whose name starts with a dot (`~/.ssh`, `~/.config`, `.git`) or inside
-  `~/Library` is mounted at all, nor your home directory itself.
+- nothing inside your home directory's own dot-folders (`~/.ssh`, `~/.config`) or `~/Library` is
+  mounted at all, nor your home directory itself, nor anything in a dot-folder inside the project
+  (`.git`) or, outside the project, in any dot-folder. The project itself may be inside one, as a git
+  worktree in `.claude/worktrees` is, if that isn't one of your home directory's own.
 
 So run `qnx-mac debug` from the project's directory, or keep the program in it, to have the
 project's sources mounted whole. A source that GDB can't show is one of the excluded ones: move it

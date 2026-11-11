@@ -9,8 +9,11 @@
 #     current directory (the project), and neither of those is the home directory, an ancestor of it
 #     or a system directory;
 #   - any other source is mounted as that one file;
-#   - nothing inside a directory whose name starts with a dot (~/.ssh, ~/.config, .git) or inside
-#     ~/Library is mounted at all, nor the container's own system directories;
+#   - nothing inside the home directory's own dot-directories (~/.ssh, ~/.config) or ~/Library is
+#     mounted at all, nor anything inside a dot-directory of the project (.git) or, outside the
+#     project, inside any dot-directory; the project itself may be inside one (a git worktree in
+#     .claude/worktrees, say), as long as that isn't one of the home directory's own;
+#   - nor the container's own system directories;
 #   - directories inside the Mac's copy of the target files are skipped: they are mounted already.
 #
 # Usage: debug-sources.pl <home directory> <program's directory> <current directory> [<directory to skip>...]
@@ -46,20 +49,28 @@ sub may_mount {
     return 1;
 }
 
-# Never mounted, even as a single file: anything in a dot-directory, and ~/Library. APFS is usually
-# case-insensitive, so ~/library is the same directory.
-sub private {
+# Inside the home directory's own dot-directories or ~/Library? APFS is usually case-insensitive, so
+# ~/library is the same directory.
+sub home_private {
     my ($path) = @_;
-    return 1 if File::Basename::dirname($path) =~ m{/\.};
-    return 1 if under(lc $path, lc "$home/Library");
-    return 0;
+    return index($path, "$home/.") == 0 || under(lc $path, lc "$home/Library");
 }
 
-# The directories whose source directories may be mounted whole.
-my @roots = grep { $_ ne '' && may_mount($_) && !private("$_/x") } $program_dir, $cwd;
+# The directories whose source directories may be mounted whole: the project.
+my @roots = grep { $_ ne '' && may_mount($_) && !home_private("$_/x") } $program_dir, $cwd;
 sub in_project {
     my ($path) = @_;
     return grep { under($path, $_) } @roots;
+}
+
+# Never mounted, even as a single file: see above. The test is on the file's directory.
+sub private {
+    my ($path) = @_;
+    return 1 if home_private($path);
+    my $dir = File::Basename::dirname($path);
+    my ($root) = sort { length($b) <=> length($a) } in_project($dir);
+    my $below = defined $root ? substr($dir, length $root) : $dir;
+    return $below =~ m{/\.} ? 1 : 0;
 }
 
 my (%dirs, %files);

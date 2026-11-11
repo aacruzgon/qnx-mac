@@ -591,6 +591,14 @@ check "a source in the home directory is mounted as a file" "$fh/top.c" "$(plan 
 check "nothing in a dot-directory of the home directory" "" "$(plan "$fh/.ssh/known_hosts")"
 check "nothing in a dot-directory, even in the project" "" "$(plan "$fh/work/app/.hidden/h.c")"
 check "nothing in ~/Library" "" "$(plan "$fh/Library/Keychains/login.keychain-db")"
+mkdir -p "$fh/work/.worktrees/app/src" "$fh/work/.worktrees/other" "$fh/.local/app/src"
+touch "$fh/work/.worktrees/app/src/w.c" "$fh/work/.worktrees/other/o.c" "$fh/.local/app/src/l.c"
+check "a project inside a dot-directory, such as a git worktree, has its sources mounted" "$fh/work/.worktrees/app/src" \
+  "$(printf '%s\n' "$fh/work/.worktrees/app/src/w.c" | perl "$sources" "$fh" "$fh/work/.worktrees/app" "$tmp/cwd")"
+check "but nothing in a dot-directory outside it" "" \
+  "$(printf '%s\n' "$fh/work/.worktrees/other/o.c" | perl "$sources" "$fh" "$fh/work/.worktrees/app" "$tmp/cwd")"
+check "a project in one of the home directory's dot-directories has nothing mounted" "" \
+  "$(printf '%s\n' "$fh/.local/app/src/l.c" | perl "$sources" "$fh" "$fh/.local/app" "$fh/.local/app")"
 check "nothing in ~/library, the same directory on APFS" "" "$(plan "$fh/library/Keychains/login.keychain-db")"
 check "a path with .. in it is skipped" "" "$(plan "$fh/work/app/../../.ssh/known_hosts" "$fh/work/app/src/../src/a.c")"
 check "the home directory as the current directory mounts no directory" "$fh/Documents/d.c" \

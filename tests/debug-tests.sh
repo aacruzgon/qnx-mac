@@ -133,7 +133,8 @@ args=("two words" 'say "hi"' 'a\b' 'c\\d' 'e\' $'t\tb' '$HOME' '`id`' '*' ';' 'Ã
 "$qnx_mac" run "$threads" args "${args[@]}" >"$out/args-run.out" 2>&1
 contains "args: two words" 'arg 0 [two words]' "$out/args.out"
 contains "args: quotes" 'arg 1 [say "hi"]' "$out/args.out"
-check "args: all of them as qnx-mac run passes them" "$(grep '^arg ' "$out/args-run.out")" "$(grep '^arg ' "$out/args.out")"
+# GDB gives the program a terminal, so its lines end in \r\n.
+check "args: all of them as qnx-mac run passes them" "$(grep '^arg ' "$out/args-run.out")" "$(grep '^arg ' "$out/args.out" | tr -d '\r')"
 check "args: all of them" "${#args[@]}" "$(grep -c '^arg ' "$out/args.out")"
 nothing_left "args"
 # An empty argument, and one that starts with <, > or 2>, can't be passed as they are: refused.
