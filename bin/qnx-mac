@@ -62,9 +62,11 @@ Usage:
       --headers c|c++              Read .h files as C or C++ (default: C++ if the project has
                                    C++ files, else C)
       --print                      Print the configuration, and write nothing
-      --vscode                     Also write .vscode/settings.json and .vscode/extensions.json, so
-                                   that VS Code uses the clangd extension with Homebrew's clangd
-                                   and turns off the Microsoft C/C++ extension's IntelliSense
+      --vscode                     Also write .vscode/settings.json, extensions.json and
+                                   launch.json: VS Code uses the clangd extension with Homebrew's
+                                   clangd, turns off the Microsoft C/C++ extension's IntelliSense,
+                                   and can debug a QNX program with qnx-mac debug
+      --zed                        Also write .zed/debug.json, a debug configuration for Zed
   qnx-mac container <command> [args...]
                                    Run an SDP host tool (qcc, mkifs, mkqnximage) in the container,
                                    in the current directory
@@ -1907,23 +1909,97 @@ vscode_settings() {
     "$(json_string "$QNX_MAC_LLVM/bin/clangd")"
 }
 
-# .vscode/extensions.json: VS Code offers to install the clangd extension when the project opens.
+# .vscode/extensions.json: VS Code offers to install the clangd extension when the project opens, and
+# the Microsoft C/C++ extension, for its debugger only (settings.json keeps its IntelliSense off).
+VSCODE_RECOMMENDED='"llvm-vs-code-extensions.vscode-clangd", "ms-vscode.cpptools"'
 vscode_extensions() {
-  printf '%s. VS Code offers to install these extensions. To keep\n' "$VSCODE_MARK"
-  printf '// qnx-mac editor from rewriting this file, delete this comment.\n'
-  printf '{\n  "recommendations": ["llvm-vs-code-extensions.vscode-clangd"]\n}\n'
+  printf '%s. VS Code offers to install these extensions: clangd for\n' "$VSCODE_MARK"
+  printf '// editing, and the Microsoft C/C++ extension for its debugger. To keep qnx-mac editor from rewriting\n'
+  printf '// this file, delete this comment.\n'
+  printf '{\n  "recommendations": [%s]\n}\n' "$VSCODE_RECOMMENDED"
+}
+
+# .vscode/launch.json: debug a QNX program from VS Code through qnx-mac debug. VS Code asks for the
+# program each time (a promptString input, used twice below). The Microsoft C/C++ extension starts the
+# bin/qnx-gdb wrapper as its GDB, which runs qnx-mac debug: GDB is already connected and has loaded
+# the program, so the extension's own launch steps are replaced by none. The miDebuggerServerAddress
+# is never connected to; naming one makes the extension ask GDB to pause with -exec-interrupt, rather
+# than by signalling the process id of a QNX program as if it were on the Mac.
+vscode_launch() {
+  # shellcheck disable=SC2016  # VS Code's own variables
+  local wrapper program='${workspaceFolder}/${input:qnxProgram}'
+  wrapper="$(json_string "$root/bin/qnx-gdb")"
+  printf '%s. Debugs a QNX program with qnx-mac debug: start the\n' "$VSCODE_MARK"
+  printf '// persistent VM first (qnx-mac vm start), then choose "QNX: debug a program" and give the program'"'"'s\n'
+  printf '// path, relative to the project. To keep qnx-mac editor from rewriting this file, delete this comment.\n'
+  cat <<EOF
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "QNX: debug a program",
+      "type": "cppdbg",
+      "request": "launch",
+      "program": "$program",
+      "cwd": "\${workspaceFolder}",
+      "MIMode": "gdb",
+      "miDebuggerPath": $wrapper,
+      "miDebuggerArgs": "\"$program\"",
+      "miDebuggerServerAddress": "qnx-mac",
+      "customLaunchSetupCommands": [],
+      "launchCompleteCommand": "exec-run",
+      "stopAtEntry": false
+    }
+  ],
+  "inputs": [
+    {
+      "id": "qnxProgram",
+      "type": "promptString",
+      "description": "QNX program to debug, relative to the project, built with -g",
+      "default": "a.out"
+    }
+  ]
+}
+EOF
+}
+
+# Zed reads this file as JSON with comments too.
+ZED_MARK="// Written by qnx-mac editor --zed"
+
+# .zed/debug.json: debug a QNX program from Zed through its GDB adapter (DAP), with bin/qnx-gdb as GDB.
+# Zed has no prompts, so the program's path is edited in the file. The DAP program is a fixed path,
+# because GDB can't take one with a space there; cwd is one that exists in the container.
+zed_debug() {
+  local wrapper
+  wrapper="$(json_string "$root/bin/qnx-gdb")"
+  printf '%s. Debugs a QNX program with qnx-mac debug: start the\n' "$ZED_MARK"
+  printf '// persistent VM first (qnx-mac vm start). Replace a.out in gdb_args with your program'"'"'s path.\n'
+  printf '// To keep qnx-mac editor from rewriting this file, delete this comment.\n'
+  cat <<EOF
+[
+  {
+    "label": "QNX: debug a program",
+    "adapter": "GDB",
+    "request": "launch",
+    "program": "$DEBUG_DAP_PROGRAM",
+    "cwd": "/tmp",
+    "gdb_path": $wrapper,
+    "gdb_args": ["-i=dap", "\$ZED_WORKTREE_ROOT/a.out"]
+  }
+]
+EOF
 }
 
 # Writes one of the VS Code files unless it holds someone's own settings: those are never replaced,
 # even with --force, since settings.json usually holds more than these lines. Then it says which
 # lines to add by hand, and fails. Usage: write_vscode_file <file> <content> <lines to add>
 write_vscode_file() {
-  local file="$1" content="$2" add="$3" first="" why=""
+  local file="$1" content="$2" add="$3" mark="${4:-$VSCODE_MARK}" first="" why=""
   if [[ -L "$file" || (-e "$file" && ! -f "$file") ]]; then
     why="it isn't a regular file"
   elif [[ -f "$file" ]]; then
     first="$(head -1 "$file" 2>/dev/null || true)"
-    [[ "$first" == "$VSCODE_MARK"* ]] || why="it has settings of your own"
+    [[ "$first" == "$mark"* ]] || why="it has settings of your own"
   fi
   if [[ -n "$why" ]]; then
     printf 'qnx-mac: left %s as it is: %s. Add these lines to it yourself:\n%s\n' "$file" "$why" "$add" >&2
@@ -1948,20 +2024,36 @@ write_vscode() {
     "  \"clangd.path\": $(json_string "$QNX_MAC_LLVM/bin/clangd"),
   \"C_Cpp.intelliSenseEngine\": \"disabled\"" || ok=1
   write_vscode_file "$vscode/extensions.json" "$(vscode_extensions)" \
-    "  \"recommendations\": [\"llvm-vs-code-extensions.vscode-clangd\"]" || true
+    "  \"recommendations\": [$VSCODE_RECOMMENDED]" || true
+  write_vscode_file "$vscode/launch.json" "$(vscode_launch)" \
+    "  the configuration in: qnx-mac editor --print --vscode" || true
   if [[ ! -x "$QNX_MAC_LLVM/bin/clangd" ]]; then
     echo "qnx-mac: warning: $QNX_MAC_LLVM/bin/clangd doesn't exist; install it with: brew install llvm" >&2
   fi
   return $ok
 }
 
+# Writes .zed/debug.json by the same rules as the VS Code files.
+write_zed() {
+  local dir="$1" zed error
+  zed="${dir%/}/.zed"
+  [[ "$dir" == / ]] && zed=/.zed
+  if [[ -L "$zed" || (-e "$zed" && ! -d "$zed") ]]; then
+    die "$zed isn't a directory, so the Zed settings weren't written"
+  fi
+  error="$(mkdir -p "$zed" 2>&1)" || die "couldn't create $zed: ${error##*: }"
+  write_vscode_file "$zed/debug.json" "$(zed_debug)" \
+    "  the configuration in: qnx-mac editor --print --zed" "$ZED_MARK" || true
+}
+
 editor() {
-  local dir="" replace=false print=false headers="" vscode=false
+  local dir="" replace=false print=false headers="" vscode=false zed=false
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --force) replace=true ;;
       --print) print=true ;;
       --vscode) vscode=true ;;
+      --zed) zed=true ;;
       --headers | --headers=*)
         if [[ "$1" == --headers ]]; then
           headers="${2:-}"
@@ -2005,11 +2097,17 @@ editor() {
 
   # --print writes nothing, not even the target files' .clangd.
   if [[ "$print" == true ]]; then
-    if [[ "$vscode" == true ]]; then
-      printf '==> .clangd <==\n%s\n\n==> .vscode/settings.json <==\n%s\n\n==> .vscode/extensions.json <==\n%s\n' \
-        "$project" "$(vscode_settings)" "$(vscode_extensions)"
-    else
+    if [[ "$vscode" == false && "$zed" == false ]]; then
       printf '%s\n' "$project"
+      return 0
+    fi
+    printf '==> .clangd <==\n%s\n' "$project"
+    if [[ "$vscode" == true ]]; then
+      printf '\n==> .vscode/settings.json <==\n%s\n\n==> .vscode/extensions.json <==\n%s\n\n==> .vscode/launch.json <==\n%s\n' \
+        "$(vscode_settings)" "$(vscode_extensions)" "$(vscode_launch)"
+    fi
+    if [[ "$zed" == true ]]; then
+      printf '\n==> .zed/debug.json <==\n%s\n' "$(zed_debug)"
     fi
     return 0
   fi
@@ -2043,6 +2141,7 @@ or qnx-mac editor --print to print the configuration and merge it in yourself."
   else
     clangd_note vscode-left
   fi
+  [[ "$zed" == false ]] || write_zed "$dir"
 }
 
 # ------------------------------------------------------------------------------------------- commands
