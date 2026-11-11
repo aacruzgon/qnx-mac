@@ -195,8 +195,9 @@ doesn't control.
 **16. Tool inputs are strict.** Every parameters struct has `#[serde(deny_unknown_fields)]`, a doc
 comment on every field (the model reads them as the schema's descriptions), and explicit ranges
 (`#[schemars(range(min = 1, max = 45))]`) that the code checks again. Output types are objects at the
-root and contain no `$ref`: enums and nested types carry `#[schemars(inline)]`, and a test walks every
-published schema and fails on `$ref`. Why: rmcp turns an unknown field into an in-band tool error the
+root and contain no `$ref`: the schemas are generated with every nested type written in place
+(`SchemaSettings::inline_subschemas`, in the `schema` module), and a test walks every published
+schema and fails on `$ref`. Why: rmcp turns an unknown field into an in-band tool error the
 model can correct (checked in a spike), clients differ in how well they resolve `$ref`, and the
 2025-06-18 and 2025-11-25 revisions that clients negotiate require an object.
 
