@@ -569,9 +569,11 @@ the VM and a second one at the same time fails as busy. It is off unless you set
   real QNX: deploy, statuses, timeouts, concurrent runs, shared libraries, `vm shell` and recovery
   after `kill -9`.
 - `tests/debug-host.sh` tests `qnx-mac debug` on the Mac with fake docker, ssh and QEMU: argument
-  handling, the mounts, the protocol stream, exit statuses and cleanup. `tests/debug-tests.sh` tests it
-  on real QNX: a two-thread C++ program, a shared library, attach, core files, a path with a space, MI
-  and DAP spoken as an editor speaks them, two sessions at once, and cleanup however a session ends.
+  handling, the mounts, the protocol stream, exit statuses and cleanup. Two copies can run at once.
+  `tests/debug-tests.sh` tests it on real QNX: a two-thread C++ program, a shared library, attach, core
+  files, a path with a space, MI and DAP spoken as an editor speaks them, VS Code's own launch sequence
+  replayed from its debugger's source, two sessions at once, that `pdebug` can't be reached from the
+  Mac, and cleanup however a session ends.
 
 ## Status
 

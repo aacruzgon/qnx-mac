@@ -10,7 +10,14 @@ set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 tmp="$(mktemp -d)"
 tmp="$(cd "$tmp" && pwd -P)"
-trap 'pkill -f "$tmp/" 2>/dev/null; rm -rf "$tmp"' EXIT
+# Every fake runs with $tmp in its command line, so this stops whatever a failing test leaves running,
+# and only this run's: another copy of the test running at once has its own $tmp.
+stop_fakes() {
+  pkill -f "$tmp/" 2>/dev/null
+  sleep 0.2
+  pkill -9 -f "$tmp/" 2>/dev/null
+}
+trap 'stop_fakes; rm -rf "$tmp"' EXIT
 failures=0
 
 check() {
@@ -145,11 +152,10 @@ while [[ $# -gt 0 ]]; do
 done
 remote="${args[*]:1}"
 if [[ -n "$forward" ]]; then
+  # qnx-mac debug makes no forward; if it did, this stays up as one would, until it is killed.
   echo "forward $forward $$" >> "$FAKE_DIR/ssh-log"
-  [[ "${FAKE_FORWARD:-up}" == up ]] || exit 255
-  IFS=: read -r _ port _ _ <<< "$forward"
-  exec perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen=>5,LocalAddr=>"127.0.0.1",LocalPort=>$ARGV[0],ReuseAddr=>1) or exit 1;
-    $SIG{TERM} = sub { exit 0 }; sleep 1 while 1' "$port"
+  trap 'exit 0' TERM
+  while :; do sleep 0.1 & wait $!; done
 fi
 echo "ssh $remote" >> "$FAKE_DIR/ssh-log"
 [[ "${FAKE_SSH:-up}" == up ]] || { echo "ssh: connect to host 127.0.0.1 port 22: Connection refused" >&2; exit 255; }
@@ -219,8 +225,10 @@ debug() {  # Runs qnx-mac debug with stdin from /dev/null. Leaves $status, $tmp/
 session_was_torn_down() {  # Usage: session_was_torn_down <name>
   local leftover
   sleep 0.3
-  leftover="$(pgrep -f "perl -MIO::Socket::INET.*Listen" || true)"
-  check "$1: the forward is gone" "" "$leftover"
+  # This run's fakes only, by the path they run from: not another copy of this test's.
+  leftover="$(ps -axo pid=,command= | awk -v ssh="$tmp/bin/ssh" -v docker="$tmp/bin/docker" \
+    'index($0, ssh " ") || index($0, docker " ") { print }' | grep -v ' awk ' || true)"
+  check "$1: no ssh or GDB container left" "" "$leftover"
   check "$1: the temporary files are gone" "" "$(find "$home/vm/persistent" -maxdepth 1 -name 'debug.*' 2>/dev/null)"
 }
 
@@ -474,7 +482,8 @@ session_status() {  # Starts a session in the background that waits forever; lea
   # A background process ignores SIGINT unless it is put back, as a foreground one in a terminal gets.
   FAKE_GDB=hang perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' "$root/bin/qnx-mac" debug "$@" </dev/null >"$tmp/out" 2>"$tmp/err" &
   session=$!
-  for _ in $(seq 1 100); do
+  # Long enough for a Mac busy with other work, such as another copy of this test.
+  for _ in $(seq 1 600); do
     [[ -e "$tmp/docker-run" ]] && break
     sleep 0.05
   done
@@ -509,7 +518,7 @@ session_was_torn_down "--interpreter SIGTERM"
 session_status "$program"
 kill -9 "$session"
 wait "$session" 2>/dev/null
-for _ in $(seq 1 40); do
+for _ in $(seq 1 200); do
   [[ -e "$tmp/hold-ended" ]] && [[ "$(find "$tmp" -maxdepth 1 -name 'killed-*' | wc -l | tr -d ' ')" == 1 ]] && break
   sleep 0.1
 done
@@ -529,7 +538,8 @@ FAKE_GDB=hang "$root/bin/qnx-mac" debug "$program" </dev/null >/dev/null 2>/dev/
 one=$!
 FAKE_GDB=hang "$root/bin/qnx-mac" debug "$program" </dev/null >/dev/null 2>/dev/null &
 two=$!
-for _ in $(seq 1 100); do [[ "$(grep -c 'read -r x' "$tmp/ssh-log")" == 2 ]] && break; sleep 0.05; done
+# Both are up when both containers have started, after both holds on QNX.
+for _ in $(seq 1 600); do [[ "$(grep -c '^docker run.*--name qnx-mac-debug-' "$tmp/docker-calls")" == 2 ]] && break; sleep 0.05; done
 check "two sessions: different containers" 2 "$(grep -o 'docker run.*--name qnx-mac-debug-[0-9a-f-]*' "$tmp/docker-calls" | grep -o 'qnx-mac-debug-[0-9a-f-]*' | sort -u | wc -l | tr -d ' ')"
 check "two sessions: different directories" 2 "$(sed -n 's/^scp .* -> root@127.0.0.1:\(.*\)$/\1/p' "$tmp/ssh-log" | sort -u | wc -l | tr -d ' ')"
 kill -TERM "$one" "$two"

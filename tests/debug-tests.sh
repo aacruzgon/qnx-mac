@@ -207,6 +207,9 @@ contains "core on the Mac: a backtrace" "main (argc=" "$out/mac-core.out"
 "$qnx_mac" debug --core /data/var/dumper/no-such "$threads" </dev/null >"$out/nocore.out" 2>"$out/nocore.err"
 check "a missing core file: exit 126" 126 "$?"
 contains "a missing core file: says so" "core file" "$out/nocore.err"
+# The VM's disk persists: leave no core file of this test's on it.
+[[ "$core" != /data/var/dumper/* ]] || vm_quiet "rm -f '$core'"
+check "core: the core file is removed from QNX" "" "$(vm_quiet "ls '$core' 2>/dev/null" || true)"
 
 # ---------------------------------------------------------------- MI and DAP, as an editor
 for mode in mi2 dap; do
