@@ -648,7 +648,8 @@ run_program() {
       --timeout) [[ $# -ge 2 ]] || run_fail "--timeout needs a number of seconds"; timeout="$2"; shift ;;
       --console) console=1 ;;
       --json) json=1; RUN_JSON=1 ;;
-      --file) [[ $# -ge 2 ]] || run_fail "--file needs a file"; files+=("$2"); shift ;;
+      # A name that starts with a dash would read as an option to cp, basename and llvm-readelf.
+      --file) [[ $# -ge 2 ]] || run_fail "--file needs a file"; files+=("${2/#-/./-}"); shift ;;
       --) shift; break ;;
       # Reported after the loop, so that a --json after it still applies.
       -*) unknown="${unknown:-$1}" ;;
@@ -659,7 +660,7 @@ run_program() {
   [[ -z "$unknown" ]] || run_fail "unknown run option: $unknown"
   [[ $# -gt 0 ]] || run_fail "usage: qnx-mac run [options] <program> [args...]"
   [[ "$timeout" =~ ^[1-9][0-9]*$ ]] || run_fail "--timeout needs a whole number of seconds above 0"
-  local program="$1"
+  local program="${1/#-/./-}"
   shift
 
   [[ -f "$program" ]] || run_fail "program not found: $program"

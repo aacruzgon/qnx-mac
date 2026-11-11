@@ -266,6 +266,14 @@ check "duplicate names: message" 1 "$(grep -c 'two of the files to install are n
 run "$tmp/my prog"
 check "a space in a name: 126" 126 "$status"
 
+# A program or file whose name starts with a dash, given after --.
+cp "$tmp/prog" "$tmp/-prog"
+cp "$tmp/prog" "$tmp/-lib"
+(cd "$tmp" && FAKE_QEMU=exit:0 QNX_MAC_HOME="$home" "$root/bin/qnx-mac" run --json --file -lib -- -prog >"$tmp/out" 2>"$tmp/err")
+check "a program named -prog: runs" 0 "$?"
+check "a program named -prog: installed" 1 "$(grep -c "^\[perms=755\] qnx-mac/-prog=" "$snippets/system_files.custom")"
+check "a file named -lib: installed" 1 "$(grep -c "^\[perms=755\] qnx-mac/-lib=" "$snippets/system_files.custom")"
+
 # qnx-mac's own errors: 126, and JSON with --json, even when --json comes after the bad option.
 run --bogus --json "$tmp/prog"
 check "unknown option: 126" 126 "$status"
