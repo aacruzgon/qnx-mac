@@ -98,16 +98,39 @@ if mode == "mi2":
             return got
         return got
 
+    def pause(token, name):
+        # What the Pause button sends. The editor waits for the reply to its token as well as the stop,
+        # and shows an error for an ^error: the reply must be ^done.
+        send(f"{token}-exec-interrupt")
+        stopped = reply = None
+        end = time.time() + 30
+        while (stopped is None or reply is None) and time.time() < end:
+            got, _ = until(rf"^\*stopped|^{token}\^", max(end - time.time(), 0.5))
+            if got is None:
+                break
+            if got.startswith("*stopped"):
+                stopped = got
+            else:
+                reply = got
+        result[name] = stopped
+        result[name + "_reply"] = reply
+        if not stopped or "signal-received" not in stopped:
+            fail(f"{name}: the program didn't stop")
+        if reply != f"{token}^done":
+            fail(f"{name}: -exec-interrupt got {reply}")
+
     # The prompt appears once GDB has read the session file.
     until(r"^\(gdb\)")
     if pause_arg:
         command("-exec-run")
         time.sleep(float(os.environ.get("QNX_MAC_TEST_PAUSE_WAIT", "6")))
-        send("-exec-interrupt")
-        got, _ = until(r"^\*stopped", 30)
-        result["paused"] = got
-        if not got or "signal-received" not in got:
-            fail("pause didn't stop the program")
+        pause(71, "paused")
+        # Go on and pause again, as a user does: each pause must reach a program that is running.
+        command("-stack-list-frames")
+        command("-exec-continue")
+        time.sleep(2)
+        pause(72, "paused_again")
+        command("-stack-list-frames")
         send("-gdb-exit")
         until(r"^\^exit", 30)
         proc.stdin.close()

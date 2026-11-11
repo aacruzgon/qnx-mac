@@ -20,9 +20,10 @@ sub interrupt {
 }
 
 my $buffer = '';
-# -exec-interrupt itself can't be left in the stream: GDB would run it once the program has already
-# stopped, and interrupting a stopped target confuses pdebug. A harmless command takes its place, with
-# the same token, so that the editor gets the ^done it waits for, in GDB's own output.
+# -exec-interrupt itself is taken out of the stream: GDB would run it only once the program has already
+# stopped. A harmless command takes its place, with the same token, so that the editor gets the ^done it
+# waits for, in GDB's own output. (Passing it through also got ^done in tests on QNX 8.0; this keeps
+# GDB from being asked to stop a program that is already stopped.)
 sub mi_rewrite {
     my ($line) = @_;
     if ($line =~ /^(\d*)-exec-interrupt\b/) {
