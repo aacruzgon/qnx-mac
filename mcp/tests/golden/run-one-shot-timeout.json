@@ -1,0 +1,13 @@
+{
+   "boot_seconds" : null,
+   "console_tail" : "",
+   "error" : "QNX didn't finish booting within 1s",
+   "exit_code" : 124,
+   "ok" : false,
+   "output" : "",
+   "run_seconds" : null,
+   "signal" : null,
+   "stderr" : "",
+   "stdout" : "",
+   "vm" : "one-shot"
+}

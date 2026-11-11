@@ -1,0 +1,14 @@
+{
+   "bytes" : 9999,
+   "diagnostics" : "",
+   "exit_code" : 0,
+   "interpreter" : "/usr/lib/ldqnx-64.so.2",
+   "machine" : "AArch64",
+   "needed" : [
+      "libc.so.6",
+      "libgcc_s.so.1"
+   ],
+   "ok" : true,
+   "output" : "prog",
+   "seconds" : 1.5
+}

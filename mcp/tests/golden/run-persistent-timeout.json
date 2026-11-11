@@ -1,0 +1,13 @@
+{
+   "boot_seconds" : 0,
+   "deploy_seconds" : 0.25,
+   "error" : "the program didn't finish within 1s",
+   "exit_code" : 124,
+   "ok" : false,
+   "output" : "waiting",
+   "run_seconds" : 0.5,
+   "signal" : null,
+   "stderr" : "",
+   "stdout" : "waiting",
+   "vm" : "persistent"
+}

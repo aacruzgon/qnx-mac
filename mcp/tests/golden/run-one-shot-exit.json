@@ -1,0 +1,11 @@
+{
+   "boot_seconds" : 1.5,
+   "exit_code" : 0,
+   "ok" : true,
+   "output" : "a\rb\n��\nfrom stderr",
+   "run_seconds" : 0,
+   "signal" : null,
+   "stderr" : "from stderr",
+   "stdout" : "a\rb\n��",
+   "vm" : "one-shot"
+}

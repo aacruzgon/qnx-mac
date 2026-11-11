@@ -1,0 +1,4 @@
+{
+   "error" : "QEMU is needed to run QNX: brew install qemu",
+   "ok" : false
+}

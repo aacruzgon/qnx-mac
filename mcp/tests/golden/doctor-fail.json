@@ -1,0 +1,48 @@
+{
+   "checks" : [
+      {
+         "detail" : "macOS 26.0 on Apple Silicon",
+         "name" : "host",
+         "status" : "ok"
+      },
+      {
+         "detail" : "Homebrew clang version 99.0.0",
+         "name" : "clang",
+         "status" : "ok"
+      },
+      {
+         "detail" : "Homebrew LLD 99.0.0 (compatible with GNU linkers)",
+         "name" : "lld",
+         "status" : "ok"
+      },
+      {
+         "detail" : "docker command not found",
+         "fix" : "install OrbStack or Docker Desktop",
+         "name" : "container-runtime",
+         "status" : "fail"
+      },
+      {
+         "detail" : "needs the container runtime",
+         "name" : "tools-image",
+         "status" : "skip"
+      },
+      {
+         "detail" : "needs the tools image",
+         "name" : "sdp",
+         "status" : "skip"
+      },
+      {
+         "detail" : "missing in /tmp/qnx-mac-golden/doctor/sysroot: gcc/crtbegin.o",
+         "fix" : "qnx-mac setup --sync-only",
+         "name" : "target-files",
+         "status" : "fail"
+      },
+      {
+         "detail" : "not found; needed to run programs in a QNX virtual machine",
+         "fix" : "brew install qemu",
+         "name" : "qemu",
+         "status" : "warn"
+      }
+   ],
+   "ok" : false
+}
