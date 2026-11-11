@@ -308,6 +308,42 @@ program_uses_library() {
     [[ "$(dynamic_names NEEDED needs-so)" == libb.so.1,libc.so.6,libgcc_s.so.1 ]]
 }
 check "a program linked against a -shared library names it by soname" program_uses_library
+# A C library's call to its own function with default visibility stays a call, as with GCC, so that
+# a program's definition can replace it: -fsemantic-interposition. CMake compiles a library's objects
+# with -fPIC alone, so it must hold without -shared.
+printf 'int iop_value(void) { return 1; }\nint iop_call(void) { return iop_value(); }\n' > "$work/iop.c"
+interposable_call() {
+  local code
+  "$bin/qnx-clang" -O2 "$@" iop.c -o iop.out && code="$("$bin/qnx-objdump" -dr iop.out)" || return 1
+  code="$(sed -n '/<iop_call>:/,/^$/p' <<< "$code")"
+  printf '%s\n' "$code"
+  grep -qE 'R_AARCH64_(JUMP|CALL)26[[:space:]]+iop_value|<iop_value@plt>' <<< "$code"
+}
+check "-O2 -fPIC -c: a library's call to its own C function isn't inlined" interposable_call -fPIC -c
+check "-O2 -shared: a library's call to its own C function goes through the PLT" \
+  interposable_call -shared -Wl,-soname,libiop.so
+# C++ keeps Clang's inlining: -fsemantic-interposition would stop it for inline functions too.
+printf 'inline int cxx_inline() { return 1; }\nint cxx_call() { return cxx_inline(); }\n' > "$work/iop.cpp"
+cxx_inlines() {
+  local code
+  "$bin/qnx-clang++" -O2 -fPIC -c iop.cpp -o iop-cpp.o && code="$("$bin/qnx-objdump" -dr iop-cpp.o)" &&
+    printf '%s\n' "$code" && ! grep -q 'cxx_inline' <<< "$code"
+}
+check "-O2 -fPIC (C++): inline functions are still inlined" cxx_inlines
+# The flag changes code generation only, no predefined macro.
+interposition_macros() {
+  local flags=() flag
+  while IFS= read -r flag; do
+    [[ "$flag" == -fsemantic-interposition ]] || flags+=("$flag")
+  done < <("$bin/qnx-clang" --print-compile-flags)
+  "${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/clang" "${flags[@]}" -E -dM -x c /dev/null > no-interposition.txt &&
+    "$bin/qnx-clang" -E -dM -x c /dev/null > interposition.txt &&
+    "$bin/qnx-clang" -fPIC -E -dM -x c /dev/null > interposition-pic.txt &&
+    "${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/clang" "${flags[@]}" -fPIC -E -dM -x c /dev/null > no-interposition-pic.txt &&
+    diff no-interposition.txt interposition.txt && diff no-interposition-pic.txt interposition-pic.txt
+}
+check "-fsemantic-interposition changes no predefined macro" interposition_macros
+
 # qcc also compiles an object for -shared with no source: a .o needs -fPIC.
 shared_objects() {
   "$bin/qnx-clang" -fPIC -c b.c -o pic.o && "$bin/qnx-clang" -shared pic.o -o from-objects.so &&

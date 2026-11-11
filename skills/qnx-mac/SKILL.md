@@ -83,7 +83,8 @@ never the Mac, `-lsocket` is linked only where used, and `$<LINK_LIBRARY:WHOLE_A
   QNX's libc, and test without sanitizers. Don't try to get around these refusals.
 - `-shared` builds a shared library (`qnx-clang -shared foo.c -Wl,-soname,libfoo.so.1 -o libfoo.so.1`).
   Objects you link into one need `-fPIC` or `-shared` when you compile them. Install it with the
-  program using `qnx-mac run --file libfoo.so.1 prog`.
+  program using `qnx-mac run --file libfoo.so.1 prog`. A program can replace a C library's function,
+  as with qcc; in a C++ library, calls within one source file may be inlined and not see it.
 - `-lpthread`, `-lrt` and `-ldl` are accepted and dropped, because QNX's libc has those functions.
 - `<atomic.h>` works, in C and C++: `atomic_add()`, `atomic_add_value()` and the rest are QNX's libc
   functions. qnx-mac provides its own `<aarch64/atomic.h>`, because the SDP's doesn't compile with Clang.

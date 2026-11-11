@@ -137,7 +137,12 @@ if [[ "$lang" == c++ ]]; then
     -isystem "$target/usr/include/c++/v1")
   driver="$QNX_MAC_LLVM/bin/clang++"
 else
-  compile_flags+=(-D__LANGUAGE_C -D_LANGUAGE_C)
+  # GCC lets a program's definition of a function replace a shared library's, even for calls from
+  # inside the library, so it doesn't inline those calls; Clang does unless -fsemantic-interposition.
+  # It goes on every C compile, because CMake compiles a library's objects with -fPIC and passes
+  # -shared only to the link; a program (-fPIE) doesn't change. Not in C++: there Clang would stop
+  # inlining every inline and template function in a library, which GCC still inlines.
+  compile_flags+=(-D__LANGUAGE_C -D_LANGUAGE_C -fsemantic-interposition)
   driver="$clang"
 fi
 # qnx-mac's headers come before the SDP's: <aarch64/atomic.h>, because the SDP's doesn't compile

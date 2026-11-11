@@ -107,6 +107,16 @@ qnx-clang main.c libfoo.so.1 -o main
 qnx-mac run --file libfoo.so.1 main
 ```
 
+As with qcc, a program can replace a C library's function with its own definition, and the
+library's own calls to it use the program's: `qnx-clang` compiles with `-fsemantic-interposition`,
+GCC's default. `qnx-clang++` doesn't, because in Clang that flag also stops the inlining of every
+`inline` and template function in a library, which GCC still inlines; it made a test library's code
+four times larger. In a C++ library compiled with `qnx-clang++`, a call to a function defined in the
+same source file may be inlined, so a program's replacement of that function isn't seen by that
+call (`__attribute__((noinline))` isn't enough: Clang still uses the return value it sees). If a C++
+library relies on such replacement, define the function in a source file of its own, or compile the
+file that calls it with `-fsemantic-interposition`.
+
 `<atomic.h>` works as it does with qcc. Its header for this CPU, `<aarch64/atomic.h>`, has inline
 assembly that GCC accepts and Clang rejects, so the drivers use their own copy,
 `share/qnx-mac/include/aarch64/atomic.h`, written with compiler builtins and at least as strong in
