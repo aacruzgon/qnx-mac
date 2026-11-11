@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 4cf4ff326bdee20a6341ffd7f7891b6311312a60d46da15d803f7899cb8d0d2e # shrinks to text = "aA a0A𑠀⺀🌀ꧏa00🫰0🌀aA𐻂00 য়a    ®a ⴰ0 ⶠ\u{abc}0 \u{1cf00}￼ 𐳀Aa\u{9bc}a0A\u{1cd0}A 0a\u{b01} ®\n𐖣  A¡\u{1a7f}ἠa𞸅®a Aെa‐  0\nA ￂA®®𐤟A\u{591}𫝀00\nA🌀 AAAΣ \u{a3c}𑚀  Σ ᎀ𑯀ῶa🌀 A 0 A𑴈A\n  🪏᧞aꟲAA🌀a¡0aa𞹤0  𞱱¡A᯼ aAAૐ฿a\n￼®  a Aa¡® ¡𛱰00𞸴ᾶⴰ\u{c46}!ቑMA\\u𑤷�$/E￬k𐭅𖵈G2x:<o'HÀ*Ⱥ{Ú𐭺🕴<\"𑤣🕴$IÕk%\n⁚&LFWÔ<H𐽰|\\\u{d81}S\\.࿈T", max = 399
