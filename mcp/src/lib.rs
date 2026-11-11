@@ -8,6 +8,7 @@
 //!
 //! The design is `docs/mcp.md` in the qnx-mac repository, and the house style `docs/rust-style.md`.
 
+pub mod debug;
 pub mod ids;
 pub mod limits;
 pub mod options;
