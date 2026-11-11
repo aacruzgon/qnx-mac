@@ -3,11 +3,13 @@
 # files to a directory of their own, runs the program, returns its output and status, and removes
 # the directory afterwards, also after a failure. Used by `qnx-mac run`.
 #
-# Usage: vm-run.pl <json 0|1> <timeout seconds> <start> <qemu pid> <stage dir> <remote dir>
+# Usage: vm-run.pl run|stop <json 0|1> <timeout seconds> <start> <qemu pid> <run dir> <remote dir>
 #                  <token> <remote command> <port> <ssh option...>
-# The timeout counts from <start>, in seconds since the epoch. The remote command must print
-# "<token> exit <status>" as its last line on standard error, and write its own process id to
-# <remote dir>/.qnx-mac-pid.
+# run copies <run dir>/files to <remote dir> and runs the program; stop only stops a program that an
+# earlier vm-run.pl run, killed outright, left on QNX. The timeout counts from <start>, in seconds
+# since the epoch. The remote command must print "<token> exit <status>" as its last line on standard
+# error, and write its own process id to <remote dir>/.qnx-mac-pid. Just before it gives its result,
+# vm-run.pl creates <run dir>/result, so that qnx-mac can tell when it was killed before that.
 # Exit status: the program's, or 124 (timeout: the program is killed, the VM stays up), 125 (QEMU
 # stopped), 126 (qnx-mac couldn't run the program), or 130, 143 or 129 (interrupted by SIGINT,
 # SIGTERM or SIGHUP: the program is killed). If the process that started it dies, it kills the
@@ -21,11 +23,15 @@ use POSIX ();
 use Time::HiRes qw(time sleep);
 use RunResult qw(json_string signal_name);
 
-my ($json, $timeout, $start, $qemu_pid, $stage, $remote_dir, $token, $remote_command, $port, @ssh_options) = @ARGV;
+my ($mode, $json, $timeout, $start, $qemu_pid, $run_dir, $remote_dir, $token, $remote_command, $port, @ssh_options) = @ARGV;
+my $stage = "$run_dir/files";
 my $host = 'root@127.0.0.1';
 $| = 1;
 
+# A failure of this script is qnx-mac's (126), and still gives its one result.
 $SIG{__DIE__} = sub {
+    return if $^S;    # inside an eval
+    if (open(my $mark, '>', "$run_dir/result")) { close $mark }
     return unless $json;
     print '{"ok":false,"exit_code":126,"vm":"persistent","error":', json_string($_[0]), "}\n";
     exit 126;
@@ -251,6 +257,10 @@ sub launch {
     }
 }
 
+if ($mode eq 'stop') {
+    stop_remote_program();
+    exit 0;
+}
 if (deploy()) {
     run_program();
 } elsif (!defined $status) {
@@ -262,9 +272,10 @@ if (deploy()) {
 run_until(time + 10, undef, 0, ssh_argv("rm -rf '$remote_dir'")) if defined $failure && $status != 125;
 # Whoever started this is gone, and so is the place a result would go.
 if (orphaned()) {
-    system('rm', '-rf', $stage);
+    system('rm', '-rf', $run_dir);
     exit $status;
 }
+if (open(my $mark, ">", "$run_dir/result")) { close $mark }
 
 $signal = !defined $failure ? signal_name($status) : undef;
 my $end = time;

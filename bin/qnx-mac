@@ -590,11 +590,21 @@ run_signal_exit() {
 
 # Runs a command in the background and waits for it: bash runs a trap only once the foreground
 # command has finished, so a signal for qnx-mac would wait for the whole run. Returns the command's
-# status. Usage: run_wait <command> [args...]
+# status. The command doesn't get the VM lock (descriptor 9) or the copies of the run's output
+# (6 and 7); with --log, its input is /dev/null and its output goes to the file. Redirections must
+# not be put on the call itself: bash would keep copies of the descriptors they replace, which the
+# command would inherit. Usage: run_wait [--log <file>] <command> [args...]
 run_wait() {
+  local log=""
+  if [[ "$1" == --log ]]; then log="$2"; shift 2; fi
   RUN_CHILD_FUNCTION=0
   if declare -F "$1" >/dev/null; then RUN_CHILD_FUNCTION=1; fi
-  "$@" &
+  (
+    exec 6>&- 7>&- 9>&-
+    if [[ -n "$log" ]]; then exec </dev/null >"$log" 2>&1; fi
+    # A program replaces the subshell, so that signals reach it; a function needs the subshell.
+    if [[ "$RUN_CHILD_FUNCTION" == 1 ]]; then "$@"; else exec "$@"; fi
+  ) &
   RUN_CHILD=$!
   local status signals
   while :; do
@@ -754,10 +764,10 @@ EOF
   # building. With --init and this setting, tini passes it to all of them.
   local build_status=0
   # shellcheck disable=SC2016  # expanded in the container
-  run_wait in_container --init -e TINI_KILL_PROCESS_GROUP=1 --mount "$(bind_mount "$vm" "$vm")" -w "$vm/image" -- bash -c \
+  run_wait --log "$vm/image-build.log" in_container --init -e TINI_KILL_PROCESS_GROUP=1 --mount "$(bind_mount "$vm" "$vm")" -w "$vm/image" -- bash -c \
     'source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null; exec mkqnximage "$@"' _ \
     --type=qemu --arch=aarch64le --noprompt --ssh-ident=none --hostname=qnx-mac ${force[@]+"${force[@]}"} --build \
-    </dev/null >"$vm/image-build.log" 2>&1 6>&- 7>&- 9>&- || build_status=$?
+    || build_status=$?
   # docker then exits 130 rather than dying of the signal, so bash wouldn't stop by itself.
   [[ -z "$RUN_SIGNAL" ]] || run_signal_exit
   [[ $build_status != 130 ]] || exit 130
@@ -787,8 +797,11 @@ EOF
 
   local status=0
   RUN_RESULT=1
+  rm -f "$vm/watch-result"
   run_wait perl "$root/libexec/qnx-mac/watch-console.pl" "$vm/console.log" "$token" "$QEMU_PID" "$timeout" \
-    "$console" "$json" "$started" 6>&- 7>&- 9>&- || status=$?
+    "$console" "$json" "$started" "$vm/watch-result" || status=$?
+  [[ -e "$vm/watch-result" ]] ||
+    run_fail "qnx-mac's helper watch-console.pl stopped without a result (status $status)"
   if [[ $status == 125 && -s "$vm/qemu.log" ]]; then
     sed 's/^/qemu: /' "$vm/qemu.log" >&2
   fi
@@ -960,19 +973,37 @@ vm_usable() {
   [[ "$(state_get state)" == running ]] && qemu_is_alive "$(state_get pid)" "$(state_get started)"
 }
 
-# Deploys the program and files into the running VM and runs it, through vm-run.pl.
+# Removes the directories that runs killed outright (kill -9 of qnx-mac and vm-run.pl at once) left
+# in $VM_P: run.<process id of qnx-mac run>.<unique>, whose process is gone.
+run_remove_stale_dirs() {
+  local dir pid
+  for dir in "$VM_P"/run.*; do
+    [[ -d "$dir" ]] || continue
+    pid="${dir##*/run.}"
+    pid="${pid%%.*}"
+    if [[ "$pid" =~ ^[0-9]+$ ]] && ! kill -0 "$pid" 2>/dev/null; then rm -rf "$dir" || true; fi
+  done
+  # Earlier versions named them run.<unique>, with no process id: none of those is still running a
+  # day later.
+  find "$VM_P" -mindepth 1 -maxdepth 1 -type d -name 'run.??????' -mtime +0 -exec rm -rf {} + 2>/dev/null || true
+}
+
+# Deploys the program and files into the running VM and runs it, through vm-run.pl. The run's
+# directory on the Mac holds the files to copy (files/) and vm-run.pl's mark that it gave a result.
 run_in_vm() {
-  local name stage remote_dir token port command_line arg file
+  local name run_dir remote_dir token port command_line arg file
   name="$(basename "$program")"
   token="qnx-mac-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
   remote_dir="/tmp/$token"
   mkdir -p "$VM_P"
-  stage="$(mktemp -d "$VM_P/run.XXXXXX")"
-  RUN_STAGE="$stage"
+  run_remove_stale_dirs
+  run_dir="$(mktemp -d "$VM_P/run.$$.XXXXXX")"
+  RUN_STAGE="$run_dir"
+  mkdir "$run_dir/files"
   for file in "$program" ${files[@]+"${files[@]}"}; do
-    cp "$file" "$stage/"
+    cp "$file" "$run_dir/files/"
   done
-  chmod -R 755 "$stage"
+  chmod -R 755 "$run_dir/files"
 
   command_line="$(shell_quote "$remote_dir/$name")"
   for arg in "$@"; do
@@ -991,8 +1022,15 @@ run_in_vm() {
   local status=0 started
   started="$(perl -MTime::HiRes=time -e 'printf "%.3f", time')"
   RUN_RESULT=1
-  run_wait perl "$root/libexec/qnx-mac/vm-run.pl" "$json" "$timeout" "$started" "$(state_get pid)" \
-    "$stage" "$remote_dir" "$token" "$remote" "$port" "${VM_SSH_OPTIONS[@]}" 6>&- 7>&- || status=$?
+  local helper_args=("$json" "$timeout" "$started" "$(state_get pid)" "$run_dir" "$remote_dir" "$token"
+    "$remote" "$port" "${VM_SSH_OPTIONS[@]}")
+  run_wait perl "$root/libexec/qnx-mac/vm-run.pl" run "${helper_args[@]}" || status=$?
+  if [[ ! -e "$run_dir/result" ]]; then
+    # vm-run.pl was killed before it gave a result: stop what it left, here and on QNX.
+    pkill -KILL -f -- "$token" 2>/dev/null || true
+    perl "$root/libexec/qnx-mac/vm-run.pl" stop "${helper_args[@]}" </dev/null >/dev/null 2>&1 6>&- 7>&- || true
+    run_fail "qnx-mac's helper vm-run.pl stopped without a result (status $status); the program was stopped on QNX"
+  fi
   return "$status"
 }
 
@@ -1098,10 +1136,14 @@ vm_build_image() {
   # docker waits in the background so that vm start's traps can interrupt it; see run_program.
   local build_status=0 build_pid
   # shellcheck disable=SC2016  # expanded in the container
-  in_container --init -e TINI_KILL_PROCESS_GROUP=1 --mount "$(bind_mount "$VM_HOME" "$VM_HOME")" -w "$VM_P/image" -- bash -c \
-    'source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null; exec mkqnximage "$@"' _ \
-    "${VM_MKQNXIMAGE_OPTIONS[@]}" --ssh-ident="$VM_KEY.pub" ${force[@]+"${force[@]}"} --build \
-    </dev/null >"$VM_P/image-build.log" 2>&1 6>&- 7>&- 9>&- &
+  # The redirections are inside the subshell: on the function call, bash would keep copies of the
+  # descriptors they replace (the VM lock among them), which docker would inherit.
+  (
+    exec </dev/null >"$VM_P/image-build.log" 2>&1 6>&- 7>&- 9>&-
+    in_container --init -e TINI_KILL_PROCESS_GROUP=1 --mount "$(bind_mount "$VM_HOME" "$VM_HOME")" -w "$VM_P/image" -- bash -c \
+      'source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null; exec mkqnximage "$@"' _ \
+      "${VM_MKQNXIMAGE_OPTIONS[@]}" --ssh-ident="$VM_KEY.pub" ${force[@]+"${force[@]}"} --build
+  ) &
   build_pid=$!
   VM_BUILD_PID=$build_pid
   wait "$build_pid" || build_status=$?
@@ -1363,12 +1405,15 @@ vm_start_qemu() {
   local port="$1"
   rm -f "$VM_P/console.log"
   (
+    # Closed by an exec of their own: bash 3.2 moves descriptors that an exec with a command closes
+    # to others, which the command then inherits.
+    exec 6>&- 7>&-
     exec perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV or exit 127' qemu-system-aarch64 -machine virt-8.2 -cpu cortex-a710 -accel tcg -smp 2 -m 1G \
       -no-reboot -display none -monitor none \
       -drive file="$VM_P/image/output/disk-qemu.vmdk",if=none,id=drv0 -device virtio-blk-device,drive=drv0 \
       -netdev "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:$port-:22" -device virtio-net-device,netdev=net0 \
       -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-device,rng=rng0 \
-      -kernel "$VM_P/image/output/ifs.bin" -serial file:"$VM_P/console.log" </dev/null >"$VM_P/qemu.log" 2>&1 6>&- 7>&-
+      -kernel "$VM_P/image/output/ifs.bin" -serial file:"$VM_P/console.log" </dev/null >"$VM_P/qemu.log" 2>&1
   ) &
   VM_QEMU_PID=$!
   disown

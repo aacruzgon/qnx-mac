@@ -345,7 +345,7 @@ check "timeout: lock removed" removed "$(lock)"
 check "timeout: no job message from bash" "" "$(grep -i terminated "$tmp/err")"
 
 # A one-shot run interrupted while booting, or while the image is built: one JSON result with the
-# signal's status, and QEMU stopped. Usage: interrupt_oneshot <signal> group|process <seconds> [run options...]
+# signal's status, and QEMU stopped. Usage: interrupt_oneshot <signal> group|process|watcher <seconds> [run options...]
 interrupt_oneshot() {
   local signal="$1" target="$2" delay="$3"
   shift 3
@@ -354,7 +354,11 @@ interrupt_oneshot() {
     "$root/bin/qnx-mac" run "$@" "$tmp/prog" >"$tmp/out" 2>"$tmp/err" &
   local runner=$!
   sleep "$delay"
-  if [[ "$target" == group ]]; then kill -"$signal" -- "-$runner"; else kill -"$signal" "$runner"; fi
+  case "$target" in
+    group) kill -"$signal" -- "-$runner" ;;
+    watcher) pkill -"$signal" -f "watch-console.pl $home/" ;;
+    *) kill -"$signal" "$runner" ;;
+  esac
   wait "$runner" 2>/dev/null
   status=$?
 }
@@ -370,6 +374,12 @@ FAKE_DOCKER_SLEEP=5 FAKE_QEMU=hang interrupt_oneshot TERM process 1 --json
 check "one-shot, SIGTERM during the image build: 143" 143 "$status"
 check "one-shot, SIGTERM during the image build: one JSON result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
 check "one-shot, SIGTERM during the image build: no boot" "not started" "$(qemu_left)"
+check "one-shot, SIGTERM during the image build: lock removed" removed "$(lock)"
+FAKE_QEMU=hang interrupt_oneshot KILL watcher 1 --json
+check "one-shot, kill -9 of watch-console.pl: 126" 126 "$status"
+check "one-shot, kill -9 of watch-console.pl: one JSON result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
+check "one-shot, kill -9 of watch-console.pl: says so" 1 "$(grep -c 'watch-console.pl stopped' "$tmp/out")"
+check "one-shot, kill -9 of watch-console.pl: QEMU stopped" stopped "$(qemu_left)"
 sleep 0.3
 check "one-shot, SIGTERM during the image build: the build is stopped" "" "$(pgrep -f "$tmp/bin/docker .*mkqnximage")"
 
@@ -392,7 +402,15 @@ export QNX_MAC_SYSROOT="$tmp/sysroot"  # for helper too
 rm -rf "$home"
 qemu_left2() { local p; p="$1"; kill -0 "$p" 2>/dev/null && echo running || echo stopped; }
 
-# Port forwarding, restrict and the key.
+# Port forwarding, restrict and the key. vm start's output is a pipe here, as in vm start | jq: QEMU
+# must not keep a copy of it, or the pipe never ends.
+FAKE_QEMU=hang qemu vm start --json 2>"$tmp/err" | cat >"$tmp/out" &
+for _ in $(seq 1 50); do [[ -s "$tmp/out" ]] && break; sleep 0.1; done
+check "QEMU keeps no copy of vm start's output" "" "$(lsof -p "$(cat "$tmp/qemu-pid")" 2>/dev/null | awk '$5 == "PIPE"')"
+qemu vm stop >/dev/null 2>&1
+wait
+rm -rf "$home"
+: > "$tmp/docker-args"
 FAKE_QEMU=hang vm_cmd start --json
 check "vm start succeeds" 0 "$status"
 check "vm start: valid JSON" valid "$(valid_json "$tmp/out")"
@@ -477,7 +495,7 @@ rm -f "$tmp/refused"
 # Ctrl-C (SIGINT to the process group, as a terminal sends it), SIGTERM and SIGHUP to qnx-mac alone,
 # as a harness that kills its child sends them: the program and what it started are killed on QNX,
 # its directory is removed, one JSON result comes out with the signal's status, and no helper is
-# left to print another one later. Usage: interrupt <signal> group|process [run options...]
+# left to print another one later. Usage: interrupt <signal> group|process|helper [run options...]
 interrupt() {
   local signal="$1" target="$2" i
   shift 2
@@ -486,7 +504,11 @@ interrupt() {
     "$root/bin/qnx-mac" run "$@" "$tmp/prog" >"$tmp/out" 2>"$tmp/err" &
   local runner=$!
   for i in $(seq 1 50); do [[ -s "$tmp/fake-prog-pid" ]] && break; sleep 0.1; done
-  if [[ "$target" == group ]]; then kill -"$signal" -- "-$runner"; else kill -"$signal" "$runner"; fi
+  case "$target" in
+    group) kill -"$signal" -- "-$runner" ;;
+    helper) pkill -"$signal" -f "vm-run.pl .*$vm/" ;;
+    *) kill -"$signal" "$runner" ;;
+  esac
   wait "$runner" 2>/dev/null
   status=$?
   sleep 0.5
@@ -521,6 +543,24 @@ interrupt KILL process --json
 sleep 1
 check "kill -9 of qnx-mac: no result from a leftover helper" "" "$(cat "$tmp/out")"
 check "kill -9 of qnx-mac: nothing left" "" "$(leftovers)"
+# kill -9 of the whole group, qnx-mac and its helper at once, leaves the staging directory on the
+# Mac: the next run removes it, but not one whose run is still going.
+interrupt KILL group --json
+check "kill -9 of the group: the staging directory is left" yes "$(ls -d "$vm"/run.* >/dev/null 2>&1 && echo yes || echo no)"
+mkdir "$vm/run.$$.live"
+FAKE_PROG=exit:0 run --json "$tmp/prog"
+check "the next run removes a dead run's staging directory" "$vm/run.$$.live" "$(ls -d "$vm"/run.*)"
+rmdir "$vm/run.$$.live"
+# Nothing was left to stop the program on QNX: vm start removes such directories (see below).
+kill "$(cat "$tmp/fake-prog-pid")" 2>/dev/null
+rm -rf "$tmp"/remote/*
+# kill -9 of the helper alone: qnx-mac reports its own failure, not a program killed by SIGKILL,
+# and stops the program on QNX.
+interrupt KILL helper --json
+check "kill -9 of vm-run.pl: 126" 126 "$status"
+check "kill -9 of vm-run.pl: one JSON result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
+check "kill -9 of vm-run.pl: says so" 1 "$(grep -c 'vm-run.pl stopped' "$tmp/out")"
+check "kill -9 of vm-run.pl: nothing left" "" "$(leftovers)"
 
 # Runs at once don't interfere: each gets its own deploy directory, and its own status.
 pids=()
@@ -739,6 +779,7 @@ check "SIGTERM during vm start's image build: 143" 143 "$?"
 check "SIGTERM during vm start's image build: one result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
 sleep 0.3
 check "SIGTERM during vm start's image build: the build is stopped" "" "$(pgrep -f "$tmp/bin/docker .*mkqnximage")"
+check "SIGTERM during vm start's image build: lock free" removed "$(lock)"
 # With --json, each interrupt gives one JSON result, at any moment of the boot; SIGTERM and SIGHUP too.
 # vm start polls SSH with its output sent to /dev/null; a signal then must still give a result.
 for case in "INT 130 0.2" "INT 130 0.5" "INT 130 0.9" "TERM 143 0.5" "HUP 129 0.5"; do

@@ -3,9 +3,12 @@
 # output (the lines between the run's start and exit markers) as it arrives and exits with the
 # program's exit status.
 #
-# Usage: watch-console.pl <log> <token> <qemu pid> <timeout seconds> <console 0|1> <json 0|1> [<start>]
+# Usage: watch-console.pl <log> <token> <qemu pid> <timeout seconds> <console 0|1> <json 0|1> [<start>
+#                         [<result mark>]]
 #   console 1 also prints the boot messages; json 1 prints one JSON object at the end instead.
 #   The timeout counts from <start> (seconds since the epoch), or from when the watcher starts.
+#   Just before it gives its result, it creates the file <result mark>, so that qnx-mac can tell
+#   when it was killed before that.
 # Exit status: the program's, or 124 on timeout, or 125 if QEMU stopped before the program finished,
 # or 130, 143 or 129 if interrupted by SIGINT, SIGTERM or SIGHUP (qnx-mac then stops QEMU). If the
 # process that started it dies, it stops QEMU and exits without a result, since nobody is left to
@@ -17,7 +20,7 @@ use File::Basename ();
 use lib File::Basename::dirname(__FILE__);
 use RunResult qw(json_string signal_name);
 
-my ($log, $token, $qemu_pid, $timeout, $console, $json, $start) = @ARGV;
+my ($log, $token, $qemu_pid, $timeout, $console, $json, $start, $result_mark) = @ARGV;
 $| = 1;
 
 my %signal_status = (INT => 130, TERM => 143, HUP => 129);
@@ -29,6 +32,8 @@ my $parent = getppid();
 
 # With --json, the one result this watcher owes must come out even if it fails.
 $SIG{__DIE__} = sub {
+    return if $^S;    # inside an eval
+    if (defined $result_mark && open(my $mark, '>', $result_mark)) { close $mark }
     return unless $json;
     print '{"ok":false,"exit_code":126,"vm":"one-shot","error":', json_string($_[0]), "}\n";
     exit 126;
@@ -131,6 +136,9 @@ while (!defined $status) {
 }
 
 my $signal = !defined $failure ? signal_name($status) : undef;
+if (defined $result_mark) {
+    if (open(my $mark, ">", $result_mark)) { close $mark }
+}
 
 my $end = time;
 if ($json) {
