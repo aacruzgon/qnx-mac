@@ -1338,6 +1338,17 @@ debug_say() {
   [[ -n "$DEBUG_INTERPRETER" ]] || printf 'qnx-mac: %s\n' "$*" >&2
 }
 
+# Refuses a value with a control character in it, such as a newline: GDB reads its commands a line at
+# a time, so a newline would end one command and start another. A tab reaches a program's argument
+# intact, so "tab" as the third word allows one. Usage: debug_no_control <what it is> <value> [tab]
+debug_no_control() {
+  local value="$2"
+  [[ "${3:-}" != tab ]] || value="${value//$'\t'/ }"
+  if [[ "$value" == *[[:cntrl:]]* ]]; then
+    debug_fail "$1 has a control character in it, such as a newline: $(printf '%q' "$2"). GDB reads its commands a line at a time, so qnx-mac debug can't pass it on"
+  fi
+}
+
 # Quotes a string for GDB's own command-line parser (double quotes; only \ and " are special).
 gdb_quote() {
   local s="$1"
@@ -1603,6 +1614,15 @@ debug_command() {
   if [[ -n "$DEBUG_ATTACH$DEBUG_CORE" && $# -gt 0 ]]; then
     debug_fail "arguments can't be given with --attach or --core: there is no program to start"
   fi
+  local arg file
+  for arg in ${DEBUG_ARGS[@]+"${DEBUG_ARGS[@]}"}; do
+    debug_no_control "an argument" "$arg" tab
+  done
+  debug_no_control "the program's path" "$DEBUG_PROGRAM"
+  for file in ${files[@]+"${files[@]}"}; do
+    debug_no_control "the --file path" "$file"
+  done
+  [[ -z "$DEBUG_CORE" ]] || debug_no_control "the --core path" "$DEBUG_CORE"
 
   [[ -f "$DEBUG_PROGRAM" ]] || debug_fail "program not found: $DEBUG_PROGRAM"
   local headers
@@ -1611,7 +1631,7 @@ debug_command() {
     debug_fail "$DEBUG_PROGRAM isn't a QNX aarch64le program; build one with qnx-mac build"
   fi
   DEBUG_PROGRAM="$(cd "$(dirname "$DEBUG_PROGRAM")" && pwd)/$(basename "$DEBUG_PROGRAM")"
-  local file base seen=$'\n' absolute=()
+  local base seen=$'\n' absolute=()
   for file in "$DEBUG_PROGRAM" ${files[@]+"${files[@]}"}; do
     [[ -f "$file" ]] || debug_fail "file not found: $file"
     base="$(basename "$file")"
@@ -1620,6 +1640,8 @@ debug_command() {
     [[ "$seen" != *$'\n'"$base"$'\n'* ]] || debug_fail "two of the files to install are named $base"
     seen+="$base"$'\n'
     absolute+=("$(cd "$(dirname "$file")" && pwd)/$base")
+    # Made absolute from the current directory, which needs the same check.
+    debug_no_control "the path of $base" "${absolute[${#absolute[@]} - 1]}"
   done
   files=(${absolute[@]+"${absolute[@]:1}"})
 
@@ -1632,6 +1654,7 @@ debug_command() {
   if [[ -n "$DEBUG_CORE" ]]; then
     if [[ -f "$DEBUG_CORE" ]]; then
       DEBUG_CORE="$(cd "$(dirname "$DEBUG_CORE")" && pwd)/$(basename "$DEBUG_CORE")"
+      debug_no_control "the --core path" "$DEBUG_CORE"
     elif [[ "$DEBUG_CORE" == /* ]]; then
       core_on_vm=true
     else
@@ -1675,11 +1698,12 @@ debug_command() {
   if [[ -n "$DEBUG_CORE" ]]; then
     if [[ "$core_on_vm" == true ]]; then
       debug_say "copying the core file from QNX"
-      vm_ssh_options
-      if ! scp -O -q -P "$(state_get ssh_port)" "${VM_SSH_OPTIONS[@]}" "$VM_USER@127.0.0.1:$DEBUG_CORE" "$DEBUG_WORK/session/core" </dev/null 2>"$DEBUG_WORK/scp.err"; then
-        debug_fail "couldn't copy the core file $DEBUG_CORE from QNX: $(tail -1 "$DEBUG_WORK/scp.err")"
+      # Read by cat, with the path quoted for QNX's shell: scp would leave the quoting to it too.
+      if ! vm_ssh "cat $(shell_quote "$DEBUG_CORE")" </dev/null >"$DEBUG_WORK/session/core" 2>"$DEBUG_WORK/core.err"; then
+        debug_fail "couldn't copy the core file $DEBUG_CORE from QNX: $(tail -1 "$DEBUG_WORK/core.err")"
       fi
       DEBUG_CORE="$DEBUG_WORK/session/core"
+      debug_no_control "the directory for the session's files" "$DEBUG_CORE"
     else
       debug_mount "$DEBUG_CORE"
     fi

@@ -277,6 +277,11 @@ qnx-mac debug --core /data/var/dumper/app.core app   # a crash: a path on QNX
 qnx-mac debug --core app.core app    # the same, on the Mac; needs no VM
 ```
 
+GDB reads its commands a line at a time, so a program argument, the program's path, a `--file` path
+or a `--core` path with a control character in it, such as a newline, is refused with status 126:
+it would end one GDB command and start another. A tab in an argument is fine. A core file's path on
+QNX may have spaces or quotes in it.
+
 Sources are found because they, and the target files, are mounted in the container read-only at
 the same paths as on the Mac, so a path with a space works too. QNX's libraries are found with
 symbols: `info sharedlibrary` shows `Yes`. A library installed with `--file` resolves the same way.

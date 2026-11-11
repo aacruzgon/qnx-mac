@@ -162,6 +162,11 @@ case "$remote" in
     echo "$attempts" > "$FAKE_DIR/netstat-count"
     [[ "$attempts" -gt "${FAKE_PDEBUG_FAILS:-0}" ]]
     exit ;;
+  "cat '"*)
+    # The core file, read from QNX.
+    [[ "${FAKE_CORE:-ok}" == ok ]] || { echo "cat: /data/x: No such file or directory" >&2; exit 1; }
+    echo core
+    exit 0 ;;
   *"read -r x"*)
     [[ -z "${FAKE_HOLD_LOST:-}" ]] || exit 255
     cat >/dev/null
@@ -394,13 +399,48 @@ lacks "core on the Mac: no connection check" "quit 126" "$tmp/session.gdb"
 lacks "core on the Mac: no key in the container" "id_ed25519" "$run_args"
 lacks "core on the Mac: no pdebug" "pdebug" "$tmp/ssh-log"
 FAKE_GDB=exit:0 debug --core /data/var/dumper/prog.core "$program"
-contains "core on QNX: copied from the VM" "root@127.0.0.1:/data/var/dumper/prog.core" "$tmp/ssh-log"
+contains "core on QNX: read from the VM" "ssh cat '/data/var/dumper/prog.core'" "$tmp/ssh-log"
 contains "core on QNX: GDB loads the copy" "/session/core" "$tmp/session.gdb"
 FAKE_CORE=missing FAKE_GDB=exit:0 debug --core /data/x "$program"
 check "core on QNX, missing: 126" 126 "$status"
 contains "core on QNX, missing: says so" "couldn't copy the core file" "$tmp/err"
 debug --core relative "$program"
 contains "core nowhere: says so" "core file not found" "$tmp/err"
+# A path on QNX reaches its shell quoted: a space or a ; is part of the name.
+FAKE_GDB=exit:0 debug --core "/data/var/dumper/my core" "$program"
+contains "core on QNX, a space in its path: quoted" "ssh cat '/data/var/dumper/my core'" "$tmp/ssh-log"
+FAKE_GDB=exit:0 debug --core "/data/var/dumper/t.core;touch /data/pwned" "$program"
+contains "core on QNX, a ; in its path: quoted" "ssh cat '/data/var/dumper/t.core;touch /data/pwned'" "$tmp/ssh-log"
+FAKE_GDB=exit:0 debug --core "/data/var/dumper/it's.core" "$program"
+contains "core on QNX, a ' in its path: quoted" "ssh cat '/data/var/dumper/it'\\''s.core'" "$tmp/ssh-log"
+
+# A control character, such as a newline, would end a GDB command and start another, which ran in
+# the container (the audit's): refused, with 126, before anything starts.
+nl=$'\n'
+injected="${nl}shell echo INJECTED #"
+mkdir -p "$tmp/inj${injected}"
+cp "$tmp/project/libthing.so.1" "$tmp/inj${injected}/libthing.so.1"
+cp "$program" "$tmp/inj${injected}/prog"
+printf 'core' > "$tmp/core${injected}"
+refused() {  # Usage: refused <name> <qnx-mac debug argument...>
+  local name="$1"
+  shift
+  FAKE_GDB=exit:0 debug "$@"
+  check "$name: 126" 126 "$status"
+  contains "$name: says so" "has a control character in it" "$tmp/err"
+  check "$name: nothing started" "" "$(cat "$tmp/ssh-log" "$tmp/docker-run" 2>/dev/null)"
+}
+refused "a newline in an argument" "$program" "x${injected}"
+refused "a carriage return in an argument" "$program" "a$(printf '\r')b"
+refused "a newline in a --file path" --file "$tmp/inj${injected}/libthing.so.1" "$program"
+refused "a newline in a --core path on the Mac" --core "$tmp/core${injected}" "$program"
+refused "a newline in a --core path on QNX" --core "/data/x${injected}" "$program"
+refused "a newline in the program's path" "$tmp/inj${injected}/prog"
+(cd "$tmp/inj${injected}" && FAKE_GDB=exit:0 "$root/bin/qnx-mac" debug prog </dev/null >"$tmp/out" 2>"$tmp/err")
+check "a relative path from a directory with a newline: 126" 126 "$?"
+contains "a relative path from a directory with a newline: says so" "has a control character in it" "$tmp/err"
+FAKE_GDB=exit:0 debug "$program" "a${tab:=$'\t'}b"
+check "a tab in an argument: allowed, as qnx-mac run passes it" 0 "$status"
 "$root/bin/qnx-mac" vm stop >/dev/null 2>&1
 FAKE_GDB=exit:0 debug --core "$tmp/core file" "$program"
 check "a core on the Mac needs no VM" 0 "$status"
