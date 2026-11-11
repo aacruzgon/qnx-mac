@@ -140,8 +140,9 @@ else
   compile_flags+=(-D__LANGUAGE_C -D_LANGUAGE_C)
   driver="$clang"
 fi
-# qnx-mac's <aarch64/atomic.h> comes first: the SDP's doesn't compile with Clang. It's the only file
-# in that directory, so this changes nothing else.
+# qnx-mac's headers come before the SDP's: <aarch64/atomic.h>, because the SDP's doesn't compile
+# with Clang, and <setjmp.h>, which declares longjmp() so that libc++'s <csetjmp> compiles with Clang,
+# then includes the SDP's. They are the only files in that directory, so this changes nothing else.
 compile_flags+=(-isystem "$prefix/share/qnx-mac/include" -isystem "$target/usr/include"
   ${builtin_include[@]+"${builtin_include[@]}"})
 

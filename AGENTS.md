@@ -19,7 +19,8 @@ runs QNX.
 | `bin/qnx-{ar,ranlib,strip,nm,objcopy,objdump,readelf}` | Symlinks to `libexec/qnx-mac/qnx-llvm-tool`, which runs the LLVM tool |
 | `libexec/qnx-mac/config.sh` | Settings shared by every script, each one overridable from the environment |
 | `libexec/qnx-mac/watch-console.pl` | Follows QEMU's console log during `qnx-mac run` and prints the result |
-| `share/qnx-mac/include/aarch64/atomic.h` | qnx-mac's replacement for the one SDP header Clang can't compile; the only file in that directory |
+| `share/qnx-mac/include/aarch64/atomic.h` | qnx-mac's replacement for the SDP's, whose inline assembly Clang rejects |
+| `share/qnx-mac/include/setjmp.h` | Wraps the SDP's `<setjmp.h>` so that libc++'s `<csetjmp>` compiles with Clang; with `atomic.h`, the only files in that directory |
 | `share/qnx-mac/qnx-mac.toolchain.cmake` | CMake toolchain file; `qnx-mac env` prints its path |
 | `container/` | The tools image (`Dockerfile`), the SDP install (`install-sdp.sh`) and the target-file copy (`sync-target.sh`) |
 | `libexec/qnx-mac/vm-run.pl` | Deploys into the persistent VM over SSH during `qnx-mac run` and prints the result |

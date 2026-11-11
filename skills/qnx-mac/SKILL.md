@@ -88,6 +88,7 @@ never the Mac, `-lsocket` is linked only where used, and `$<LINK_LIBRARY:WHOLE_A
 - `<atomic.h>` works, in C and C++: `atomic_add()`, `atomic_add_value()` and the rest are QNX's libc
   functions. qnx-mac provides its own `<aarch64/atomic.h>`, because the SDP's doesn't compile with Clang.
   Sockets need `-lsocket`.
+- `<csetjmp>` and `<setjmp.h>` work in C++: qnx-mac's `<setjmp.h>` adds a declaration ahead of the SDP's.
 - Strict standards (`-std=c11`, `-std=c++17`) hide POSIX and QNX declarations such as
   `CLOCK_MONOTONIC` and `getpid`, with qcc too. Use `-std=gnu11` or `-std=gnu++17`, or define
   `_POSIX_C_SOURCE=200809L` before the first include.

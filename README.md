@@ -111,6 +111,10 @@ qnx-mac run --file libfoo.so.1 main
 assembly that GCC accepts and Clang rejects, so the drivers use their own copy,
 `share/qnx-mac/include/aarch64/atomic.h`, written with compiler builtins and at least as strong in
 memory ordering. `atomic_add()` and the other public functions are still the ones in QNX's libc.
+In the same way, `share/qnx-mac/include/setjmp.h` adds one declaration ahead of the SDP's
+`<setjmp.h>`, so that libc++'s `<csetjmp>` compiles: Clang requires the `[[noreturn]]` that
+`<csetjmp>` gives `longjmp()` on its first declaration, and GCC doesn't. `setjmp()` and `longjmp()`
+are unchanged. The other SDP headers compile with Clang as with qcc.
 
 `-lpthread`, `-lrt` and `-ldl` are accepted and dropped, because QNX's libc provides those
 functions and the libraries don't exist. Set `QNX_MAC_VERBOSE=1` to see the commands that run.

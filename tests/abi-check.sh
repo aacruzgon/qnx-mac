@@ -76,25 +76,43 @@ else
   status=1
 fi
 
-# Including <atomic.h>, qnx-mac's replacement of the SDP's <aarch64/atomic.h> adds the same macros as
-# qcc's: it mustn't leave helper macros behind or change a predefined one.
-atomic_added() {
+# The headers qnx-mac replaces or wraps add the same macros as qcc's: qnx-mac's must not leave helper
+# macros behind or change a predefined one. <atomic.h> includes qnx-mac's <aarch64/atomic.h>; every
+# <setjmp.h> goes through qnx-mac's, and in C++ <csetjmp> also #undefs longjmp. <csetjmp> is compared
+# after <cstddef>, so that libc++'s configuration macros, which differ between GCC and Clang, are in
+# both sides' baseline.
+added_macros() {
   LC_ALL=C comm -13 <(LC_ALL=C sort "$1") <(LC_ALL=C sort "$2") | awk '{print $2}' | sed 's/(.*//' | LC_ALL=C sort
 }
-printf '#include <atomic.h>\n' > "$workdir/atomic.c"
-(
-  cd "$workdir"
-  "$root/bin/qnx-mac" container qcc -Vgcc_ntoaarch64le -E -dM atomic.c </dev/null > qcc-atomic.txt
-)
-"$root/bin/qnx-clang" -E -dM "$workdir/atomic.c" > "$workdir/clang-atomic.txt"
-atomic_added "$workdir/qcc-c.txt" "$workdir/qcc-atomic.txt" > "$workdir/q"
-atomic_added "$workdir/clang-c.txt" "$workdir/clang-atomic.txt" > "$workdir/k"
-count="$(wc -l < "$workdir/q" | tr -d ' ')"
-if [[ "$count" -ge 2 ]] && diff -q "$workdir/q" "$workdir/k" >/dev/null; then
-  echo "abi-check: ok <atomic.h> adds the same $count macros as qcc"
-else
-  echo "abi-check: FAIL <atomic.h> macro names (< qcc, > qnx-clang, $count added)"
-  diff "$workdir/q" "$workdir/k" | grep '^[<>]' || true
-  status=1
-fi
+# header_macros <file name> <label> <c or cpp> <minimum> <baseline lines> <lines>: one case.
+header_macros() {
+  local name="$1" label="$2" ext="$3" minimum="$4" qcc_driver=(qcc -Vgcc_ntoaarch64le) driver=qnx-clang
+  printf '%b' "$5" > "$workdir/$name-base.$ext"
+  printf '%b' "$5$6" > "$workdir/$name.$ext"
+  if [[ "$ext" == cpp ]]; then
+    qcc_driver=(q++ -Vgcc_ntoaarch64le_cxx)
+    driver=qnx-clang++
+  fi
+  (
+    cd "$workdir"
+    "$root/bin/qnx-mac" container "${qcc_driver[@]}" -E -dM "$name-base.$ext" </dev/null > "qcc-$name-base.txt"
+    "$root/bin/qnx-mac" container "${qcc_driver[@]}" -E -dM "$name.$ext" </dev/null > "qcc-$name.txt"
+  )
+  "$root/bin/$driver" -E -dM "$workdir/$name-base.$ext" > "$workdir/clang-$name-base.txt"
+  "$root/bin/$driver" -E -dM "$workdir/$name.$ext" > "$workdir/clang-$name.txt"
+  added_macros "$workdir/qcc-$name-base.txt" "$workdir/qcc-$name.txt" > "$workdir/q"
+  added_macros "$workdir/clang-$name-base.txt" "$workdir/clang-$name.txt" > "$workdir/k"
+  count="$(wc -l < "$workdir/q" | tr -d ' ')"
+  if [[ "$count" -ge "$minimum" ]] && diff -q "$workdir/q" "$workdir/k" >/dev/null; then
+    echo "abi-check: ok $label adds the same $count macros as qcc"
+  else
+    echo "abi-check: FAIL $label macro names (< qcc, > qnx-clang, $count added)"
+    diff "$workdir/q" "$workdir/k" | grep '^[<>]' || true
+    status=1
+  fi
+}
+header_macros atomic "<atomic.h>" c 2 '' '#include <atomic.h>\n'
+header_macros setjmp-c "<setjmp.h>" c 5 '' '#include <setjmp.h>\n'
+header_macros setjmp-cpp "<setjmp.h> (C++)" cpp 5 '' '#include <setjmp.h>\n'
+header_macros csetjmp "<csetjmp>" cpp 3 '#include <cstddef>\n' '#include <csetjmp>\n'
 exit $status

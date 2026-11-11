@@ -319,14 +319,54 @@ shared_response_file() {
 }
 check "-shared in a response file" shared_response_file
 
-# qnx-mac's <aarch64/atomic.h>: the only file in its directory, ahead of the SDP's headers. The
-# whole API: the libc functions and the two inline families, with their exact types.
-atomic_header() {
+# qnx-mac's override directory, ahead of the SDP's headers, holds only its <aarch64/atomic.h> and
+# <setjmp.h>. Below: the whole <atomic.h> API, the libc functions and the two inline families, with
+# their exact types.
+override_files() {
   local files
-  files="$(cd "$root/share/qnx-mac/include" && find . -type f)" || return 1
-  [[ "$files" == ./aarch64/atomic.h ]] || { echo "unexpected files: $files"; return 1; }
+  files="$(cd "$root/share/qnx-mac/include" && find . -type f | LC_ALL=C sort | paste -sd' ' -)" || return 1
+  [[ "$files" == "./aarch64/atomic.h ./setjmp.h" ]] || { echo "unexpected files: $files"; return 1; }
 }
-check "the override directory holds only <aarch64/atomic.h>" atomic_header
+check "the override directory holds only <aarch64/atomic.h> and <setjmp.h>" override_files
+
+# <csetjmp>: QNX's libc++ defines longjmp() with [[noreturn]] after <setjmp.h> declared it with the
+# GNU attribute, which Clang rejects without qnx-mac's <setjmp.h>. In every C++ standard, and with
+# <setjmp.h> before, after and both.
+printf '#include <csetjmp>\nint main() { std::jmp_buf b; if (setjmp(b) == 0) std::longjmp(b, 1); return 0; }\n' \
+  > "$work/csetjmp.cpp"
+printf '#include <setjmp.h>\n#include <csetjmp>\n#include <setjmp.h>\nint f(jmp_buf b) { if (setjmp(b)) return 1; longjmp(b, 2); }\n' \
+  > "$work/setjmp-order.cpp"
+csetjmp_compiles() {
+  local std
+  for std in c++98 c++11 c++14 gnu++17 c++20 c++23; do
+    "$bin/qnx-clang++" -std="$std" -Wall -Wextra -pedantic -Werror -c csetjmp.cpp -o csetjmp.o ||
+      { echo "fails with -std=$std"; return 1; }
+  done
+  "$bin/qnx-clang++" -Wall -Wextra -Werror -c setjmp-order.cpp -o setjmp-order.o &&
+    "$bin/qnx-clang++" -Wall -Wextra -Werror -x c++ -c setjmp-order.cpp -o setjmp-order.o
+}
+check "<csetjmp> compiles in every C++ standard, with <setjmp.h> before and after" csetjmp_compiles
+# std::longjmp is still libc++'s inline longjmp(), which calls siglongjmp(): the same symbols as q++.
+csetjmp_symbols() {
+  local symbols
+  symbols="$("$bin/qnx-nm" csetjmp.o)" || return 1
+  printf '%s\n' "$symbols"
+  grep -q ' W longjmp$' <<< "$symbols" && grep -q ' U siglongjmp$' <<< "$symbols" &&
+    grep -q ' U __sigjmp_prolog$' <<< "$symbols"
+}
+check "<csetjmp>: longjmp() is libc++'s, calling siglongjmp()" csetjmp_symbols
+printf '#include <setjmp.h>\nint f(jmp_buf b) { if (setjmp(b)) return 1; longjmp(b, 2); }\n' > "$work/setjmp.c"
+check "<setjmp.h> compiles as C" "$bin/qnx-clang" -std=c99 -pedantic -Wall -Wextra -Werror -c setjmp.c -o setjmp-c.o
+setjmp_macros() {
+  local driver="$1" lang="$2"
+  printf '#include <setjmp.h>\n' > "setjmp-include.$lang" &&
+    "$bin/$driver" -E -dM -x "$lang" /dev/null | LC_ALL=C sort > "setjmp-before-$lang.txt" &&
+    "$bin/$driver" -E -dM -x "$lang" "setjmp-include.$lang" | LC_ALL=C sort > "setjmp-after-$lang.txt" &&
+    [[ -z "$(LC_ALL=C comm -23 "setjmp-before-$lang.txt" "setjmp-after-$lang.txt")" ]] &&
+    ! grep -i 'qnx_mac' "setjmp-after-$lang.txt"
+}
+check "including <setjmp.h> changes no predefined macro (C)" setjmp_macros qnx-clang c
+check "including <setjmp.h> changes no predefined macro (C++)" setjmp_macros qnx-clang++ c++
 {
   echo '#include <atomic.h>'
   echo 'typedef void plain(volatile unsigned *, unsigned);'
