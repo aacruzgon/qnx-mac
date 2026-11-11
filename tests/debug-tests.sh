@@ -29,20 +29,35 @@ contains() {  # Usage: contains <name> <text> <file>
   fi
 }
 vm_quiet() { "$qnx_mac" vm shell -- /bin/sh -c "$1" 2>/dev/null; }
-# Waits for a session to have nothing left: no pdebug, no deploy directory, no container, no forward.
-# The watchdog after a kill -9 takes a moment to notice.
+vm_key="${QNX_MAC_HOME:-$HOME/.qnx-mac}/vm/persistent/id_ed25519"
+# Processes on the Mac that use this VM's key, such as a forward or the connection a session holds:
+# ssh with the key anywhere in its command line. The key's path is matched as fixed text.
+key_users() {
+  ps -axo pid=,command= | awk -v key="$vm_key" -v me="$$" 'index($0, key) && $1 != me && !/awk -v key/ { print }'
+}
+# TCP ports listening on the Mac that belong to a process using this VM's key: a forward to pdebug
+# would be one, and any local process could connect to it first.
+key_listeners() {
+  local pid
+  for pid in $(lsof -nP -t -iTCP -sTCP:LISTEN 2>/dev/null | sort -u); do
+    ps -p "$pid" -o command= 2>/dev/null | awk -v key="$vm_key" 'index($0, key) { found = 1 } END { exit !found }' &&
+      lsof -nP -a -p "$pid" -iTCP -sTCP:LISTEN 2>/dev/null | tail -n +2
+  done
+}
+# Waits for a session to have nothing left: no pdebug, no deploy directory, no container, and no
+# ssh with the VM's key on the Mac. The watchdog after a kill -9 takes a moment to notice.
 nothing_left() {  # Usage: nothing_left <name>
-  local i left="" containers="" forward=""
+  local i left="" containers="" ssh=""
   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
     left="$(vm_quiet 'pidin -F "%a %A" | grep -E "[p]debug|/tmp/[q]nx-mac-"; ls /tmp | grep qnx-mac-' || true)"
     containers="$(docker ps -a --format '{{.Names}}' | grep qnx-mac-debug || true)"
-    forward="$(pgrep -f "ssh -p.*-L 127.0.0.1:.*${QNX_MAC_HOME:-$HOME/.qnx-mac}/vm/persistent/id_ed25519" || true)"
-    [[ -z "$left$containers$forward" ]] && break
+    ssh="$(key_users)"
+    [[ -z "$left$containers$ssh" ]] && break
     sleep 1
   done
   check "$1: nothing left on QNX" "" "$left"
   check "$1: no container" "" "$containers"
-  check "$1: no forward" "" "$forward"
+  check "$1: no ssh with the VM's key on the Mac" "" "$ssh"
 }
 
 rm -rf "$out"
@@ -260,6 +275,38 @@ kill -9 "$session"
 wait "$session" 2>/dev/null
 end_session "$fifo"
 nothing_left "kill -9"
+# pdebug takes the first client that connects, with root's rights on QNX: nothing on the Mac may lead
+# to it. During a session at main, no port listening on the Mac belongs to an ssh with the VM's key.
+# (QEMU forwards only the VM's SSH port to the Mac.)
+begin_session "$fifo" "pdebug out of reach"
+pdebug_port="$(vm_quiet 'pidin -F "%A" | grep "^pdebug -f"' | awk '{ print $3 }' | head -1)"
+check "pdebug out of reach: pdebug runs on a port of its own" yes "$([[ "$pdebug_port" =~ ^[0-9]+$ ]] && echo yes || echo no)"
+check "pdebug out of reach: no port on the Mac leads to it" "" "$(key_listeners)"
+echo quit >&7
+end_session "$fifo"
+nothing_left "pdebug out of reach"
+
+# A GDB that can't connect to pdebug ends the session with 126 and says why, rather than going on to a
+# prompt with nothing to debug: the container script and qnx-mac's check, with pdebug's port closed.
+(
+  # shellcheck source=../bin/qnx-mac
+  source "$qnx_mac"
+  set +e
+  work="$out/no-pdebug"
+  mkdir -p "$work"
+  { echo "target qnx @TARGET@"; debug_connected_check; printf 'echo not-reached\\n\n'; } > "$work/session.gdb"
+  debug_connected_check > "$work/connected.gdb"
+  in_container -e QNX_MAC_DEBUG_GUEST_PORT=1 -e "QNX_MAC_DEBUG_SSH_PORT=$(state_get ssh_port)" -e QNX_MAC_DEBUG_SSH_USER=root \
+    -e "QNX_MAC_DEBUG_SSH_DIR=$DEBUG_SSH_DIR" --mount "$(bind_mount "$work" "$work" readonly)" \
+    --mount "$(bind_mount "$VM_KEY" "$DEBUG_SSH_DIR/id_ed25519" readonly)" \
+    --mount "$(bind_mount "$VM_KNOWN_HOSTS" "$DEBUG_SSH_DIR/known_hosts" readonly)" \
+    -- bash /opt/qnx-mac/gdb-session.sh "$work/session.gdb" --interpreter=mi2 </dev/null >"$work/out" 2>"$work/err"
+  echo "status=$?"
+) >"$out/no-pdebug.status"
+check "no pdebug to connect to: 126" "status=126" "$(cat "$out/no-pdebug.status")"
+contains "no pdebug to connect to: says so" "couldn't connect to pdebug" "$out/no-pdebug/err"
+check "no pdebug to connect to: stops there" "" "$(grep not-reached "$out/no-pdebug/out" || true)"
+
 check "the VM stays up through it all" 0 "$("$qnx_mac" vm status >/dev/null; echo $?)"
 
 if [[ $failures -gt 0 ]]; then

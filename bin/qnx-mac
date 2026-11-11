@@ -1308,9 +1308,11 @@ vm_command() {
 # LLDB can't do this: pdebug speaks QNX's own protocol. Nothing about the session outlives it:
 #   - a directory on QNX with the program and its files (/tmp/qnx-mac-<token>), removed afterwards;
 #   - pdebug on QNX, on a free guest port, killed afterwards along with the program;
-#   - an SSH forward from 127.0.0.1 on the Mac to that guest port, which the container reaches at the
-#     host name gdb-session.sh finds; QEMU's restrict=on stays in place, since the traffic is SSH's;
 #   - a named container for GDB, killed afterwards, because `docker kill` works whatever the client does.
+#     GDB reaches pdebug through an ssh that it runs itself in the container (`target qnx | ssh -W`), with
+#     the VM's key mounted read-only, so pdebug's port is never open on the Mac: pdebug takes the first
+#     client that connects, with root's rights on QNX, and that must be this session's GDB. QEMU's
+#     restrict=on stays in place, since the traffic is SSH's.
 # Every session has its own directory, port and container, so two can run at once. Teardown runs from
 # the EXIT trap, and from a watchdog if this script alone is killed outright. On QNX, a shell started
 # through an SSH connection that this script keeps open cleans up when the connection closes, so
@@ -1322,6 +1324,8 @@ vm_command() {
 
 # The path of the program in the container for a DAP client, which can't be given one with a space.
 DEBUG_DAP_PROGRAM=/opt/qnx-mac-debug/program
+# Where the VM's SSH key and known_hosts are mounted in the container.
+DEBUG_SSH_DIR=/opt/qnx-mac-debug/ssh
 DEBUG_GUEST_PORT_FIRST=40000
 DEBUG_GUEST_PORT_RANGE=16000
 
@@ -1372,9 +1376,6 @@ debug_hold_session() {
 debug_teardown() {
   if [[ -n "${DEBUG_CONTAINER:-}" ]]; then
     docker kill "$DEBUG_CONTAINER" >/dev/null 2>&1 || true
-  fi
-  if [[ -n "${DEBUG_FORWARD_PID:-}" ]]; then
-    kill "$DEBUG_FORWARD_PID" 2>/dev/null || true
   fi
   if [[ -n "${DEBUG_INPUT_PID:-}" ]]; then
     kill "$DEBUG_INPUT_PID" 2>/dev/null || true
@@ -1467,32 +1468,6 @@ debug_start_pdebug() {
   return 1
 }
 
-# Forwards a free local port to pdebug and sets DEBUG_LOCAL_PORT and DEBUG_FORWARD_PID. A port taken
-# between finding it and binding it makes ssh exit, so that is tried again.
-debug_start_forward() {
-  local attempt forwarded forward_pid i ready
-  for attempt in 1 2 3; do
-    forwarded="$(vm_forward_port "$DEBUG_GUEST_PORT")" || continue
-    read -r DEBUG_LOCAL_PORT forward_pid <<< "$forwarded"
-    DEBUG_FORWARD_PID="$forward_pid"
-    # The forward is ready when ssh is listening; ssh exits at once if it couldn't bind. This must not
-    # connect to it: pdebug takes a connection for a session, and restarts after one that closes at once.
-    ready=false
-    for ((i = 0; i < 150; i++)); do
-      if [[ -n "$(lsof -nP -t -iTCP:"$DEBUG_LOCAL_PORT" -sTCP:LISTEN 2>/dev/null || true)" ]]; then
-        ready=true
-        break
-      fi
-      kill -0 "$DEBUG_FORWARD_PID" 2>/dev/null || break
-      sleep 0.2
-    done
-    [[ "$ready" == false ]] || return 0
-    kill "$DEBUG_FORWARD_PID" 2>/dev/null || true
-    DEBUG_FORWARD_PID=""
-  done
-  return 1
-}
-
 # The docker --mount options that show a Mac path in the container at the same path, read-only.
 # Usage: debug_mount <path>
 debug_mount() {
@@ -1532,6 +1507,20 @@ debug_prepare_mounts() {
   done
 }
 
+# GDB commands that end the session with status 126 unless GDB is connected to pdebug. The qnx target
+# reports a failed connection without stopping the commands that follow, and GDB would go on to a
+# prompt with nothing to debug. The message goes straight to standard error, never to the protocol.
+debug_connected_check() {
+  cat <<'GDB'
+python
+import os
+if gdb.selected_inferior().connection is None:
+    os.write(2, b"qnx-mac: GDB couldn't connect to pdebug on QNX; see GDB's message above\n")
+    gdb.execute("quit 126")
+end
+GDB
+}
+
 # Writes the GDB commands for the session.
 debug_write_session() {
   local session="$DEBUG_WORK/session/session.gdb" dirs="" file
@@ -1555,7 +1544,9 @@ debug_write_session() {
         echo "set nto-cwd $DEBUG_REMOTE_DIR"
         echo "set nto-executable $DEBUG_REMOTE_DIR/$(basename "$DEBUG_PROGRAM")"
       fi
-      echo "target qnx @HOST@:$DEBUG_LOCAL_PORT"
+      # gdb-session.sh puts the ssh command that reaches pdebug in place of @TARGET@.
+      echo "target qnx @TARGET@"
+      debug_connected_check
       if [[ -n "$DEBUG_ATTACH" ]]; then
         echo "attach $DEBUG_ATTACH"
       else
@@ -1573,11 +1564,13 @@ debug_write_session() {
       fi
     fi
   } > "$session"
+  # Also run after the session's commands, in case an error stopped them before the check above.
+  [[ -n "$DEBUG_CORE" ]] || debug_connected_check > "$DEBUG_WORK/session/connected.gdb"
 }
 
 debug_command() {
   DEBUG_INTERPRETER="" DEBUG_ATTACH="" DEBUG_CORE="" DEBUG_RUNNING=""
-  DEBUG_CONTAINER="" DEBUG_FORWARD_PID="" DEBUG_REMOTE_DIR="" DEBUG_PDEBUG_PID="" DEBUG_WORK="" DEBUG_WATCHDOG=""
+  DEBUG_CONTAINER="" DEBUG_REMOTE_DIR="" DEBUG_PDEBUG_PID="" DEBUG_WORK="" DEBUG_WATCHDOG=""
   DEBUG_HOLD_PID="" DEBUG_INPUT_PID=""
   DEBUG_GOT_SIGNAL=0
   local files=()
@@ -1687,7 +1680,7 @@ debug_command() {
     else
       debug_mount "$DEBUG_CORE"
     fi
-    DEBUG_LOCAL_PORT=""
+    DEBUG_GUEST_PORT=""
   else
     if [[ -z "$DEBUG_ATTACH" ]]; then
       debug_say "copying the program to QNX"
@@ -1700,19 +1693,25 @@ debug_command() {
       vm_copy_dir "$DEBUG_WORK/deploy" "$DEBUG_REMOTE_DIR" || debug_fail "couldn't copy the program to the VM"
     fi
     debug_start_pdebug || debug_fail "couldn't start pdebug on QNX; see the VM's console log: $VM_P/console.log"
-    debug_start_forward || debug_fail "couldn't forward a port to the VM over SSH"
     debug_hold_session
   fi
   debug_write_session
-  chmod 644 "$DEBUG_WORK/session/session.gdb"
+  chmod 644 "$DEBUG_WORK/session/"*.gdb
 
   local docker_args=(
     --name "$DEBUG_CONTAINER" --detach-keys ctrl-@ -w /tmp
     --add-host=host.docker.internal:host-gateway
-    -e "QNX_MAC_DEBUG_PORT=$DEBUG_LOCAL_PORT"
-    -e "QNX_MAC_DEBUG_PROBE_PORT=$(state_get ssh_port)"
+    -e "QNX_MAC_DEBUG_GUEST_PORT=$DEBUG_GUEST_PORT"
+    -e "QNX_MAC_DEBUG_SSH_PORT=$(state_get ssh_port)"
+    -e "QNX_MAC_DEBUG_SSH_USER=$VM_USER"
+    -e "QNX_MAC_DEBUG_SSH_DIR=$DEBUG_SSH_DIR"
     -e "QNX_MAC_DEBUG_HOST=${QNX_MAC_DEBUG_HOST:-}"
   )
+  if [[ -n "$DEBUG_GUEST_PORT" ]]; then
+    # For the ssh that GDB runs: the VM's key and host key, read-only, never in the image.
+    docker_args+=(--mount "$(bind_mount "$VM_KEY" "$DEBUG_SSH_DIR/id_ed25519" readonly)")
+    docker_args+=(--mount "$(bind_mount "$VM_KNOWN_HOSTS" "$DEBUG_SSH_DIR/known_hosts" readonly)")
+  fi
   docker_args+=("${DEBUG_MOUNTS[@]}")
   # GDB is PID 1 in the container and handles SIGINT itself, so no init process is needed.
   local gdb_args=()

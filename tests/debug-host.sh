@@ -90,6 +90,7 @@ for ((i = 0; i < ${#args[@]}; i++)); do
   [[ "${args[$i]}" == /opt/qnx-mac/gdb-session.sh ]] && session="${args[$((i + 1))]}"
 done
 [[ -z "$session" ]] || cp "$session" "$FAKE_DIR/session.gdb"
+[[ -z "$session" || ! -f "$(dirname "$session")/connected.gdb" ]] || cp "$(dirname "$session")/connected.gdb" "$FAKE_DIR/connected.gdb"
 case "${FAKE_GDB:-exit:0}" in
   exit:*) exit "${FAKE_GDB#exit:}" ;;
   output) echo '=gdb-protocol-line'; echo 'a line on stderr' >&2; exit 0 ;;
@@ -259,10 +260,8 @@ check "the fake VM is up" 0 "$("$root/bin/qnx-mac" vm status >/dev/null 2>&1; ec
 FAKE_SSH=down debug "$program"
 check "the VM not answering: 126" 126 "$status"
 contains "the VM not answering: says so" "vm stop" "$tmp/err"
-FAKE_FORWARD=down FAKE_GDB=exit:0 debug "$program"
-check "a forward that fails: 126" 126 "$status"
-contains "a forward that fails: says so" "couldn't forward" "$tmp/err"
-contains "a forward that fails: the program's directory is removed anyway" "rm -rf '/tmp/qnx-mac-" "$tmp/ssh-log"
+FAKE_GDB=exit:0 debug "$program"
+check "a session: 0" 0 "$status"
 
 # --------------------------------------------------------------------------------------- a session
 FAKE_GDB=exit:5 debug "$program" one "two words"
@@ -277,15 +276,22 @@ contains "the source directory is mounted, read-only" "type=bind,\"src=$tmp/proj
 contains "the target files are mounted, read-only" "type=bind,\"src=$tmp/sysroot\",\"dst=$tmp/sysroot\",readonly" "$run_args"
 lacks "the home directory isn't mounted" "\"dst=$HOME\"" "$run_args"
 contains "GDB's session file is passed on" "/opt/qnx-mac/gdb-session.sh" "$run_args"
-contains "the forwarded port is given to the container" "QNX_MAC_DEBUG_PORT=" "$run_args"
+guest_port="$(sed -n 's/.*pdebug -f \([0-9]*\).*/\1/p' "$tmp/ssh-log" | head -1)"
+contains "pdebug's port on QNX is given to the container" "QNX_MAC_DEBUG_GUEST_PORT=$guest_port" "$run_args"
+contains "the VM's SSH port is given to the container" "QNX_MAC_DEBUG_SSH_PORT=$(sed -n 's/^ssh_port=//p' "$home/vm/persistent/state")" "$run_args"
+contains "the VM's key is mounted, read-only" "type=bind,\"src=$home/vm/persistent/id_ed25519\",\"dst=/opt/qnx-mac-debug/ssh/id_ed25519\",readonly" "$run_args"
+contains "the VM's known_hosts is mounted, read-only" "type=bind,\"src=$home/vm/persistent/known_hosts\",\"dst=/opt/qnx-mac-debug/ssh/known_hosts\",readonly" "$run_args"
+lacks "pdebug's port isn't forwarded on the Mac" "forward " "$tmp/ssh-log"
 remote_dir="$(sed -n 's/^scp .* -> root@127.0.0.1:\(.*\)$/\1/p' "$tmp/ssh-log" | head -1)"
 check "the program goes to a directory of its own" yes "$([[ "$remote_dir" == /tmp/qnx-mac-* ]] && echo yes || echo no)"
 contains "pdebug on the library path of the session" "LD_LIBRARY_PATH='$remote_dir'" "$tmp/ssh-log"
 contains "pdebug is started" "pdebug -f" "$tmp/ssh-log"
-contains "the forward is on 127.0.0.1 only" "forward 127.0.0.1:" "$tmp/ssh-log"
 contains "stops at main: tbreak" "tbreak main" "$tmp/session.gdb"
 contains "stops at main: run" "run" "$tmp/session.gdb"
-contains "GDB connects to the host name it finds" "target qnx @HOST@:" "$tmp/session.gdb"
+contains "GDB connects through the container's ssh" "target qnx @TARGET@" "$tmp/session.gdb"
+check "GDB checks the connection right after connecting" "python" "$(sed -n '/^target qnx/{n;p;}' "$tmp/session.gdb")"
+contains "a connection that failed ends the session with 126" 'gdb.execute("quit 126")' "$tmp/session.gdb"
+contains "the check runs again after the session's commands" 'gdb.execute("quit 126")' "$tmp/connected.gdb"
 contains "the program's remote path" "set nto-executable $remote_dir/prog" "$tmp/session.gdb"
 contains "arguments" 'set args "one" "two words"' "$tmp/session.gdb"
 contains "cleanup stops pdebug" "kill -KILL 777" "$tmp/hold-ended"
@@ -350,6 +356,8 @@ FAKE_GDB=exit:0 debug --core "$tmp/core file" "$program"
 contains "core on the Mac: mounted" "\"src=$tmp/core file\",\"dst=$tmp/core file\",readonly" "$run_args"
 contains "core on the Mac: GDB loads it, a path with a space unquoted" "core-file $tmp/core file" "$tmp/session.gdb"
 lacks "core on the Mac: no target" "target qnx" "$tmp/session.gdb"
+lacks "core on the Mac: no connection check" "quit 126" "$tmp/session.gdb"
+lacks "core on the Mac: no key in the container" "id_ed25519" "$run_args"
 lacks "core on the Mac: no pdebug" "pdebug" "$tmp/ssh-log"
 FAKE_GDB=exit:0 debug --core /data/var/dumper/prog.core "$program"
 contains "core on QNX: copied from the VM" "root@127.0.0.1:/data/var/dumper/prog.core" "$tmp/ssh-log"
@@ -468,28 +476,48 @@ FAKE
 cat > "$tmp/bin/ntoaarch64-gdb" <<'FAKE'
 #!/bin/bash
 printf '%s\n' "$@" > "$FAKE_DIR/gdb-args"
+# The session file GDB is given first, as gdb-session.sh rewrote it.
+while [[ $# -gt 0 && "$1" != -x ]]; do shift; done
+cp "$2" "$FAKE_DIR/gdb-session"
 echo "FROM_SDP=${FROM_SDP:-}"
 FAKE
 chmod +x "$tmp/bin/timeout" "$tmp/bin/ntoaarch64-gdb"
-printf 'target qnx @HOST@:9\n' > "$tmp/s.gdb"
-rm -f /tmp/qnx-mac-session.gdb
-HOME="$gdb_home" QNX_MAC_DEBUG_PORT=9 QNX_MAC_DEBUG_PROBE_PORT=8 FAKE_REACHABLE=host.docker.internal \
-  /bin/bash "$session_script" "$tmp/s.gdb" --interpreter=mi2 >"$tmp/out" 2>"$tmp/err"
+mkdir -p "$tmp/s"
+printf 'target qnx @TARGET@\n' > "$tmp/s/s.gdb"
+container_script() {  # Usage: container_script <reachable host> [VAR=value...]
+  local reachable="$1"
+  shift
+  rm -f "$tmp/gdb-session" "$tmp/gdb-args"
+  env HOME="$gdb_home" TMPDIR="$tmp" QNX_MAC_DEBUG_GUEST_PORT=9 QNX_MAC_DEBUG_SSH_PORT=8 QNX_MAC_DEBUG_SSH_USER=root \
+    QNX_MAC_DEBUG_SSH_DIR=/opt/qnx-mac-debug/ssh FAKE_REACHABLE="$reachable" "$@" \
+    /bin/bash "$session_script" "$tmp/s/s.gdb" --interpreter=mi2 >"$tmp/out" 2>"$tmp/err"
+}
+container_script host.docker.internal
 check "the container script: the SDP's environment is sourced" "FROM_SDP=1" "$(cat "$tmp/out")"
-contains "the host found goes into the commands" "target qnx host.docker.internal:9" /tmp/qnx-mac-session.gdb
+contains "GDB reaches pdebug through ssh in the container, to the host found" \
+  "target qnx | ssh -F /dev/null -i /opt/qnx-mac-debug/ssh/id_ed25519 " "$tmp/gdb-session"
+contains "the ssh goes to the VM's SSH port on the host found, and on to pdebug's port" \
+  " -p 8 -W 127.0.0.1:9 root@host.docker.internal" "$tmp/gdb-session"
+contains "the ssh checks the VM's host key, recorded for 127.0.0.1" \
+  "-o UserKnownHostsFile=/opt/qnx-mac-debug/ssh/known_hosts -o GlobalKnownHostsFile=/dev/null -o HostKeyAlias=[127.0.0.1]:8 -o StrictHostKeyChecking=yes" "$tmp/gdb-session"
+lacks "the ssh forwards no port" " -L" "$tmp/gdb-session"
 contains "GDB gets the arguments" "--interpreter=mi2" "$tmp/gdb-args"
-HOME="$gdb_home" QNX_MAC_DEBUG_PORT=9 QNX_MAC_DEBUG_PROBE_PORT=8 FAKE_REACHABLE=host.lima.internal \
-  /bin/bash "$session_script" "$tmp/s.gdb" >/dev/null 2>"$tmp/err"
-contains "the second name is tried" "target qnx host.lima.internal:9" /tmp/qnx-mac-session.gdb
-HOME="$gdb_home" QNX_MAC_DEBUG_PORT=9 QNX_MAC_DEBUG_PROBE_PORT=8 QNX_MAC_DEBUG_HOST=mine.example FAKE_REACHABLE=mine.example \
-  /bin/bash "$session_script" "$tmp/s.gdb" >/dev/null 2>"$tmp/err"
-contains "QNX_MAC_DEBUG_HOST is tried first" "target qnx mine.example:9" /tmp/qnx-mac-session.gdb
-HOME="$gdb_home" QNX_MAC_DEBUG_PORT=9 QNX_MAC_DEBUG_PROBE_PORT=8 FAKE_REACHABLE=none \
-  /bin/bash "$session_script" "$tmp/s.gdb" >"$tmp/out" 2>"$tmp/err"
+lacks "no connected.gdb: none passed" "connected.gdb" "$tmp/gdb-args"
+printf 'python\nend\n' > "$tmp/s/connected.gdb"
+container_script host.docker.internal
+contains "connected.gdb runs after the session" "$tmp/s/connected.gdb" "$tmp/gdb-args"
+rm -f "$tmp/s/connected.gdb"
+container_script host.lima.internal
+contains "the second name is tried" "root@host.lima.internal" "$tmp/gdb-session"
+container_script mine.example QNX_MAC_DEBUG_HOST=mine.example
+contains "QNX_MAC_DEBUG_HOST is tried first" "root@mine.example" "$tmp/gdb-session"
+container_script none
 check "no host reachable: 126" 126 "$?"
 contains "no host reachable: names the setting" "QNX_MAC_DEBUG_HOST" "$tmp/err"
 check "no host reachable: nothing on stdout" "" "$(cat "$tmp/out")"
-rm -f /tmp/qnx-mac-session.gdb
+container_script none QNX_MAC_DEBUG_GUEST_PORT=
+check "a core file: no connection, so no host is needed" "FROM_SDP=1" "$(cat "$tmp/out")"
+check "a core file: the session file as it is" "target qnx @TARGET@" "$(cat "$tmp/gdb-session")"
 
 # ----------------------------------------------------------------------------- the editor's input
 input_pump="$root/libexec/qnx-mac/debug-input.pl"

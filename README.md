@@ -263,8 +263,8 @@ think twice before committing these files to a shared repository.
 ## Debugging
 
 `qnx-mac debug` debugs a program running on QNX, with source lines, threads and variables. It runs the
-SDP's own `ntoaarch64-gdb` in the container and `pdebug` on QNX, and connects them through a port
-forwarded on `127.0.0.1` over the VM's SSH; native LLDB can't talk to `pdebug`. It needs a running
+SDP's own `ntoaarch64-gdb` in the container and `pdebug` on QNX, and connects them over the VM's SSH,
+with an `ssh` that GDB runs in the container; native LLDB can't talk to `pdebug`. It needs a running
 [persistent VM](#the-persistent-vm), and doesn't start one for you:
 
 ```sh
@@ -282,8 +282,8 @@ the container read-only at the same paths as on the Mac, so a path with a space 
 directories are mounted, never your whole home directory, and QNX's libraries are found with
 symbols: `info sharedlibrary` shows `Yes`. A library installed with `--file` resolves the same way.
 
-The session owns what it starts: a directory in `/tmp` on QNX, `pdebug` on a free port, the forward,
-and a container, so two sessions at once work. They all go away when GDB exits, whether it quits, the
+The session owns what it starts: a directory in `/tmp` on QNX, `pdebug` on a free port, and a
+container, so two sessions at once work. They all go away when GDB exits, whether it quits, the
 terminal closes or qnx-mac is killed outright; the VM stays up. `qnx-mac debug` exits with GDB's status,
 or 126 if it couldn't start the session.
 
@@ -292,10 +292,14 @@ ends the session only before GDB has started. `quit` ends the session. If an int
 program stopped with `Program stopped.` in a system call, that is the normal effect of interrupting
 a blocked program; `continue` carries on.
 
-The container reaches the forwarded port on the Mac through `host.docker.internal`, which OrbStack
-and Docker Desktop forward to ports bound to `127.0.0.1` (tested with OrbStack); `host.lima.internal`
-is tried next for Colima and Lima. If neither works, set `QNX_MAC_DEBUG_HOST` to a name or address
-that reaches the Mac from a container.
+`pdebug` serves the first client that connects, with root's rights on QNX, so its port is never
+opened on the Mac, where any local process could connect to it before GDB. GDB connects with
+`target qnx | ssh -W`: the `ssh` runs in GDB's container, with the VM's key and host key mounted
+read-only (they are never put in the image), and goes to the VM's SSH port on the Mac. It finds the
+Mac at `host.docker.internal`, which OrbStack and Docker Desktop forward to ports bound to
+`127.0.0.1` (tested with OrbStack); `host.lima.internal` is tried next for Colima and Lima. If neither
+works, set `QNX_MAC_DEBUG_HOST` to a name or address that reaches the Mac from a container. If GDB
+can't connect to `pdebug`, the session ends with 126 and says so.
 
 GDB prints the program's output itself, on standard error when it isn't a terminal. libc++ has no GDB
 pretty printers in the SDP, so a `std::string` prints as its internal representation, in which the
