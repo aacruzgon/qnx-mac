@@ -35,6 +35,15 @@ result="$out/vm-tests.json"
 "$qnx_mac" build -std=gnu17 -O2 -Wall -Wextra "$root/tests/vm-probe.c" -o "$out/vm-probe" || exit 1
 probe="$out/vm-probe"
 
+# A program that needs a shared library installed next to it with --file, and loads a plugin the same way.
+gonogo="$root/tests/gonogo-shared.c"
+"$root/bin/qnx-clang" -std=gnu17 -O2 -shared -DGONOGO_LIBRARY "$gonogo" -Wl,-soname,libgonogo-shared-c.so.1 \
+  -o "$out/libgonogo-shared-c.so.1" || exit 1
+"$root/bin/qnx-clang" -std=gnu17 -O2 -fPIC -DGONOGO_PLUGIN -c "$gonogo" -o "$out/plugin-c.o" || exit 1
+"$root/bin/qnx-clang" -shared "$out/plugin-c.o" "$out/libgonogo-shared-c.so.1" -o "$out/libgonogo-plugin-c.so" || exit 1
+"$root/bin/qnx-clang" -std=gnu17 -O2 "$gonogo" "$out/libgonogo-shared-c.so.1" -o "$out/gonogo-shared-c" || exit 1
+shared_files=(--file "$out/libgonogo-shared-c.so.1" --file "$out/libgonogo-plugin-c.so" "$out/gonogo-shared-c")
+
 before="$("$qnx_mac" vm status --json)" || true
 if [[ "$before" == *'"state":"running"'* || "$before" == *'"state":"starting"'* ]]; then
   echo "vm-tests: a persistent VM is already running; stop it first (qnx-mac vm stop)" >&2
@@ -97,6 +106,11 @@ run "$probe" abort
 check "run: a crash gives 128+signal" 134 "$status"
 check "run: the signal is named" SIGABRT "$(json "$result" signal)"
 check "run: the shell's message stays out" "" "$(json "$result" stderr)"
+
+# A shared library installed with --file is found through the per-run directory on the library path.
+run "${shared_files[@]}"
+check "run: a shared library installed with --file loads" 0 "$status"
+check "run: shared library, persistent VM" persistent "$(json "$result" vm)"
 
 # A timeout kills the program on QNX and leaves the VM up.
 start=$SECONDS
@@ -172,6 +186,9 @@ check "vm start after kill -9: running" running "$(json "$result" state)"
 run "$probe" exit 0
 check "run falls back to a one-shot VM" "one-shot" "$(json "$result" vm)"
 check "one-shot: exit 0" 0 "$status"
+run "${shared_files[@]}"
+check "one-shot --json: a shared library installed with --file loads" 0 "$status"
+check "one-shot --json: shared library, one-shot VM" one-shot "$(json "$result" vm)"
 run "$probe" streams
 check "one-shot: separate stderr" "to stderr" "$(json "$result" stderr)"
 check "one-shot: separate stdout" "to stdout" "$(json "$result" stdout)"

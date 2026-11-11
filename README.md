@@ -299,6 +299,8 @@ when the VM was running and healthy, `"one-shot"` when it booted as usual. In th
 run gets a directory of its own (`/tmp/qnx-mac-<unique>`, also the working directory), so several
 `run`s at once don't interfere, and the directory is removed afterwards, also after a failure.
 `--timeout` still applies: it kills the program on QNX, not just the connection, and the VM stays up.
+The run's directory is first on `LD_LIBRARY_PATH`, so shared libraries installed with `--file` are
+found, as in a one-shot run.
 
 Differences from a one-shot run: the program's standard output is a pipe, so C `stdio` buffers it
 (flush, or use `setvbuf`, to see output before a crash); `--console` has no effect; and files the

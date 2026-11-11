@@ -850,7 +850,9 @@ run_in_vm() {
   # Once the program has been started, its process group is this shell's, so a timeout can kill
   # the group. Its own messages (for a program killed by a signal) stay out of the program's stderr.
   local remote
+  # As in a one-shot run, libraries installed with the program are found on the library path.
   remote="d='$remote_dir'; cd \"\$d\" || exit 126; echo \$\$ > .qnx-mac-pid; exec 3>&2 2>/dev/null; "
+  remote+="LD_LIBRARY_PATH=\"\$d\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}\"; export LD_LIBRARY_PATH; "
   remote+="( exec $command_line </dev/null 2>&3 3>&- ); s=\$?; cd /; rm -rf \"\$d\"; echo \"$token exit \$s\" >&3"
   vm_ssh_options
   port="$(state_get ssh_port)"

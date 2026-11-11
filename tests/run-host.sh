@@ -136,6 +136,7 @@ case "${FAKE_PROG:-exit:0}" in
   bytes) printf 'a\377\001b\n' ;;
   sleep) echo "$$" > "$FAKE_DIR/fake-prog-pid"; echo waiting; sleep 120 ;;
   cwd) pwd ;;
+  libpath) printf '%s\n%s\n' "$PWD" "$LD_LIBRARY_PATH" ;;
 esac
 EOF
 chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog"
@@ -195,6 +196,8 @@ check "JSON stdout" "$(printf 'a\rb\n\xef\xbf\xbd\xef\xbf\xbd')" "$(json_field s
 check "JSON stderr" "from stderr" "$(json_field stderr)"
 check "JSON output has both" "$(printf 'a\rb\n\xef\xbf\xbd\xef\xbf\xbd\nfrom stderr')" "$(json_field output)"
 check "JSON vm field" one-shot "$(json_field vm)"
+check "with --json too, the install directory is on the library path" /system/qnx-mac \
+  "$(env -u LD_LIBRARY_PATH /bin/sh -c "$(sed -n '2,3p' "$home/vm/payload/.qnx-mac-run"); printf %s \"\$LD_LIBRARY_PATH\"")"
 FAKE_QEMU=exit:1 run --json "$tmp/prog"
 check "JSON signal for exit 1" null "$(json_field signal)"
 
@@ -398,6 +401,14 @@ check "run: nothing left behind after a run" "" "$(ls "$tmp/remote")"
 rm -f "$tmp/ssh-log" "$tmp/refused"
 FAKE_SSH_REFUSE=2 FAKE_PROG=exit:0 run --json "$tmp/prog"
 check "run: survives connections refused under load" 0 "$status"
+
+# The deploy directory goes first on the library path, as /system/qnx-mac does in a one-shot run.
+FAKE_PROG=libpath run --json "$tmp/prog"
+deployed="$(json_field stdout | sed -n 1p)"
+check "run: the deploy directory is on the library path" "$deployed" "$(json_field stdout | sed -n 2p)"
+LD_LIBRARY_PATH=/other FAKE_PROG=libpath run --json "$tmp/prog"
+deployed="$(json_field stdout | sed -n 1p)"
+check "run: the existing library path is kept after it" "$deployed:/other" "$(json_field stdout | sed -n 2p)"
 
 # A crash keeps its status; a timeout kills the program on the VM and leaves the VM up.
 FAKE_PROG=exit:134 run --json "$tmp/prog"
