@@ -1277,13 +1277,15 @@ vm_start() {
   trap - EXIT INT TERM
 }
 
-# Starts QEMU in the background and records it. QEMU inherits file descriptor 9, the VM lock.
+# Starts QEMU in the background and records it. QEMU inherits file descriptor 9, the VM lock. It
+# runs in a session of its own, so that the VM outlives the terminal it was started from, and Ctrl-C
+# or a hangup meant for vm start, or for a script that ran it, doesn't reach it: QEMU stops on
+# SIGINT and SIGHUP even when they are ignored. vm stop, and vm start's own cleanup, stop it by pid.
 vm_start_qemu() {
   local port="$1"
   rm -f "$VM_P/console.log"
   (
-    trap '' HUP  # the VM outlives the terminal it was started from
-    exec qemu-system-aarch64 -machine virt-8.2 -cpu cortex-a710 -accel tcg -smp 2 -m 1G \
+    exec perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV or exit 127' qemu-system-aarch64 -machine virt-8.2 -cpu cortex-a710 -accel tcg -smp 2 -m 1G \
       -no-reboot -display none -monitor none \
       -drive file="$VM_P/image/output/disk-qemu.vmdk",if=none,id=drv0 -device virtio-blk-device,drive=drv0 \
       -netdev "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:$port-:22" -device virtio-net-device,netdev=net0 \

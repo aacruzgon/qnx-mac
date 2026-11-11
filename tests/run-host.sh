@@ -49,7 +49,7 @@ fi
 exit "$status"
 EOF
 # FAKE_QEMU: die (the default) stops at once; hang never prints; exit:<n> prints the run's markers around some
-# output, as QNX would, with the program exiting n. Like QEMU on macOS, SIGTERM kills it.
+# output, as QNX would, with the program exiting n.
 cat > "$tmp/bin/qemu-system-aarch64" <<'EOF'
 #!/bin/bash
 echo $$ > "$FAKE_DIR/qemu-pid"
@@ -63,9 +63,8 @@ if [[ "$FAKE_QEMU" == exit:* ]]; then
   printf 'booting\r\n%s start\r\na\rb\r\n\xff\xfe\r\n%s err from stderr\r\n%s exit %s\r\n' \
     "$token" "$token" "$token" "${FAKE_QEMU#exit:}" > "$console"
 fi
-# wait, unlike sleep, is cut short by SIGTERM. The child doesn't get descriptor 9, the VM lock, which
-# would outlive this process for a moment.
-while :; do sleep 0.1 9>&- & wait $!; done
+# Like QEMU, it stops on SIGTERM, SIGINT and SIGHUP even if they were ignored when it started.
+exec -a qemu-system-aarch64 perl -e '$SIG{$_} = sub { exit 1 } for qw(INT HUP TERM); sleep 1 while 1'
 EOF
 # Fakes of ssh and scp for the persistent VM: they run the remote commands on the Mac, with deploy
 # directories under $FAKE_DIR/remote instead of QNX's /tmp. FAKE_SSH=down makes every connection fail,
@@ -650,6 +649,22 @@ check "Ctrl-C while booting: QEMU stopped" stopped "$(qemu_left2 "$pid")"
 check "Ctrl-C while booting: state gone" no "$([[ -e "$vm/state" ]] && echo yes || echo no)"
 sleep 0.1
 check "Ctrl-C while booting: lock free" removed "$(lock)"
+
+# QEMU runs in a session of its own: Ctrl-C or a hangup meant for the terminal, or for a script that
+# ran vm start earlier, doesn't reach the VM.
+perl -e 'setpgrp(0, 0); exec @ARGV' /bin/bash -c '
+  trap "" INT HUP; QNX_MAC_HOME="$1" FAKE_QEMU=hang "$2" vm start >/dev/null 2>&1; sleep 30' _ "$home" "$root/bin/qnx-mac" &
+script=$!
+for _ in $(seq 1 50); do [[ -e "$vm/state" && "$(sed -n 's/^state=//p' "$vm/state")" == running ]] && break; sleep 0.1; done
+pid="$(cat "$tmp/qemu-pid")"
+check "QEMU leads its own process group" "$pid" "$(ps -o pgid= -p "$pid" | tr -d ' ')"
+kill -INT -- "-$script"
+kill -HUP -- "-$script"
+sleep 0.3
+check "Ctrl-C and a hangup in the script's group don't stop the VM" running "$(qemu_left2 "$pid")"
+kill "$script" 2>/dev/null
+vm_cmd stop
+check "vm stop still stops a QEMU in its own session" stopped "$(qemu_left2 "$pid")"
 
 # A failed start leaves nothing, with one JSON result.
 FAKE_SSH=down FAKE_QEMU=hang vm_cmd start --json --timeout 1
