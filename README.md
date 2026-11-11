@@ -196,7 +196,9 @@ carries on: the project's `.clangd` works without it.
 
 The `.clangd` contains absolute paths to your target files, so keep it out of version control, and
 run `qnx-mac editor --force` again after moving them or updating qnx-mac. qnx-mac never replaces an
-existing `.clangd` without `--force`, and never writes through a `.clangd` that is a symbolic link,
+existing `.clangd` without `--force`. With `--vscode` or `--zed`, a `.clangd` that already holds
+exactly what it would write is up to date, so those files can be added to a project set up before
+without `--force`. It never writes through a `.clangd` that is a symbolic link,
 or over a directory, even with `--force`. `--print` prints the configuration for you to merge into
 your own, and writes nothing. It doesn't write a `compile_commands.json`, so it never touches yours.
 
