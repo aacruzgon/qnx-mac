@@ -12,7 +12,11 @@
 # while the program runs would leave it stopped. So the *stopped record after an interrupt asked for
 # here is rewritten to say SIGINT. Every other line passes unchanged.
 #
-# Usage: debug-input.pl <mi2|dap> <container> [<GDB's output>]
+# Arguments (DAP only): GDB's DAP launch request sets the program's arguments from its "args", and to
+# none without one, replacing those qnx-mac's session set. A launch request without "args", or with
+# an empty list, gets the arguments given to qnx-mac debug after the program (Zed's gdb_args).
+#
+# Usage: debug-input.pl <mi2|dap> <container> [<GDB's output> [-- <program argument>...]]
 #   standard input: the editor's requests; standard output: GDB's input;
 #   <GDB's output> (a FIFO): read and passed to descriptor 3, the editor's side.
 use strict;
@@ -20,7 +24,9 @@ use warnings;
 use Fcntl qw(F_GETFL F_SETFL O_NONBLOCK);
 use POSIX ();
 
-my ($mode, $container, $gdb_output) = @ARGV;
+my ($mode, $container, $gdb_output, $separator, @program_args) = @ARGV;
+# Text, for the JSON they go into; a word that isn't UTF-8 stays as it is.
+utf8::decode($_) for @program_args;
 $| = 1;
 
 # Each interrupt asked for here writes a byte to this pipe before GDB is signalled, so that the reply
@@ -136,12 +142,32 @@ sub scan_dap {
         }
         return if length($buffer) < $need;
         my $body = substr($buffer, 0, $need, '');
+        if (@program_args && $body =~ /"command"\s*:\s*"launch"/) {
+            ($headers, $body) = launch_with_arguments($headers, $body);
+        }
         syswrite(STDOUT, $headers . $body) // exit 0;
         $need = 0;
         # A pause request stays with GDB: its DAP interface runs the program synchronously, and a SIGINT
         # at that point only prints "Quit" (see README). Ending the session does work.
         interrupt() if $body =~ /"command"\s*:\s*"(?:disconnect|terminate)"/;
     }
+}
+
+# The launch request, with the program's arguments if it has none of its own.
+sub launch_with_arguments {
+    my ($headers, $body) = @_;
+    require JSON::PP;
+    my $json = JSON::PP->new->utf8;
+    my $request = eval { $json->decode($body) };
+    return ($headers, $body) unless ref $request eq 'HASH' && ($request->{command} // '') eq 'launch';
+    my $arguments = $request->{arguments};
+    $arguments = $request->{arguments} = {} unless ref $arguments eq 'HASH';
+    return ($headers, $body) if ref $arguments->{args} eq 'ARRAY' && @{$arguments->{args}};
+    $arguments->{args} = [@program_args];
+    $body = $json->encode($request);
+    my $length = length $body;
+    $headers =~ s/(Content-Length:\s*)\d+/$1$length/i;
+    return ($headers, $body);
 }
 
 while (1) {

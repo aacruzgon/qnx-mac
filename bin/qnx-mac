@@ -1775,7 +1775,8 @@ debug_command() {
     # below, and each waits for the other.
     local input="$DEBUG_WORK/input" output="$DEBUG_WORK/output"
     mkfifo "$input" "$output"
-    perl "$root/libexec/qnx-mac/debug-input.pl" "$DEBUG_INTERPRETER" "$DEBUG_CONTAINER" "$output" <&0 3>&1 >"$input" 8>&- &
+    perl "$root/libexec/qnx-mac/debug-input.pl" "$DEBUG_INTERPRETER" "$DEBUG_CONTAINER" "$output" \
+      -- ${DEBUG_ARGS[@]+"${DEBUG_ARGS[@]}"} <&0 3>&1 >"$input" 8>&- &
     DEBUG_INPUT_PID=$!
     disown "$DEBUG_INPUT_PID"  # no "Terminated" notice when the teardown stops it
     in_container "${docker_args[@]}" -- bash /opt/qnx-mac/gdb-session.sh "$DEBUG_WORK/session/session.gdb" "${gdb_args[@]}" <"$input" >"$output" 8>&- &
@@ -2032,7 +2033,8 @@ zed_debug() {
   local wrapper
   wrapper="$(json_string "$root/bin/qnx-gdb")"
   printf '%s. Debugs a QNX program with qnx-mac debug: start the\n' "$ZED_MARK"
-  printf '// persistent VM first (qnx-mac vm start). Replace a.out in gdb_args with your program'"'"'s path.\n'
+  printf '// persistent VM first (qnx-mac vm start). Replace a.out in gdb_args with your program'"'"'s path,\n'
+  printf '// relative to the project, and put its arguments after it in gdb_args. Its output doesn'"'"'t reach Zed.\n'
   printf '// To keep qnx-mac editor from rewriting this file, delete this comment.\n'
   cat <<EOF
 [

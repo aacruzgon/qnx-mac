@@ -31,6 +31,8 @@ extra = sys.argv[6:]
 # Set to a command line word, QNX_MAC_TEST_PAUSE tests a program left running instead: it runs the program
 # with that argument, waits a moment, and with mi2 pauses it and quits; with dap it just disconnects.
 pause_arg = os.environ.get("QNX_MAC_TEST_PAUSE")
+# Set to a JSON list, QNX_MAC_TEST_ARGS gives the program arguments after it on the command line (dap).
+extra_args = json.loads(os.environ.get("QNX_MAC_TEST_ARGS", "[]"))
 TIMEOUT = 120
 result = {"mode": mode, "clean": True, "stray_output": []}
 failures = []
@@ -96,7 +98,7 @@ if mode == "vscode":
         command_line += ["-x", os.path.join(cwd, ".gdbinit")]
     result["command_line"] = command_line[1:]
 else:
-    command_line = [qnx_mac, "debug", "--interpreter", mode, *extra, program, *([pause_arg] if pause_arg else [])]
+    command_line = [qnx_mac, "debug", "--interpreter", mode, *extra, program, *([pause_arg] if pause_arg else []), *extra_args]
 
 # If qnx-mac exits early, writing to it fails: report what it said instead of a traceback.
 sys.excepthook = lambda *exc: (
@@ -468,6 +470,24 @@ else:
         return wait(lambda m: m.get("type") == "event" and m.get("event") == "stopped", timeout)
 
     request("initialize", {"adapterID": "qnx-mac", "linesStartAt1": True, "columnsStartAt1": True})
+    if extra_args:
+        # Arguments after the program, as Zed's gdb_args gives them, and none in the launch request:
+        # the program (threads count ...) exits with their number.
+        launch = send("launch", {"program": "/opt/qnx-mac-debug/program", "cwd": "/tmp"})
+        if not wait(lambda m: m.get("type") == "event" and m.get("event") == "initialized"):
+            fail("no initialized event")
+        request("configurationDone")
+        response(launch)
+        exited = wait(lambda m: m.get("type") == "event" and m.get("event") == "exited", 60)
+        result["exit_code"] = exited.get("body", {}).get("exitCode") if exited else None
+        if result["exit_code"] != len(extra_args) - 1:
+            fail(f"the program got other arguments: exit code {result['exit_code']}, not {len(extra_args) - 1}")
+        request("disconnect", {"terminateDebuggee": True})
+        status = wait_exit()
+        result["qnx_mac_status"] = status
+        result["failures"] = failures
+        print(json.dumps(result, indent=2))
+        sys.exit(1 if failures or not result["clean"] else 0)
     if pause_arg:
         launch = send("launch", {"program": "/opt/qnx-mac-debug/program", "cwd": "/tmp"})
         if not wait(lambda m: m.get("type") == "event" and m.get("event") == "initialized"):

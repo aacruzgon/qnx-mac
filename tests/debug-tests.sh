@@ -216,6 +216,11 @@ for mode in mi2 dap; do
   check "$mode: nothing else on stdout" true "$(python3 -c 'import json,sys; print(str(json.load(open(sys.argv[1]))["clean"]).lower())' "$out/$mode.json")"
 done
 nothing_left "protocols"
+# Zed passes the program's arguments after it in gdb_args, and none in the launch request.
+QNX_MAC_TEST_ARGS='["count", "a", "two words", "say \"hi\"", "\u00e9"]' \
+  python3 "$root/tests/debug-protocol.py" dap "$qnx_mac" "$threads" "$space/threads.cpp" "$compute_line" >"$out/dap-args.json" 2>&1
+check "dap: arguments after the program reach it" 0 "$?"
+grep -q '"failures": \[\]' "$out/dap-args.json" || sed 's/^/    /' "$out/dap-args.json" | head -20
 # VS Code: what its C/C++ extension sends with the launch.json that qnx-mac editor --vscode writes, from
 # the project directory, which has a .gdbinit that the extension passes with -x after the program.
 "$qnx_mac" editor --print --vscode "$space" 2>/dev/null | awk '/^==> .vscode\/launch.json <==$/ { found = 1; next } found' >"$out/launch.json"

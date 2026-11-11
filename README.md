@@ -359,10 +359,19 @@ received signal 0, because of how `pdebug` reports it; the extension would take 
 the program got, so `qnx-mac debug` reports it as `SIGINT`, the pause the extension asked for.)
 
 **Zed**: `qnx-mac editor --zed` writes `.zed/debug.json`, using Zed's GDB adapter. Replace `a.out` in
-`gdb_args` with your program's path; Zed has no prompt for that. `program` there is a fixed path, not
-your program: GDB's DAP interface runs `file` on it without quoting, so a path with a space can't be
-given to it directly. **Pause doesn't work in Zed**: GDB's DAP interface runs the program synchronously
-against this target, and interrupting it doesn't stop the program. Set breakpoints before running.
+`gdb_args` with your program's path; Zed has no prompt for that. Your program's arguments go after
+it in `gdb_args`, for example `["-i=dap", "$ZED_WORKTREE_ROOT/build/app", "one", "two words"]`; an
+`args` list in the configuration, if you add one, is used instead. `program` there is a fixed path,
+not your program: GDB's DAP interface runs `file` on it without quoting, so a path with a space can't
+be given to it directly. Breakpoints, stepping, variables and the end of the session work.
+
+Two things don't work in Zed, both limits of GDB 14.2's DAP interface with QNX's `pdebug` target:
+
+- **Pause**: GDB's DAP interface runs the program synchronously against this target, and
+  interrupting it doesn't stop the program. Set breakpoints before running.
+- **The program's output** doesn't reach Zed: GDB's DAP interface drops what the target forwards,
+  and sends only GDB's own messages to Zed's console. Debug from the terminal or VS Code to see it,
+  or have the program write to a file and read it with `qnx-mac vm shell`.
 
 ## Coding agents
 

@@ -708,6 +708,30 @@ wait "$pump"
 check "MI: a stop record split across reads is still rewritten" "$(printf '%s\n' '@"partial output"' "$stop_int")" "$(cat "$tmp/out")"
 replies dap "$(dap '{"seq":1,"command":"pause"}')" '{"seq":2,"type":"event","body":"signal-name=\"0\""}'
 check "DAP: replies pass unchanged" '{"seq":2,"type":"event","body":"signal-name=\"0\""}' "$(cat "$tmp/out")"
+# A DAP launch request without arguments gets those given after the program (Zed's gdb_args); one
+# with its own keeps them, and other requests pass unchanged.
+launch_args() {  # Usage: launch_args <request> <program argument...>: GDB's request's args, joined by |
+  local request="$1"
+  shift
+  dap "$request" | perl "$input_pump" dap c9 /dev/null -- "$@" 3>/dev/null | perl -MJSON::PP -0777 -ne '
+    my ($length, $body) = /\AContent-Length: (\d+)\r\n\r\n(.*)\z/s or die "not one DAP message: $_";
+    $length == length($body) or die "Content-Length $length for " . length($body) . " bytes";
+    my $m = JSON::PP->new->utf8->decode($body);
+    binmode STDOUT, ":utf8";
+    print "$m->{command}:", join("|", @{$m->{arguments}{args} // []});'
+}
+check "DAP: a launch without args gets the program's arguments, UTF-8 and quotes intact" \
+  'launch:count|two words|say "hi"|é' "$(launch_args '{"seq":2,"command":"launch","arguments":{"program":"/p"}}' count "two words" 'say "hi"' é)"
+check "DAP: a launch with an empty args list gets them too" \
+  'launch:a|b' "$(launch_args '{"seq":2,"command":"launch","arguments":{"program":"/p","args":[]}}' a b)"
+check "DAP: a launch with args of its own keeps them" \
+  'launch:mine' "$(launch_args '{"seq":2,"command":"launch","arguments":{"program":"/p","args":["mine"]}}' a b)"
+check "DAP: other requests are unchanged" 'configurationDone:' \
+  "$(launch_args '{"seq":3,"command":"configurationDone","arguments":{"launch":1}}' a b)"
+check "DAP: no arguments to give: the launch is unchanged" \
+  "$(dap '{"seq":2,"command":"launch","arguments":{"program":"/p"}}')" \
+  "$(dap '{"seq":2,"command":"launch","arguments":{"program":"/p"}}' | perl "$input_pump" dap c9 /dev/null -- 3>/dev/null)"
+
 # qnx-mac's SIGINT reaches GDB through the pump, which counts it as a pause asked for.
 pump_reset
 rm -f "$tmp/req" "$tmp/gdb-out" && mkfifo "$tmp/req" "$tmp/gdb-out"
