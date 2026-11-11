@@ -214,8 +214,16 @@ check "the user's .ssh directory is unchanged" "$ssh_before" "$(ls -l "$HOME/.ss
 check "the VM's port is on 127.0.0.1 only" "" "$(lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null | grep -v '127.0.0.1' | grep LISTEN || true)"
 check "the key is private" 600 "$(stat -f %Lp "${QNX_MAC_HOME:-$HOME/.qnx-mac}/vm/persistent/id_ed25519")"
 
-# vm stop leaves no QEMU behind.
+# vm stop leaves no QEMU behind. A run in progress then ends with 125, as when QEMU stops during
+# a one-shot run.
+"$qnx_mac" run --json "$probe" sleep >"$out/vm-tests.stopped.json" 2>/dev/null &
+runner=$!
+sleep 3
 "$qnx_mac" vm stop --json >"$result"
+wait "$runner"
+check "vm stop during a run: the run gives 125" 125 "$?"
+check "vm stop during a run: says so" "the persistent VM was stopped (qnx-mac vm stop) before the program finished" \
+  "$(json "$out/vm-tests.stopped.json" error)"
 check "vm stop: was running" true "$(json "$result" was_running)"
 check "vm stop: QEMU is gone" gone "$(kill -0 "$qemu" 2>/dev/null && echo running || echo gone)"
 "$qnx_mac" vm status --json >"$result"

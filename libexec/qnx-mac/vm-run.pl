@@ -26,6 +26,7 @@ use RunResult qw(json_string signal_name);
 
 my ($mode, $json, $timeout, $start, $qemu_pid, $run_dir, $remote_dir, $token, $remote_command, $port, @ssh_options) = @ARGV;
 my $stage = "$run_dir/files";
+my $state_file = File::Basename::dirname($run_dir) . '/state';
 my $host = 'root@127.0.0.1';
 $| = 1;
 
@@ -130,8 +131,9 @@ sub deploy {
         return 0;
     }
     $err =~ s/\s+\z//;
-    if (!kill(0, $qemu_pid)) {
-        $failure = "QEMU stopped before the program finished";
+    if (vm_going(3)) {
+        $failure = vm_stop_requested() ? "the persistent VM was stopped (qnx-mac vm stop) before the program started"
+                                       : "QEMU stopped before the program started";
         $status = 125;
     } else {
         $failure = "couldn't copy the program to the VM" . ($err ne '' ? ": $err" : '');
@@ -158,6 +160,24 @@ sub stop_remote_program {
     run_until(time + 10, undef, 0, ssh_argv($command));
 }
 
+# Whether qnx-mac vm stop is shutting the VM down: it marks the state "stopping", then removes it.
+sub vm_stop_requested {
+    open(my $f, '<', $state_file) or return 1;
+    my $state = '';
+    while (<$f>) { $state = $1 if /^state=(.*)/ }
+    return $state eq 'stopping';
+}
+
+# Whether the VM is going away, after a lost connection: QEMU has stopped, or vm stop is shutting the
+# guest down. QEMU is given a moment to finish exiting: up to <seconds> during a vm stop, else one.
+sub vm_going {
+    my ($seconds) = @_;
+    my $requested = vm_stop_requested();
+    my $until = time + ($requested ? $seconds : 1);
+    sleep 0.1 while kill(0, $qemu_pid) && time < $until;
+    return $requested || !kill(0, $qemu_pid);
+}
+
 sub on_stdout {
     my ($chunk) = @_;
     $stdout .= $chunk;
@@ -165,9 +185,24 @@ sub on_stdout {
     print $chunk unless $json;
 }
 
+# ssh's own notice when the VM goes away comes on the program's standard error. It is held back
+# until more comes, which shows it was the program's; at a lost connection it is dropped. (ssh -q
+# would also silence the messages that tell a connection refused under load, which is retried.)
+my $held = '';
+sub ssh_closed_notice { return $_[0] =~ /\AConnection to \S+ closed by remote host\.\r?\n?\z/ }
+
 # Standard error, one line at a time, so that the final status line can be found.
 sub on_stderr_line {
     my ($line) = @_;
+    if ($held ne '') {
+        my $h = $held;
+        $held = '';
+        emit_stderr($h);
+    }
+    if (ssh_closed_notice($line)) {
+        $held = $line;
+        return;
+    }
     my $at = index($line, "$token exit ");
     if ($at >= 0) {
         my ($code) = substr($line, $at + length("$token exit ")) =~ /(\d+)/;
@@ -176,6 +211,11 @@ sub on_stderr_line {
         $line = $before;
         return if $line eq '';
     }
+    emit_stderr($line);
+}
+
+sub emit_stderr {
+    my ($line) = @_;
     $stderr .= $line;
     $merged .= $line;
     print STDERR $line unless $json;
@@ -255,14 +295,16 @@ sub launch {
         # Refused before the program started: try again, if there's time left.
         if ($stdout eq '' && is_transient($stderr) && $attempt < 4 && !stopping() && time < $deadline) {
             sleep 0.5 * $attempt;
-            ($stderr, $merged, $stderr_line) = ('', '', '');
+            ($stderr, $merged, $stderr_line, $held) = ('', '', '', '');
             return launch(start_ssh(), $attempt + 1);
         }
         if (stopping()) {
             stop_remote_program();
             interrupted_failure();
-        } elsif (!kill(0, $qemu_pid)) {
-            $failure = "QEMU stopped before the program finished";
+        } elsif (vm_going(3)) {
+            # As when QEMU stops during a one-shot run.
+            $failure = vm_stop_requested() ? "the persistent VM was stopped (qnx-mac vm stop) before the program finished"
+                                           : "QEMU stopped before the program finished";
             $status = 125;
         } else {
             stop_remote_program();

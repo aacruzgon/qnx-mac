@@ -106,7 +106,26 @@ case "$remote" in
     exit 255 ;;
 esac
 remote="${remote//\/tmp\/qnx-mac-/$FAKE_DIR/remote/qnx-mac-}"
-exec perl -MPOSIX -e 'POSIX::setsid(); exec "/bin/sh", "-c", $ARGV[0]' "$remote"
+# The remote command runs in a session of its own, as under sshd. Like ssh, the fake can be killed
+# without that stopping the remote command, and when the VM (QEMU) stops, the session goes with it
+# and the connection closes.
+exec perl -MPOSIX -e '
+  my ($command, $qemu) = @ARGV;
+  my $session = fork();
+  if ($session == 0) { POSIX::setsid(); exec "/bin/sh", "-c", $command; }
+  while (1) {
+    if (waitpid($session, POSIX::WNOHANG()) == $session) { exit(($? & 127) ? 255 : $? >> 8) }
+    if ($qemu && !kill(0, $qemu)) {
+      my %children;
+      for (`ps -axo pid=,ppid=`) { my ($p, $pp) = split; push @{$children{$pp}}, $p }
+      my @gone = ($session);
+      for (my $i = 0; $i < @gone; $i++) { push @gone, @{$children{$gone[$i]} || []} }
+      kill "KILL", @gone;
+      print STDERR "Connection to 127.0.0.1 closed by remote host.\r\n";
+      exit 255;
+    }
+    select(undef, undef, undef, 0.05);
+  }' "$remote" "$(cat "$FAKE_DIR/qemu-pid" 2>/dev/null)"
 EOF
 cat > "$tmp/bin/scp" <<'EOF'
 #!/bin/bash
@@ -594,6 +613,26 @@ for i in 1 2 3 4 5 6 7 8; do
 done
 check "concurrent runs: each gets its own status" "" "$mixed"
 check "concurrent runs: no directory left" "" "$(ls "$tmp/remote")"
+
+# The VM going away during a run gives 125, as QEMU stopping does in a one-shot run: vm stop, or
+# QEMU killed. ssh's notice that the connection closed isn't taken for the program's stderr.
+for how in stop kill; do
+  rm -f "$tmp/fake-prog-pid"
+  sed -n 's/^pid=//p' "$vm/state" > "$tmp/qemu-pid"  # the VM's, for the fake ssh
+  QNX_MAC_HOME="$home" FAKE_PROG=sleep "$root/bin/qnx-mac" run --json "$tmp/prog" >"$tmp/out" 2>"$tmp/err" &
+  runner=$!
+  for _ in $(seq 1 50); do [[ -s "$tmp/fake-prog-pid" ]] && break; sleep 0.1; done
+  if [[ "$how" == stop ]]; then vm_cmd stop; else kill -9 "$(cat "$tmp/qemu-pid")"; fi
+  wait "$runner"
+  status=$?
+  check "VM $how during a run: 125" 125 "$status"
+  check "VM $how during a run: one JSON result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
+  check "VM $how during a run: no ssh notice in stderr" "" "$(json_field stderr)"
+  check "VM $how during a run: the output so far" waiting "$(json_field stdout)"
+  [[ "$how" == kill ]] || check "vm stop during a run: says so" 1 "$(grep -c 'qnx-mac vm stop' "$tmp/out")"
+  vm_cmd stop
+  FAKE_QEMU=hang vm_cmd start
+done
 
 # vm shell: runs one command, keeps its arguments and status; a dead VM is reported.
 rm -f "$tmp/ssh-log"

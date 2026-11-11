@@ -685,6 +685,7 @@ run_program() {
     holder="$(vm_lock_holder)"
     case "$(vm_health_quick)" in
       starting) run_fail "the persistent VM is still starting; wait for qnx-mac vm start to finish, then run this again" ;;
+      stopping) run_fail "the persistent VM is being stopped; run this again once qnx-mac vm stop has finished" ;;
       running | unhealthy) run_fail "the persistent VM isn't answering over SSH; run qnx-mac vm stop, then qnx-mac vm start" ;;
       *)
         [[ "$holder" != *"vm start"* ]] ||
@@ -816,7 +817,7 @@ EOF
 #
 # Everything about it lives in $QNX_MAC_HOME/vm/persistent:
 #   state          what other commands read: one key=value per line, no quoting, written atomically.
-#                  Keys: state (starting|running), pid and started (the QEMU's process id and start
+#                  Keys: state (starting|running|stopping), pid and started (the QEMU's process id and start
 #                  time from ps -o lstart= in the C locale), owner and owner_started (process id
 #                  and start time of vm start while booting), ssh_port, ssh_user, ssh_key,
 #                  known_hosts, image, console. Read it with state_get or `qnx-mac vm status --json`.
@@ -931,9 +932,9 @@ vm_clear_stale() {
   return 0
 }
 
-# The state of the persistent VM, printed as one word: stopped, starting, running or unhealthy.
-# Checks that the process in the state file is really that QEMU, and that SSH answers. A stale
-# "starting" state is stopped.
+# The state of the persistent VM, printed as one word: stopped, starting, running, unhealthy or
+# stopping (vm stop is shutting it down). Checks that the process in the state file is really that
+# QEMU, and that SSH answers. A stale "starting" state is stopped.
 vm_health() {
   local state pid started
   state="$(state_get state)"
@@ -946,6 +947,8 @@ vm_health() {
   fi
   if [[ "$state" == starting ]]; then
     vm_owner_alive && echo starting || echo stopped
+  elif [[ "$state" == stopping ]]; then
+    echo stopping
   elif vm_ssh_answers; then
     echo running
   else
@@ -963,6 +966,8 @@ vm_health_quick() {
   qemu_is_alive "$pid" "$started" || { echo stopped; return 0; }
   if [[ "$state" == starting ]]; then
     vm_owner_alive && echo starting || echo stopped
+  elif [[ "$state" == stopping ]]; then
+    echo stopping
   else
     echo running
   fi
@@ -1464,6 +1469,10 @@ vm_stop() {
   pid="$(vm_find_qemu)"
   if [[ -n "$pid" ]]; then
     was_running=true
+    # Runs in progress take the VM's going away for QEMU stopping (125), and new ones don't start.
+    if [[ -f "$VM_STATE" ]]; then
+      sed 's/^state=.*/state=stopping/' "$VM_STATE" > "$VM_STATE.$$" && mv -f "$VM_STATE.$$" "$VM_STATE"
+    fi
     # shellcheck disable=SC2015  # either way the QEMU is then killed
     vm_ssh_answers && clean=1 || clean=0
     vm_kill_qemu "$pid" "$clean"
