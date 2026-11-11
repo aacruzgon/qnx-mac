@@ -277,10 +277,23 @@ qnx-mac debug --core /data/var/dumper/app.core app   # a crash: a path on QNX
 qnx-mac debug --core app.core app    # the same, on the Mac; needs no VM
 ```
 
-Sources are found because the program's source directories, and the target files, are mounted in
-the container read-only at the same paths as on the Mac, so a path with a space works too. Only those
-directories are mounted, never your whole home directory, and QNX's libraries are found with
+Sources are found because they, and the target files, are mounted in the container read-only at
+the same paths as on the Mac, so a path with a space works too. QNX's libraries are found with
 symbols: `info sharedlibrary` shows `Yes`. A library installed with `--file` resolves the same way.
+
+The source paths come from the program's debug information, which whoever built the program
+chooses, so qnx-mac doesn't trust them to say what to mount:
+
+- a source's directory is mounted whole only if it is inside the program's directory or the current
+  directory, and neither of those is your home directory or a folder above it;
+- any other source file is mounted alone, as that one file, up to 256 of them;
+- nothing inside a folder whose name starts with a dot (`~/.ssh`, `~/.config`, `.git`) or inside
+  `~/Library` is mounted at all, nor your home directory itself.
+
+So run `qnx-mac debug` from the project's directory, or keep the program in it, to have the
+project's sources mounted whole. A source that GDB can't show is one of the excluded ones: move it
+out of the dot-folder, or copy it into the project, and build again. For VS Code the current
+directory is qnx-mac's `bin`, so sources outside the program's directory are mounted file by file.
 
 The session owns what it starts: a directory in `/tmp` on QNX, `pdebug` on a free port, and a
 container, so two sessions at once work. They all go away when GDB exits, whether it quits, the

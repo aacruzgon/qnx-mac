@@ -49,6 +49,28 @@ printf 'int lib(void) { return 1; }\n' > "$tmp/project/src/lib.c"
 program="$tmp/project/prog"
 # A program with no debug information.
 (cd "$tmp/project" && "$root/bin/qnx-clang" src/prog.c -o nodebug) || exit 1
+# A program whose debug information names files in the home directory's dot-directories and Library,
+# and a source outside the project, by #line, as a crafted program could.
+crafted_home="$tmp/crafted-home"
+mkdir -p "$crafted_home/.ssh" "$crafted_home/.config/gh" "$crafted_home/Library/Keychains" "$crafted_home/elsewhere/lib"
+echo secret > "$crafted_home/.ssh/known_hosts"
+echo secret > "$crafted_home/.config/gh/hosts.yml"
+echo secret > "$crafted_home/Library/Keychains/login.keychain-db"
+printf 'int shared(void) { return 2; }\n' > "$crafted_home/elsewhere/lib/shared.c"
+echo other > "$crafted_home/elsewhere/lib/unrelated.txt"
+cat > "$tmp/project/src/crafted.c" <<EOF
+#line 1 "$crafted_home/.ssh/known_hosts"
+int a(void) { return 1; }
+#line 1 "$crafted_home/.config/gh/hosts.yml"
+int b(void) { return 2; }
+#line 1 "$crafted_home/Library/Keychains/login.keychain-db"
+int c(void) { return 3; }
+#line 1 "$crafted_home/elsewhere/lib/shared.c"
+int d(void) { return 4; }
+#line 1 "$tmp/project/src/crafted.c"
+int main(void) { return a() + b() + c() + d(); }
+EOF
+(cd "$tmp/project" && "$root/bin/qnx-clang" -g src/crafted.c -o crafted) || exit 1
 
 # The docker client: records each call. "run" is GDB, whose behaviour FAKE_GDB chooses:
 #   exit:<n>   exit with n
@@ -328,6 +350,18 @@ contains "a space in a path: mounted" "\"src=$tmp/with space/prog\",\"dst=$tmp/w
 contains "a space in a path: given to GDB whole" "$tmp/with space/prog" "$run_args"
 contains "a DAP client's fixed program path" "dst=/opt/qnx-mac-debug/program" "$run_args"
 
+# A program's debug information names its source files, and the container mounts what it names: a
+# crafted one must not get a dot-directory or ~/Library of the home directory mounted (the audit's).
+cd "$tmp" && HOME="$crafted_home" FAKE_GDB=exit:0 debug "$tmp/project/crafted"
+cd "$root" || exit 1
+for name in .ssh .config/gh Library/Keychains; do
+  lacks "crafted debug information: nothing under ~/$name is mounted" "src=$crafted_home/$name" "$run_args"
+done
+contains "crafted debug information: a source outside the project is mounted alone" \
+  "type=bind,\"src=$crafted_home/elsewhere/lib/shared.c\",\"dst=$crafted_home/elsewhere/lib/shared.c\",readonly" "$run_args"
+lacks "crafted debug information: not its directory" "\"src=$crafted_home/elsewhere/lib\"" "$run_args"
+contains "crafted debug information: the program's own sources still are" "\"src=$tmp/project/src\"" "$run_args"
+
 # With no debug information, GDB still runs, with a warning.
 FAKE_GDB=exit:0 debug "$tmp/project/nodebug"
 contains "no sources for the program: a warning" "no source files found" "$tmp/err"
@@ -445,22 +479,44 @@ wait "$one" "$two" 2>/dev/null
 
 # --------------------------------------------------------------------- which sources get mounted
 sources="$root/libexec/qnx-mac/debug-sources.pl"
-plan() { printf '%s\n' "$@" | perl "$sources" "$tmp/fakehome" "$tmp/sysroot"; }
-mkdir -p "$tmp/fakehome/work/app/src" "$tmp/fakehome/work/app/lib/deep" "$tmp/sysroot/usr/include"
-touch "$tmp/fakehome/top.c" "$tmp/fakehome/work/app/main.c" "$tmp/fakehome/work/app/src/a.c" "$tmp/fakehome/work/app/lib/deep/b.c" "$tmp/sysroot/usr/include/c.h"
-check "a source directory is mounted, and only once" "$tmp/fakehome/work/app/src" "$(plan "$tmp/fakehome/work/app/src/a.c" "$tmp/fakehome/work/app/src/a.c")"
-check "a directory inside another adds nothing" "$tmp/fakehome/work/app" "$(plan "$tmp/fakehome/work/app/src/a.c" "$tmp/fakehome/work/app/main.c")"
-check "a source in the home directory is mounted as a file" "$tmp/fakehome/top.c" "$(plan "$tmp/fakehome/top.c")"
-check "a missing source is skipped" "" "$(plan "$tmp/fakehome/missing.c" "/builds/workspace/x.c")"
+fh="$tmp/fakehome"
+# The program in $fh/work/app, run from $tmp/cwd.
+plan() { printf '%s\n' "$@" | perl "$sources" "$fh" "$fh/work/app" "$tmp/cwd" "$tmp/sysroot"; }
+mkdir -p "$fh/work/app/src" "$fh/work/app/lib/deep" "$fh/work/app/.hidden" "$fh/other/lib" "$fh/.ssh" \
+  "$fh/Library/Keychains" "$fh/Documents" "$tmp/cwd/src" "$tmp/sysroot/usr/include"
+touch "$fh/top.c" "$fh/work/app/main.c" "$fh/work/app/src/a.c" "$fh/work/app/lib/deep/b.c" "$fh/work/app/.hidden/h.c" \
+  "$fh/other/lib/x.c" "$fh/other/lib/y.c" "$fh/.ssh/known_hosts" "$fh/Library/Keychains/login.keychain-db" \
+  "$fh/Documents/d.c" "$tmp/cwd/src/c.c" "$tmp/sysroot/usr/include/c.h"
+check "a source directory in the program's directory is mounted, and only once" "$fh/work/app/src" "$(plan "$fh/work/app/src/a.c" "$fh/work/app/src/a.c")"
+check "a directory inside another adds nothing" "$fh/work/app" "$(plan "$fh/work/app/src/a.c" "$fh/work/app/main.c")"
+check "a source directory in the current directory is mounted" "$tmp/cwd/src" "$(plan "$tmp/cwd/src/c.c")"
+check "sources elsewhere are mounted one file at a time" "$(printf '%s\n' "$fh/other/lib/x.c" "$fh/other/lib/y.c")" \
+  "$(plan "$fh/other/lib/x.c" "$fh/other/lib/y.c")"
+check "a source in the home directory is mounted as a file" "$fh/top.c" "$(plan "$fh/top.c")"
+check "nothing in a dot-directory of the home directory" "" "$(plan "$fh/.ssh/known_hosts")"
+check "nothing in a dot-directory, even in the project" "" "$(plan "$fh/work/app/.hidden/h.c")"
+check "nothing in ~/Library" "" "$(plan "$fh/Library/Keychains/login.keychain-db")"
+check "nothing in ~/library, the same directory on APFS" "" "$(plan "$fh/library/Keychains/login.keychain-db")"
+check "a path with .. in it is skipped" "" "$(plan "$fh/work/app/../../.ssh/known_hosts" "$fh/work/app/src/../src/a.c")"
+check "the home directory as the current directory mounts no directory" "$fh/Documents/d.c" \
+  "$(printf '%s\n' "$fh/Documents/d.c" | perl "$sources" "$fh" "$fh" "$fh")"
+check "a missing source is skipped" "" "$(plan "$fh/missing.c" "/builds/workspace/x.c")"
 check "the target files aren't mounted again" "" "$(plan "$tmp/sysroot/usr/include/c.h")"
 check "system directories are left alone" "" "$(plan /usr/include/stdio.h /bin/ls)"
 many=()
 for i in $(seq 1 70); do
-  mkdir -p "$tmp/fakehome/big/d$i"
-  touch "$tmp/fakehome/big/d$i/x.c"
-  many+=("$tmp/fakehome/big/d$i/x.c")
+  mkdir -p "$fh/work/app/big/d$i"
+  touch "$fh/work/app/big/d$i/x.c"
+  many+=("$fh/work/app/big/d$i/x.c")
 done
-check "too many directories become their parent" "$tmp/fakehome/big" "$(plan "${many[@]}")"
+check "too many directories become their parent, inside the program's directory" "$fh/work/app/big" "$(plan "${many[@]}")"
+many=()
+for i in $(seq 1 300); do
+  touch "$fh/other/lib/f$i.c"
+  many+=("$fh/other/lib/f$i.c")
+done
+check "too many single files: only the first 256" 256 "$(plan "${many[@]}" 2>"$tmp/err" | wc -l | tr -d ' ')"
+contains "too many single files: a warning that says what to do" "Run qnx-mac debug from the project's directory" "$tmp/err"
 
 # ------------------------------------------------------------------------------------ the container script
 session_script="$root/container/gdb-session.sh"
