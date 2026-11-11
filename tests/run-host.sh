@@ -666,6 +666,20 @@ check "vm start while a run holds the VM: fails" 1 "$status"
 check "vm start while a run holds the VM: says who" 1 "$(grep -c 'process 777' "$tmp/out")"
 kill "$holder" 2>/dev/null
 wait "$holder" 2>/dev/null
+# Two vm starts at once: the second one says the first is starting the VM, not that a run has it.
+rm -rf "$vm/image"
+(FAKE_DOCKER_SLEEP=3 FAKE_QEMU=hang qemu vm start --json >"$tmp/first.out" 2>&1) &
+first=$!
+for _ in $(seq 1 30); do [[ "$(lock)" == left ]] && break; sleep 0.1; done
+FAKE_QEMU=hang vm_cmd start --json
+check "two vm starts: the second fails" 1 "$status"
+check "two vm starts: the second names vm start" 1 "$(grep -c 'another qnx-mac vm start (process [0-9]*) is starting the VM' "$tmp/out")"
+FAKE_QEMU=exit:0 run --json "$tmp/prog"
+check "a run during vm start's image build: 126" 126 "$status"
+check "a run during vm start's image build: says starting" 1 "$(grep -c 'still starting' "$tmp/out")"
+wait "$first"
+check "two vm starts: the first succeeds" 0 "$?"
+vm_cmd stop
 FAKE_QEMU=hang vm_cmd start
 pid="$(cat "$tmp/qemu-pid")"
 # The persistent VM is up: a run goes into it, but a vm start in progress or an unhealthy VM makes a

@@ -471,6 +471,22 @@ vm_lock_take() {
   perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 2; flock($f, LOCK_EX | LOCK_NB) or exit 1; exit 0'
 }
 
+# Records who took the lock, for the message of whoever finds it taken. Usage: vm_lock_note run|vm-start
+vm_lock_note() {
+  echo "$$ $1" > "$vm/vm.lock.owner"
+}
+
+# Who holds the lock, as the subject of a sentence, from what vm_lock_note recorded.
+vm_lock_holder() {
+  local holder kind
+  read -r holder kind < "$vm/vm.lock.owner" 2>/dev/null || true
+  if [[ "$kind" == vm-start ]]; then
+    printf 'another qnx-mac vm start%s' "${holder:+ (process $holder)}"
+  else
+    printf 'another qnx-mac run%s' "${holder:+ (process $holder)}"
+  fi
+}
+
 # Whether a process is still the QEMU recorded earlier: same process id, same start time, same
 # program. A bare process id isn't enough: after a reboot it may be something else entirely.
 # ps writes the start time in the locale's format, so it is recorded in the C locale (started_at),
@@ -598,14 +614,17 @@ run_program() {
   # One virtual machine at a time: the image directory and console log are shared.
   if ! vm_lock_take; then
     local holder
-    holder="$(cat "$vm/vm.lock.owner" 2>/dev/null || true)"
+    holder="$(vm_lock_holder)"
     case "$(vm_health_quick)" in
       starting) run_fail "the persistent VM is still starting; wait for qnx-mac vm start to finish, then run this again" ;;
       running | unhealthy) run_fail "the persistent VM isn't answering over SSH; run qnx-mac vm stop, then qnx-mac vm start" ;;
-      *) run_fail "another qnx-mac run${holder:+ (process $holder)} is using the virtual machine" ;;
+      *)
+        [[ "$holder" != *"vm start"* ]] ||
+          run_fail "the persistent VM is still starting (${holder#another }); wait for it to finish, then run this again"
+        run_fail "$holder is using the virtual machine" ;;
     esac
   fi
-  echo $$ > "$vm/vm.lock.owner"
+  vm_lock_note run
   # A run killed outright (kill -9) leaves its QEMU running with the disk image open.
   stop_orphan_qemu
   RUN_VM="$vm"
@@ -1211,12 +1230,14 @@ vm_start() {
         vm_kill_qemu "$orphan" 0
         vm_lock_retake 10 || vm_fail "the virtual machine lock wasn't released after stopping the old VM"
       else
-        holder="$(cat "$vm/vm.lock.owner" 2>/dev/null || true)"
-        vm_fail "a qnx-mac run${holder:+ (process $holder)} is using the virtual machine; wait for it to finish, then run qnx-mac vm start again"
+        holder="$(vm_lock_holder)"
+        [[ "$holder" != *"vm start"* ]] ||
+          vm_fail "$holder is starting the VM; wait for it to finish"
+        vm_fail "${holder/#another /a } is using the virtual machine; wait for it to finish, then run qnx-mac vm start again"
       fi
     fi
   fi
-  echo $$ > "$vm/vm.lock.owner"
+  vm_lock_note vm-start
   # The kernel lock is ours from here on. Anything left in the state file is stale, as is a QEMU
   # left over from a killed one-shot run.
   stop_orphan_qemu
