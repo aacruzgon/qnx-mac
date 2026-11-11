@@ -1349,6 +1349,19 @@ debug_no_control() {
   fi
 }
 
+# Refuses an argument that GDB's QNX target can't pass to the program as it is, quoted or not: it drops
+# an empty argument and every one after it, and takes one that starts with <, > or 2> for a
+# redirection of the program's input or output (>> and 2>&1 too). qnx-mac run passes both.
+debug_passable_argument() {
+  if [[ -z "$1" ]]; then
+    debug_fail "an argument is empty: GDB's QNX target would drop it and every argument after it, so qnx-mac debug can't pass it (qnx-mac run can)"
+  fi
+  case "$1" in
+    "<"* | ">"* | "2>"*)
+      debug_fail "the argument $1 starts with <, > or 2>, which GDB's QNX target takes for a redirection of the program's input or output, quoted or not, so qnx-mac debug can't pass it (qnx-mac run can)" ;;
+  esac
+}
+
 # Quotes a string for GDB's own command-line parser (double quotes; only \ and " are special).
 gdb_quote() {
   local s="$1"
@@ -1618,6 +1631,7 @@ debug_command() {
   local arg file
   for arg in ${DEBUG_ARGS[@]+"${DEBUG_ARGS[@]}"}; do
     debug_no_control "an argument" "$arg" tab
+    debug_passable_argument "$arg"
   done
   debug_no_control "the program's path" "$DEBUG_PROGRAM"
   for file in ${files[@]+"${files[@]}"}; do

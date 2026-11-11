@@ -446,6 +446,21 @@ check "a relative path from a directory with a newline: 126" 126 "$?"
 contains "a relative path from a directory with a newline: says so" "has a control character in it" "$tmp/err"
 FAKE_GDB=exit:0 debug "$program" "a${tab:=$'\t'}b"
 check "a tab in an argument: allowed, as qnx-mac run passes it" 0 "$status"
+
+# Arguments GDB's QNX target can't pass as they are: an empty one, which drops it and every one
+# after it, and one that starts with <, > or 2>, which it takes for a redirection, quoted or not.
+for bad in "" "<in" ">out" "2>err" ">>log" "2>&1" "<"; do
+  FAKE_GDB=exit:0 debug "$program" first "$bad" last
+  check "the argument [$bad]: 126" 126 "$status"
+  contains "the argument [$bad]: says why" "qnx-mac run can" "$tmp/err"
+  check "the argument [$bad]: nothing started" "" "$(cat "$tmp/ssh-log" "$tmp/docker-run" 2>/dev/null)"
+done
+# Everything else reaches GDB quoted, \ and " escaped; real QNX checks that they arrive as with run.
+# shellcheck disable=SC2016  # a $ that must reach the program as it is
+FAKE_GDB=exit:0 debug "$program" 'say "hi"' 'c\d' 'x<y' '1>x' ' <c' '2' "it's" '$HOME'
+check "other arguments: accepted" 0 "$status"
+contains "other arguments: quoted for GDB, with \" and \\ escaped" \
+  "set args \"say \\\"hi\\\"\" \"c\\\\d\" \"x<y\" \"1>x\" \" <c\" \"2\" \"it's\" \"\$HOME\"" "$tmp/session.gdb"
 "$root/bin/qnx-mac" vm stop >/dev/null 2>&1
 FAKE_GDB=exit:0 debug --core "$tmp/core file" "$program"
 check "a core on the Mac needs no VM" 0 "$status"

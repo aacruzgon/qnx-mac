@@ -124,12 +124,23 @@ contains "session: the source is found, in a path with a space" "long value = id
 contains "session: the source path" "$space/threads.cpp" "$out/session.out"
 nothing_left "session"
 
-# Arguments with spaces and quotes reach the program.
+# Arguments reach the program exactly as qnx-mac run passes them: spaces, quotes, backslashes, a tab,
+# shell characters, UTF-8, and < or > inside a word or after a space or a digit other than 2.
 # The program's output comes through GDB, on its standard error when that isn't a terminal.
-"$qnx_mac" debug "$threads" args "two words" 'say "hi"' <<<$'continue\nquit' >"$out/args.out" 2>&1
+# shellcheck disable=SC2016,SC1003  # passed as they are
+args=("two words" 'say "hi"' 'a\b' 'c\\d' 'e\' $'t\tb' '$HOME' '`id`' '*' ';' 'é' 'x<y' '1>x' ' <c' "it's" '2')
+"$qnx_mac" debug "$threads" args "${args[@]}" <<<$'continue\nquit' >"$out/args.out" 2>&1
+"$qnx_mac" run "$threads" args "${args[@]}" >"$out/args-run.out" 2>&1
 contains "args: two words" 'arg 0 [two words]' "$out/args.out"
 contains "args: quotes" 'arg 1 [say "hi"]' "$out/args.out"
+check "args: all of them as qnx-mac run passes them" "$(grep '^arg ' "$out/args-run.out")" "$(grep '^arg ' "$out/args.out")"
+check "args: all of them" "${#args[@]}" "$(grep -c '^arg ' "$out/args.out")"
 nothing_left "args"
+# An empty argument, and one that starts with <, > or 2>, can't be passed as they are: refused.
+for bad in "" "<in" ">out" "2>err"; do
+  "$qnx_mac" debug "$threads" args first "$bad" last </dev/null >"$out/args-bad.out" 2>&1
+  check "args: [$bad] is refused" 126 "$?"
+done
 
 # GDB's status is the session's status, whatever it is: quit with a code.
 "$qnx_mac" debug "$threads" <<<'quit 7' >/dev/null 2>"$out/status.err"

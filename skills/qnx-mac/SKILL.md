@@ -197,7 +197,9 @@ qnx-mac debug --interpreter mi2 <program>   # MI on stdin and stdout, for a prog
 
 Build with `-g -O0`. GDB reads commands from standard input, so a script can feed it: pipe in `break
 main.cpp:10`, `continue`, `bt`, `info locals`, then `quit`, and read the replies. `--file <file>`
-installs a library next to the program, as `qnx-mac run` does, and finds its symbols. With no VM
+installs a library next to the program, as `qnx-mac run` does, and finds its symbols. Arguments
+reach the program as with `qnx-mac run`, except an empty one or one that starts with `<`, `>` or
+`2>`, and any control character such as a newline: those are refused with 126. With no VM
 running it exits 126 naming `qnx-mac vm start`: start one, don't work around it. The exit status is
 GDB's; 126 means the session couldn't start. Everything the session started on QNX and in the
 container goes away when it ends, and the VM stays up.

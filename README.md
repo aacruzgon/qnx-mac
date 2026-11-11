@@ -282,6 +282,12 @@ or a `--core` path with a control character in it, such as a newline, is refused
 it would end one GDB command and start another. A tab in an argument is fine. A core file's path on
 QNX may have spaces or quotes in it.
 
+Program arguments reach the program as `qnx-mac run` passes them, spaces, quotes, backslashes and
+shell characters included, with two exceptions that GDB's QNX target can't pass, quoted or not, and
+that `qnx-mac debug` refuses with 126: an empty argument, which the target drops along with every
+argument after it, and an argument that starts with `<`, `>` or `2>` (so `>>` and `2>&1` too), which
+it takes for a redirection of the program's input or output. `x<y`, `1>x` and ` <x` are passed.
+
 Sources are found because they, and the target files, are mounted in the container read-only at
 the same paths as on the Mac, so a path with a space works too. QNX's libraries are found with
 symbols: `info sharedlibrary` shows `Yes`. A library installed with `--file` resolves the same way.
