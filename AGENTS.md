@@ -33,6 +33,7 @@ runs QNX.
 | `tests/cmake/` | The project `tests/cmake.sh` builds with the toolchain file |
 | `examples/hello/` | A small program and Makefile |
 | `skills/qnx-mac/` | The Agent Skill for using qnx-mac; `.claude/skills/` and `.agents/skills/` link to it |
+| `docs/rust-style.md` | The house style for Rust code, with the crate's lint table and checks |
 
 For clangd in your editor while working on this repository, run `bin/qnx-mac editor` at its root
 once. The `.clangd` it writes holds paths to your target files, so `.gitignore` keeps it out.
@@ -88,6 +89,24 @@ drivers, `qnx-mac run`, the container or the image:
 /bin/bash tests/vm-tests.sh      # the persistent VM on real QNX: deploys, timeouts, vm shell; a minute or two
 /bin/bash tests/debug-tests.sh   # qnx-mac debug on real QNX: GDB, attach, core, MI and DAP, cleanup; a few minutes
 make -C examples/hello && bin/qnx-mac run examples/hello/hello
+```
+
+For the Rust code in `mcp/` (once it exists), run these in `mcp/` whenever you change it; the
+reasons are in [docs/rust-style.md](docs/rust-style.md#checks). None of them needs
+QNX.
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets --all-features --locked -- -D warnings
+cargo test --locked                          # unit tests, fake qnx-mac, MCP client test
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
+cargo +1.92 check --all-targets --locked     # the oldest supported Rust; skip if not installed
+```
+
+With the installed SDP, when you change `mcp/` or anything it calls (`run`, `vm`, `debug`):
+
+```sh
+QNX_MAC_MCP_E2E=1 cargo test --locked --test e2e -- --test-threads=1   # in mcp/; a few minutes, one VM
 ```
 
 Only one QNX virtual machine runs at a time, per `QNX_MAC_HOME`. If `qnx-mac run` says the VM is
