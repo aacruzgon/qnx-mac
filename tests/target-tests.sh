@@ -46,6 +46,10 @@ for suffix in c cpp; do
   fi
 done
 
+if ! /bin/bash "$root/tests/cmake.sh" --target; then
+  failed+=("cmake")
+fi
+
 # Each build's results must pass its own checks and match qcc's line for line.
 for program in gonogo-atomic-c gonogo-atomic-cpp gonogo-atomic-qcc; do
   if ! "$root/bin/qnx-mac" run "$out/$program" | tee "$out/$program.out"; then

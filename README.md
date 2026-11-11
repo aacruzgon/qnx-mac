@@ -75,7 +75,7 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0, runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, and `--json` prints one result object for scripts and coding agents. |
 | `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces an existing `.clangd`, `--headers c\|c++` says how to read `.h` files, `--print` prints the configuration and writes nothing, and `--vscode` also writes VS Code's settings for it (see [VS Code](#vs-code)). |
 | `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
-| `qnx-mac env` | Prints exports for `PATH`, `CC`, `CXX`, `AR`, `RANLIB`, `STRIP` and `NM`: `eval "$(bin/qnx-mac env)"`. |
+| `qnx-mac env` | Prints exports for `PATH`, `CC`, `CXX`, `AR`, `RANLIB`, `STRIP`, `NM` and `QNX_MAC_CMAKE_TOOLCHAIN` (the [CMake toolchain file](#cmake)): `eval "$(bin/qnx-mac env)"`. |
 
 ### Compiler drivers
 
@@ -92,8 +92,8 @@ make -C examples/hello
 `qnx-ar`, `qnx-ranlib`, `qnx-strip`, `qnx-nm`, `qnx-objcopy`, `qnx-objdump` and `qnx-readelf` run
 LLVM's `llvm-ar`, `llvm-ranlib` and so on. Use them instead of macOS's `ar`, `ranlib` and `strip`,
 which only handle Mach-O files: a static library made with them links as if it were empty.
-`qnx-mac env` also sets `AR`, `RANLIB`, `STRIP` and `NM`, and CMake finds all seven tools by
-itself because their names share the compiler's `qnx-` prefix.
+`qnx-mac env` also sets `AR`, `RANLIB`, `STRIP` and `NM`. For CMake, use the
+[toolchain file](#cmake).
 
 `-shared` builds a shared library the way `qcc -shared` does: position-independent code, `crti.o`
 and `crtbegin.o` as start files, and the same libraries as an executable, so a C++ library links
@@ -289,6 +289,29 @@ gives 139. For such a status qnx-mac names the signal it probably was, for examp
 `exit status 139 (probably SIGSEGV)`, and `--json` gives `"signal":"SIGSEGV"`. It can only be
 probable, because a program that calls `exit(139)` gives the same status.
 
+### CMake
+
+`share/qnx-mac/qnx-mac.toolchain.cmake` builds a CMake project for QNX 8.0 aarch64le. It finds the
+drivers relative to its own location, so `qnx-mac env` isn't needed, though it prints the path:
+
+```sh
+eval "$(bin/qnx-mac env)"
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$QNX_MAC_CMAKE_TOOLCHAIN"
+cmake --build build
+bin/qnx-mac run --file build/libfoo.so.1 build/app
+```
+
+The toolchain file does what a Linux-style project expects on QNX:
+
+- It uses `QNX_MAC_SYSROOT`, with the same default as the drivers. `find_library`, `find_path`,
+  `find_package` and `pkg-config` find the target files and never anything on the Mac, even with
+  `CMAKE_PREFIX_PATH` pointing at a Mac directory. Programs such as `ninja` are the Mac's own.
+  To add your own target dependencies, also pass `-DCMAKE_FIND_ROOT_PATH=<dir>`.
+- `-lsocket` is linked with `--as-needed` for every target, because QNX keeps the socket API in a
+  library Linux projects never link. Programs that don't use sockets get no `DT_NEEDED` for it,
+  and `check_function_exists(socket)` works.
+- `$<LINK_LIBRARY:WHOLE_ARCHIVE,lib>` works.
+
 ## Verification
 
 - `tests/abi-check.sh` compares every predefined macro that decides the ABI (type sizes, alignments,
@@ -297,6 +320,8 @@ probable, because a program that calls `exit(139)` gives the same status.
   137 C and 142 C++ macros match. With `-shared` it compares the position-independence macros too.
 - `tests/driver-args.sh` and `tests/cli.sh` check argument handling, `setup`, `build` and
   `container` on the Mac, without QNX; `tests/cli.sh` uses a fake `docker`.
+- `tests/cmake.sh` builds a project with an executable, a static library, a shared library and
+  `find_library(socket)` with Makefiles and Ninja, and checks what it found and linked.
 - `tests/editor.sh` runs `qnx-mac editor` in temporary projects and checks with `clangd --check`
   that `tests/gonogo.c`, `tests/gonogo.cpp`, `examples/hello/hello.cpp`, a resource manager, a
   pulse program, static assertions on QNX's macros and type sizes, C and C++ headers, a file of
@@ -317,7 +342,8 @@ probable, because a program that calls `exit(139)` gives the same status.
 ## Status
 
 Working: setup, doctor, native compiling and linking of C and C++ executables and shared libraries
-for QNX 8.0 aarch64le, running them on QNX in QEMU, and editor support through clangd.
+for QNX 8.0 aarch64le, running them on QNX in QEMU, CMake projects with the toolchain file, and editor support
+through clangd.
 
 Not yet:
 

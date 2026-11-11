@@ -47,7 +47,8 @@ Usage:
                                    Run an SDP host tool (qcc, mkifs, mkqnximage) in the container,
                                    in the current directory
   qnx-mac env                      Print shell exports that put the drivers and tools on PATH and
-                                   set CC, CXX, AR, RANLIB, STRIP and NM: eval "$(qnx-mac env)"
+                                   set CC, CXX, AR, RANLIB, STRIP, NM and the path to the CMake
+                                   toolchain file as QNX_MAC_CMAKE_TOOLCHAIN: eval "$(qnx-mac env)"
 
 The compiler drivers bin/qnx-clang and bin/qnx-clang++ work like gcc and g++.
 Settings (environment): QNX_MAC_HOME, QNX_MAC_SYSROOT, QNX_MAC_LLVM, QNX_MAC_LLD,
@@ -938,6 +939,7 @@ case "${1:-help}" in
     # shellcheck disable=SC2016  # $PATH is for the shell that evaluates this
     printf 'export PATH=%q:"$PATH"\n' "$root/bin"
     printf 'export CC=qnx-clang CXX=qnx-clang++ AR=qnx-ar RANLIB=qnx-ranlib STRIP=qnx-strip NM=qnx-nm\n'
+    printf 'export QNX_MAC_CMAKE_TOOLCHAIN=%q\n' "$root/share/qnx-mac/qnx-mac.toolchain.cmake"
     ;;
   help | -h | --help) usage ;;
   *) usage >&2; exit 2 ;;

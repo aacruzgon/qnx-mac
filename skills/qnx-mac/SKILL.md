@@ -61,14 +61,17 @@ On a failure, `ok` is false, `exit_code` is the compiler's and `diagnostics` has
 messages, with file and line numbers as usual. `machine`, `interpreter`, `needed` and `bytes` appear
 only when an executable or a shared library was written.
 
-For Make, CMake or several commands, put the drivers on `PATH` first:
+For Make or several commands, put the drivers on `PATH` first. For CMake, use the toolchain file,
+which finds the drivers by itself; `qnx-mac env` prints its path as `QNX_MAC_CMAKE_TOOLCHAIN`:
 
 ```sh
 eval "$(qnx-mac env)"   # PATH, CC=qnx-clang CXX=qnx-clang++ AR=qnx-ar RANLIB=qnx-ranlib STRIP=qnx-strip NM=qnx-nm
 make
-cmake -S . -B build -DCMAKE_SYSTEM_NAME=QNX -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
-  -DCMAKE_C_COMPILER=qnx-clang -DCMAKE_CXX_COMPILER=qnx-clang++ && cmake --build build
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$QNX_MAC_CMAKE_TOOLCHAIN" && cmake --build build
 ```
+
+With the toolchain file, `find_library`, `find_path` and `find_package` search the target files and
+never the Mac, `-lsocket` is linked only where used, and `$<LINK_LIBRARY:WHOLE_ARCHIVE,lib>` works.
 
 `qnx-clang` and `qnx-clang++` behave like `gcc` and `g++` (`-c`, `-o`, `-I`, `-D`, `-L`, `-l`,
 `-Wl,`, `-MD`, `@file` and so on). Things to know:
