@@ -812,6 +812,35 @@ async fn a_debug_session_from_main_to_the_end() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn source_lines_come_only_from_the_roots() {
+    let fixture = fixture();
+    fixture.vm_up();
+    let outside = fixture.home.join("secret.cpp");
+    std::fs::write(&outside, "line\n".repeat(50)).unwrap();
+    let server = fixture
+        .start(&[], &[("FAKE_SOURCE", outside.to_str().unwrap())])
+        .await;
+    let started = server
+        .call("qnx_debug_start", json!({"program": "prog"}))
+        .await;
+    let state = content(&started);
+    assert_eq!(
+        state["stop"]["frame"]["fullname"],
+        outside.display().to_string(),
+        "{state}"
+    );
+    assert_eq!(
+        state["stop"]["source"],
+        json!([]),
+        "a file outside the roots isn't shown"
+    );
+    server
+        .call("qnx_debug_stop", json!({"session": session(&started)}))
+        .await;
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_running_program_is_paused_with_sigint() {
     let fixture = fixture();
     fixture.vm_up();

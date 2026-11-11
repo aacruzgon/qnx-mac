@@ -26,6 +26,7 @@ cat > "$work/bin/cargo" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$@" > "$FAKE_DIR/cargo-args"
 echo "   Compiling qnx-mac-mcp (fake)" >&2
+echo "a line cargo writes to standard output"
 [[ "${FAKE_CARGO_STATUS:-0}" == 0 ]] || exit "$FAKE_CARGO_STATUS"
 while [[ $# -gt 0 && "$1" != --target-dir ]]; do shift; done
 mkdir -p "$2/release"
