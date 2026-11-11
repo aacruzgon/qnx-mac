@@ -897,22 +897,60 @@ vm_ensure_key() {
   chmod 600 "$VM_KEY" "$VM_KEY.pub"
 }
 
-# The recipe for the persistent VM's image, as text that goes into the fingerprint: what mkqnximage is
-# told, what is added to the image, and what sshd is started with. mkqnximage builds an sshd that needs
-# sshd-auth, but leaves that helper out of the image, so it is added from the user's SDP.
+# The persistent VM's image: what mkqnximage is told, and the snippets added to it. mkqnximage builds
+# an sshd that needs sshd-auth, but leaves that helper out of the image, so it is added from the
+# user's SDP.
 VM_DATA_SIZE=256
 # QEMU's user network gives the guest this address over DHCP; a static one saves the seconds DHCP
 # takes, during which SSH can't answer.
 VM_GUEST_IP=10.0.2.15
-VM_RECIPE="version 4; --type=qemu --arch=aarch64le --noprompt --hostname=qnx-mac --data-size=$VM_DATA_SIZE --ip=$VM_GUEST_IP; sshd-auth; MaxStartups=64:30:128 PerSourcePenalties=no"
+VM_MKQNXIMAGE_OPTIONS=(--type=qemu --arch=aarch64le --noprompt --hostname=qnx-mac
+  "--data-size=$VM_DATA_SIZE" "--ip=$VM_GUEST_IP")
+VM_SNIPPETS=(system_files.custom post_start.custom)
 
-# A fingerprint of everything the image depends on: the recipe, the SSH key, the tools image and
-# volume names, and the target files (each file's name, size and modification time, so a resync of
-# the SDP is noticed; hidden files are skipped, since qnx-mac editor writes .clangd there).
+# Prints one of the image's snippets; vm_build_image writes them and vm_fingerprint hashes them.
+# sshd lets in root with this VM's key and nothing else: mkqnximage's image also has a qnxuser
+# account with a known password, and anyone on the Mac can reach the forwarded port. Local TCP
+# forwarding stays on, for qnx-mac debug. Usage: vm_snippet <name from VM_SNIPPETS>
+vm_snippet() {
+  case "$1" in
+    system_files.custom)
+      printf '[perms=755] bin/sshd-auth=usr/libexec/sshd-auth\n' ;;
+    post_start.custom)
+      cat <<'EOF'
+# Written by qnx-mac: the SDP's sshd needs the sshd-auth helper added to the image. Logins are
+# root's, with the VM's key only. Under emulation a connection takes a while to authenticate, so the
+# limits for ones still unauthenticated are raised (and penalties, which would refuse every
+# connection from 127.0.0.1) so that runs at once don't fail. mkqnximage joins lines that end in a
+# backslash wrongly, so the command is one line.
+/system/bin/sshd -f /system/etc/ssh/sshd_config -o SshdAuthPath=/system/bin/sshd-auth -o AuthenticationMethods=publickey -o PubkeyAuthentication=yes -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o AllowUsers=root -o PermitRootLogin=prohibit-password -o AllowTcpForwarding=local -o AllowAgentForwarding=no -o AllowStreamLocalForwarding=no -o PermitTunnel=no -o X11Forwarding=no -o MaxStartups=64:30:128 -o PerSourcePenalties=no
+EOF
+      ;;
+  esac
+}
+
+# The tools image's ID, or, when docker can't say (it isn't running), the one the image was built
+# with: the image can't be rebuilt without docker anyway.
+vm_tools_image_id() {
+  local id
+  id="$(docker image inspect --format '{{.Id}}' "$QNX_MAC_IMAGE" 2>/dev/null || true)"
+  [[ -n "$id" ]] || id="$(cat "$VM_P/image-tools-id" 2>/dev/null || true)"
+  printf '%s\n' "$id"
+}
+
+# A fingerprint of everything the image depends on: mkqnximage's options and the snippets, the SSH
+# key, the tools image (its name and ID, so that a rebuilt one is noticed), the volume name, and the
+# target files (each file's name, size and modification time, so a resync of the SDP is noticed;
+# hidden files are skipped, since qnx-mac editor writes .clangd there).
+# Usage: vm_fingerprint [<tools image ID>]
 vm_fingerprint() {
-  local sysroot="$QNX_MAC_SYSROOT"
+  local sysroot="$QNX_MAC_SYSROOT" snippet
   {
-    printf '%s\n%s %s\n' "$VM_RECIPE" "$QNX_MAC_IMAGE" "$QNX_MAC_VOLUME"
+    printf 'mkqnximage %s\n' "${VM_MKQNXIMAGE_OPTIONS[*]}"
+    printf 'tools %s %s volume %s\n' "$QNX_MAC_IMAGE" "${1:-$(vm_tools_image_id)}" "$QNX_MAC_VOLUME"
+    for snippet in "${VM_SNIPPETS[@]}"; do
+      vm_snippet "$snippet" | sed "s|^|snippet $snippet: |"
+    done
     cat "$VM_KEY.pub" 2>/dev/null || true
     if [[ -d "$sysroot" ]]; then
       (cd "$sysroot" && find . -mindepth 1 -name '.*' -prune -o -type f -print0 | xargs -0 stat -f '%N %z %m')
@@ -924,8 +962,9 @@ vm_fingerprint() {
 # Reports failures through vm_fail.
 vm_build_image() {
   VM_IMAGE_BUILT=false
-  local fingerprint recorded
-  fingerprint="$(vm_fingerprint)"
+  local fingerprint recorded tools_id
+  tools_id="$(vm_tools_image_id)"
+  fingerprint="$(vm_fingerprint "$tools_id")"
   recorded="$(cat "$VM_P/image-fingerprint" 2>/dev/null || true)"
   if [[ -f "$VM_P/image/output/ifs.bin" && -f "$VM_P/image/output/disk-qemu.vmdk" && "$fingerprint" == "$recorded" ]]; then
     return 0
@@ -942,13 +981,10 @@ vm_build_image() {
   [[ $status == 0 ]] || vm_fail "couldn't check the SDP in volume $QNX_MAC_VOLUME for sshd-auth (docker exit status $status)"
 
   mkdir -p "$VM_P/image/local/snippets"
-  printf '[perms=755] bin/sshd-auth=usr/libexec/sshd-auth\n' > "$VM_P/image/local/snippets/system_files.custom"
-  cat > "$VM_P/image/local/snippets/post_start.custom" <<'EOF'
-# Written by qnx-mac: the SDP's sshd needs the sshd-auth helper added to the image. Under emulation a
-# connection takes a while to authenticate, so the limits for ones still unauthenticated are raised
-# (and penalties, which would refuse every connection from 127.0.0.1) so that runs at once don't fail.
-/system/bin/sshd -f /system/etc/ssh/sshd_config -o SshdAuthPath=/system/bin/sshd-auth -o MaxStartups=64:30:128 -o PerSourcePenalties=no
-EOF
+  local snippet
+  for snippet in "${VM_SNIPPETS[@]}"; do
+    vm_snippet "$snippet" > "$VM_P/image/local/snippets/$snippet"
+  done
   local force=()
   [[ -f "$VM_P/image/local/options" ]] || force=(--force)
   # docker waits in the background so that vm start's traps can interrupt it; see run_program.
@@ -956,8 +992,7 @@ EOF
   # shellcheck disable=SC2016  # expanded in the container
   in_container --init -e TINI_KILL_PROCESS_GROUP=1 --mount "$(bind_mount "$VM_HOME" "$VM_HOME")" -w "$VM_P/image" -- bash -c \
     'source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null; exec mkqnximage "$@"' _ \
-    --type=qemu --arch=aarch64le --noprompt --ssh-ident="$VM_KEY.pub" --hostname=qnx-mac \
-    --data-size="$VM_DATA_SIZE" --ip="$VM_GUEST_IP" ${force[@]+"${force[@]}"} --build \
+    "${VM_MKQNXIMAGE_OPTIONS[@]}" --ssh-ident="$VM_KEY.pub" ${force[@]+"${force[@]}"} --build \
     </dev/null >"$VM_P/image-build.log" 2>&1 9>&- &
   build_pid=$!
   wait "$build_pid" || build_status=$?
@@ -970,6 +1005,7 @@ EOF
   [[ -f "$VM_P/image/output/ifs.bin" && -f "$VM_P/image/output/disk-qemu.vmdk" ]] ||
     vm_fail "the image build finished but left no bootable image; the log is $VM_P/image-build.log"
   echo "$fingerprint" > "$VM_P/image-fingerprint"
+  echo "$tools_id" > "$VM_P/image-tools-id"
   VM_IMAGE_BUILT=true
 }
 

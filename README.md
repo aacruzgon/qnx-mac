@@ -405,8 +405,11 @@ VM can use `127.0.0.1` too; the network stays isolated (`restrict=on`).
 
 SSH is forwarded on a free port on `127.0.0.1` only, never on other interfaces, with a key pair that
 qnx-mac generates under `$QNX_MAC_HOME/vm/persistent` (mode 600) and a known-hosts file of its own, so
-your `~/.ssh` is neither read nor changed. `sshd-auth`, which the SDP's `sshd` needs and `mkqnximage`
-leaves out, is added from your SDP when the image is built.
+your `~/.ssh` is neither read nor changed. The VM's `sshd` lets in only `root` with that key: password
+and keyboard-interactive logins are off, since anyone on the Mac can reach the port and the image's
+`qnxuser` account has a known password. Local port forwarding stays on, for `qnx-mac debug`.
+`sshd-auth`, which the SDP's `sshd` needs and `mkqnximage` leaves out, is added from your SDP when the
+image is built.
 
 The VM and one-shot `run`s use one lock. `vm start` while a one-shot run holds the VM, or a
 one-shot `run` while `vm start` is booting, fails with a clear message. The lock is a kernel `flock`
@@ -415,7 +418,8 @@ stuck: `vm status` checks the QEMU process is really that QEMU and that SSH answ
 recovers from stale state by itself. Ctrl-C during `vm start` leaves no QEMU behind.
 
 `vm start` rebuilds the image when its inputs change: the settings (the options passed to
-`mkqnximage`, the SSH key, the tools image and volume names) or the target files (each file's name,
+`mkqnximage`, what is added to the image, `sshd`'s options among them, the SSH key, the tools image's
+name and ID, the volume name) or the target files (each file's name,
 size and modification time under `~/.qnx-mac/qnx800`, so a `qnx-mac setup` resync is noticed). A
 running VM keeps the image it booted; `vm status` says if a new one is due
 (`image_stale`); `vm stop` then `vm start` rebuilds it. `vm start --timeout <seconds>` (default 120)

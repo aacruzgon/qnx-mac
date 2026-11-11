@@ -68,6 +68,32 @@ check "vm status: healthy" true "$(json "$result" healthy)"
 "$qnx_mac" vm start --json >"$result" 2>/dev/null
 check "a second vm start is a no-op" true "$(json "$result" already_running)"
 
+# Only root can log in, and only with the VM's key: mkqnximage's image has a qnxuser account whose
+# password is qnxuser, and anyone on the Mac can reach the port. Prints logged-in, refused or the
+# reason it couldn't tell. Usage: password_login <user> <password|keyboard-interactive>
+password_login() {
+  # shellcheck disable=SC2016  # Tcl variables
+  LOGIN_PORT="$port" LOGIN_USER="$1" LOGIN_METHOD="$2" expect -c 'set timeout 60
+    spawn ssh -F /dev/null -p $env(LOGIN_PORT) -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -o PubkeyAuthentication=no -o PreferredAuthentications=$env(LOGIN_METHOD) -o NumberOfPasswordPrompts=1 \
+      -o IdentityAgent=none $env(LOGIN_USER)@127.0.0.1 id
+    expect {
+      -nocase "password:" { sleep 0.5; send "qnxuser\r"; exp_continue }
+      "uid=" { puts "\nRESULT logged-in"; exit 0 }
+      "Permission denied" { puts "\nRESULT refused"; exit 0 }
+      timeout { puts "\nRESULT timeout"; exit 0 }
+      eof { puts "\nRESULT closed"; exit 0 }
+    }' 2>&1 | sed -n 's/^RESULT //p' | tr -d '\r'
+}
+if command -v expect >/dev/null; then
+  for method in keyboard-interactive password; do
+    check "no $method login as qnxuser" refused "$(password_login qnxuser "$method")"
+    check "no $method login as root" refused "$(password_login root "$method")"
+  done
+else
+  echo "skipped: password logins (needs expect)"
+fi
+
 # The kernel lock stays with the VM's QEMU: nothing else may take the VM.
 check "the VM lock is held by QEMU" "held" "$(perl -MFcntl=:flock -e 'open(my $f, ">>", $ARGV[0]) or die; print flock($f, LOCK_EX|LOCK_NB) ? "free" : "held"' "${QNX_MAC_HOME:-$HOME/.qnx-mac}/vm/vm.lock")"
 

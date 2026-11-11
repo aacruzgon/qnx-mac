@@ -26,7 +26,12 @@ printf '#include <stdio.h>\nint main(void) { puts("hi"); return 0; }\n' > "$tmp/
 mkdir "$tmp/bin"
 cat > "$tmp/bin/docker" <<'EOF'
 #!/bin/bash
-case "$1" in info | image) exit 0 ;; esac
+[[ "${FAKE_DOCKER_DOWN:-0}" == 0 ]] || exit 1
+case "$1" in
+  info) exit 0 ;;
+  # The tools image's ID, as docker image inspect --format '{{.Id}}' prints it.
+  image) [[ "$*" != *--format* ]] || echo "${FAKE_IMAGE_ID:-sha256:fake1}"; exit 0 ;;
+esac
 echo "$*" >> "$FAKE_DIR/docker-args"
 # qnx-mac vm start asks whether the SDP has sshd-auth, separately from the image build.
 if [[ "$*" == *sshd-auth* && "$*" != *mkqnximage* ]]; then
@@ -344,9 +349,16 @@ qemu() { QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot" "$root/bin/qnx-mac"
 vm_cmd() { qemu vm "$@" >"$tmp/out" 2>"$tmp/err"; status=$?; }
 vm_field() { json_field "$1"; }
 vm_stop_all() { qemu vm stop >/dev/null 2>&1; rm -rf "$home"; }
+# Runs qnx-mac's internal functions, by sourcing it: usage: helper <command> [args...]
+helper() { (
+  export QNX_MAC_HOME="$home"
+  # shellcheck source=/dev/null
+  source "$root/bin/qnx-mac"
+  "$@"
+) }
 mkdir -p "$tmp/sysroot"
 echo target > "$tmp/sysroot/libc.so"
-export QNX_MAC_SYSROOT="$tmp/sysroot"
+export QNX_MAC_SYSROOT="$tmp/sysroot"  # for helper too
 rm -rf "$home"
 qemu_left2() { local p; p="$1"; kill -0 "$p" 2>/dev/null && echo running || echo stopped; }
 
@@ -366,6 +378,14 @@ check "the public key is mode 600" 600 "$(stat -f %Lp "$vm/id_ed25519.pub")"
 check "the image build has this VM's key" 1 "$(grep -c -- "--ssh-ident=$vm/id_ed25519.pub" "$tmp/docker-args")"
 check "the image build names sshd-auth" 1 "$(grep -c 'sshd-auth' "$tmp/docker-args" | head -1)"
 check "sshd-auth comes from the SDP" 1 "$(grep -c 'usr/libexec/sshd-auth' "$vm/image/local/snippets/system_files.custom")"
+# Only root, with the VM's key: the image also has a qnxuser account with a known password.
+sshd_line="$(grep '^/system/bin/sshd ' "$vm/image/local/snippets/post_start.custom") "
+# mkqnximage runs snippets through the C preprocessor, which mangles lines ending in a backslash.
+check "no continued lines in the image's snippets" "" "$(grep '\\$' "$vm/image/local/snippets/post_start.custom")"
+for option in AuthenticationMethods=publickey PasswordAuthentication=no KbdInteractiveAuthentication=no \
+  AllowUsers=root AllowTcpForwarding=local AllowAgentForwarding=no; do
+  check "sshd: $option" yes "$([[ "$sshd_line" == *"-o $option "* ]] && echo yes || echo no)"
+done
 
 # vm start again does nothing, and vm status tells the truth.
 : > "$tmp/docker-args"
@@ -454,13 +474,7 @@ check "ssh ignores the user's config" no "$(grep -qv -- '-F /dev/null' "$tmp/ssh
 check "ssh uses only the VM's key" no "$(grep -qv -- 'IdentitiesOnly=yes' "$tmp/ssh-raw" && echo yes || echo no)"
 check "ssh uses the VM's known hosts" no "$(grep -qv -- "UserKnownHostsFile=\"$vm/known_hosts\"" "$tmp/ssh-raw" && echo yes || echo no)"
 
-# The internal helpers a later qnx-mac debug needs, called by sourcing qnx-mac.
-helper() { (
-  export QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot"
-  # shellcheck source=/dev/null
-  source "$root/bin/qnx-mac"
-  "$@"
-) }
+# The internal helpers a later qnx-mac debug needs, called by sourcing qnx-mac (helper).
 : > "$tmp/ssh-raw"
 line="$(helper vm_forward_port 8000)"
 read -r fwd_port fwd_pid <<< "$line"
@@ -503,6 +517,28 @@ vm_cmd stop
 FAKE_QEMU=hang QNX_MAC_VOLUME=other-volume vm_cmd start --json
 check "a changed setting: rebuilt" true "$(json_field image_built)"
 vm_cmd stop
+# A rebuilt tools image is noticed by its ID; with docker down, the image it was built with counts.
+FAKE_QEMU=hang vm_cmd start --json
+vm_cmd stop
+FAKE_IMAGE_ID=sha256:fake2 FAKE_QEMU=hang vm_cmd start --json
+check "a rebuilt tools image: rebuilt" true "$(json_field image_built)"
+vm_cmd stop
+FAKE_IMAGE_ID=sha256:fake2 FAKE_QEMU=hang vm_cmd status --json
+check "a rebuilt tools image: not stale afterwards" false "$(json_field image_stale)"
+FAKE_IMAGE_ID=sha256:fake3 FAKE_QEMU=hang vm_cmd status --json
+check "another tools image: stale" true "$(json_field image_stale)"
+FAKE_DOCKER_DOWN=1 FAKE_QEMU=hang vm_cmd start --json
+check "docker down: the built image is used" true "$(json_field ok)"
+check "docker down: no rebuild" false "$(json_field image_built)"
+vm_cmd stop
+# The snippets, sshd's options among them, are part of the fingerprint.
+two_fingerprints() {
+  vm_fingerprint sha256:x
+  eval "$(declare -f vm_snippet | sed 's/PasswordAuthentication=no/PasswordAuthentication=yes/')"
+  vm_fingerprint sha256:x
+}
+fingerprints="$(helper two_fingerprints | sort -u | grep -c .)"
+check "a changed sshd option changes the fingerprint" 2 "$fingerprints"
 
 # A build error, or no sshd-auth in the SDP, is reported clearly and leaves no VM.
 rm -rf "$vm/image"
