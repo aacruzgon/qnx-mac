@@ -4,7 +4,9 @@
 # QNX target. Exits 0 when every check passes.
 set -euo pipefail
 
-root="$(cd "$(dirname "$0")/.." && pwd)"
+# The physical path: the drivers and `qnx-mac env` name their own files with readlink -f, so a
+# checkout reached through a symlink must compare as the same directory.
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
 bin="$root/bin"
 sysroot="${QNX_MAC_SYSROOT:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/qnx800}"
 work="$(mktemp -d)"

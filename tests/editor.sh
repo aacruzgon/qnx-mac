@@ -8,7 +8,9 @@
 # clangd and the target files from `qnx-mac setup`. Exits 0 when every check passes.
 set -euo pipefail
 
-root="$(cd "$(dirname "$0")/.." && pwd)"
+# The physical path: qnx-mac names its own files with readlink -f, so a checkout reached through a
+# symlink must compare as the same directory.
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
 # shellcheck source=../libexec/qnx-mac/config.sh
 source "$root/libexec/qnx-mac/config.sh"
 clangd="$QNX_MAC_LLVM/bin/clangd"

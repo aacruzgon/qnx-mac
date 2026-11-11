@@ -6,7 +6,9 @@
 # installed.
 set -euo pipefail
 
-root="$(cd "$(dirname "$0")/.." && pwd)"
+# The physical path: the drivers and `qnx-mac env` name their own files with readlink -f, so a
+# checkout reached through a symlink must compare as the same directory.
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
 bin="$root/bin"
 toolchain="$root/share/qnx-mac/qnx-mac.toolchain.cmake"
 run_on_qnx=false

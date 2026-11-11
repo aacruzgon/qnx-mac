@@ -5,7 +5,9 @@
 # ends. Needs LLVM and the target files, to build the program. Exits 0 only if every check passes.
 set -uo pipefail
 
-root="$(cd "$(dirname "$0")/.." && pwd)"
+# The physical path: qnx-mac names its own files with readlink -f, so a checkout reached through a
+# symlink must compare as the same directory.
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
 tmp="$(mktemp -d)"
 tmp="$(cd "$tmp" && pwd -P)"
 trap 'pkill -f "$tmp/" 2>/dev/null; rm -rf "$tmp"' EXIT
