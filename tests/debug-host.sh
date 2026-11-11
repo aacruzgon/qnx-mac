@@ -526,6 +526,31 @@ check "kill -9: the container is killed" 1 "$(find "$tmp" -maxdepth 1 -name 'kil
 contains "kill -9: QNX cleans up" "rm -rf '/tmp/qnx-mac-" "$tmp/hold-ended"
 session_was_torn_down "kill -9"
 
+# Killed outright with its whole process group, the watchdog included: nothing on the Mac can clean up
+# then, so the next session removes the directory that is left, and the container if it is still there.
+reset_logs
+FAKE_GDB=hang perl -e 'setpgrp(0, 0); exec @ARGV' "$root/bin/qnx-mac" debug "$program" </dev/null >/dev/null 2>&1 &
+group=$!
+for _ in $(seq 1 600); do [[ -e "$tmp/docker-run" ]] && break; sleep 0.05; done
+sleep 0.3
+left="$(find "$home/vm/persistent" -maxdepth 1 -name 'debug.*')"
+left_container="$(sed -n '/^--name$/{n;p;}' "$tmp/docker-run")"
+kill -9 -- "-$group"
+wait "$group" 2>/dev/null
+sleep 0.5
+check "group kill -9: its directory is left" yes "$([[ -n "$left" && -d "$left" ]] && echo yes || echo no)"
+# Others: one whose qnx-mac is still running, and ones that have no owner yet, one new and one old.
+mkdir -p "$home/vm/persistent/debug.live" "$home/vm/persistent/debug.new" "$home/vm/persistent/debug.old"
+printf '%s %s\n' "$$" "$(LC_ALL=C ps -p $$ -o lstart=)" > "$home/vm/persistent/debug.live/owner"
+touch -t 202001010000 "$home/vm/persistent/debug.old"
+FAKE_GDB=exit:0 debug "$program"
+check "the next session removes it" no "$([[ -d "$left" ]] && echo yes || echo no)"
+contains "the next session kills its container" "docker kill $left_container" "$tmp/docker-calls"
+check "a running session's directory stays" yes "$([[ -d "$home/vm/persistent/debug.live" ]] && echo yes || echo no)"
+check "a directory just made, with no owner yet, stays" yes "$([[ -d "$home/vm/persistent/debug.new" ]] && echo yes || echo no)"
+check "an old one with no owner goes" no "$([[ -d "$home/vm/persistent/debug.old" ]] && echo yes || echo no)"
+rm -rf "$home/vm/persistent/debug.live" "$home/vm/persistent/debug.new"
+
 # stdout closes as soon as GDB exits, with nothing holding it open: an editor reads to end-of-file.
 reset_logs
 start=$SECONDS

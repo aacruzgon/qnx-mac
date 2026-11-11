@@ -1386,6 +1386,27 @@ debug_remote_cleanup() {
   printf '%s' "$remote"
 }
 
+# Removes what is left on the Mac of sessions whose qnx-mac is gone: their directory and their container.
+# The watchdog does that after a kill -9 of qnx-mac alone, but not when its whole process group is
+# killed. A session's directory records its owner, by process id and start time, as soon as it is
+# made; one with no owner yet is only removed once it is old, since its session may be starting.
+debug_remove_stale() {
+  local dir owner pid started container
+  for dir in "$VM_P"/debug.*; do
+    [[ -d "$dir" ]] || continue
+    owner="$(head -1 "$dir/owner" 2>/dev/null || true)"
+    if [[ -z "$owner" ]]; then
+      [[ -n "$(find "$dir" -maxdepth 0 -mmin +10 2>/dev/null)" ]] || continue
+    else
+      pid="${owner%% *}" started="${owner#* }"
+      [[ "$(started_at "$pid")" != "$started" ]] || continue
+      container="$(sed -n 2p "$dir/owner" 2>/dev/null || true)"
+      [[ "$container" != qnx-mac-debug-* ]] || docker kill "$container" >/dev/null 2>&1 || true
+    fi
+    rm -rf "$dir" 2>/dev/null || true
+  done
+}
+
 # Starts the shell on QNX that cleans up when its standard input closes. Its input is a pipe that only
 # this script writes to (descriptor 8), so it ends when the script does, however that happens.
 debug_hold_session() {
@@ -1693,10 +1714,12 @@ debug_command() {
   fi
 
   mkdir -p "$VM_P"
+  debug_remove_stale
   DEBUG_WORK="$(mktemp -d "$VM_P/debug.XXXXXX")"
+  DEBUG_CONTAINER="qnx-mac-debug-$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+  printf '%s %s\n%s\n' "$$" "$(started_at $$)" "$DEBUG_CONTAINER" > "$DEBUG_WORK/owner"
   mkdir -p "$DEBUG_WORK/deploy" "$DEBUG_WORK/session"
   chmod 755 "$DEBUG_WORK/session"
-  DEBUG_CONTAINER="qnx-mac-debug-$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 
   # From here on, anything left behind is removed by the EXIT trap. A failing step ends with 126, like
   # the failures above; a signal ends with its own status.
