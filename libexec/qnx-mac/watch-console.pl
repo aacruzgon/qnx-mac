@@ -15,6 +15,17 @@ use Encode ();
 my ($log, $token, $qemu_pid, $timeout, $console, $json, $start) = @ARGV;
 $| = 1;
 
+# With --json, the one result this watcher owes must come out even if it fails.
+$SIG{__DIE__} = sub {
+    return unless $json;
+    my $message = $_[0];
+    $message =~ s/\s+\z//;
+    $message =~ s/(["\\])/\\$1/g;
+    $message =~ s/([\x00-\x1f])/sprintf('\\u%04x', ord $1)/ge;
+    print qq({"ok":false,"exit_code":126,"error":"$message"}\n);
+    exit 126;
+};
+
 my $begin = time;
 $start //= $begin;
 my ($booted_at, $status, $failure);

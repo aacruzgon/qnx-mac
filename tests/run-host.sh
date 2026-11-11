@@ -57,7 +57,11 @@ run() {
   QNX_MAC_HOME="$home" "$root/bin/qnx-mac" run "$@" >"$tmp/out" 2>"$tmp/err"
   status=$?
 }
-lock() { [[ -d "$home/vm/lock" ]] && echo left || echo removed; }
+# The kernel lock is held while a run is in progress, so this checks it's free.
+lock() {
+  perl -MFcntl=:flock -e 'open(my $f, ">>", $ARGV[0]) or die; print flock($f, LOCK_EX|LOCK_NB) ? "removed" : "left"' \
+    "$home/vm/vm.lock" 2>/dev/null
+}
 qemu_left() {
   local pid
   pid="$(cat "$tmp/qemu-pid" 2>/dev/null)" || { echo "not started"; return; }
@@ -142,14 +146,27 @@ check "an interrupted build: 130" 130 "$status"
 check "an interrupted build: no boot" "not started" "$(qemu_left)"
 check "an interrupted build: lock removed" removed "$(lock)"
 
-# The lock.
-mkdir -p "$home/vm/lock"
-echo $$ > "$home/vm/lock/pid"
+# The lock: a held lock is reported as busy, in JSON too, and a dead holder doesn't block anyone.
+holdlock() {
+  perl -MFcntl=:flock -e 'open(my $f, ">>", $ARGV[0]) or die; flock($f, LOCK_EX) or die; sleep 60' "$1" &
+  holder=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [[ "$(perl -MFcntl=:flock -e 'open(my $f, ">>", $ARGV[0]) or die; print flock($f, LOCK_EX|LOCK_NB) ? "free" : "held"' "$1" 2>/dev/null)" == held ]] && return
+    sleep 0.1
+  done
+}
+mkdir -p "$home/vm"
+holdlock "$home/vm/vm.lock"
+echo 4242 > "$home/vm/vm.lock.owner"
 run --json "$tmp/prog"
 check "a busy lock: 126" 126 "$status"
-check "a busy lock is kept" "$$" "$(cat "$home/vm/lock/pid")"
+check "a busy lock: valid JSON" valid "$(valid_json "$tmp/out")"
+check "a busy lock names its holder" 1 "$(grep -c 'process 4242' "$tmp/out")"
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+FAKE_QEMU=exit:0 run --json "$tmp/prog"
+check "a dead holder doesn't block a run" 0 "$status"
 if command -v cc >/dev/null; then
-  # A stale lock from a run killed with kill -9: stop its QEMU, but nothing else.
+  # A run killed with kill -9 left its QEMU behind: the next run stops it, but nothing else.
   mkdir "$tmp/orphan"
   printf '#include <unistd.h>\nint main(void) { sleep(60); return 0; }\n' > "$tmp/orphan/s.c"
   cc -o "$tmp/orphan/qemu-system-aarch64" "$tmp/orphan/s.c"
@@ -157,12 +174,7 @@ if command -v cc >/dev/null; then
     if [[ $kind == qemu ]]; then "$tmp/orphan/qemu-system-aarch64" & else sleep 60 & fi
     orphan=$!
     disown "$orphan"    # no "Terminated" notice when it's stopped
-    (exit 0) &
-    dead=$!
-    wait "$dead"
-    mkdir -p "$home/vm/lock"
-    echo "$dead" > "$home/vm/lock/pid"
-    echo "$orphan" > "$home/vm/lock/qemu.pid"
+    { echo "$orphan"; ps -p "$orphan" -o lstart=; } > "$home/vm/oneshot-qemu"
     FAKE_QEMU=die run "$tmp/prog"
     alive="$(kill -0 "$orphan" 2>/dev/null && echo running || echo stopped)"
     kill "$orphan" 2>/dev/null
@@ -171,6 +183,48 @@ if command -v cc >/dev/null; then
 else
   echo "skipped: a stale lock's QEMU (needs cc)"
 fi
+
+# --json promises exactly one JSON result, also when something fails unexpectedly: here a file blocks
+# the image directory, which makes qnx-mac's own mkdir fail.
+blocker="$home/vm/image"
+rm -rf "$blocker"
+: > "$blocker"
+run --json "$tmp/prog"
+check "an unexpected failure: 126" 126 "$status"
+check "an unexpected failure: one JSON result" valid "$(valid_json "$tmp/out")"
+check "an unexpected failure: one line" 1 "$(grep -c . "$tmp/out")"
+check "an unexpected failure: JSON exit_code" 126 "$(json_field exit_code)"
+run "$tmp/prog"
+check "an unexpected failure without --json: 126" 126 "$status"
+rm -f "$blocker"
+FAKE_DOCKER_STATUS=130 FAKE_QEMU=exit:0 run --json "$tmp/prog"
+check "an interrupted --json: 130" 130 "$status"
+check "an interrupted --json: one JSON result" valid "$(valid_json "$tmp/out")"
+check "an interrupted --json: message" interrupted "$(json_field error)"
+
+# Many runs at once: exactly one result each, in valid JSON, and never more than one QEMU at a time.
+rm -rf "$home/vm"
+runs=40
+pids=()
+FAKE_DOCKER_SLEEP=0.02
+export FAKE_DOCKER_SLEEP
+for i in $(seq 1 "$runs"); do
+  (
+    sleep "0.0$((RANDOM % 9))"
+    FAKE_QEMU=exit:0 QNX_MAC_HOME="$home" "$root/bin/qnx-mac" run --json "$tmp/prog" >"$tmp/race.$i.out" 2>"$tmp/race.$i.err"
+    echo $? > "$tmp/race.$i.status"
+  ) &
+  pids+=($!)
+done
+for pid in "${pids[@]}"; do wait "$pid"; done
+FAKE_DOCKER_SLEEP=0
+broken=""
+for i in $(seq 1 "$runs"); do
+  [[ "$(cat "$tmp/race.$i.status")" =~ ^(0|126)$ && "$(valid_json "$tmp/race.$i.out")" == valid && \
+    "$(grep -c . "$tmp/race.$i.out")" == 1 ]] || broken="$broken $i"
+done
+check "contention: every run gives one JSON result" "" "$broken"
+check "contention: lock free afterwards" removed "$(lock)"
 
 # The timeout includes the image build.
 start=$SECONDS

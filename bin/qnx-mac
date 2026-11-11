@@ -436,21 +436,67 @@ shell_quote() {
   printf "'%s'" "${quoted%x}"
 }
 
-# The EXIT trap of a run that holds the lock: stops QEMU and removes the lock, then exits with the
-# run's status. Nothing in it may fail, because under set -e a failing command would end the trap
-# early, with the wrong status and the lock left behind.
+# Takes the VM lock, and keeps it for as long as this shell's file descriptor 9 stays open. It is a
+# flock on a file, which the kernel releases when the last open descriptor closes: a run killed
+# outright, or a rebooted Mac, can't leave it behind, so nobody has to break a stale lock, and no
+# process can remove a lock that another one has just taken.
+vm_lock_take() {
+  exec 9>>"$vm/vm.lock"
+  perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 2; flock($f, LOCK_EX | LOCK_NB) or exit 1; exit 0'
+}
+
+# Whether a process is still the QEMU recorded earlier: same process id, same start time, same
+# program. A bare process id isn't enough: after a reboot it may be something else entirely.
+# Usage: qemu_is_alive <process id> <start time from ps -o lstart=>
+qemu_is_alive() {
+  local info
+  [[ -n "$1" && -n "$2" ]] || return 1
+  info="$(ps -p "$1" -o lstart=,command= 2>/dev/null || true)"
+  [[ -n "$info" && "$info" == "$2"* && "$info" == *qemu-system-aarch64* ]]
+}
+
+# Stops a QEMU a one-shot run left behind when something killed it outright. Only an exclusive lock
+# holder may call this, so the QEMU can't be another run's.
+stop_orphan_qemu() {
+  local file="$vm/oneshot-qemu" pid started i
+  pid="$(sed -n 1p "$file" 2>/dev/null || true)"
+  started="$(sed -n 2p "$file" 2>/dev/null || true)"
+  if qemu_is_alive "$pid" "$started"; then
+    kill "$pid" 2>/dev/null || true
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.5
+    done
+  fi
+  rm -f "$file" || true
+}
+
+# The EXIT trap of a run: stops QEMU, then exits with the run's status. It must print a JSON result
+# for --json if nothing else has. Nothing in it may fail, because under set -e a failing command would
+# end the trap early, with the wrong status. A run that ends without a result (RUN_RESULT stays 0)
+# can't report its program's status, so anything other than an interrupt becomes 126.
 run_cleanup() {
   local status=$?
   if [[ -n "${QEMU_PID:-}" ]]; then kill "$QEMU_PID" 2>/dev/null || true; fi
-  if [[ -n "${RUN_VM:-}" ]]; then rm -rf "$RUN_VM/lock" || true; fi
+  if [[ -n "${RUN_VM:-}" ]]; then rm -f "$RUN_VM/oneshot-qemu" || true; fi
+  if [[ "${RUN_RESULT:-0}" == 0 && $status != 0 ]]; then
+    local error
+    case "$status" in
+      130 | 143) error="interrupted" ;;
+      *) status=126; error="qnx-mac stopped before it could run the program; see its standard error" ;;
+    esac
+    if [[ "${RUN_JSON:-0}" == 1 ]]; then
+      printf '{"ok":false,"exit_code":%d,"error":%s}\n' "$status" "$(json_string "$error")" || true
+    fi
+  fi
   exit "$status"
 }
 
 # Ends a run that qnx-mac itself couldn't carry out with status 126, so a script can tell it from the
-# program's own status, and with --json also prints the error as a JSON result. It reads the json
-# setting of run_program, which calls it (bash locals are visible in the functions they call).
+# program's own status, and with --json also prints the error as a JSON result.
 run_fail() {
-  if [[ "${json:-0}" == 1 ]]; then
+  RUN_RESULT=1
+  if [[ "${RUN_JSON:-0}" == 1 ]]; then
     printf '{"ok":false,"exit_code":126,"error":%s}\n' "$(json_string "$1")"
   else
     printf 'qnx-mac: %s\n' "$1" >&2
@@ -460,11 +506,15 @@ run_fail() {
 
 run_program() {
   local timeout=300 console=0 json=0 files=() unknown=""
+  # From here on the run ends through run_cleanup, which reads these globals: the trap runs after this
+  # function returns.
+  RUN_JSON=0 RUN_RESULT=0 QEMU_PID="" RUN_VM=""
+  trap run_cleanup EXIT
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --timeout) [[ $# -ge 2 ]] || run_fail "--timeout needs a number of seconds"; timeout="$2"; shift ;;
       --console) console=1 ;;
-      --json) json=1 ;;
+      --json) json=1; RUN_JSON=1 ;;
       --file) [[ $# -ge 2 ]] || run_fail "--file needs a file"; files+=("$2"); shift ;;
       --) shift; break ;;
       # Reported after the loop, so that a --json after it still applies.
@@ -501,35 +551,15 @@ run_program() {
   local vm="$QNX_MAC_HOME/vm"
   mkdir -p "$vm"
   # One virtual machine at a time: the image directory and console log are shared.
-  if ! mkdir "$vm/lock" 2>/dev/null; then
+  if ! vm_lock_take; then
     local holder
-    holder="$(cat "$vm/lock/pid" 2>/dev/null || true)"
-    if [[ -z "$holder" ]]; then
-      # Another run may have just made the lock and not written its process id yet.
-      sleep 1
-      holder="$(cat "$vm/lock/pid" 2>/dev/null || true)"
-    fi
-    if [[ -n "$holder" ]] && kill -0 "$holder" 2>/dev/null; then
-      run_fail "another qnx-mac run (process $holder) is using the virtual machine"
-    fi
-    # A run killed outright (kill -9) leaves its QEMU running with the disk image open.
-    local stale
-    stale="$(cat "$vm/lock/qemu.pid" 2>/dev/null || true)"
-    if [[ -n "$stale" && "$(ps -p "$stale" -o comm= 2>/dev/null || true)" == *qemu-system-aarch64 ]]; then
-      kill "$stale" 2>/dev/null || true
-      local i
-      for i in 1 2 3 4 5 6 7 8 9 10; do
-        kill -0 "$stale" 2>/dev/null || break
-        sleep 0.5
-      done
-    fi
-    rm -rf "$vm/lock"
-    mkdir "$vm/lock" 2>/dev/null || run_fail "another qnx-mac run took the virtual machine at the same time; try again"
+    holder="$(cat "$vm/vm.lock.owner" 2>/dev/null || true)"
+    run_fail "another qnx-mac run${holder:+ (process $holder)} is using the virtual machine"
   fi
-  echo $$ > "$vm/lock/pid"
-  # The trap runs after this function returns, so run_cleanup reads globals.
-  QEMU_PID="" RUN_VM="$vm"
-  trap run_cleanup EXIT
+  echo $$ > "$vm/vm.lock.owner"
+  # A run killed outright (kill -9) leaves its QEMU running with the disk image open.
+  stop_orphan_qemu
+  RUN_VM="$vm"
 
   say() {
     [[ "$json" == 1 ]] || printf 'qnx-mac: %s\n' "$*" >&2
@@ -582,7 +612,7 @@ EOF
   in_container --init -e TINI_KILL_PROCESS_GROUP=1 --mount "$(bind_mount "$vm" "$vm")" -w "$vm/image" -- bash -c \
     'source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null; exec mkqnximage "$@"' _ \
     --type=qemu --arch=aarch64le --noprompt --ssh-ident=none --hostname=qnx-mac ${force[@]+"${force[@]}"} --build \
-    </dev/null >"$vm/image-build.log" 2>&1 || build_status=$?
+    </dev/null >"$vm/image-build.log" 2>&1 9>&- || build_status=$?
   # docker then exits 130 rather than dying of the signal, so bash wouldn't stop by itself.
   [[ $build_status != 130 ]] || exit 130
   if [[ $build_status != 0 ]]; then
@@ -599,16 +629,18 @@ EOF
     -drive file="$vm/image/output/disk-qemu.vmdk",if=none,id=drv0 -device virtio-blk-device,drive=drv0 \
     -netdev user,id=net0,restrict=on -device virtio-net-device,netdev=net0 \
     -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-device,rng=rng0 \
-    -kernel "$vm/image/output/ifs.bin" -serial file:"$vm/console.log" </dev/null >"$vm/qemu.log" 2>&1 &
+    -kernel "$vm/image/output/ifs.bin" -serial file:"$vm/console.log" </dev/null >"$vm/qemu.log" 2>&1 9>&- &
   QEMU_PID=$!
   # Stop bash from tracking QEMU as a job, so that it doesn't print "Terminated: 15 qemu-system-..."
   # when the watcher or the trap kills it. qnx-mac only ever kills it by PID.
   disown
-  echo "$QEMU_PID" > "$vm/lock/qemu.pid"
+  # Recorded so that the next run can stop this QEMU if this one is killed outright.
+  { echo "$QEMU_PID"; ps -p "$QEMU_PID" -o lstart= 2>/dev/null || true; } > "$vm/oneshot-qemu"
 
   local status=0
   perl "$root/libexec/qnx-mac/watch-console.pl" "$vm/console.log" "$token" "$QEMU_PID" "$timeout" \
-    "$console" "$json" "$started" || status=$?
+    "$console" "$json" "$started" 9>&- || status=$?
+  RUN_RESULT=1
   if [[ $status == 125 && -s "$vm/qemu.log" ]]; then
     sed 's/^/qemu: /' "$vm/qemu.log" >&2
   fi
