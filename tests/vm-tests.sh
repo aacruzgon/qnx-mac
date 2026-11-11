@@ -55,7 +55,7 @@ if [[ "$before" == *'"state":"running"'* || "$before" == *'"state":"starting"'* 
   echo "vm-tests: a persistent VM is already running; stop it first (qnx-mac vm stop)" >&2
   exit 2
 fi
-trap '"$qnx_mac" vm stop >/dev/null 2>&1' EXIT
+trap '"$qnx_mac" vm stop >/dev/null 2>&1; QNX_MAC_HOME="$out/home with space" "$qnx_mac" vm stop >/dev/null 2>&1' EXIT
 
 # shellcheck disable=SC2012  # only compared with itself
 ssh_before="$(ls -l "$HOME/.ssh" 2>/dev/null | shasum)"
@@ -284,6 +284,19 @@ check "one-shot: carriage returns are kept" "$cr_output" "$(json "$result" stdou
 run "$probe" abort
 check "one-shot: a crash gives 128+signal" 134 "$status"
 check "one-shot: the shell's message stays out" "" "$(json "$result" stderr)"
+
+# A space in QNX_MAC_HOME, with the real image builds: mkqnximage can't build in such a directory.
+spaced="$out/home with space"
+rm -rf "$spaced"
+mkdir -p "$spaced"
+QNX_MAC_HOME="$spaced" "$qnx_mac" run --json "$probe" exit 5 >"$result" 2>"$out/vm-tests.err"
+check "a space in QNX_MAC_HOME: a one-shot run" "5 one-shot" "$? $(json "$result" vm)"
+QNX_MAC_HOME="$spaced" "$qnx_mac" vm start --json >"$result" 2>"$out/vm-tests.err"
+check "a space in QNX_MAC_HOME: vm start" true "$(json "$result" ok)"
+QNX_MAC_HOME="$spaced" "$qnx_mac" run --json "$probe" exit 6 >"$result" 2>"$out/vm-tests.err"
+check "a space in QNX_MAC_HOME: a run in the persistent VM" "6 persistent" "$? $(json "$result" vm)"
+QNX_MAC_HOME="$spaced" "$qnx_mac" vm stop >/dev/null 2>&1
+rm -rf "$spaced"
 
 if [[ $failures -gt 0 ]]; then
   echo "vm-tests: $failures FAILED"

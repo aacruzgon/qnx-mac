@@ -455,6 +455,16 @@ build() {
 
 # ------------------------------------------------------------------------------------------------- run
 
+# mkqnximage can't build in a directory whose path has a space, which $QNX_MAC_HOME may have. In the
+# container, the image builds reach $QNX_MAC_HOME/vm through this link instead, and the files they
+# add to the image are named by it. Usage: in_container ... -- bash -c "$VM_BUILD_SCRIPT" _ <vm dir> <mkqnximage options>
+CONTAINER_VM=/tmp/qnx-mac-vm
+# shellcheck disable=SC2016  # expanded in the container
+VM_BUILD_SCRIPT='ln -sfn "$1" '"$CONTAINER_VM"' && cd "'"$CONTAINER_VM"'${PWD#"$1"}" || exit 1
+shift
+source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null
+exec mkqnximage "$@"'
+
 # Quote a word for the QNX shell that runs the program at boot.
 shell_quote() {
   # The x keeps $(...) from removing trailing newlines.
@@ -749,7 +759,7 @@ EOF
   local entry
   : > "$vm/image/local/snippets/system_files.custom"
   for entry in "$vm/payload"/* "$vm/payload/.qnx-mac-run"; do
-    echo "[perms=755] qnx-mac/$(basename "$entry")=$entry" >> "$vm/image/local/snippets/system_files.custom"
+    echo "[perms=755] qnx-mac/$(basename "$entry")=$CONTAINER_VM/payload/$(basename "$entry")" >> "$vm/image/local/snippets/system_files.custom"
   done
   cat > "$vm/image/local/snippets/post_start.custom" <<EOF
 # Written by qnx-mac run: runs the program once QNX has started, between markers the Mac watches for.
@@ -769,9 +779,8 @@ EOF
   # docker passes Ctrl-C only to the container's first process, so mkqnximage's own processes kept
   # building. With --init and this setting, tini passes it to all of them.
   local build_status=0
-  # shellcheck disable=SC2016  # expanded in the container
   run_wait --log "$vm/image-build.log" in_container --init -e TINI_KILL_PROCESS_GROUP=1 --mount "$(bind_mount "$vm" "$vm")" -w "$vm/image" -- bash -c \
-    'source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null; exec mkqnximage "$@"' _ \
+    "$VM_BUILD_SCRIPT" _ "$vm" \
     --type=qemu --arch=aarch64le --noprompt --ssh-ident=none --hostname=qnx-mac ${force[@]+"${force[@]}"} --build \
     || build_status=$?
   # docker then exits 130 rather than dying of the signal, so bash wouldn't stop by itself.
@@ -1155,14 +1164,13 @@ vm_build_image() {
   [[ -f "$VM_P/image/local/options" ]] || force=(--force)
   # docker waits in the background so that vm start's traps can interrupt it; see run_program.
   local build_status=0 build_pid
-  # shellcheck disable=SC2016  # expanded in the container
   # The redirections are inside the subshell: on the function call, bash would keep copies of the
   # descriptors they replace (the VM lock among them), which docker would inherit.
   (
     exec </dev/null >"$VM_P/image-build.log" 2>&1 6>&- 7>&- 9>&-
     in_container --init -e TINI_KILL_PROCESS_GROUP=1 --mount "$(bind_mount "$VM_HOME" "$VM_HOME")" -w "$VM_P/image" -- bash -c \
-      'source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null; exec mkqnximage "$@"' _ \
-      "${VM_MKQNXIMAGE_OPTIONS[@]}" --ssh-ident="$VM_KEY.pub" ${force[@]+"${force[@]}"} --build
+      "$VM_BUILD_SCRIPT" _ "$VM_HOME" \
+      "${VM_MKQNXIMAGE_OPTIONS[@]}" --ssh-ident="$CONTAINER_VM/persistent/id_ed25519.pub" ${force[@]+"${force[@]}"} --build
   ) &
   build_pid=$!
   VM_BUILD_PID=$build_pid

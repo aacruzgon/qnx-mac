@@ -246,7 +246,7 @@ check "no -nic none" "" "$(grep -x -- '-nic' "$tmp/qemu-args")"
 args=("it's __BIN_PATH__" $'cont\\\nnext' $'line1\n#define FOO bar' $'trail\n' '' '$HOME `x` *')
 FAKE_QEMU=exit:0 run "$tmp/prog" "${args[@]}"
 snippets="$home/vm/image/local/snippets"
-check "the program goes in /system/qnx-mac" 1 "$(grep -c "^\[perms=755\] qnx-mac/prog=" "$snippets/system_files.custom")"
+check "the program goes in /system/qnx-mac" 1 "$(grep -c "^\[perms=755\] qnx-mac/prog=/tmp/qnx-mac-vm/payload/prog$" "$snippets/system_files.custom")"
 check "no arguments in the preprocessed snippet" "" "$(grep -e BIN_PATH -e define "$snippets/post_start.custom")"
 check "arguments reach the command line verbatim" "$(printf '[%s]\n' /system/qnx-mac/prog "${args[@]}")" \
   "$(sed -e '1,6d' -e '$d' -e "s/^exec /printf '[%s]\\\\n' /" "$home/vm/payload/.qnx-mac-run" | /bin/sh)"
@@ -461,7 +461,8 @@ check "the state file records the port" "$port" "$(sed -n 's/^ssh_port=//p' "$vm
 check "the private key is mode 600" 600 "$(stat -f %Lp "$vm/id_ed25519")"
 check "the VM's disk is read as raw" 1 "$(grep -c "^file=$vm/image/output/disk-qemu,format=raw," "$tmp/qemu-args")"
 check "the public key is mode 600" 600 "$(stat -f %Lp "$vm/id_ed25519.pub")"
-check "the image build has this VM's key" 1 "$(grep -c -- "--ssh-ident=$vm/id_ed25519.pub" "$tmp/docker-args")"
+# The container reaches the VM's directory through a link with no space in its path (see below).
+check "the image build has this VM's key" 1 "$(grep -c -- "_ $home/vm .*--ssh-ident=/tmp/qnx-mac-vm/persistent/id_ed25519.pub" "$tmp/docker-args")"
 check "the image build names sshd-auth" 1 "$(grep -c 'sshd-auth' "$tmp/docker-args" | head -1)"
 check "sshd-auth comes from the SDP" 1 "$(grep -c 'usr/libexec/sshd-auth' "$vm/image/local/snippets/system_files.custom")"
 # Only root, with the VM's key: the image also has a qnxuser account with a known password.
