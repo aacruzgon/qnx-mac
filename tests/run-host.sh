@@ -843,6 +843,29 @@ FAKE_PROG=crash run --json "$tmp/prog"
 check "an unwritable store: the program's status" "139 null" "$status $(core_field id)"
 check "an unwritable store: says why" "the core store couldn't take it" "$(core_field skipped | cut -c1-31)"
 check "an unwritable store: the core is left on QNX" 1 "$(find "$tmp/dumper" -type f | grep -c .)"
+# core pull: the cores in dumper's directory that no run kept (a program started by hand, a child of
+# a run's program), each removed from QNX once it is kept.
+rm -rf "$home/cores" "$tmp/dumper"
+mkdir -p "$tmp/dumper"
+echo a > "$tmp/dumper/app-123.core"
+echo b > "$tmp/dumper/old.core"
+echo c > "$tmp/dumper/notes.txt"
+pull() { QNX_MAC_HOME="$home" "$root/bin/qnx-mac" core pull "$@" >"$tmp/out" 2>"$tmp/err"; status=$?; }
+pull --json
+check "core pull: both cores" "0 2" "$status $(perl -MJSON::PP -e 'local $/; print scalar @{JSON::PP->new->decode(<STDIN>)->{pulled}}' < "$tmp/out")"
+check "core pull: named after the program, with the pid" yes "$([[ "$(core_ids)" =~ ^app-[0-9]{8}-[0-9]{6}-123\ old-[0-9]{8}-[0-9]{6}\ $ ]] && echo yes || echo "no: $(core_ids)")"
+check "core pull: kept intact" a "$(cat "$home/cores"/app-*/core)"
+check "core pull: removed from QNX, other files left" notes.txt "$(ls "$tmp/dumper")"
+check "core pull: no binary for a pulled core" "null persistent /data/var/dumper/app-123.core" \
+  "$(id="$(cd "$home/cores" && echo app-*)"; for f in program_copy vm qnx_path; do printf '%s ' "$(info_field "$id" "$f")"; done | sed 's/ $//')"
+pull --json /data/var/dumper/missing.core
+check "core pull: a missing core: 126" 126 "$status"
+check "core pull: a missing core: says which" /data/var/dumper/missing.core \
+  "$(perl -MJSON::PP -e 'local $/; print JSON::PP->new->decode(<STDIN>)->{failed}[0]{qnx_path}' < "$tmp/out")"
+pull relative.core
+check "core pull: a relative path: 1" "1 1" "$status $(grep -c 'needs an absolute path' "$tmp/err")"
+pull
+check "core pull: nothing there" "0 1" "$status $(grep -c 'no core files in /data/var/dumper' "$tmp/err")"
 rm -rf "$home/cores" "$tmp/dumper"
 FAKE_PROG=bytes run --json "$tmp/prog"
 check "run: bad UTF-8 and control characters: valid JSON" valid "$(valid_json "$tmp/out")"
@@ -1369,6 +1392,8 @@ check "run during vm start: says starting" 1 "$(grep -c 'still starting' "$tmp/o
 sed -i '' -e 's/^state=starting/state=running/' -e '/^owner=/d' "$vm/state"
 vm_cmd stop
 check "stopped afterwards: QEMU gone" stopped "$(qemu_left2 "$pid")"
+QNX_MAC_HOME="$home" "$root/bin/qnx-mac" core pull --json >"$tmp/out" 2>"$tmp/err"
+check "core pull without a VM: 126, says so" "126 1" "$? $(grep -c 'no persistent VM is running' "$tmp/out")"
 
 if [[ $failures -gt 0 ]]; then
   echo "run-host: $failures FAILED"

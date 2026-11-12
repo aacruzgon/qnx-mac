@@ -200,6 +200,150 @@ else
   echo "skip build cases: no target files (run qnx-mac setup --sync-only)"
 fi
 
+# --------------------------------------------------------------------------------------------- core
+
+# A core store made by hand: two cores of prog kept by runs, one pulled from QNX without its binary.
+corehome="$work/core home"
+# make_core <id> <created epoch> <program or ""> [<signal>]
+make_core() {
+  local dir="$corehome/cores/$1" program="$3"
+  mkdir -p "$dir"
+  printf 'core of %s\n' "$1" > "$dir/core"
+  local copy=null
+  if [[ -n "$program" ]]; then
+    mkdir -p "$dir/program"
+    echo binary > "$dir/program/prog"
+    echo library > "$dir/program/libx.so"
+    copy="\"$dir/program/prog\""
+  fi
+  printf '{"id":"%s","created":"2026-11-12T10:00:0%s-0500","created_epoch":%s,"program":%s,"name":"%s","program_copy":%s,"files":[],"file_copies":%s,"args":["a"],"signal":"%s","exit_code":139,"pid":%s,"vm":"persistent","qnx_path":"/data/var/dumper/prog.core","bytes":%s,"build_id":null}\n' \
+    "$1" "${2: -1}" "$2" "$([[ -n "$program" ]] && echo "\"$program\"" || echo null)" "${1%%-*}" "$copy" \
+    "$([[ -n "$program" ]] && echo "[\"$dir/program/libx.so\"]" || echo '[]')" "${4:-SIGSEGV}" "${1##*-}" \
+    "$(wc -c < "$dir/core" | tr -d ' ')" > "$dir/info.json"
+}
+make_core prog-20261112-100001-11 1794500001 /work/prog
+make_core prog-20261112-100002-22 1794500002 /work/prog SIGABRT
+make_core other-20261112-100003-33 1794500003 ""
+core() { QNX_MAC_HOME="$corehome" "$qnx_mac" core "$@"; }
+
+out="$work/core.out"
+core list --json >"$out" 2>&1
+is_json && [[ "$(python3 -c 'import json,sys; print(" ".join(c["id"] for c in json.load(sys.stdin)["cores"]))' <"$out")" == \
+  "other-20261112-100003-33 prog-20261112-100002-22 prog-20261112-100001-11" ]]
+verdict "core list --json: newest first"
+python3 -c 'import json,sys; c = json.load(sys.stdin)["cores"]; assert [x["has_binary"] for x in c] == [False, True, True]; assert c[1]["binary"].endswith("/program/prog"); assert c[1]["files"][0].endswith("/libx.so"); assert c[0]["binary"] is None; assert c[2]["core"].endswith("/prog-20261112-100001-11/core")' <"$out"
+verdict "core list --json: the kept binaries and files"
+core list >"$out" 2>&1
+[[ "$(sed -n 1p "$out")" == ID* && "$(grep -c '^prog-20261112-10000[12]' "$out")" == 2 ]] && grep -q 'other (pulled from QNX)' "$out" && grep -q '^3 core files' "$out"
+verdict "core list: a table"
+core export prog-20261112-100002 "$work/export" >"$out" 2>"$work/core.err"
+[[ -f "$work/export/prog-20261112-100002-22/core" && -f "$work/export/prog-20261112-100002-22/info.json" &&
+  -f "$work/export/prog-20261112-100002-22/program/prog" && "$(cat "$out")" == "$work/export/prog-20261112-100002-22" ]]
+verdict "core export: an abbreviated id, with its binaries and info.json"
+[[ "$(stat -f %Lp "$work/export/prog-20261112-100002-22/core")" == "$(stat -f %Lp "$corehome/cores/prog-20261112-100002-22/core")" ]]
+verdict "core export: the core keeps its mode"
+core export prog-20261112-100002 "$work/export" >"$out" 2>&1
+[[ $? == 1 ]] && grep -q 'exists already' "$out"
+verdict "core export: an existing copy is refused"
+core export latest "$work/export" >"$out" 2>&1
+[[ -f "$work/export/other-20261112-100003-33/core" ]]
+verdict "core export latest: the newest"
+core rm prog-2026 >"$out" 2>&1
+[[ $? == 1 ]] && grep -q 'ambiguous core id prog-2026: it starts prog-20261112-100002-22, prog-20261112-100001-11' "$out" &&
+  [[ -d "$corehome/cores/prog-20261112-100001-11" ]]
+verdict "core rm: an ambiguous prefix is refused, and nothing removed"
+core rm --json nosuch >"$out" 2>&1
+[[ $? == 1 ]] && is_json && [[ "$(json_field ok)" == False ]] && grep -q 'no kept core file has the id nosuch' "$out"
+verdict "core rm: an unknown id: exit 1, JSON"
+core rm prog-20261112-100001-11 nosuch >"$out" 2>&1
+[[ $? == 1 && -d "$corehome/cores/prog-20261112-100001-11" ]]
+verdict "core rm: every id is checked before any is removed"
+core debug other >"$out" 2>&1
+[[ $? == 1 ]] && grep -q "was pulled from QNX, so the binary that crashed wasn't kept" "$out"
+verdict "core debug: a core without its binary needs a program"
+core show --json --max-frames 0 latest >"$out" 2>&1
+[[ $? == 1 ]] && is_json && grep -q 'max-frames needs a whole number from 1 to 200' "$out"
+verdict "core show: --max-frames out of range"
+core rm --json prog-20261112-100001 >"$out" 2>&1
+is_json && [[ "$(python3 -c 'import json,sys; print(json.load(sys.stdin)["removed"])' <"$out")" == "['prog-20261112-100001-11']" &&
+  ! -e "$corehome/cores/prog-20261112-100001-11" ]]
+verdict "core rm: a unique prefix"
+# core show reads GDB/MI from qnx-mac debug --interpreter mi2: here a stand-in for qnx-mac that answers
+# as GDB did for a real core (two threads, the first one crashed), so the reading of MI is checked on
+# the Mac. The helper is called directly, with the stand-in in place of bin/qnx-mac.
+make_core prog-20261112-100004-44 1794500004 /work/prog
+cat > "$work/fake-qnx-mac" <<'EOF'
+#!/usr/bin/perl
+# Usage: fake-qnx-mac debug --interpreter mi2 [--force] --core <core> [--file <f>]... <program>
+$| = 1;
+open(my $log, '>', "$ENV{FAKE_SHOW_LOG}") or die;
+print $log join("\0", @ARGV), "\n";
+print STDERR "qnx-mac: warning: QNX's libc.so.6 in the core differ from the Mac's copies\n";
+if (defined $ENV{QNX_MAC_DEBUG_CORE_CHECK_FILE}) { open(my $c, '>', $ENV{QNX_MAC_DEBUG_CORE_CHECK_FILE}); print $c "match\n" }
+print qq(=thread-group-added,id="i1"\n~"Core was generated by `/tmp/qnx-mac-0123/prog a'.\\n"\n);
+print qq(~"Program terminated with signal SIGSEGV, Segmentation fault.\\n"\n~"warning: exec file is newer than core file.\\n"\n(gdb) \n);
+while (my $line = <STDIN>) {
+    if ($line =~ /^-thread-info/) {
+        print qq(^done,threads=[{id="1",target-id="Thread 1",frame={level="0",func="SignalKill"},state="stopped"},{id="2",target-id="Thread 2",name="worker \\"w\\"",state="stopped"}],current-thread-id="1"\n(gdb) \n);
+    } elsif ($line =~ /^-stack-list-frames --thread 1 /) {
+        print qq(^done,stack=[frame={level="0",addr="0x0000004989edc288",func="SignalKill",file="/builds/lib/c/SignalKill.S",fullname="/builds/lib/c/SignalKill.S",line="7",arch="aarch64"},frame={level="1",addr="0x0000002e428ce8a0",func="main",file="tests/debug/threads.cpp",fullname="/w/tests/debug/threads.cpp",line="49",arch="aarch64"}]\n(gdb) \n);
+    } elsif ($line =~ /^-stack-list-frames --thread 2 0 (\d+)/) {
+        my $n = $1 + 1;
+        print '^done,stack=[' . join(',', map { qq(frame={level="$_",addr="0x10",func="f$_",from="/proc/boot/libc.so.6"}) } 0 .. $n - 1) . "]\n(gdb) \n";
+    } elsif ($line =~ /^-stack-list-arguments --thread 1 /) {
+        print qq(^done,stack-args=[frame={level="0",args=[]},frame={level="1",args=[{name="argc",type="int",value="2"},{name="argv",type="char **",value="0x486fa22bf8"}]}]\n(gdb) \n);
+    } elsif ($line =~ /^-stack-list-arguments/) {
+        print qq(^done,stack-args=[]\n(gdb) \n);
+    } elsif ($line =~ /^-gdb-exit/) {
+        print "^exit\n";
+        exit 0;
+    }
+}
+EOF
+chmod +x "$work/fake-qnx-mac"
+show() { FAKE_SHOW_LOG="$work/show.args" QNX_MAC_HOME="$corehome" perl "$root/libexec/qnx-mac/core-store.pl" show "$corehome/cores" "$@"; }
+show 1 3 "$work/fake-qnx-mac" prog-20261112-100004 >"$out" 2>"$work/core.err"
+is_json && python3 - "$out" <<'EOF'
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert r["ok"] and r["id"] == "prog-20261112-100004-44", r
+assert r["signal"] == "SIGSEGV" and r["faulting_thread"] == 1 and r["build_id_match"] is True, r
+assert r["qnx_command"] == "/tmp/qnx-mac-0123/prog a" and r["args"] == ["a"] and r["pid"] == 44, r
+t1, t2 = r["threads"]
+assert [f["function"] for f in t1["frames"]] == ["SignalKill", "main"] and t1["more_frames"] is False, t1
+assert t1["frames"][1] == {"level": 1, "function": "main", "file": "tests/debug/threads.cpp", "line": 49, "address": "0x0000002e428ce8a0", "library": None}, t1
+assert t2["name"] == 'worker "w"' and len(t2["frames"]) == 3 and t2["more_frames"] is True and t2["frames"][0]["library"] == "/proc/boot/libc.so.6", t2
+assert r["warnings"] == ["QNX's libc.so.6 in the core differ from the Mac's copies", "warning: exec file is newer than core file."], r["warnings"]
+assert r["binary"].endswith("/prog-20261112-100004-44/program/prog") and r["program"] == "/work/prog", r
+EOF
+verdict "core show --json: threads, frames, the faulting thread, warnings, from GDB/MI"
+[[ "$(tr '\0' ' ' < "$work/show.args")" == "debug --interpreter mi2 --core $corehome/cores/prog-20261112-100004-44/core --file $corehome/cores/prog-20261112-100004-44/program/libx.so $corehome/cores/prog-20261112-100004-44/program/prog" ]]
+verdict "core show: opens the kept core with the kept binary and its files"
+show 0 50 "$work/fake-qnx-mac" latest >"$out" 2>"$work/core.err"
+grep -q '^Thread 1 (the one that crashed):' "$out" && grep -qF '#1  0x0000002e428ce8a0 main (argc=2, argv=0x486fa22bf8) at tests/debug/threads.cpp:49' "$out" &&
+  grep -q '^core prog-20261112-100004-44: /work/prog a$' "$out" && grep -q '^  warning: QNX' "$out"
+verdict "core show: a readable backtrace with arguments"
+printf '#!/bin/sh\necho "qnx-mac: the container runtime isn'"'"'t running: start OrbStack or Docker Desktop" >&2\nexit 126\n' > "$work/broken-qnx-mac"
+chmod +x "$work/broken-qnx-mac"
+show 1 50 "$work/broken-qnx-mac" latest >"$out" 2>&1
+[[ $? == 126 ]] && is_json && grep -q "container runtime isn't running" "$out"
+verdict "core show: qnx-mac debug's failure is the result, with 126"
+core rm --all >"$out" 2>&1
+core list --json >"$out" 2>&1
+[[ "$(python3 -c 'import json,sys; r = json.load(sys.stdin); print(len(r["cores"]), r["bytes_total"])' <"$out")" == "0 0" ]]
+verdict "core rm --all: an empty store"
+core list >"$out" 2>&1
+grep -q 'no core files are kept' "$out"
+verdict "core list: says when there are none"
+core show nosuch >"$out" 2>&1
+[[ $? == 1 ]]
+verdict "core show: no cores: exit 1"
+core bogus >"$out" 2>&1
+[[ $? == 2 ]] && grep -q 'qnx-mac core list' "$out"
+verdict "core: an unknown command shows the usage"
+[[ "$(stat -f %Lp "$corehome/cores")" == 700 ]]
+verdict "core: the store is private"
+
 if [[ $failures -gt 0 ]]; then
   echo "cli: $failures FAILED"
   exit 1

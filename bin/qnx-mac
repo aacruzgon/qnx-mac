@@ -128,6 +128,31 @@ Usage:
                                    does (repeatable; not with --attach or --core)
       --interpreter mi2|dap        Speak GDB/MI or DAP on standard input and output, for an editor.
                                    Nothing else is written to standard output
+  qnx-mac core list [--json]       List the core files that crashes left, newest first. qnx-mac run
+                                   keeps each one with a copy of the binary that crashed: the 20
+                                   newest, 1 GB in all, in $QNX_MAC_HOME/cores. Each core command
+                                   exits 0, 1 for an id that names no kept core (or several), or
+                                   126 when the work couldn't be done
+  qnx-mac core show [options] <id | core file> [<program>]
+                                   What crashed and where: the signal, the thread that got it and
+                                   every thread's backtrace, from GDB in the container; needs no
+                                   VM. An id may be shortened to any unique start of it, or be
+                                   latest; a core file on the Mac needs its program
+      --json                       Print one JSON result
+      --max-frames <n>             Frames per thread (1 to 200; default 50)
+  qnx-mac core debug [--interpreter mi2|dap] <id> [<program>]
+                                   Open GDB at the crash with the binary that crashed, as qnx-mac
+                                   debug --core does, and exit with its status. A program is
+                                   needed only for a core pulled from QNX, which has no kept binary
+  qnx-mac core pull [--json] [<path on QNX>...]
+                                   Copy core files from the persistent VM's /data/var/dumper (all
+                                   of them by default) into the store, and remove them from QNX:
+                                   crashes of programs that qnx-mac run didn't start
+  qnx-mac core rm [--json] <id>... | --all
+                                   Remove kept core files
+  qnx-mac core export <id> <directory>
+                                   Copy a kept core, its binaries and info.json to
+                                   <directory>/<id>, for a bug report: it holds the process's memory
   qnx-mac cargo [options] <cargo command> [cargo arguments...]
                                    Run cargo for QNX 8.0 aarch64le (aarch64-unknown-qnx): std built
                                    from the toolchain's rust-src, linked by qnx-clang, C code from
@@ -2551,6 +2576,194 @@ debug_command() {
   return "$status"
 }
 
+# ------------------------------------------------------------------------------------------------ core
+
+# qnx-mac core: the core files that crashes left. qnx-mac run keeps each one in $CORE_STORE with a copy
+# of the binary that crashed (libexec/qnx-mac/CoreStore.pm); libexec/qnx-mac/core-store.pl lists,
+# shows, removes and exports them, and core debug opens one with qnx-mac debug. An id is a kept
+# core's id, any unique prefix of one, or latest. Exit status: 0, 1 for a bad id or bad arguments,
+# 126 when the work couldn't be done; core debug exits with GDB's, as qnx-mac debug does.
+
+core_store() {
+  QNX_MAC_LLVM="$QNX_MAC_LLVM" perl "$root/libexec/qnx-mac/core-store.pl" "$@"
+}
+
+# Ends a core command with a message, as JSON with --json. Usage: core_error <json 0|1> <status> <message>
+core_error() {
+  if [[ "$1" == 1 ]]; then
+    printf '{"ok":false,"error":%s}\n' "$(json_string "$3")"
+  else
+    printf 'qnx-mac: %s\n' "$3" >&2
+  fi
+  exit "$2"
+}
+
+core_list() {
+  local json=0 arg
+  for arg in "$@"; do [[ "$arg" != --json ]] || json=1; done
+  for arg in "$@"; do [[ "$arg" == --json ]] || core_error "$json" 1 "usage: qnx-mac core list [--json]"; done
+  core_store list "$CORE_STORE" "$json"
+}
+
+core_show() {
+  local json=0 max=50 force=() rest=() arg
+  for arg in "$@"; do [[ "$arg" != --json ]] || json=1; done
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --json) ;;
+      --force) force=(--force) ;;
+      --max-frames)
+        [[ $# -ge 2 && "$2" =~ ^[1-9][0-9]{0,2}$ && "$2" -le 200 ]] || core_error "$json" 1 "--max-frames needs a whole number from 1 to 200"
+        max="$2"
+        shift ;;
+      --) shift; rest+=("$@"); break ;;
+      -*) core_error "$json" 1 "unknown core show option: $1" ;;
+      *) rest+=("$1") ;;
+    esac
+    shift
+  done
+  [[ ${#rest[@]} -ge 1 && ${#rest[@]} -le 2 ]] ||
+    core_error "$json" 1 "usage: qnx-mac core show [--json] [--max-frames <n>] [--force] <id | core file> [<program>]"
+  core_store show "$CORE_STORE" "$json" "$max" "$root/bin/qnx-mac" ${force[@]+"${force[@]}"} "${rest[@]}"
+}
+
+core_debug() {
+  local interpreter="" force=() rest=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --interpreter) [[ $# -ge 2 ]] || core_error 0 1 "--interpreter needs mi2 or dap"; interpreter="$2"; shift ;;
+      --interpreter=*) interpreter="${1#*=}" ;;
+      --force) force=(--force) ;;
+      --) shift; rest+=("$@"); break ;;
+      -*) core_error 0 1 "unknown core debug option: $1" ;;
+      *) rest+=("$1") ;;
+    esac
+    shift
+  done
+  [[ ${#rest[@]} -ge 1 && ${#rest[@]} -le 2 ]] ||
+    core_error 0 1 "usage: qnx-mac core debug [--interpreter mi2|dap] [--force] <id> [<program>]"
+  # qnx-mac debug's arguments for the kept core, NUL-separated: --core, --file for each kept library,
+  # and the binary that crashed.
+  local list args=() arg status=0
+  list="$(mktemp)"
+  core_store debug-args "$CORE_STORE" "${rest[@]}" > "$list" || status=$?
+  if [[ $status != 0 ]]; then rm -f "$list"; exit "$status"; fi
+  while IFS= read -r -d '' arg; do args+=("$arg"); done < "$list"
+  rm -f "$list"
+  debug_command ${interpreter:+--interpreter "$interpreter"} ${force[@]+"${force[@]}"} "${args[@]}"
+}
+
+core_rm() {
+  local json=0 ids=() arg
+  for arg in "$@"; do [[ "$arg" != --json ]] || json=1; done
+  for arg in "$@"; do
+    case "$arg" in
+      --json) ;;
+      --all) ids+=("$arg") ;;
+      -*) core_error "$json" 1 "unknown core rm option: $arg" ;;
+      *) ids+=("$arg") ;;
+    esac
+  done
+  local usage="usage: qnx-mac core rm [--json] <id>... | --all"
+  [[ ${#ids[@]} -gt 0 ]] || core_error "$json" 1 "$usage"
+  for arg in "${ids[@]}"; do
+    [[ "$arg" != --all || ${#ids[@]} == 1 ]] || core_error "$json" 1 "$usage"
+  done
+  core_store rm "$CORE_STORE" "$json" "${ids[@]}"
+}
+
+core_export() {
+  [[ $# == 2 && "$1" != -* ]] || core_error 0 1 "usage: qnx-mac core export <id> <directory>"
+  core_store export "$CORE_STORE" "$1" "$2"
+}
+
+# A name for a core pulled from QNX, as the store's ids use: <program>-<pid>.core gives the program
+# and the pid, and characters other than letters, digits and . _ + - become _.
+# Usage: core_pull_name <path on QNX>: prints "<name> <pid or nothing>".
+core_pull_name() {
+  local base="${1##*/}" pid=""
+  base="${base%.core}"
+  if [[ "$base" =~ ^(.+)-([0-9]+)$ ]]; then
+    base="${BASH_REMATCH[1]}" pid="${BASH_REMATCH[2]}"
+  fi
+  base="$(printf '%s' "$base" | LC_ALL=C tr -c 'A-Za-z0-9._+-' '_')"
+  base="${base#.}"
+  printf '%s %s' "${base:-core}" "$pid"
+}
+
+# Copies core files from the persistent VM's dumper directory (or the paths given) into the store,
+# each removed from QNX once it is kept: cores from runs are kept already; these are the others, such
+# as a crash of a program started by hand, or a child of a run's program.
+core_pull() {
+  local json=0 paths=() arg
+  for arg in "$@"; do [[ "$arg" != --json ]] || json=1; done
+  for arg in "$@"; do
+    case "$arg" in
+      --json) ;;
+      -*) core_error "$json" 1 "unknown core pull option: $arg" ;;
+      /*) [[ "$arg" != *[[:cntrl:]]* ]] || core_error "$json" 1 "a path on QNX can't hold a control character"; paths+=("$arg") ;;
+      *) core_error "$json" 1 "a core file on QNX needs an absolute path, such as $VM_CORE_DIR/app-1234.core" ;;
+    esac
+  done
+  [[ "$(vm_health)" == running ]] ||
+    core_error "$json" 126 "no persistent VM is running; start one with qnx-mac vm start (qnx-mac run keeps a crash's core by itself)"
+  if [[ ${#paths[@]} == 0 ]]; then
+    local listing name
+    listing="$(vm_ssh "ls $VM_CORE_DIR" </dev/null 2>/dev/null)" ||
+      core_error "$json" 126 "couldn't list $VM_CORE_DIR on QNX"
+    while IFS= read -r name; do
+      [[ "$name" != *.core ]] || paths+=("$VM_CORE_DIR/$name")
+    done <<< "$listing"
+  fi
+  { mkdir -p "$CORE_STORE" && chmod 700 "$CORE_STORE"; } 2>/dev/null ||
+    core_error "$json" 126 "couldn't create the core store $CORE_STORE"
+  local path tmp names pulled="" failed="" result error count=0 failures=0
+  for path in ${paths[@]+"${paths[@]}"}; do
+    tmp="$(mktemp "$CORE_STORE/.pull.XXXXXX")"
+    error=""
+    if ! vm_ssh "cat $(shell_quote "$path")" </dev/null >"$tmp" 2>"$tmp.err"; then
+      error="couldn't copy it from QNX: $(tail -1 "$tmp.err")"
+    else
+      names="$(core_pull_name "$path")"
+      if result="$(core_store add "$CORE_STORE" "$tmp" "${names%% *}" "${names#* }" "$path" 2>"$tmp.err")"; then
+        vm_ssh "rm -f $(shell_quote "$path")" </dev/null >/dev/null 2>&1 || true
+        pulled+="${pulled:+,}$result"
+        count=$((count + 1))
+        [[ "$json" == 1 ]] || printf 'qnx-mac: pulled %s as %s\n' "$path" "$(printf '%s' "$result" | sed 's/^{"id":"\([^"]*\)".*/\1/')" >&2
+      else
+        error="$(tail -1 "$tmp.err")"
+        error="${error#qnx-mac: }"
+      fi
+    fi
+    rm -f "$tmp" "$tmp.err"
+    if [[ -n "$error" ]]; then
+      failures=$((failures + 1))
+      failed+="${failed:+,}{\"qnx_path\":$(json_string "$path"),\"error\":$(json_string "$error")}"
+      [[ "$json" == 1 ]] || printf 'qnx-mac: %s: %s\n' "$path" "$error" >&2
+    fi
+  done
+  if [[ "$json" == 1 ]]; then
+    printf '{"ok":%s,"pulled":[%s],"failed":[%s]}\n' "$([[ $failures == 0 ]] && echo true || echo false)" "$pulled" "$failed"
+  elif [[ ${#paths[@]} == 0 ]]; then
+    echo "qnx-mac: no core files in $VM_CORE_DIR on QNX" >&2
+  fi
+  [[ $failures == 0 ]] || exit 126
+}
+
+core_command() {
+  local command="${1:-}"
+  [[ $# == 0 ]] || shift
+  case "$command" in
+    list) core_list "$@" ;;
+    show) core_show "$@" ;;
+    debug) core_debug "$@" ;;
+    pull) core_pull "$@" ;;
+    rm) core_rm "$@" ;;
+    export) core_export "$@" ;;
+    *) usage >&2; exit 2 ;;
+  esac
+}
+
 # ---------------------------------------------------------------------------------------------- editor
 
 # The first line of every .clangd file qnx-mac writes, so that it can tell its own files from yours.
@@ -3309,6 +3522,7 @@ case "${1:-help}" in
   vm) shift; vm_command "$@" ;;
   serial) shift; serial_command "$@" ;;
   debug) shift; debug_command "$@" ;;
+  core) shift; core_command "$@" ;;
   cargo) shift; cargo_command "$@" ;;
   editor) shift; editor "$@" ;;
   mcp) shift; mcp_command "$@" ;;

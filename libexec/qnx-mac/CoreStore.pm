@@ -183,7 +183,7 @@ sub resolve {
 # Adds a core file. Arguments, as a hash:
 #   core       the core file, moved into the store
 #   name       the program's name on QNX
-#   pid        its process id on QNX
+#   pid        its process id on QNX, or undef (a core pulled from QNX that dumper named without one)
 #   exit_code, signal, vm ("persistent" or "one-shot"), qnx_path
 #   run        the run's description file (bin/qnx-mac's core_run_file: NUL-separated program path,
 #              count of --file files, their paths, then the arguments), or undef for a pulled core
@@ -205,7 +205,7 @@ sub add {
     my $now = Time::HiRes::time();
     my $stamp = POSIX::strftime('%Y%m%d-%H%M%S', localtime $now);
     return $self->locked(sub {
-        my $base = "$a{name}-$stamp-$a{pid}";
+        my $base = defined $a{pid} ? "$a{name}-$stamp-$a{pid}" : "$a{name}-$stamp";
         my ($id, $dir) = ($base);
         for my $n (1 .. 100) {
             $id = $n == 1 ? $base : "$base-$n";
