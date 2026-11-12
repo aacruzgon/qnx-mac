@@ -248,7 +248,10 @@ GDB commands as `qnx-mac debug` does, with a time limit; nothing can be resumed 
 newest cores are kept; `qnx-mac core rm <id>` removes one. Don't open a core with a rebuilt program:
 `qnx-mac debug --core <file> <program>` refuses a program whose build ID isn't the one that crashed
 (exit 126) unless `--force`, since the backtrace would be wrong. A core holds the program's memory:
-don't copy it into the project.
+don't copy it into the project. Only the program's own core is kept: a crashed child process's core
+stays in `/data/var/dumper` on QNX, and `qnx-mac core pull --json` keeps it (persistent VM only).
+`core show` warns when the backtrace can't help (no `-g`, a stripped binary) or the core has no heap
+(a process over 128 MB).
 
 ### Serial devices: a board on the Mac as /dev/serN in QNX
 

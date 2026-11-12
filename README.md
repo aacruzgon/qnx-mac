@@ -467,7 +467,9 @@ Two things don't work in Zed, both limits of GDB 14.2's DAP interface with QNX's
 When a program that `qnx-mac run` started is killed by a signal that makes QNX write a core file
 (`SIGSEGV`, `SIGABRT`, `SIGBUS`, `SIGFPE`, `SIGILL`, `SIGQUIT`, `SIGTRAP`, `SIGEMT`, `SIGSYS` or
 `SIGXCPU`), the run keeps that core on the Mac, with a copy of the program and its `--file` files
-exactly as they ran, and says where:
+exactly as they ran, and says where. Only the program's own core: a child process it started that
+crashes leaves its core in `/data/var/dumper` on QNX, and the run doesn't mention it. In the
+persistent VM, `qnx-mac core pull` keeps it; in a one-shot run it goes with the VM.
 
 ```text
 $ qnx-mac run ./app crash
@@ -594,7 +596,9 @@ shell commands, `qnx-mac mcp` serves qnx-mac's commands as MCP tools: `qnx_docto
 `qnx_vm_start`, `qnx_vm_stop`, `qnx_vm_processes`, `qnx_build`, `qnx_run`, `qnx_job_wait`,
 `qnx_job_cancel`, Rust with `qnx_cargo_build` and `qnx_cargo_test`, and debugging with GDB across tool calls: `qnx_debug_start`, `qnx_debug_wait`,
 `qnx_debug_resume`, `qnx_debug_interrupt`, `qnx_debug_breakpoint`, `qnx_debug_stack`,
-`qnx_debug_variables`, `qnx_debug_evaluate`, `qnx_debug_memory` and `qnx_debug_stop`. Two more are
+`qnx_debug_variables`, `qnx_debug_evaluate`, `qnx_debug_memory` and `qnx_debug_stop`, and crashes'
+core files with `qnx_core_list`, `qnx_core_show` and `qnx_core_delete` (`qnx_debug_start` opens one
+with `core_id`; see [Crashes and core files](#crashes-and-core-files)). Two more are
 listed only if you turn them on: `qnx_vm_shell` (`--allow-vm-shell`) runs commands as root on QNX,
 `qnx_debug_console` (`--allow-gdb-console`) runs any GDB command, and the eight serial tools
 (`--allow-serial`), which reach the boards plugged into your Mac: `qnx_serial_list`,
