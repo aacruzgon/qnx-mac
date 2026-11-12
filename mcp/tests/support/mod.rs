@@ -158,12 +158,18 @@ impl Server {
         let Value::Object(arguments) = arguments else {
             panic!("arguments must be an object")
         };
-        self.client
+        let started = Instant::now();
+        let result = self
+            .client
             .call_tool(CallToolRequestParams::new(name).with_arguments(arguments))
             .await
             .unwrap_or_else(|error| {
                 panic!("{name} failed: {error}\n{}", self.stderr.lock().unwrap())
-            })
+            });
+        // docs/mcp.md: no tool call lasts more than 45 seconds, on real QNX too.
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(45), "{name} took {took:?}");
+        result
     }
 
     /// Starts a tool call that the test may cancel.
