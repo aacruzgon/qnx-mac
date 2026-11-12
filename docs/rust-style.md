@@ -295,7 +295,7 @@ Why: a renamed or retyped field must fail a test on one side, not reach a user a
 ## Not adopted
 
 From the owner's conventions, these don't apply to an application crate on the Mac and were left
-out: `no_std` and microcontroller targets, hardware traits, randomness traits, the FiRa and
-wire-code rules, board and live-protocol test rules, statistical tests, bit identity across targets,
+out: `no_std` and microcontroller targets, hardware traits, randomness traits, radio
+protocol and wire-code rules, board and live-protocol test rules, statistical tests, bit identity across targets,
 and the library publishing and provenance rules. Their reasons don't arise here. The lints they
 turned off as noise are off here too.
