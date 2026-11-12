@@ -134,7 +134,9 @@ bug gets a case in the matching test script. Check that the case fails without t
 - `qnx-mac run` exits with the program's status, or 124 (timeout), 125 (QEMU stopped) or 126
   (qnx-mac couldn't run the program), in a one-shot boot and in a persistent VM alike. Keep those
   three meanings. SIGINT, SIGTERM and SIGHUP give 130, 143 and 129, after the program has been
-  stopped (on QNX too), with exactly one JSON result. The helpers run in the background so that
+  stopped (on QNX too), with exactly one JSON result. A standard output whose reader is gone gives
+  141, as SIGPIPE would: at the first write that fails without `--json` (the program is stopped),
+  or when the result can't be printed with it. The helpers run in the background so that
   the traps run at once (`run_wait`); don't put redirections on a function call whose command may
   outlive it, since bash 3.2 lets the command inherit the descriptors they replace.
 - The persistent VM's state is `$QNX_MAC_HOME/vm/persistent/state`, one `key=value` per line (`state`:

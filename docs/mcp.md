@@ -1270,8 +1270,12 @@ so far, which this design relies on for cancellation, and `active_sessions` to `
    and `vm-run.pl` ignore it while they print the result. Today's traps write only at the end, so
    what SIGPIPE cost was the status: an interrupted run or `vm start` with its standard output
    closed ended 141 instead of 143. `tests/run-host.sh` checks each case; `vm_start_cleanup` and
-   `debug_cleanup` write nothing on the paths it reaches, so theirs are guards. The helpers ignore
-   it only for the result, so that a run whose output nobody reads any more still ends as before.
+   `debug_cleanup` write nothing on the paths it reaches, so theirs are guards. The helpers take
+   SIGPIPE as an interrupt instead (the audit found that ignoring it while printing the result
+   turned `run --json prog | true` into Perl's "Unable to flush stdout" and status 1): a run whose
+   reader is gone ends with 141, at the first failed write without `--json`, with the program
+   stopped, or once the result can't be printed with it. The server reads `run` through a pipe it
+   keeps open, so it never sees 141.
 4. **Golden JSON for the server's tests**: `tests/cli.sh` and `tests/run-host.sh` write the JSON of
    `doctor`, `build`, `run` (one-shot and persistent, each exit status class), `vm start`, `vm stop`
    and `vm status` (each state) to `mcp/tests/golden/<command>-<case>.json`, and fail if a file

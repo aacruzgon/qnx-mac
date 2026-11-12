@@ -27,7 +27,8 @@ Usage:
                                    SSH if a persistent VM is running, run it and show its output;
                                    exits with the program's exit status, or 124 (timeout), 125
                                    (QEMU stopped), 126 (qnx-mac couldn't run the program), or
-                                   130, 143 or 129 (interrupted by SIGINT, SIGTERM or SIGHUP)
+                                   130, 143 or 129 (interrupted by SIGINT, SIGTERM or SIGHUP),
+                                   or 141 (standard output closed: nobody read the result)
       --file <file>                Also install a file next to the program, on the library search
                                    path (repeatable)
       --timeout <seconds>          Give up after this long, image build and boot included

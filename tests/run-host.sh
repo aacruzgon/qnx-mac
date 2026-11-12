@@ -188,6 +188,12 @@ run() {
   QNX_MAC_HOME="$home" "$root/bin/qnx-mac" run "$@" >"$tmp/out" 2>"$tmp/err"
   status=$?
 }
+# run, with standard output a pipe whose reader has gone (qnx-mac run --json prog | true).
+run_closed() {
+  rm -f "$tmp/qemu-pid" "$tmp/docker-args"
+  QNX_MAC_HOME="$home" "$tmp/closed-stdout" "$root/bin/qnx-mac" run "$@" 2>"$tmp/err"
+  status=$?
+}
 # The kernel lock is held while a run is in progress, so this checks it's free.
 lock() {
   perl -MFcntl=:flock -e 'open(my $f, ">>", $ARGV[0]) or die; print flock($f, LOCK_EX|LOCK_NB) ? "removed" : "left"' \
@@ -260,6 +266,16 @@ check "with --json too, the install directory is on the library path" /system/qn
   "$(env -u LD_LIBRARY_PATH /bin/sh -c "$(sed -n '2,3p' "$home/vm/payload/.qnx-mac-run"); printf %s \"\$LD_LIBRARY_PATH\"")"
 FAKE_QEMU=exit:1 run --json "$tmp/prog"
 check "JSON signal for exit 1" null "$(json_field signal)"
+
+# A program that succeeds, with no reader left for the result: 141, as SIGPIPE gives, with nothing
+# on standard error but what the run printed, and nothing left behind.
+for mode in --json ""; do
+  FAKE_QEMU=exit:0 run_closed $mode "$tmp/prog"
+  check "one-shot ${mode:-plain}, stdout closed, the program succeeds: 141" 141 "$status"
+  check "one-shot ${mode:-plain}, stdout closed: no Perl complaint" "" "$(grep -i 'flush\|broken pipe' "$tmp/err")"
+  check "one-shot ${mode:-plain}, stdout closed: QEMU stopped" stopped "$(qemu_left)"
+  check "one-shot ${mode:-plain}, stdout closed: lock removed" removed "$(lock)"
+done
 check "without --max-output, no *_omitted_bytes" null "$(json_field stdout_omitted_bytes)"
 # --max-output reaches the console watcher; output within it is whole, and says nothing was left out.
 FAKE_QEMU=exit:0 run --json --max-output 256 "$tmp/prog"
@@ -691,6 +707,21 @@ done
 INTERRUPT_STDOUT=closed interrupt TERM process --json
 check "stdout closed, SIGTERM during a run: 143" 143 "$status"
 check "stdout closed, SIGTERM during a run: nothing left" "" "$(leftovers)"
+for mode in --json ""; do
+  FAKE_PROG=cwd run_closed $mode "$tmp/prog"
+  check "persistent ${mode:-plain}, stdout closed, the program succeeds: 141" 141 "$status"
+  check "persistent ${mode:-plain}, stdout closed: no Perl complaint" "" "$(grep -i 'flush\|broken pipe' "$tmp/err")"
+  check "persistent ${mode:-plain}, stdout closed: nothing left" "" "$(leftovers)"
+done
+# Without --json the program's output is written as it comes: the run stops at the first write
+# that fails, rather than at the program's end (120 s here).
+SECONDS=0
+FAKE_PROG="sleep" run_closed --timeout 60 "$tmp/prog"
+check "persistent plain, stdout closed, a long program: 141" 141 "$status"
+check "persistent plain, stdout closed, a long program: stopped at once" yes "$([[ $SECONDS -lt 15 ]] && echo yes || echo "no, ${SECONDS}s")"
+check "persistent plain, stdout closed, a long program: says why" 1 "$(grep -c 'standard output was closed' "$tmp/err")"
+sleep 0.5
+check "persistent plain, stdout closed, a long program: nothing left" "" "$(leftovers)"
 interrupt TERM process
 check "SIGTERM without --json: 143" 143 "$status"
 check "SIGTERM without --json: says so" 1 "$(grep -c 'qnx-mac: interrupted by SIGTERM' "$tmp/err")"
