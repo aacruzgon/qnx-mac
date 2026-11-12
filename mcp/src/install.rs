@@ -254,6 +254,9 @@ pub enum MergeError {
         /// What that entry runs.
         command: String,
     },
+    /// The merged file couldn't be written out as JSON.
+    #[error("the merged file couldn't be written as JSON")]
+    Serialize(#[source] serde_json::Error),
 }
 
 /// Whether an existing entry is one install wrote: its command is a `bin/qnx-mac`.
@@ -297,15 +300,50 @@ pub fn merge(
         return Err(MergeError::Foreign { command });
     }
     servers.insert("qnx-mac".into(), entry);
-    let mut text = serde_json::to_string_pretty(&Value::Object(root)).unwrap_or_default();
+    let mut text =
+        serde_json::to_string_pretty(&Value::Object(root)).map_err(MergeError::Serialize)?;
     text.push('\n');
     Ok(text)
 }
 
+/// The file a configuration path names: itself, or the regular file its symbolic links lead to,
+/// so that a configuration kept elsewhere (a dotfiles checkout) is edited where it lives and the
+/// link stays a link.
+fn resolve_target(path: &Path) -> anyhow::Result<PathBuf> {
+    let link = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta.file_type().is_symlink(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(path.to_owned()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("couldn't read {}", path.display()));
+        }
+    };
+    let target = if link {
+        std::fs::canonicalize(path).with_context(|| {
+            format!(
+                "{} is a symbolic link to a file that doesn't exist; create the file it points to, or remove the link",
+                path.display()
+            )
+        })?
+    } else {
+        path.to_owned()
+    };
+    let meta = std::fs::metadata(&target)
+        .with_context(|| format!("couldn't read {}", target.display()))?;
+    if !meta.is_file() {
+        bail!(
+            "{} isn't a regular file, so install leaves it alone",
+            target.display()
+        );
+    }
+    Ok(target)
+}
+
 /// Writes a file through a temporary file in the same directory, keeping the original's mode, and
-/// keeps a copy of the original as `<file>.qnx-mac-backup` the first time.
-fn write_file(path: &Path, text: &str) -> anyhow::Result<Option<PathBuf>> {
+/// keeps a copy of the original as `<file>.qnx-mac-backup` the first time. A symbolic link is
+/// followed: the file it leads to is written, with the backup and the temporary file beside it.
+fn write_file(path: &Path, text: &str) -> anyhow::Result<Written> {
     use std::os::unix::fs::PermissionsExt as _;
+    let path = &resolve_target(path)?;
     let dir = path.parent().context("the file has no directory")?;
     std::fs::create_dir_all(dir).with_context(|| format!("couldn't create {}", dir.display()))?;
     let mut backup = None;
@@ -333,7 +371,19 @@ fn write_file(path: &Path, text: &str) -> anyhow::Result<Option<PathBuf>> {
     std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(mode))?;
     std::fs::rename(&temporary, path)
         .with_context(|| format!("couldn't replace {}", path.display()))?;
-    Ok(backup)
+    Ok(Written {
+        file: path.clone(),
+        backup,
+    })
+}
+
+/// What [`write_file`] wrote.
+#[derive(Debug)]
+struct Written {
+    /// The file written: the path given, or the file its links lead to.
+    file: PathBuf,
+    /// The copy of the file as it was, made the first time.
+    backup: Option<PathBuf>,
 }
 
 /// What install did, to print.
@@ -370,19 +420,28 @@ fn merge_into(
     let mut servers = Map::new();
     servers.insert("qnx-mac".into(), entry.clone());
     snippet.insert(servers_key.into(), Value::Object(servers));
-    let snippet = serde_json::to_string_pretty(&Value::Object(snippet)).unwrap_or_default();
+    let snippet = serde_json::to_string_pretty(&Value::Object(snippet))
+        .context("the entry couldn't be written as JSON")?;
     match merge(existing.as_deref(), servers_key, entry, options.replace) {
         Ok(text) if options.output == Output::Print => {
             report.say(format!("Would write {}:", file.display()));
             report.say(text.trim_end());
         }
         Ok(text) => {
-            let backup = write_file(file, &text)?;
-            report.say(format!(
-                "Wrote {servers_key}.qnx-mac in {}.",
-                file.display()
-            ));
-            if let Some(backup) = backup {
+            let written = write_file(file, &text)?;
+            if written.file == file {
+                report.say(format!(
+                    "Wrote {servers_key}.qnx-mac in {}.",
+                    file.display()
+                ));
+            } else {
+                report.say(format!(
+                    "Wrote {servers_key}.qnx-mac in {}, which {} links to.",
+                    written.file.display(),
+                    file.display()
+                ));
+            }
+            if let Some(backup) = written.backup {
                 report.say(format!(
                     "The file as it was is kept as {}.",
                     backup.display()
@@ -668,7 +727,10 @@ pub async fn install_with(options: &InstallOptions, env: &InstallEnv) -> anyhow:
             report.say(format!(
                 "Zed's settings are JSON with comments, so install doesn't rewrite them. Add this to {file}, merging context_servers with any it already has:"
             ));
-            report.say(serde_json::to_string_pretty(&entry.zed()).unwrap_or_default());
+            report.say(
+                serde_json::to_string_pretty(&entry.zed())
+                    .context("the entry couldn't be written as JSON")?,
+            );
         }
     }
     if let Some(note) = note {
@@ -935,6 +997,80 @@ mod tests {
         );
         let backup = PathBuf::from(format!("{}.qnx-mac-backup", file.display()));
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
+    }
+
+    /// A configuration kept in a dotfiles checkout and linked into place: the file the link leads
+    /// to gets the entry, with its backup beside it, and the link stays a link.
+    #[test]
+    fn a_linked_file_is_written_where_it_lives_and_the_link_kept() {
+        let s = scratch();
+        let file = desktop_file(&s);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let dotfiles = s.root.join("dotfiles");
+        std::fs::create_dir_all(&dotfiles).unwrap();
+        let real = dotfiles.join("claude.json");
+        let original = "{\"preferences\": {\"a\": 1}}\n";
+        std::fs::write(&real, original).unwrap();
+        // A link to a link, as some dotfile managers make.
+        let middle = dotfiles.join("current.json");
+        std::os::unix::fs::symlink(&real, &middle).unwrap();
+        std::os::unix::fs::symlink(&middle, &file).unwrap();
+        let report = install(&s, &options(&s, Client::ClaudeDesktop)).unwrap();
+        assert!(
+            std::fs::symlink_metadata(&file)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the link is still a link"
+        );
+        assert_eq!(std::fs::read_link(&file).unwrap(), middle);
+        let config = read_json(&real);
+        assert_eq!(config["preferences"]["a"], 1);
+        assert!(config["mcpServers"]["qnx-mac"].is_object(), "{config}");
+        let backup = dotfiles.join("claude.json.qnx-mac-backup");
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
+        let beside_link: Vec<_> = std::fs::read_dir(file.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            beside_link,
+            ["claude_desktop_config.json"],
+            "nothing left beside the link"
+        );
+        assert!(
+            report
+                .lines
+                .iter()
+                .any(|line| line.contains(&real.display().to_string())),
+            "{report:?}"
+        );
+    }
+
+    /// A link to a directory or to nothing, and a path that is a directory, are left alone.
+    #[test]
+    fn a_path_that_isnt_a_regular_file_is_refused() {
+        let s = scratch();
+        let file = desktop_file(&s);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let elsewhere = s.root.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        for (what, make) in [
+            ("a link to a directory", 0),
+            ("a link to nothing", 1),
+            ("a directory", 2),
+        ] {
+            let _gone = std::fs::remove_file(&file).or_else(|_| std::fs::remove_dir(&file));
+            match make {
+                0 => std::os::unix::fs::symlink(&elsewhere, &file).unwrap(),
+                1 => std::os::unix::fs::symlink(s.root.join("missing.json"), &file).unwrap(),
+                _ => std::fs::create_dir(&file).unwrap(),
+            }
+            let result = install(&s, &options(&s, Client::ClaudeDesktop));
+            assert!(result.is_err(), "{what}: {result:?}");
+            assert!(!s.root.join("missing.json").exists(), "{what}");
+            assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0, "{what}");
+        }
     }
 
     #[test]

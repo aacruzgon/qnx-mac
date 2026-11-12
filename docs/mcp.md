@@ -500,7 +500,10 @@ Rules for every file it writes: parse it as strict JSON (with `serde_json`'s `pr
 keys keep their order); if it doesn't parse, write nothing and print the entry to paste. Replace an
 existing `qnx-mac` entry only if its `command` ends in `/bin/qnx-mac`, or with `--force`. Keep a copy
 of the original as `<file>.qnx-mac-backup` the first time, write to a temporary file in the same
-directory and rename it, and keep the file's mode. `--print` writes nothing and prints what it would
+directory and rename it, and keep the file's mode. A symbolic link (a configuration kept in a
+dotfiles checkout) is followed: the regular file it leads to is written, with the backup and the
+temporary file beside that file, and the link stays a link; a link to nothing, or a path that isn't
+a regular file, is refused. `--print` writes nothing and prints what it would
 write. A user-scope entry gets the `--root` options given to install, or the current directory if it
 is a real project (not `/` or the home directory), or none, with a note. A project-scope entry gets
 no `--root`: clients start project servers in the project directory **[docs: Claude Code; unverified
