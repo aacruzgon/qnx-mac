@@ -782,6 +782,53 @@ replies mi2 '' "$(printf '%s\n' "$threads_reply" '~"[New pid 5 tid 2]\n"' '=thre
 check "MI: a thread's target-id says Thread T, and other lines are unchanged" \
   "$(printf '%s\n' "${threads_reply//pid 5 tid /Thread }" '~"[New pid 5 tid 2]\n"' '=thread-created,id="2",group-id="i1"')" "$(cat "$tmp/out")"
 
+# A thread that ended as GDB resumed the program: GDB prints "PC register is not available" and leaves
+# the program stopped with no *stopped record. The pump asks GDB for the threads, under a token of its
+# own, and resumes the program from one that is alive: the same step from the same thread, or else a
+# continue. Usage: recovery <requests> <GDB's lines> <-thread-info's threads>; GDB's input goes to
+# $tmp/gdb-in, the editor's side to $tmp/out.
+own=4242424242
+dead='{id="3",target-id="pid 5 tid 3",details="STOPPED",frame={level="0",addr="<unavailable>",func="??",args=[]},state="stopped"}'
+alive1='{id="1",target-id="pid 5 tid 1",details="STOPPED",frame={level="0",addr="0x00000000781ce624",func="ThreadJoin_r",args=[]},state="stopped"}'
+alive2='{id="2",target-id="pid 5 tid 2",details="STOPPED",frame={level="0",addr="0x00000000100c2c50",func="compute",args=[{name="id",value="1"}]},state="stopped"}'
+dead2="${alive2//0x00000000100c2c50/<unavailable>}"
+lost=$'*running,thread-id="all"\n(gdb) \n&"PC register is not available\\n"\n(gdb) \n'
+recovery() {
+  pump_reset
+  rm -f "$tmp/req" "$tmp/gdb-out" && mkfifo "$tmp/req" "$tmp/gdb-out"
+  perl "$input_pump" mi2 c10 "$tmp/gdb-out" <"$tmp/req" >"$tmp/gdb-in" 3>"$tmp/out" &
+  local pump=$!
+  exec 5>"$tmp/req" 6>"$tmp/gdb-out"
+  printf '%s' "$1" >&5
+  sleep 0.3
+  printf '%s' "$2" >&6
+  sleep 0.3
+  printf '%s\n' "${own}1^done,threads=[$3],current-thread-id=\"3\"" '(gdb) ' "${own}2^running" '*running,thread-id="all"' >&6
+  sleep 0.3
+  exec 5>&- 6>&-
+  wait "$pump"
+}
+recovery $'1015-exec-continue\n' "1015^running"$'\n'"$lost" "$alive1,$alive2,$dead"
+check "lost thread: a continue goes on from a thread that is alive" \
+  "$(printf '%s\n' 1015-exec-continue "${own}1-thread-info" "${own}2-exec-continue --thread 1")" "$(cat "$tmp/gdb-in")"
+check "lost thread: the editor gets GDB's message and a note, and none of the pump's replies" \
+  "$(printf '%s\n' '1015^running' '*running,thread-id="all"' '(gdb) ' '&"PC register is not available\n"' \
+    '&"qnx-mac: a thread ended as GDB resumed the program, and GDB left it stopped; resuming it\n"' '(gdb) ' '(gdb) ' '*running,thread-id="all"')" \
+  "$(cat "$tmp/out")"
+recovery $'1013-exec-next --thread 2\n' "1013^running"$'\n'"$lost" "$alive1,$alive2,$dead"
+check "lost thread: a step goes on from its thread" "${own}2-exec-next --thread 2" "$(tail -1 "$tmp/gdb-in")"
+recovery $'-exec-step\n' '*stopped,reason="breakpoint-hit",bkptno="1",thread-id="2",stopped-threads="all"'$'\n^running\n'"$lost" "$alive1,$alive2,$dead"
+check "lost thread: a step without --thread goes on from the thread of the last stop" "${own}2-exec-step --thread 2" "$(tail -1 "$tmp/gdb-in")"
+recovery $'7-exec-finish --thread 2\n' "7^running"$'\n'"$lost" "$alive1,$dead2"
+check "lost thread: a step whose thread has ended becomes a continue" "${own}2-exec-continue --thread 1" "$(tail -1 "$tmp/gdb-in")"
+recovery $'8-exec-run\n' "8^running"$'\n'"$lost" "$dead,$alive2"
+check "lost thread: -exec-run isn't run again: a continue" "${own}2-exec-continue --thread 2" "$(tail -1 "$tmp/gdb-in")"
+recovery $'9-exec-continue\n' "9^running"$'\n'"$lost" "$dead,$dead2"
+check "lost thread: no thread alive: nothing more is sent" "${own}1-thread-info" "$(tail -1 "$tmp/gdb-in")"
+contains "lost thread: no thread alive: the editor is told" "no thread of the program is alive" "$tmp/out"
+recovery $'10-stack-list-frames --thread 3\n' $'&"PC register is not available\\n"\n10^error,msg="PC register is not available"\n' "$alive1"
+check "lost thread: the message in a reply to a command, with the program stopped, is left alone" "10-stack-list-frames --thread 3" "$(cat "$tmp/gdb-in")"
+
 # qnx-mac's SIGINT reaches GDB through the pump, which counts it as a pause asked for.
 pump_reset
 rm -f "$tmp/req" "$tmp/gdb-out" && mkfifo "$tmp/req" "$tmp/gdb-out"

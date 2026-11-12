@@ -239,6 +239,8 @@ import json, sys
 ids = json.load(open(sys.argv[1])).get("thread_ids") or []
 read = all(tid is not None and target == f"Thread {tid}" for target, tid in ids)
 print(("main and a worker" if len(ids) >= 2 else f"{len(ids)} threads") + (", all read" if read else f": {ids}"))' "$out/vscode.json")"
+# GDB sometimes leaves the program stopped after a thread ends (see README); qnx-mac resumes it.
+echo "VS Code: resumed after a lost thread: $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("resumed_after_lost_thread"))' "$out/vscode.json") time(s)"
 # The replay fails as the extension does for a configuration without targetArchitecture.
 grep -v '"targetArchitecture"' "$out/launch.json" >"$out/launch-no-arch.json"
 python3 "$root/tests/debug-protocol.py" vscode "$out/launch-no-arch.json" "$threads" "$space/threads.cpp" "$compute_line" >"$out/vscode-no-arch.json" 2>&1

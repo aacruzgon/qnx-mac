@@ -33,9 +33,11 @@ extra = sys.argv[6:]
 # Set to a command line word, QNX_MAC_TEST_PAUSE tests a program left running instead: it runs the program
 # with that argument, waits a moment, and with mi2 pauses it and quits; with dap it just disconnects.
 pause_arg = os.environ.get("QNX_MAC_TEST_PAUSE")
+# Set to a file name, QNX_MAC_TEST_LOG keeps every line qnx-mac printed there (vscode), for a failure.
+log_file = os.environ.get("QNX_MAC_TEST_LOG")
 # Set to a JSON list, QNX_MAC_TEST_ARGS gives the program arguments after it on the command line (dap).
 extra_args = json.loads(os.environ.get("QNX_MAC_TEST_ARGS", "[]"))
-TIMEOUT = 120
+TIMEOUT = int(os.environ.get("QNX_MAC_TEST_TIMEOUT", "120"))
 result = {"mode": mode, "clean": True, "stray_output": []}
 failures = []
 
@@ -305,12 +307,17 @@ if mode in ("mi2", "vscode"):
             return got
 
         def finish():
+            if log_file:
+                with open(log_file, "w") as f:
+                    f.writelines(l + "\n" for l in record if l is not None)
             if failures:
                 result["last_lines"] = [l for l in record[-20:] if l is not None]
             proc.stdin.close()
             status = wait_exit()
             result["qnx_mac_status"] = status
             result["stderr"] = "".join(stderr_lines)[-2000:]
+            # qnx-mac resumed a program that GDB left stopped when a thread ended (debug-input.pl).
+            result["resumed_after_lost_thread"] = sum(1 for l in record if l and l.startswith('&"qnx-mac: a thread ended'))
             if status is None:
                 fail("qnx-mac debug did not exit after -gdb-exit")
             result["failures"] = failures

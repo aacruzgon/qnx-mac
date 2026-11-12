@@ -343,6 +343,28 @@ text is still readable. A spurious `SIGTRAP` was seen once in development after 
 breakpoint that another thread had already reached; 13 attempts to reproduce it with this GDB and
 `pdebug` didn't. If you meet one in a program with several threads, `continue` recovers.
 
+**A thread that ends as the program resumes.** Now and then, when a program with several threads is
+continued or stepped, GDB prints `PC register is not available` and the program stops making
+progress, with no stop reported. This is a fault of GDB's QNX target or of `pdebug`, which qnx-mac
+can't change: each time a thread starts or ends, `pdebug` stops the program to tell GDB, naming a
+thread, and GDB resumes the program from that thread. Usually it names a thread that is alive. When
+it names the thread that has just ended, GDB can't read that thread's registers, gives up, and
+leaves the program stopped on QNX. In testing it happened with `tests/debug/threads.cpp` stopped at
+a breakpoint in one worker thread just as `main` created the other, stepped once, and then continued
+without breakpoints, as both workers ended: once in 22 runs, and 4 times in 39 runs with GDB's own
+tracing on (`set debug infrun 1`, which shows the thread `pdebug` names). A program that only starts
+and ends 320 threads, with or without such a stop, didn't show it in 9 runs.
+
+- With `--interpreter mi2` (VS Code, and programs that drive GDB's MI), qnx-mac handles it: it sees
+  the message while the program runs, asks GDB which threads are alive, and resumes the program
+  from one of them, as the command that was running asked: the same step from the same thread if
+  that thread still lives, otherwise a continue. The editor shows GDB's message and a line starting
+  `qnx-mac:`, and the session goes on.
+- At a GDB prompt, do the same yourself: `info threads`, then `thread 1` (or another thread whose
+  frame isn't `<unavailable>`), then `continue`.
+- With `--interpreter dap` (Zed) it wasn't seen in testing, and qnx-mac doesn't handle it there; if a
+  session stops responding after a continue, end it and start again.
+
 ### Debugging from an editor
 
 Both editors run `bin/qnx-gdb`, a small wrapper, in place of GDB. It runs `qnx-mac debug --interpreter
