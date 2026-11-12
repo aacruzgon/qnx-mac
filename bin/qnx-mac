@@ -763,13 +763,13 @@ absolute_path() {
 # the number of --file files, their paths, then the program's arguments, each followed by a NUL.
 # Reads program and files from run_program. Usage: core_run_file <file> [args...]
 core_run_file() {
-  local out="$1" file
+  local run_file="$1" file
   shift
   {
     printf '%s\0' "$(absolute_path "$program")" "${#files[@]}"
     for file in ${files[@]+"${files[@]}"}; do printf '%s\0' "$(absolute_path "$file")"; done
     for file in "$@"; do printf '%s\0' "$file"; done
-  } > "$out"
+  } > "$run_file"
 }
 
 # The environment a run's helper gets for keeping a core: the store (empty with --no-core), the
@@ -2799,7 +2799,7 @@ core_pull() {
   fi
   { mkdir -p "$CORE_STORE" && chmod 700 "$CORE_STORE"; } 2>/dev/null ||
     core_error "$json" 126 "couldn't create the core store $CORE_STORE"
-  local path tmp names pulled="" failed="" result error count=0 failures=0
+  local path tmp names pulled="" failed="" result error count=0 failed_count=0
   for path in ${paths[@]+"${paths[@]}"}; do
     tmp="$(mktemp "$CORE_STORE/.pull.XXXXXX")"
     error=""
@@ -2819,17 +2819,17 @@ core_pull() {
     fi
     rm -f "$tmp" "$tmp.err"
     if [[ -n "$error" ]]; then
-      failures=$((failures + 1))
+      failed_count=$((failed_count + 1))
       failed+="${failed:+,}{\"qnx_path\":$(json_string "$path"),\"error\":$(json_string "$error")}"
       [[ "$json" == 1 ]] || printf 'qnx-mac: %s: %s\n' "$path" "$error" >&2
     fi
   done
   if [[ "$json" == 1 ]]; then
-    printf '{"ok":%s,"pulled":[%s],"failed":[%s]}\n' "$([[ $failures == 0 ]] && echo true || echo false)" "$pulled" "$failed"
+    printf '{"ok":%s,"pulled":[%s],"failed":[%s]}\n' "$([[ $failed_count == 0 ]] && echo true || echo false)" "$pulled" "$failed"
   elif [[ ${#paths[@]} == 0 ]]; then
     echo "qnx-mac: no core files in $VM_CORE_DIR on QNX" >&2
   fi
-  [[ $failures == 0 ]] || exit 126
+  [[ $failed_count == 0 ]] || exit 126
 }
 
 core_command() {

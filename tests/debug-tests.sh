@@ -202,29 +202,91 @@ wait "$runner" 2>/dev/null
 nothing_left "attach"
 
 # ---------------------------------------------------------------- core files
+# A crash in run keeps its core in the store with the binary, removed from QNX: QNX's dumper was
+# restarted at boot with -I (the pid in the name) and -H. Every core this test keeps is removed again.
+store="${QNX_MAC_HOME:-$HOME/.qnx-mac}/cores"
+field() {  # Usage: field <JSON file> <path, such as core.id>
+  python3 -c 'import json, sys
+v = json.load(open(sys.argv[1]))
+for k in sys.argv[2].split("."):
+    v = v[int(k)] if isinstance(v, list) else (v or {}).get(k)
+print("null" if v is None else str(v).lower() if isinstance(v, bool) else v)' "$1" "$2" 2>/dev/null
+}
+kept=()
+check "core: dumper runs with -I and -H 128M, its own options kept" yes \
+  "$(vm_quiet 'pidin -p dumper -F "%A"' | grep -q -- '-U 30:30 -d /data/var/dumper -M 1000 -D cores -I -H 128M' && echo yes || echo no)"
 "$qnx_mac" run --json "$threads" crash >"$out/crash.json" 2>/dev/null
 check "core: the crash gives SIGSEGV" 139 "$?"
-core="$(vm_quiet 'ls -t /data/var/dumper/* | head -1')"
-check "core: a core file on QNX" yes "$([[ -n "$core" ]] && echo yes || echo no)"
+check "core: a core confirms the signal" "SIGSEGV core" "$(field "$out/crash.json" signal) $(field "$out/crash.json" signal_source)"
+id="$(field "$out/crash.json" core.id)"
+kept+=("$id")
+check "core: kept in the store" yes "$([[ -f "$store/$id/core" && -f "$store/$id/program/threads" ]] && echo yes || echo no)"
+check "core: the build ID is the program's" "$("${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/llvm-readelf" -n "$threads" | sed -n 's/^ *Build ID: *//p')" \
+  "$(field "$out/crash.json" core.build_id)"
+check "core: nothing left in /data/var/dumper" "" "$(vm_quiet 'ls /data/var/dumper')"
+"$qnx_mac" core show --json "$id" >"$out/core-show.json" 2>"$out/core-show.err"
+check "core show: exit 0" 0 "$?"
+check "core show: the thread that crashed" 1 "$(field "$out/core-show.json" faulting_thread)"
+check "core show: main in its frames" main "$(field "$out/core-show.json" threads.0.frames.1.function)"
+check "core show: the line" "threads.cpp 49" "$(basename "$(field "$out/core-show.json" threads.0.frames.1.file)") $(field "$out/core-show.json" threads.0.frames.1.line)"
+check "core show: the binary is the one that crashed" true "$(field "$out/core-show.json" build_id_match)"
+check "core show: no warnings" "[]" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["warnings"])' "$out/core-show.json")"
+"$qnx_mac" core show "${id:0:12}" >"$out/core-show.txt" 2>&1
+contains "core show: an abbreviated id, a readable backtrace" "main (argc=2" "$out/core-show.txt"
 cat > "$out/core.gdb" <<'GDB'
 bt
+frame 1
+info locals
 quit
 GDB
-"$qnx_mac" debug --core "$core" "$threads" <"$out/core.gdb" >"$out/core.out" 2>"$out/core.err"
+"$qnx_mac" core debug "$id" <"$out/core.gdb" >"$out/core.out" 2>"$out/core.err"
+check "core debug: GDB's status" 0 "$?"
+contains "core debug: the backtrace" "main (argc=" "$out/core.out"
+contains "core debug: the crash's line" "raise(SIGSEGV)" "$out/core.out"
+# Another build of the program: its build ID differs, so the core is refused with it.
+(cd "$space" && "$root/bin/qnx-clang++" -g -O1 threads.cpp -o threads-o1) || exit 1
+"$qnx_mac" debug --core "$store/$id/core" "$space/threads-o1" <"$out/core.gdb" >"$out/core-o1.out" 2>"$out/core-o1.err"
+check "core, another build: refused with 126" 126 "$?"
+contains "core, another build: says so" "is not the binary that crashed" "$out/core-o1.err"
+"$qnx_mac" debug --force --core "$store/$id/core" "$space/threads-o1" <"$out/core.gdb" >"$out/core-o1.out" 2>"$out/core-o1.err"
+check "core, another build, --force: GDB runs" 0 "$?"
+contains "core, another build, --force: a warning" "opening it anyway (--force)" "$out/core-o1.err"
+# A core on QNX that no run kept, as from a program started by hand: debug --core reads it from QNX,
+# and core pull keeps it and removes it.
+"$qnx_mac" vm shell -- /bin/sh -c 'cat > /data/var/dumper/byhand-4242.core' <"$store/$id/core" 2>/dev/null
+"$qnx_mac" debug --core /data/var/dumper/byhand-4242.core "$threads" <"$out/core.gdb" >"$out/qnx-core.out" 2>"$out/qnx-core.err"
 check "core on QNX: GDB's status" 0 "$?"
-contains "core on QNX: a backtrace" "main (argc=" "$out/core.out"
+contains "core on QNX: a backtrace" "main (argc=" "$out/qnx-core.out"
 nothing_left "core on QNX"
-# The same core file on the Mac needs no VM at all.
-"$qnx_mac" vm shell -- /bin/sh -c "cat '$core'" >"$out/copied core" 2>/dev/null
+"$qnx_mac" core pull --json >"$out/pull.json" 2>/dev/null
+check "core pull: exit 0" 0 "$?"
+pulled="$(field "$out/pull.json" pulled.0.id)"
+kept+=("$pulled")
+check "core pull: named after the file" yes "$([[ "$pulled" == byhand-*-4242 ]] && echo yes || echo "no: $pulled")"
+check "core pull: removed from QNX" "" "$(vm_quiet 'ls /data/var/dumper')"
+"$qnx_mac" core debug "$pulled" "$threads" <"$out/core.gdb" >"$out/pulled.out" 2>&1
+contains "core debug: a pulled core with its program" "main (argc=" "$out/pulled.out"
+# The same core on the Mac, at a path with a space, needs no VM.
+cp "$store/$id/core" "$out/copied core"
 "$qnx_mac" debug --core "$out/copied core" "$threads" <"$out/core.gdb" >"$out/mac-core.out" 2>"$out/mac-core.err"
 check "core on the Mac: GDB's status" 0 "$?"
 contains "core on the Mac: a backtrace" "main (argc=" "$out/mac-core.out"
+rm -f "$out/copied core"
 "$qnx_mac" debug --core /data/var/dumper/no-such "$threads" </dev/null >"$out/nocore.out" 2>"$out/nocore.err"
 check "a missing core file: exit 126" 126 "$?"
 contains "a missing core file: says so" "core file" "$out/nocore.err"
-# The VM's disk persists: leave no core file of this test's on it.
-[[ "$core" != /data/var/dumper/* ]] || vm_quiet "rm -f '$core'"
-check "core: the core file is removed from QNX" "" "$(vm_quiet "ls '$core' 2>/dev/null" || true)"
+# Two crashes of one program at once: two cores, each kept by its own run.
+"$qnx_mac" run --json "$threads" crash >"$out/crash-a.json" 2>/dev/null &
+first=$!
+"$qnx_mac" run --json "$threads" crash >"$out/crash-b.json" 2>/dev/null
+wait "$first"
+a="$(field "$out/crash-a.json" core.id)" b="$(field "$out/crash-b.json" core.id)"
+kept+=("$a" "$b")
+check "two crashes at once: two cores" yes "$([[ "$a" != null && "$b" != null && "$a" != "$b" && -f "$store/$a/core" && -f "$store/$b/core" ]] && echo yes || echo "no: $a $b")"
+check "two crashes at once: nothing left in /data/var/dumper" "" "$(vm_quiet 'ls /data/var/dumper')"
+# --no-core keeps nothing and leaves nothing on QNX.
+"$qnx_mac" run --json --no-core "$threads" crash >"$out/nocore.json" 2>/dev/null
+check "run --no-core: skipped, nothing left on QNX" "--no-core|" "$(field "$out/nocore.json" core.skipped)|$(vm_quiet 'ls /data/var/dumper')"
 
 # ---------------------------------------------------------------- MI and DAP, as an editor
 for mode in mi2 dap; do
@@ -398,6 +460,18 @@ contains "no pdebug to connect to: says so" "couldn't connect to pdebug" "$out/n
 check "no pdebug to connect to: stops there" "" "$(grep not-reached "$out/no-pdebug/out" || true)"
 
 check "the VM stays up through it all" 0 "$("$qnx_mac" vm status >/dev/null; echo $?)"
+
+# A one-shot run's crash: the core comes back over QNX's console, and opens as one from the VM does.
+"$qnx_mac" vm stop >/dev/null 2>&1
+"$qnx_mac" run --json "$threads" crash >"$out/oneshot-crash.json" 2>/dev/null
+check "one-shot crash: SIGSEGV, confirmed by a core" "139 core one-shot" "$? $(field "$out/oneshot-crash.json" signal_source) $(field "$out/oneshot-crash.json" vm)"
+id="$(field "$out/oneshot-crash.json" core.id)"
+kept+=("$id")
+"$qnx_mac" core show --json "$id" >"$out/oneshot-show.json" 2>/dev/null
+check "one-shot crash: core show finds main" "main true" "$(field "$out/oneshot-show.json" threads.0.frames.1.function) $(field "$out/oneshot-show.json" build_id_match)"
+for id in "${kept[@]}"; do
+  [[ "$id" == null || -z "$id" ]] || "$qnx_mac" core rm "$id" >/dev/null 2>&1
+done
 
 if [[ $failures -gt 0 ]]; then
   echo "debug-tests: $failures FAILED"
