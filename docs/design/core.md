@@ -1,6 +1,7 @@
 # `qnx-mac core`: crash dumps and post-mortem debugging
 
-Status: design, with spikes. Not implemented. Size: **medium**.
+Status: implemented; [As built](#as-built) says where the implementation differs from this design.
+Size: **medium**.
 
 Opening a core file already works: `qnx-mac debug --core <file> <program>` takes a core on the Mac or
 at a path on QNX, and the MCP server's `qnx_debug_start` has `mode: core`. What is missing is
@@ -32,6 +33,7 @@ leave a core you can open with one command, in the terminal, in VS Code or throu
 - [Risks](#risks)
 - [Decisions for the owner](#decisions-for-the-owner)
 - [Not verified](#not-verified)
+- [As built](#as-built)
 
 ## Sources and labels
 
@@ -457,3 +459,39 @@ Each new case is checked to fail with its part of the change removed, as AGENTS.
 - Restarting `dumper` from the image's snippet at boot (it was restarted from `vm shell`).
 - GDB batch mode (`-batch`) through `qnx-mac debug`'s container.
 - A core from a program that runs as a non-root user (it would go to that user's `~/cores`).
+
+## As built
+
+The owner took the recommended option for each decision ([README](README.md#decided)); retention is
+20 cores and 1 GB. Where the implementation settled what the design left open, or differs from it:
+
+- **The dumper's options** are read from the running dumper (`pidin -p dumper -F '%a %A'`, which shows
+  `dumper -U 30:30 -d /data/var/dumper -M 1000 -D cores` in both images [tested]), and `-I` and
+  `-H 128M` are added unless present (`-d /data/var/dumper` too). The script is a file copied into
+  the image (`/system/etc/qnx-mac/dumper.sh`) rather than snippet lines, since snippets go through the
+  C preprocessor; the persistent image runs it before `sshd`, the one-shot image before the program.
+  `startup.sh` starts the image's dumper before `post_startup.sh` [tested].
+- **Persistent runs** learn the program's pid from the remote command's last line
+  (`<token> exit <status> <pid>`) and copy the core over a second SSH connection (`cat`), then remove
+  it with a third once it is kept, so that a core the store couldn't take stays on QNX for `core pull`.
+- **One-shot runs** start the program through `/bin/sh -c 'echo $$ >/tmp/.qnx-mac-pid && exec "$@"'`,
+  which records the pid that names the core, by its full path, since an `--env PATH` is already in
+  place. The script says `<token> ended <status>` as soon as the program ends, and the core follows
+  as `<token> core <pid> <gzipped bytes>`, base64 lines and `<token> core-end`, or `<token>
+  core-skipped <pid> <bytes> <no-core|too-large|gzip-failed>`. From `ended` on, the run's timeout no
+  longer counts and the transfer has 120 seconds; a transfer cut short gives the program's status,
+  with `core.skipped` saying why.
+- **`info.json`** keeps the program's build ID, not the libraries'. The libraries are checked when a
+  core is opened, by `coreinfo -l` in `qnx-mac debug --core`, which every `core show` and `core debug`
+  goes through, at a second's cost.
+- **`core show`** reads GDB/MI through `qnx-mac debug --interpreter mi2`, as designed; its text form
+  is made from the same records (with `-stack-list-arguments` for the arguments), not from GDB's
+  `bt`. Its JSON adds `ok`, `core`, `binary`, `qnx_command` and `more_frames` per thread; `core
+  list --json` adds `ok`, `pid`, `has_binary`, `core`, `binary`, `files` and `store`.
+- **Ids**: `latest` names the newest core (VS Code's prompt defaults to it). A core pulled from QNX
+  that dumper named without a pid has an id without one. `core debug <id> [<program>]` and `core show`
+  take a program for a pulled core, which has no kept binary, or in place of the kept one.
+- **`qnx-gdb --core <id>`** opens the kept binary rather than the program the editor names, which
+  is used only for a pulled core.
+- **MCP**: `qnx_debug_start`'s `program` became optional (with `core_id`); the server resolves
+  `core_id` through `core list --json`.

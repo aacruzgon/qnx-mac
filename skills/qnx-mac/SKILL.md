@@ -150,7 +150,7 @@ first for `test`: without it each test binary boots QNX. The program is an ordin
 ## 4. Run on QNX
 
 ```sh
-qnx-mac run --json [--file <file>]... [--env <NAME>=<value>]... [--timeout <seconds>] [--max-output <bytes>] <program> [args...]
+qnx-mac run --json [--file <file>]... [--env <NAME>=<value>]... [--timeout <seconds>] [--max-output <bytes>] [--no-core] <program> [args...]
 qnx-mac vm start|stop|status [--json]   # optional: a VM that stays running makes runs fast
 qnx-mac vm shell [-- <command> [args...]]
 ```
@@ -159,7 +159,7 @@ qnx-mac vm shell [-- <command> [args...]]
 same status as `exit_code`, so `$?` works in scripts too.
 
 ```json
-{"ok":true,"exit_code":0,"signal":null,"vm":"one-shot","boot_seconds":2.1,"run_seconds":0.0,"output":"three=3","stdout":"three=3","stderr":""}
+{"ok":true,"exit_code":0,"signal":null,"signal_source":null,"vm":"one-shot","boot_seconds":2.1,"run_seconds":0.0,"output":"three=3","stdout":"three=3","stderr":"","core":null}
 ```
 
 | Field | Meaning |
@@ -167,6 +167,8 @@ same status as `exit_code`, so `$?` works in scripts too.
 | `ok` | true only when the program exited 0 |
 | `exit_code` | The program's exit status, or 124, 125, 126 or an interrupt's status below |
 | `signal` | For a status of 128 plus a signal number, the signal it probably was (`"SIGSEGV"` for 139), else null |
+| `signal_source` | `"core"` when a core file confirms `signal`, `"status"` when it is only inferred from the status, null without a signal |
+| `core` | The crash's core file, kept on the Mac with the binary that crashed: `id` (for `qnx-mac core show <id>`), `path`, `bytes`, `pid`, `build_id`; or `skipped`, why it wasn't kept, with `id` null. Null when there was no core. See "Crashes" below |
 | `vm` | Where it ran: `"persistent"` (deployed into a running VM from `qnx-mac vm start`) or `"one-shot"` (booted for this run) |
 | `boot_seconds`, `run_seconds` | Time to boot QNX (0 in a persistent VM) and time the program ran; null if it didn't get that far |
 | `output` | The program's stdout and stderr, interleaved, as it wrote them (a one-shot run removes only the `\r` QNX's console adds before each `\n`) |
@@ -227,6 +229,27 @@ How a run works, and what it means for testing:
 - If the tool you run commands with has a timeout, make it longer than `--timeout` (default 300
   seconds) plus a minute.
 
+### Crashes: core files
+
+A program killed by `SIGSEGV`, `SIGABRT`, `SIGBUS`, `SIGFPE`, `SIGILL` and the like leaves a core
+file, which `run` keeps on the Mac with a copy of the binary that crashed, in a one-shot run too
+(a few seconds more, over QNX's console). `core.id` in the result names it. Then:
+
+```sh
+qnx-mac core show --json <id>      # the signal, the thread that crashed, every thread's frames; no VM
+qnx-mac core debug <id>            # GDB at the crash, on standard input: bt, frame 1, info locals, quit
+qnx-mac core list --json           # the kept cores, newest first
+```
+
+Start with `core show`: in `threads`, the thread whose `id` is `faulting_thread` crashed, and its
+frames give `function`, `file` and `line`, innermost first; the first frame in your own code is
+usually where to look. An id can be shortened to a unique start, or be `latest`. `core debug` takes
+GDB commands as `qnx-mac debug` does, with a time limit; nothing can be resumed in a core. The 20
+newest cores are kept; `qnx-mac core rm <id>` removes one. Don't open a core with a rebuilt program:
+`qnx-mac debug --core <file> <program>` refuses a program whose build ID isn't the one that crashed
+(exit 126) unless `--force`, since the backtrace would be wrong. A core holds the program's memory:
+don't copy it into the project.
+
 ### Serial devices: a board on the Mac as /dev/serN in QNX
 
 The persistent VM has seven serial ports: `/dev/ser2` (a UART, which drops bytes above about 100 KB/s)
@@ -273,6 +296,7 @@ To debug a program on QNX, the persistent VM must be running (`qnx-mac vm start`
 qnx-mac debug <program> [args...]           # stops at main; a GDB prompt on standard input
 qnx-mac debug --attach <pid> <program>      # a running process, left running afterwards
 qnx-mac debug --core <file> <program>       # a core file on the Mac, or on QNX (/data/var/dumper/...)
+qnx-mac core debug <id>                     # a core that run kept, with the binary that crashed; no VM
 qnx-mac debug --interpreter mi2 <program>   # MI on stdin and stdout, for a program that drives GDB
 ```
 
@@ -304,7 +328,9 @@ must be inside the server's root directories (`qnx_status` lists them). The pers
 with `qnx-mac mcp install --client <client>`; see the README's "The MCP server" section. Don't
 install it yourself unless they ask. The `qnx_serial_` tools (list, attach, detach, reset, record,
 info, replay, step) are there only if the person started the server with `--allow-serial`, since
-they reach their hardware; `qnx_serial_record` is a job like a run.
+they reach their hardware; `qnx_serial_record` is a job like a run. After `qnx_run` reports a `core`,
+`qnx_core_show` with its `id` gives every thread's frames in one call, and `qnx_debug_start` with
+`mode` core and `core_id` opens it for variables; `qnx_core_list` and `qnx_core_delete` manage them.
 
 ## Example loop
 
