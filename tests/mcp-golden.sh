@@ -133,8 +133,9 @@ if [[ "$FAKE_QEMU" == exit:* ]]; then
     "$token" "$lines" "$token" "$token" "${FAKE_QEMU#exit:}" > "$console"
 fi
 # wait, unlike sleep, is cut short by SIGTERM. The child doesn't get descriptor 9, the VM lock, which
-# would outlive this process for a moment.
-while :; do sleep 0.1 9>&- & wait $!; done
+# would outlive this process for a moment. It ends by itself once this script is gone (killed with
+# SIGKILL, say), so that none is left orphaned.
+while kill -0 "$FAKE_TEST_PID" 2>/dev/null; do sleep 0.1 9>&- & wait $!; done
 EOF
 # Fakes of ssh and scp for the persistent VM: they run the remote commands on the Mac, with deploy
 # directories under $FAKE_DIR/remote instead of QNX's /tmp. FAKE_SSH=down makes every connection fail,
@@ -218,7 +219,7 @@ chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/b
 
 mkdir -p "$tmp/remote" "$tmp/sysroot"
 echo target > "$tmp/sysroot/libc.so"
-export PATH="$tmp/bin:$PATH" FAKE_DIR="$tmp" FAKE_QEMU=die
+export PATH="$tmp/bin:$PATH" FAKE_DIR="$tmp" FAKE_QEMU=die FAKE_TEST_PID=$$
 home="$tmp/home"
 qm() { QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot" "$qnx_mac" "$@" > "$tmp/out" 2>/dev/null; }
 

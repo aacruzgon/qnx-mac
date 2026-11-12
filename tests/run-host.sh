@@ -64,8 +64,11 @@ if [[ "$FAKE_QEMU" == exit:* ]]; then
   printf 'booting\r\n%s start\r\na\rb\r\n\xff\xfe\r\nc\r\r\n%s err from stderr\r\n%s exit %s\r\n' \
     "$token" "$token" "$token" "${FAKE_QEMU#exit:}" > "$console"
 fi
-# Like QEMU, it stops on SIGTERM, SIGINT and SIGHUP even if they were ignored when it started.
-exec -a qemu-system-aarch64 perl -e '$SIG{$_} = sub { exit 1 } for qw(INT HUP TERM); sleep 1 while 1'
+# Like QEMU, it stops on SIGTERM, SIGINT and SIGHUP even if they were ignored when it started. A VM
+# outlives qnx-mac but not this script: its arguments name $tmp/, for the EXIT trap's pkill, and it
+# ends by itself once the script is gone (killed with SIGKILL, say), so that none is left orphaned.
+exec -a qemu-system-aarch64 perl -e '$SIG{$_} = sub { exit 1 } for qw(INT HUP TERM);
+  sleep 1 while kill(0, $ARGV[0])' "$FAKE_TEST_PID" "$FAKE_DIR/"
 EOF
 # Fakes of ssh and scp for the persistent VM: they run the remote commands on the Mac, with deploy
 # directories under $FAKE_DIR/remote instead of QNX's /tmp. FAKE_SSH=down makes every connection fail,
@@ -177,7 +180,7 @@ pipe(my $r, my $w) or die; close $r; open(STDOUT, '>&', $w) or die; close $w; ex
 EOF
 chmod +x "$tmp/closed-stdout"
 mkdir -p "$tmp/remote"
-export PATH="$tmp/bin:$PATH" FAKE_DIR="$tmp" FAKE_QEMU=die
+export PATH="$tmp/bin:$PATH" FAKE_DIR="$tmp" FAKE_QEMU=die FAKE_TEST_PID=$$
 
 home="$tmp/home"
 run() {
