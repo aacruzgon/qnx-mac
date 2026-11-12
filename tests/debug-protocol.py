@@ -9,10 +9,12 @@ Usage: debug-protocol.py <mi2|dap> <qnx-mac> <program> <source file> <line> [qnx
 vscode replays what VS Code's C/C++ extension sends with the configuration in launch.json, as
 qnx-mac editor --vscode writes it: it starts the miDebuggerPath (bin/qnx-gdb) with the arguments MIEngine
 gives it and sends MIEngine's launch commands, which depend on that configuration. They are taken from
-MIEngine's source, github.com/microsoft/MIEngine at commit 79558558 (2026-10-23, version 18.10):
-LocalTransport.cs and LaunchOptions.cs (the command line), DebuggedProcess.cs GetInitializeCommands
-and ResumeFromLaunch (the launch steps), Debugger.cs CmdBreakInternal and CmdTerminate (pause and stop),
-and MICommandFactory.cs (the commands after a stop). The program is ${workspaceFolder}/${input:qnxProgram}.
+MIEngine's source, github.com/microsoft/MIEngine at commit d8bfd113 (2026-09-22), the one built into
+version 18.10.10922.1, which C/C++ extension 1.35.6 ships: LocalTransport.cs and LaunchOptions.cs (the
+command line and the architecture), DebuggedProcess.cs GetInitializeCommands and ResumeFromLaunch (the
+launch steps), Debugger.cs SetTargetArch, CmdBreakInternal and CmdTerminate (the architecture, pause and
+stop), DebuggedThread.cs (thread ids) and MICommandFactory.cs (the commands after a stop). The program is
+${workspaceFolder}/${input:qnxProgram}.
 """
 import json
 import os
@@ -31,9 +33,11 @@ extra = sys.argv[6:]
 # Set to a command line word, QNX_MAC_TEST_PAUSE tests a program left running instead: it runs the program
 # with that argument, waits a moment, and with mi2 pauses it and quits; with dap it just disconnects.
 pause_arg = os.environ.get("QNX_MAC_TEST_PAUSE")
+# Set to a file name, QNX_MAC_TEST_LOG keeps every line qnx-mac printed there (vscode), for a failure.
+log_file = os.environ.get("QNX_MAC_TEST_LOG")
 # Set to a JSON list, QNX_MAC_TEST_ARGS gives the program arguments after it on the command line (dap).
 extra_args = json.loads(os.environ.get("QNX_MAC_TEST_ARGS", "[]"))
-TIMEOUT = 120
+TIMEOUT = int(os.environ.get("QNX_MAC_TEST_TIMEOUT", "120"))
 result = {"mode": mode, "clean": True, "stray_output": []}
 failures = []
 
@@ -97,11 +101,31 @@ if mode == "vscode":
     if os.path.exists(os.path.join(cwd, ".gdbinit")):
         command_line += ["-x", os.path.join(cwd, ".gdbinit")]
     result["command_line"] = command_line[1:]
+    # LaunchOptions.ConvertTargetArchitectureAttribute: the names targetArchitecture may have. Any other
+    # fails the launch before GDB starts; none leaves the architecture unknown.
+    ARCHITECTURES = {"x86": "X86", "arm": "ARM", "mips": "Mips", "x64": "X64", "x86_64": "X64", "amd64": "X64", "arm64": "ARM64"}
+    architecture = config.get("targetArchitecture")
+    if architecture is not None and not architecture.strip():
+        architecture = None
+    if architecture is not None:
+        architecture = ARCHITECTURES.get(architecture.lower())
+        if architecture is None:
+            print(json.dumps({"mode": mode, "failures": [f"Unknown target architecture '{config['targetArchitecture']}'"]}, indent=2))
+            sys.exit(1)
+    result["architecture"] = architecture
 else:
     command_line = [qnx_mac, "debug", "--interpreter", mode, *extra, program, *([pause_arg] if pause_arg else []), *extra_args]
 
-# If qnx-mac exits early, writing to it fails: report what it said instead of a traceback.
+# If qnx-mac exits early, writing to it fails: report what it said instead of a traceback, and keep the
+# lines it printed (vscode).
+def write_log():
+    if log_file:
+        with open(log_file, "w") as f:
+            f.writelines(l + "\n" for l in globals().get("record", []) if l is not None)
+
+
 sys.excepthook = lambda *exc: (
+    write_log(),
     print(json.dumps({"mode": mode, "fatal": repr(exc[1]), "stderr": "".join(stderr_lines)[-2000:], "qnx_mac_status": proc.poll(), "failures": failures}, indent=2)),
     sys.exit(1),
 )
@@ -208,6 +232,12 @@ if mode in ("mi2", "vscode"):
                         record.append(None)
                         break
                     record.append(text)
+                    # ThreadCache.ThreadCreatedEvent asks for each new thread at once, running or not.
+                    created = re.match(r'=thread-created,id="(\d+)"', text)
+                    if created:
+                        token[0] += 1
+                        send(f"{token[0]}-thread-info {created[1]}")
+                        result.setdefault("sent", []).append(f"{token[0]}-thread-info {created[1]}")
                 for i in range(start, len(record)):
                     if record[i] is None:
                         return None, i
@@ -220,13 +250,37 @@ if mode in ("mi2", "vscode"):
         def mi(text, ignore=False, timeout=TIMEOUT):
             """Sends a command with a token, as MIEngine does, and returns its result record."""
             token[0] += 1
+            mine = token[0]
             start = len(record)
-            send(f"{token[0]}{text}")
-            result.setdefault("sent", []).append(f"{token[0]}{text}")
-            got, _ = take(rf"^{token[0]}\^", start, timeout)
-            if got is None or (got.startswith(f"{token[0]}^error") and not ignore):
-                fail(f"{token[0]}{text}: {got}")
+            send(f"{mine}{text}")
+            result.setdefault("sent", []).append(f"{mine}{text}")
+            got, _ = take(rf"^{mine}\^", start, timeout)
+            if got is None or (got.startswith(f"{mine}^error") and not ignore):
+                fail(f"{mine}{text}: {got}")
             return got or ""
+
+        def thread_ids(reply):
+            """The thread ids VS Code gets for a -thread-info reply: DebuggedThread.cs TryGetTidFromTargetId
+            reads the target-id, and makes one up, counting down from 2**32 - 1, for a form it doesn't know.
+            The id VS Code shows is that number as a 32-bit signed int."""
+            ids = []
+            for gdb_id, target_id in re.findall(r'\{id="(\d+)",target-id="([^"]*)"', reply):
+                def number(text):
+                    return int(text) if re.fullmatch(r"\s*\d+\s*", text) and int(text) != 0 else None
+                lower = target_id.lower()
+                tid = number(target_id)
+                if tid is None and lower.startswith("thread "):
+                    tid = number(target_id[7:])
+                    lwp = re.search(r"\(LWP (\d+)\)", target_id)
+                    if tid is None and lwp and int(lwp[1]):
+                        tid = int(lwp[1])
+                    elif tid is None:
+                        # The chain ends there: the thread keeps GDB's id.
+                        tid = int(gdb_id)
+                elif tid is None and (lower.startswith("process ") or lower.startswith("lwp ")):
+                    tid = number(target_id.split(" ", 1)[1])
+                ids.append((target_id, tid))
+            return ids
 
         def launch_command(entry):
             # LaunchCommand: an MI command starts with "-"; anything else goes through the console.
@@ -261,12 +315,15 @@ if mode in ("mi2", "vscode"):
             return got
 
         def finish():
+            write_log()
             if failures:
                 result["last_lines"] = [l for l in record[-20:] if l is not None]
             proc.stdin.close()
             status = wait_exit()
             result["qnx_mac_status"] = status
             result["stderr"] = "".join(stderr_lines)[-2000:]
+            # qnx-mac resumed a program that GDB left stopped when a thread ended (debug-input.pl).
+            result["resumed_after_lost_thread"] = sum(1 for l in record if l and l.startswith('&"qnx-mac: a thread ended'))
             if status is None:
                 fail("qnx-mac debug did not exit after -gdb-exit")
             result["failures"] = failures
@@ -278,7 +335,18 @@ if mode in ("mi2", "vscode"):
         # GdbMICommandFactory.EnableTargetAsyncOption.
         if "^error" in mi("-gdb-set mi-async on", ignore=True):
             mi("-gdb-set target-async on", ignore=True)
-        # DebuggedProcess.GetInitializeCommands, for GDB.
+        # DebuggedProcess.GetInitializeCommands, for GDB. It makes the whole list before sending any of
+        # it, and with custom launch steps it doesn't ask GDB for the architecture ("show architecture")
+        # but calls Debugger.SetTargetArch with the configuration's, which throws for none: the extension
+        # ends the session here, as VS Code 1.145 did with "ERROR: Unable to start debugging. Specified
+        # argument was out of the range of valid values. (Parameter 'arch')".
+        if config.get("customLaunchSetupCommands"):
+            if architecture is None:
+                fail("no targetArchitecture: MIEngine fails the launch: Specified argument was out of the range of valid values. (Parameter 'arch')")
+                finish()
+            if architecture != "ARM64":
+                # It would read instructions and pointers with the wrong sizes.
+                fail(f"targetArchitecture is {architecture}, not QNX's aarch64le (arm64)")
         for entry in config.get("setupCommands", []):
             launch_command(entry)
         mi('-interpreter-exec console "set pagination off"')
@@ -332,7 +400,11 @@ if mode in ("mi2", "vscode"):
             finish()
         thread = (re.search(r'thread-id="(\d+)"', stop) or [None, "1"])[1]
         # What MIEngine asks for at a stop (MICommandFactory): threads, frames, locals, a watch.
-        mi("-thread-info")
+        threads = mi("-thread-info")
+        result["thread_ids"] = [[target_id, tid] for target_id, tid in thread_ids(threads)]
+        made_up = [target_id for target_id, tid in thread_ids(threads) if tid is None]
+        if made_up:
+            fail(f"MIEngine can't read target-id {made_up[0]!r} and makes up a thread id (-2 in VS Code)")
         frames = mi(f"-stack-list-frames --thread {thread} 0 1000")
         result["stack_function"] = (re.search(r'func="([^"]*)"', frames) or [None, None])[1]
         variables = mi(f"-stack-list-variables --thread {thread} --frame 0 --simple-values")

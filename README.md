@@ -346,6 +346,28 @@ text is still readable. A spurious `SIGTRAP` was seen once in development after 
 breakpoint that another thread had already reached; 13 attempts to reproduce it with this GDB and
 `pdebug` didn't. If you meet one in a program with several threads, `continue` recovers.
 
+**A thread that ends as the program resumes.** Now and then, when a program with several threads is
+continued or stepped, GDB prints `PC register is not available` and the program stops making
+progress, with no stop reported. This is a fault of GDB's QNX target or of `pdebug`, which qnx-mac
+can't change: each time a thread starts or ends, `pdebug` stops the program to tell GDB, naming a
+thread, and GDB resumes the program from that thread. Usually it names a thread that is alive. When
+it names the thread that has just ended, GDB can't read that thread's registers, gives up, and
+leaves the program stopped on QNX. In testing it happened with `tests/debug/threads.cpp` stopped at
+a breakpoint in one worker thread just as `main` created the other, stepped once, and then continued
+without breakpoints, as both workers ended: once in 22 runs, and 4 times in 39 runs with GDB's own
+tracing on (`set debug infrun 1`, which shows the thread `pdebug` names). A program that only starts
+and ends 320 threads, with or without such a stop, didn't show it in 9 runs.
+
+- With `--interpreter mi2` (VS Code, and programs that drive GDB's MI), qnx-mac handles it: it sees
+  the message while the program runs, asks GDB which threads are alive, and resumes the program
+  from one of them, as the command that was running asked: the same step from the same thread if
+  that thread still lives, otherwise a continue. The editor shows GDB's message and a line starting
+  `qnx-mac:`, and the session goes on.
+- At a GDB prompt, do the same yourself: `info threads`, then `thread 1` (or another thread whose
+  frame isn't `<unavailable>`), then `continue`.
+- With `--interpreter dap` (Zed) it wasn't seen in testing, and qnx-mac doesn't handle it there; if a
+  session stops responding after a continue, end it and start again.
+
 ### Debugging from an editor
 
 Both editors run `bin/qnx-gdb`, a small wrapper, in place of GDB. It runs `qnx-mac debug --interpreter
@@ -367,11 +389,29 @@ Breakpoints, stepping, variables, watches and Stop work. The path you give is pa
 in `miDebuggerArgs`, for example `"\"${workspaceFolder}/${input:qnxProgram}\" one two"`; VS Code's
 `args` key isn't used, because the extension's own launch steps, which would pass it, are replaced
 by one harmless command (`customLaunchSetupCommands`): GDB is already connected and has the program
-loaded. The extension may warn that the debugger `qnx-gdb` isn't signed; it is a shell script,
-and the note is harmless. The Pause button stops the program, and a breakpoint added while the
-program runs takes effect without leaving it stopped. (GDB reports a program it stopped as having
-received signal 0, because of how `pdebug` reports it; the extension would take that for a signal
-the program got, so `qnx-mac debug` reports it as `SIGINT`, the pause the extension asked for.)
+loaded. The configuration names `"targetArchitecture": "arm64"`, the program's architecture
+(QNX's aarch64le, not the Mac's): without its own launch steps the extension doesn't ask GDB, and
+without that key it stops at once with "Unable to start debugging. Specified argument was out of
+the range of valid values. (Parameter 'arch')". Run `qnx-mac editor --vscode` again to update a
+`launch.json` it wrote before; add the key yourself to a configuration of your own.
+
+On macOS the extension checks that the GDB it starts is code-signed (`codesign --display`), and
+`qnx-gdb` is a shell script, so the Debug Console starts with "WARNING: Debugger executable
+'…/bin/qnx-gdb' is not signed. As a result, debugging may not work properly." It is only a message:
+no dialog, and nothing is blocked. It is meant for a GDB that debugs Mac programs, which macOS
+allows only when signed; this GDB runs in a container and debugs a program on QNX. If the launch
+fails for another reason, the extension shows the warning with that error, so read past it to the
+error.
+
+The Call Stack lists the program's threads by their QNX thread ids, as `[1]`, `[2]` and so on:
+GDB calls a QNX thread `pid P tid T`, a form the extension doesn't read and for which it would make
+up ids (-2, -3, shown as `[4294967294]`), so `qnx-mac debug --interpreter mi2` names it `Thread T` in
+GDB's replies.
+
+The Pause button stops the program, and a breakpoint added while the program runs takes effect
+without leaving it stopped. (GDB reports a program it stopped as having received signal 0, because
+of how `pdebug` reports it; the extension would take that for a signal the program got, so
+`qnx-mac debug` reports it as `SIGINT`, the pause the extension asked for.)
 
 **Zed**: `qnx-mac editor --zed` writes `.zed/debug.json`, using Zed's GDB adapter. Replace `a.out` in
 `gdb_args` with your program's path; Zed has no prompt for that. Your program's arguments go after
