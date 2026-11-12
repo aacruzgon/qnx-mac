@@ -76,6 +76,10 @@ for my $line (split /\n/, slurp($stdout_file)) {
 # A test harness's summary line: "test result: ok. 3 passed; 1 failed; 0 ignored; 0 measured; ...".
 sub counts {
   my ($output) = @_;
+  # In a one-shot run the program's output is QNX's console, a terminal, so the harness colours it:
+  # "ok\e[m\x0f." Its escape sequences and shift characters are left out to read it.
+  $output =~ s/\e\[[0-9;?]*[A-Za-z]//g;
+  $output =~ tr/\x0e\x0f//d;
   my @found = $output =~ /^test result: (\w+)\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured/mg;
   return undef unless @found;
   return {passed => 0 + $found[1], failed => 0 + $found[2], ignored => 0 + $found[3], measured => 0 + $found[4]};
@@ -87,7 +91,8 @@ if ($results ne '' && -f "$results/index") {
     my $argv = eval { $decoder->decode(slurp("$file.argv")) } || [];
     my $result = eval { $decoder->decode(slurp($file)) };
     # A run that gave no result: qnx-mac run was killed before it could print one.
-    $result ||= {ok => JSON::PP::false, exit_code => undef, error => 'qnx-mac run gave no result'};
+    $result ||= {ok => JSON::PP::false, exit_code => 126, error => 'qnx-mac run stopped before it gave a result',
+      output => '', stdout => '', stderr => ''};
     my %run = (program => $argv->[0], args => [@$argv[1 .. $#$argv]], %$result);
     push @runs, \%run;
     if (my $counts = counts($result->{stdout} // '')) {

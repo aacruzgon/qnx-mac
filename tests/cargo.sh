@@ -112,7 +112,7 @@ if [[ "$*" == *--message-format=json-render-diagnostics* ]]; then
   if [[ -n "$results" && "${FAKE_RUNS:-0}" == 1 ]]; then
     printf '%s\n' "$results/run.1" "$results/run.2" > "$results/index"
     printf '["%s","--nocapture"]' "$FAKE_DIR/prog-test" > "$results/run.1.argv"
-    echo '{"ok":false,"exit_code":101,"signal":null,"vm":"persistent","output":"running 3 tests\ntest result: FAILED. 2 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out\n","stdout":"running 3 tests\ntest result: FAILED. 2 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out\n","stderr":""}' > "$results/run.1"
+    echo '{"ok":false,"exit_code":101,"signal":null,"vm":"persistent","output":"running 3 tests\ntest result: FAILED. 2 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out\n","stdout":"running 3 tests\ntest result: FAILED\u001b[m\u000f. 2 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out\n","stderr":""}' > "$results/run.1"
     printf '["%s"]' "$FAKE_DIR/crashed" > "$results/run.2.argv"
     echo '{"ok":false,"exit_code":124,"signal":null,"vm":"persistent","output":"","stdout":"","stderr":"","error":"timed out"}' > "$results/run.2"
     printf '\nrunning 1 test\ntest src/lib.rs - add (line 3) ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s\n\n'
@@ -126,7 +126,7 @@ fake_path="$tmp/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 sysroot="${QNX_MAC_SYSROOT:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/qnx800}"
 fcargo() {  # Runs qnx-mac cargo with the fakes. Leaves $status, $tmp/out, $tmp/err.
   rm -f "$tmp/cargo-args" "$tmp/cargo-env" "$tmp/rustup-log"
-  (cd "$tmp" && PATH="$fake_path" HOME="$tmp/home" QNX_MAC_SYSROOT="$sysroot" FAKE_DIR="$tmp" "$qnx_mac" cargo "$@") >"$tmp/out" 2>"$tmp/err"
+  (cd "$tmp" && PATH="$fake_path" HOME="$tmp/home" QNX_MAC_HOME="$tmp/home/.qnx-mac" QNX_MAC_SYSROOT="$sysroot" FAKE_DIR="$tmp" "$qnx_mac" cargo "$@") >"$tmp/out" 2>"$tmp/err"
   status=$?
 }
 args_have() { grep -qxF -- "$1" "$tmp/cargo-args" 2>/dev/null && echo yes || echo no; }
@@ -244,6 +244,7 @@ check "--json test: --max-output goes to the runner" yes "$(grep -c -- '"--max-o
 check "--json test: every run" 2 "$(json "$tmp/out" runs)"
 check "--json test: a run's program and arguments" "$tmp/prog-test --nocapture 101" \
   "$(json "$tmp/out" runs/0/program) $(json "$tmp/out" runs/0/args/0) $(json "$tmp/out" runs/0/exit_code)"
+# Coloured, as on QNX's console in a one-shot run.
 check "--json test: a test binary's counts" "$tmp/prog-test 101 2 1 1" \
   "$(json "$tmp/out" tests/0/path) $(json "$tmp/out" tests/0/exit_code) $(json "$tmp/out" tests/0/passed) $(json "$tmp/out" tests/0/failed) $(json "$tmp/out" tests/0/ignored)"
 check "--json test: a binary that timed out has no counts" "$tmp/crashed 124 null timed out" \
@@ -335,11 +336,14 @@ else
     check "on QNX: hello and threads" "0 hello from Rust on qnx threads: 499500" "$status $(paste -sd ' ' - < "$out/out")"
     rcargo run --locked -q -- c
     check "on QNX: C from the cc crate makes a QNX channel" "0 c: add 5, channel 1" "$status $(cat "$out/out")"
+    # In a one-shot run without --json, the program's standard error comes with its output, on QNX's
+    # console.
     rcargo run --locked -q -- catch
-    check "on QNX: catch_unwind" "0 caught: true" "$status $(cat "$out/out")"
+    check "on QNX: catch_unwind" "0 caught: true" "$status $(grep -x 'caught: true' "$out/out")"
     rcargo run --locked -q -- panic
     check "on QNX: an uncaught panic exits 101" 101 "$status"
-    contains "on QNX: the panic's message" "panicked on purpose" "$out/err"
+    cat "$out/out" "$out/err" > "$out/both"
+    contains "on QNX: the panic's message" "panicked on purpose" "$out/both"
     rcargo run --locked -q --profile abort -- panic
     check "on QNX: panic = \"abort\" gives SIGABRT" 134 "$status"
     rcargo --env 'RUST_LOG=two words' --env RUST_BACKTRACE=1 run --locked -q -- env RUST_LOG RUST_BACKTRACE
@@ -351,8 +355,9 @@ else
     rcargo test --locked
     check "on QNX: cargo test passes" 0 "$status"
     check "on QNX: cargo test: three test binaries ran on QNX" 3 "$(grep -c '^qnx-mac: exit status 0' "$out/err")"
+    # A one-shot run's console is a terminal, so the harness colours its output there.
     check "on QNX: cargo test: their results" "4 0 1 1" \
-      "$(grep '^test result:' "$out/out" | sed -n 's/^test result: ok\. \([0-9]*\) passed.*/\1/p' | paste -sd ' ' -)"
+      "$(perl -pe 's/\e\[[0-9;?]*[A-Za-z]//g; tr/\x0e\x0f//d' "$out/out" | sed -n 's/^test result: ok\. \([0-9]*\) passed.*/\1/p' | paste -sd ' ' -)"
     contains "on QNX: cargo test: the doctest ran" "test src/lib.rs - add (line" "$out/out"
     rcargo --json --env QNX_MAC_CHECK_FAIL=1 test --locked --no-fail-fast
     check "on QNX: a failing test: cargo's status" 101 "$status"
