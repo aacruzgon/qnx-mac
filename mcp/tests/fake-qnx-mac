@@ -314,6 +314,10 @@ sub breakpoint_tuple {
 sub answer {
     my ($token, $operation, @args) = @_;
     my $rest = join(' ', @args);
+    # As GDB: a frame means nothing without its thread.
+    if (grep({ $_ eq '--frame' } @args) && !grep({ $_ eq '--thread' } @args)) {
+        return say(qq($token^error,msg="Cannot specify --frame without --thread."));
+    }
     if ($operation eq 'interpreter-exec') {
         my $text = $args[1] // '';
         if ($text =~ /^python exec\(/) {

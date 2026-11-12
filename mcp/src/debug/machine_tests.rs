@@ -537,6 +537,51 @@ fn a_thread_lost_as_gdb_resumes_is_relayed_and_the_run_goes_on() {
 }
 
 #[test]
+fn a_look_in_a_frame_names_the_stop_s_thread_or_no_frame_at_all() {
+    // GDB refuses --frame without --thread, as real QNX showed.
+    let mut harness = Harness::stopped_at_main();
+    let variables = || {
+        Request::Inspect(Inspect::Variables {
+            thread: None,
+            frame: FrameLevel::INNERMOST,
+            max_value_bytes: 100,
+        })
+    };
+    let outcome = run_op(
+        &mut harness,
+        variables(),
+        &[
+            (
+                "stack-list-variables --thread 1 --frame 0 --simple-values",
+                "^done,variables=[]",
+            ),
+            (
+                "stack-list-variables --thread 1 --frame 0 --all-values",
+                "^done,variables=[]",
+            ),
+        ],
+    );
+    assert!(outcome.is_ok(), "{outcome:?}");
+    // A stop that names no thread: the innermost frame is the selected one.
+    let (_, actions) = harness.submit(Request::Resume {
+        action: ResumeAction::Continue,
+        thread: None,
+    });
+    let token = Harness::token_of(&writes(&actions)[0]).to_owned();
+    harness.feed(&format!("{token}^running"));
+    harness.feed(r#"*stopped,reason="signal-received",signal-name="SIGSEGV",signal-meaning="Segmentation fault",frame={func="f"}"#);
+    let outcome = run_op(
+        &mut harness,
+        variables(),
+        &[
+            ("stack-list-variables --simple-values", "^done,variables=[]"),
+            ("stack-list-variables --all-values", "^done,variables=[]"),
+        ],
+    );
+    assert!(outcome.is_ok(), "{outcome:?}");
+}
+
+#[test]
 fn commands_queue_while_stopped_and_run_in_order() {
     let mut harness = Harness::stopped_at_main();
     let (first, actions) = harness.submit(Request::Inspect(Inspect::Evaluate {
@@ -1159,7 +1204,7 @@ fn an_evaluation_in_hex_uses_a_variable_object_and_deletes_it() {
         request("value"),
         &[
             (
-                "var-create --frame 0 - * \"value\"",
+                "var-create --thread 1 --frame 0 - * \"value\"",
                 r#"^done,name="var1",numchild="0",value="200",type="long""#,
             ),
             (
@@ -1386,7 +1431,7 @@ fn memory_and_the_console() {
             frame: FrameLevel::INNERMOST,
         }),
         &[(
-            "data-read-memory-bytes --frame 0 \"&grand_total\" 4",
+            "data-read-memory-bytes --thread 1 --frame 0 \"&grand_total\" 4",
             r#"^done,memory=[{begin="0x10",offset="0x0",end="0x14",contents="c8000000"}]"#,
         )],
     );

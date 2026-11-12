@@ -335,6 +335,19 @@ pub enum Inspect {
     },
 }
 
+impl Inspect {
+    /// Names `current` for a look in a frame that names no thread: GDB refuses `--frame` without
+    /// `--thread` ("Cannot specify --frame without --thread"), found on real QNX.
+    fn default_thread(&mut self, current: ThreadId) {
+        if let Self::Variables { thread, .. }
+        | Self::Evaluate { thread, .. }
+        | Self::Memory { thread, .. } = self
+        {
+            thread.get_or_insert(current);
+        }
+    }
+}
+
 /// How to resume the program.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResumeAction {
@@ -727,11 +740,13 @@ impl InspectOp {
     }
 
     fn in_frame(command: Command, thread: Option<ThreadId>, frame: FrameLevel) -> Command {
-        let command = match thread {
-            Some(thread) => command.thread(thread),
-            None => command,
-        };
-        command.frame(frame)
+        match thread {
+            Some(thread) => command.thread(thread).frame(frame),
+            // GDB takes --frame only with --thread; without a thread to name (a stop that reported
+            // none), the innermost frame is the selected one.
+            None if frame == FrameLevel::INNERMOST => command,
+            None => command.frame(frame),
+        }
     }
 
     /// The command for the current step.
@@ -1324,7 +1339,10 @@ impl Machine {
                 actions.push(Action::Reply(id, reply));
                 return actions;
             }
-            Request::Inspect(inspect) => {
+            Request::Inspect(mut inspect) => {
+                if let Some(current) = self.stop.as_ref().and_then(|stop| stop.thread) {
+                    inspect.default_thread(ThreadId::new(current));
+                }
                 if let Err(refusal) = Self::check_texts(&inspect) {
                     actions.push(Action::Reply(id, Err(refusal)));
                     return actions;
