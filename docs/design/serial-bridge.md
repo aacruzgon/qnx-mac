@@ -265,7 +265,7 @@ spike uses only these]**. One process per port.
 | `N.sock` | QEMU | the chardev's socket |
 | `N.lock` | helper | `flock`ed for the helper's lifetime: a second attach to port N fails at once. QEMU itself would accept the second client only after the first leaves, so without this a second attach would hang silently **[tested: a second client's bytes were echoed only after the first disconnected]** |
 | `N.state` | attach, then helper | `key=value` lines, written atomically like `vm/persistent/state`: `mode` (`bridge` or `replay`), `device`, `baud`, `pid`, `started` (C-locale `ps -o lstart=`, as `started_at` records), `record`, `attached_at` |
-| `N.stats` | helper, once a second and at exit | `device_state` (`open`, `waiting`), `bytes_to_vm`, `bytes_to_device`, `dropped_to_vm`, `dropped_to_device`, `reopens`, `last_error` |
+| `N.stats` | helper, once a second and at exit | `device_state` (`open`, `waiting`), `bytes_to_vm`, `bytes_to_device`, `dropped_to_vm`, `dropped_to_device`, `reopens`, `last_error`, `record_error` (why the recording stopped being written, such as a full disk) |
 | `N.log` | helper | its messages |
 
 A device can be attached to one port only: the helper also `flock`s

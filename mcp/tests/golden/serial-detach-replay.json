@@ -7,6 +7,7 @@
          "loops" : 0,
          "mode" : "replay",
          "port" : 5,
+         "record_error" : null,
          "remaining_packets" : 8,
          "sent_bytes" : 16,
          "sent_packets" : 2,

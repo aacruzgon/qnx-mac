@@ -223,6 +223,13 @@ sub read_stats {
     return read_kv("$serial_dir/$port.stats") // {};
 }
 
+# Why a bridge's recording or a replay's capture stopped being written, from its stats; undef if it
+# didn't.
+sub record_error {
+    my ($stats) = @_;
+    return length($stats->{record_error} // '') ? $stats->{record_error} : undef;
+}
+
 my @COUNTERS = qw(bytes_to_vm bytes_to_device dropped_to_vm dropped_to_device reopens);
 
 # ---------------------------------------------------------------------------------- arguments
@@ -412,6 +419,7 @@ sub bridge_loop {
     my $ctl = listen_ctl($port);
     my %stats = (device_state => 'open', map { $_ => 0 } @COUNTERS);
     $stats{last_error} = '';
+    $stats{record_error} = '';
     my ($to_vm, $to_device) = ('', '');
     # For the recording's events (isb_ifdrop): how many packets, chunks read from one side, were
     # dropped in whole or in part, and how many chunks are waiting for the device.
@@ -423,6 +431,13 @@ sub bridge_loop {
 
     my $write_stats = sub {
         write_kv("$port.stats", %stats, updated => iso_time());
+    };
+    # A recording that can't be written any more (a full disk) ends; the bridge goes on, and says so.
+    my $check_record = sub {
+        return unless $rec && !length $stats{record_error} && defined(my $error = $rec->error);
+        $stats{record_error} = $error;
+        print STDOUT iso_time(), " recording stopped: $error; the bridge goes on\n";
+        $write_stats->();
     };
     my $gone = sub {
         my ($reason) = @_;
@@ -567,6 +582,7 @@ sub bridge_loop {
                 }
             }
         }
+        $check_record->();
         if ($now >= $next_stats) {
             $next_stats = $now + 1;
             $write_stats->();
@@ -583,6 +599,7 @@ sub bridge_loop {
     }
     close $dev if $dev;
     $rec->close('recording stopped', $dropped_packets) if $rec;
+    $check_record->();
     $stats{device_state} = 'closed';
     write_kv("$port.stats", %stats, updated => iso_time(), ended => $why);
     print STDOUT iso_time(), " bridge on port $port ended: $why\n";
@@ -617,7 +634,8 @@ sub port_entry {
             device_state => $stats->{device_state} // 'open',
             (map { $_ => num($stats->{$_} // 0) } @COUNTERS),
             last_error => (length($stats->{last_error} // '') ? $stats->{last_error} : undef),
-            record => (length($holder->{record} // '') ? $holder->{record} : undef);
+            record => (length($holder->{record} // '') ? $holder->{record} : undef),
+            record_error => record_error($stats);
     } else {
         push @entry, replay_entry($port, $holder, $stats);
     }
@@ -671,8 +689,10 @@ sub cmd_list {
                 $line .= "$e{device} at $e{baud} baud, $e{device_state}, $e{bytes_to_vm} bytes to QNX, $e{bytes_to_device} to the device";
                 $line .= ", $e{dropped_to_vm}+$e{dropped_to_device} dropped" if $e{dropped_to_vm} || $e{dropped_to_device};
                 $line .= ", recording to $e{record}" if defined $e{record};
+                $line .= " (stopped: $e{record_error})" if defined $e{record_error};
             } else {
                 $line .= "replaying $e{file}, " . ($e{state} // 'playing');
+                $line .= ", capture stopped: $e{record_error}" if defined $e{record_error};
             }
             $text .= "$line\n";
         }
@@ -751,6 +771,10 @@ sub cmd_attach {
         eval { SerialDevice::reset_board($dev, $device); 1 } or do { unlink $record if defined $record; fail($@) };
         $rec->event('reset', 0) if $rec;
     }
+    if ($writer && defined(my $error = $writer->error)) {
+        unlink $record;
+        fail($error);
+    }
     my @warnings;
     if (defined(my $stable = SerialDevice::name_is_stable($device))) {
         push @warnings, "$device is named after its USB port, since its chip has no serial number: plugged into another port it gets another name, and the bridge only finds it again where it was" unless $stable;
@@ -797,7 +821,7 @@ sub stop_port {
     my @entry = (port => $port, mode => $mode);
     if ($mode eq 'bridge') {
         push @entry, device => $holder->{device}, (map { $_ => num($stats->{$_} // 0) } @COUNTERS),
-            record => (length($holder->{record} // '') ? $holder->{record} : undef);
+            record => (length($holder->{record} // '') ? $holder->{record} : undef), record_error => record_error($stats);
     } else {
         push @entry, replay_result($port, $holder);
     }
@@ -812,7 +836,8 @@ sub replay_result {
     return (file => $holder->{file}, sent_packets => num($stats->{sent_packets} // 0),
         sent_bytes => num($stats->{sent_bytes} // 0), remaining_packets => num($stats->{remaining_packets}),
         late_ms_max => num($stats->{late_ms_max} // 0), stalled_seconds => num($stats->{stalled_seconds} // 0),
-        loops => num($stats->{loops} // 0), capture => (length($holder->{capture} // '') ? $holder->{capture} : undef));
+        loops => num($stats->{loops} // 0), capture => (length($holder->{capture} // '') ? $holder->{capture} : undef),
+        record_error => record_error($stats));
 }
 
 # Which ports a <port|device> argument names.
@@ -906,7 +931,7 @@ sub replay_fields {
         sent_bytes => num($stats->{sent_bytes} // 0), remaining_packets => num($stats->{remaining_packets}),
         late_ms_max => num($stats->{late_ms_max} // 0), stalled_seconds => num($stats->{stalled_seconds} // 0),
         loops => num($stats->{loops} // 0),
-        capture => (length($holder->{capture} // '') ? $holder->{capture} : undef));
+        capture => (length($holder->{capture} // '') ? $holder->{capture} : undef), record_error => record_error($stats));
 }
 
 # The interface a --interface or --map names: an index, a device path or a label.
@@ -1056,6 +1081,10 @@ sub cmd_replay {
             my $i = $interfaces[$p->[0]];
             $capture_if{$p->[1]} = $writer->add_interface(name => $i->{name}, description => $i->{description}, speed => $i->{speed});
         }
+        if (defined(my $error = $writer->error)) {
+            unlink $capture;
+            fail($error);
+        }
         push @keep, fileno $writer->{fh};
     }
     my @ports = map { $_->[1] } @pairs;
@@ -1109,6 +1138,7 @@ sub replay_loop {
     my $why = 'finished';
     my $next_stats = 0;
     my $finished;
+    my $record_error = '';
     # When packet <i> is due, at --speed.
     my $due = sub {
         my ($i) = @_;
@@ -1120,8 +1150,15 @@ sub replay_loop {
             write_kv("$port.stats", state => $state, position_seconds => sprintf('%.6f', $position),
                 sent_packets => $sent_packets, sent_bytes => $sent_bytes, remaining_packets => $total - $next,
                 late_ms_max => sprintf('%.3f', $late_max * 1000), stalled_seconds => sprintf('%.3f', $stalled),
-                loops => $loops, updated => iso_time(), %extra);
+                loops => $loops, record_error => $record_error, updated => iso_time(), %extra);
         }
+    };
+    # A capture that can't be written any more (a full disk) ends; the replay goes on, and says so.
+    my $check_capture = sub {
+        return unless $r->{writer} && !length $record_error && defined(my $error = $r->{writer}->error);
+        $record_error = $error;
+        print STDOUT iso_time(), " capture stopped: $error; the replay goes on\n";
+        $write_stats->();
     };
     my $answer_steps = sub {
         while (@steps && $steps[0]{until} < $next && !grep { @{$queue{$_}} } @ports) {
@@ -1315,6 +1352,7 @@ sub replay_loop {
             push @steps, { client => $c, port => $port, until => $until, packets0 => $sent_packets, bytes0 => $sent_bytes };
             $state = 'playing';
         }
+        $check_capture->();
         if ($now >= $next_stats) {
             $next_stats = $now + 1;
             $write_stats->();
@@ -1326,6 +1364,7 @@ sub replay_loop {
     if ($r->{writer}) {
         $r->{writer}->event($_->number, 'recording stopped', 0) for values %{$r->{capture}};
         $r->{writer}->close;
+        $check_capture->();
     }
     for my $s (@steps) {
         ctl_reply($s->{client}, obj(ok => JSON::PP::false, error => "the replay ended: $why"));
@@ -1334,7 +1373,7 @@ sub replay_loop {
     my $result = encode(obj(file => $r->{file}, ports => [map { 0 + $_ } @ports], ended => $why,
         sent_packets => $sent_packets, sent_bytes => $sent_bytes, remaining_packets => $total - $next,
         late_ms_max => 0 + sprintf('%.3f', $late_max * 1000), stalled_seconds => 0 + sprintf('%.3f', $stalled),
-        loops => $loops, finished_at => iso_time()));
+        loops => $loops, record_error => (length $record_error ? $record_error : undef), finished_at => iso_time()));
     for my $port (@ports) {
         if (open(my $f, '>', "$port.last")) { print $f "$result\n"; close $f }
     }

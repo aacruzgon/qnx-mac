@@ -259,6 +259,9 @@ qnx-mac vm serial step <port> [--packets N | --seconds S] --json
   program's reaction after each packet. A replay never drops bytes and ends after its last packet
   (with `--capture`, at `detach`). Recordings are the user's data: write them where the user says,
   never into the repository, and never overwrite one (qnx-mac refuses).
+- A recording or capture that can't be written any more (a full disk) stops while the bridge or
+  replay goes on: `list` and `detach` give the reason in `record_error`. Tell the user; the file
+  keeps what was written before.
 - `vm stop` detaches everything. One-shot runs have no serial ports.
 
 ## 5. Debug on QNX

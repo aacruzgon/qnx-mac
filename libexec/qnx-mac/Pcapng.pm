@@ -221,6 +221,7 @@ sub event { my ($self, $comment, $dropped) = @_; $self->{w}->event($self->{if}, 
 sub flush_due { return $_[0]{w}->flush_due }
 sub flush { $_[0]{w}->flush }
 sub stats { my ($self) = @_; return $self->{w}->stats($self->{if}) }
+sub error { return $_[0]{w}->error }
 
 # Ends the interface's recording with an event, and closes the file.
 sub close {

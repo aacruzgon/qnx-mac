@@ -353,6 +353,24 @@ else
   echo "skipped: tcpdump isn't installed"
 fi
 
+# A recording that can't be written any more ends and says why, and the bridge goes on: a full disk,
+# played by a 2 KiB file size limit, with SIGXFSZ ignored so that the write fails instead.
+limited() { (ulimit -f 2; perl -e '$SIG{XFSZ} = "IGNORE"; exec @ARGV' "$@"); }
+: > "$FAKE_DIR/guest/3.in"
+limited "$qnx_mac" vm serial attach --json "$tmp/devs/a0" --port 3 --record "$tmp/full.pcapng" >"$result" 2>"$tmp/err"
+check "attach --record with 2 KiB of room: attached" "true" "$(json "$result" ok)"
+big="$(perl -e 'print "x" x 3000')"
+dev_send a0 "$big"
+wait_for "the guest's bytes" content "$FAKE_DIR/guest/3.in" "$big"
+full_error="can't write $tmp/full.pcapng: File too large"
+wait_field 3 record_error "$full_error"
+wait_field 3 bytes_to_vm 3000
+check "a recording that can't be written: list says why" "$full_error" "$(port_field 3 record_error)"
+check "a recording that can't be written: the bridge goes on" "3000 open" "$(port_field 3 bytes_to_vm) $(port_field 3 device_state)"
+"$qnx_mac" vm serial detach 3 --json >"$result"
+check "a recording that can't be written: detach says why" "$full_error" \
+  "$(perl -MJSON::PP -e 'local $/; print decode_json(<STDIN>)->{detached}[0]{record_error}' < "$result")"
+
 # serial info: what the recording holds.
 info "$recording"
 check "serial info: the interface" "$tmp/devs/a0 A0 460800 1 13 1 11" \
@@ -608,6 +626,15 @@ check "with --capture the replay keeps the port after its last packet" "true cap
 "$qnx_mac" vm serial detach 6 --json >"$result"
 check "the capture has what was played and what came back" "41 41 $expected_p $expected_p" \
   "$(blocks "$tmp/capture.pcapng" | perl -ne '$i++, $in .= $1 if /^packet 0 in (.*)/; $o .= $1 if /^packet 0 out (.*)/; END { print "$i ", ($o =~ tr/p//), " $in $o" }')"
+# A capture that can't be written any more ends and says why, and the replay goes on.
+limited "$qnx_mac" vm serial replay --json "$tmp/synthetic.pcapng" --interface 0 --port 6 --max --capture "$tmp/full-capture.pcapng" >"$result" 2>"$tmp/err"
+full_error="can't write $tmp/full-capture.pcapng: File too large"
+wait_field 6 state capturing
+check "a capture that can't be written: list says why" "$full_error" "$(port_field 6 record_error)"
+check "a capture that can't be written: the replay goes on" 41 "$(port_field 6 sent_packets)"
+"$qnx_mac" vm serial detach 6 --json >"$result"
+check "a capture that can't be written: detach says why" "$full_error" \
+  "$(perl -MJSON::PP -e 'local $/; print decode_json(<STDIN>)->{detached}[0]{record_error}' < "$result")"
 rm "$FAKE_DIR/guest/6.echo"
 "$qnx_mac" vm stop >/dev/null 2>&1
 replay "$tmp/synthetic.pcapng" --interface 0

@@ -50,6 +50,7 @@
          "pid" : 4242,
          "port" : 5,
          "position_seconds" : 0.1,
+         "record_error" : null,
          "remaining_packets" : 8,
          "sent_bytes" : 16,
          "sent_packets" : 2,

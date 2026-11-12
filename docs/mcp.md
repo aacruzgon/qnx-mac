@@ -840,7 +840,7 @@ qnx_vm_start"). The types are in `mcp/src/serial.rs`; the goldens are `serial-*.
 
 | Tool | Calls | Input |
 | --- | --- | --- |
-| `qnx_serial_list` | `vm serial list --json` | none. Output: `vm` (`running`/`stopped`), `ports` (port, guest_device, driver_device, kind, attached, and for a bridge mode, device, baud, device_state, the byte counters, last_error, record; for a replay file, interface, how, speed, state, position_seconds, sent_packets, remaining_packets, late_ms_max, stalled_seconds, capture; on a free port, `last_replay`), `devices` (path, port, stable_name) |
+| `qnx_serial_list` | `vm serial list --json` | none. Output: `vm` (`running`/`stopped`), `ports` (port, guest_device, driver_device, kind, attached, and for a bridge mode, device, baud, device_state, the byte counters, last_error, record, record_error; for a replay file, interface, how, speed, state, position_seconds, sent_packets, remaining_packets, late_ms_max, stalled_seconds, capture, record_error; on a free port, `last_replay`), `devices` (path, port, stable_name) |
 | `qnx_serial_attach` | `vm serial attach --json` | `device` (`^/dev/cu\.[A-Za-z0-9._-]+$`), `port?` (2 to 8), `baud?` (50 to 4,000,000), `record_path?` (a new `.pcapng` in a root), `reset?` (default false) |
 | `qnx_serial_detach` | `vm serial detach --json` | exactly one of `port`, `device`, `all: true`. Output: `detached` with each port's counters or replay result |
 | `qnx_serial_reset` | `vm serial reset --json` | exactly one of `port`, `device` |

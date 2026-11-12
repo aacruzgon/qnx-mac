@@ -207,6 +207,10 @@ pub struct SerialPort {
     /// A bridge's recording.
     #[serde(default)]
     pub record: Option<String>,
+    /// Why a bridge's recording, or a replay's capture, stopped being written (a full disk); the
+    /// bridge or replay goes on. Absent or null while it is written.
+    #[serde(default)]
+    pub record_error: Option<String>,
     /// A replay's recording.
     #[serde(default)]
     pub file: Option<String>,
@@ -286,6 +290,9 @@ pub struct LastReplay {
     pub stalled_seconds: f64,
     /// Passes completed, with `loop`.
     pub loops: u64,
+    /// Why its capture stopped being written before the end, if it did.
+    #[serde(default)]
+    pub record_error: Option<String>,
     /// When it ended (UTC).
     pub finished_at: String,
 }
@@ -359,6 +366,9 @@ pub struct DetachedPort {
     /// A bridge's recording, now closed.
     #[serde(default)]
     pub record: Option<String>,
+    /// Why the recording or capture stopped being written before the end (a full disk), if it did.
+    #[serde(default)]
+    pub record_error: Option<String>,
     /// A replay's result.
     #[serde(flatten)]
     pub replay: Option<ReplayProgress>,

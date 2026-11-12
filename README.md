@@ -671,7 +671,9 @@ qnx-mac vm serial replay run1.pcapng --port 3         # in real time; --speed 4,
 qnx-mac vm serial step 3 --packets 10                 # with --step: send the next 10 packets
 ```
 
-A bare file name goes in `~/.qnx-mac/recordings/`, and an existing file is never overwritten. Each
+A bare file name goes in `~/.qnx-mac/recordings/`, and an existing file is never overwritten. A
+recording that can't be written any more (a full disk) stops, keeping what it has, while the bridge
+or replay goes on; `list` and `detach` say why in `record_error`. Each
 read from the device is one packet with its time (a USB packet of up to 64 bytes, about 1 ms
 apart), and writes to the device that come within 1 ms are merged into one (`--merge-us`); unplugging,
 plugging back in and resets are events in the file. A replay plays only what the device sent, never
