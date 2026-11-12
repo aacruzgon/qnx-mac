@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "order": 2,
+  "description": "A message-passing server and client: name_attach, MsgReceive and MsgReply, MsgSend, pulses",
+  "programs": ["@name@", "@name@_client"],
+  "tests": ["@name@_test"]
+}
