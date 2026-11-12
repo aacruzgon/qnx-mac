@@ -106,7 +106,9 @@ cat > "$tmp/bin/ssh" <<'EOF'
 #!/bin/bash
 # One line per connection: a remote command can hold a newline (an --env value).
 raw="$*"
-echo "${raw//$'\n'/\\n}" >> "$FAKE_DIR/ssh-raw"
+# One write per line: with several runs at once, an echo of a long line can be split and mixed with
+# another's.
+perl -e 'open(my $f, ">>", $ARGV[0]) or exit 1; syswrite($f, "$ARGV[1]\n")' "$FAKE_DIR/ssh-raw" "${raw//$'\n'/\\n}"
 args=() forward=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -1185,6 +1187,8 @@ check "ssh uses the VM's known hosts" no "$(grep -qv -- "UserKnownHostsFile=\"$v
 line="$(helper vm_forward_port 8000)"
 read -r fwd_port fwd_pid <<< "$line"
 check "vm_forward_port: a port and a process" yes "$([[ "$fwd_port" =~ ^[0-9]+$ && "$fwd_pid" =~ ^[0-9]+$ ]] && echo yes || echo no)"
+# The forwarding ssh runs in the background: its line in the log may take a moment.
+for _ in $(seq 1 30); do grep -q -- "-L 127.0.0.1:$fwd_port:" "$tmp/ssh-raw" && break; sleep 0.1; done
 check "vm_forward_port: 127.0.0.1 to the guest port" 1 "$(grep -c -- "-L 127.0.0.1:$fwd_port:127.0.0.1:8000" "$tmp/ssh-raw")"
 kill "$fwd_pid" 2>/dev/null
 check "vm_start_program: starts in the background" 1 "$(helper vm_start_program "/proc/boot/foo a" | grep -c .)"
