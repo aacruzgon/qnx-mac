@@ -358,6 +358,24 @@ perl -e 'local $/; open(my $f, "<", $ARGV[0]) or die; binmode $f; my $d = <$f>;
   print substr($d, 0, $shb + $idb), $odd, substr($d, $shb + $idb)' "$recording" > "$tmp/odd.pcapng"
 info "$tmp/odd.pcapng"
 check "serial info: an unknown block is skipped" "1 1 1" "$(info_field unknown_blocks) $(info_field interfaces.0.packets_from_device) $(info_field interfaces.0.packets_to_device)"
+# Damaged blocks are skipped and counted, never read as packets, and Perl says nothing on stderr: the
+# first packet (13 bytes, "board says hi") made to say it holds 1000, a packet block of 12 bytes
+# added, and the first packet's direction option made to run past its block.
+damage() {  # Usage: damage <recording> caplen|short|option > <damaged copy>
+  perl -e 'local $/; open(my $f, "<", $ARGV[0]) or die; binmode $f; my $d = <$f>; binmode STDOUT;
+    my $shb = unpack("V", substr($d, 4, 4)); my $epb = $shb + unpack("V", substr($d, $shb + 4, 4));
+    if ($ARGV[1] eq "caplen") { substr($d, $epb + 20, 4) = pack("V", 1000) }
+    elsif ($ARGV[1] eq "short") { substr($d, $epb, 0) = pack("VVV", 6, 12, 12) }
+    else { substr($d, $epb + 28 + 16 + 2, 2) = pack("v", 200) }
+    print $d' "$1" "$2"
+}
+for how in caplen short option; do
+  damage "$recording" "$how" > "$tmp/damaged.pcapng"
+  info "$tmp/damaged.pcapng"
+  check "serial info: a damaged block ($how) is counted, skipped, and nothing is said on stderr" \
+    "1 $([[ $how == short ]] && echo 1 || echo 0) 1 false |" \
+    "$(info_field corrupt_blocks) $(info_field interfaces.0.packets_from_device) $(info_field interfaces.0.packets_to_device) $(info_field truncated) |$(cat "$tmp/err")"
+done
 "$qnx_mac" serial info --json "$tmp/err" > "$tmp/info.json"
 check "serial info: a file that isn't a recording" "1 $tmp/err isn't a pcapng recording" "$? $(info_field error)"
 

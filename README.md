@@ -679,6 +679,8 @@ drops bytes (a program that doesn't read holds it back, and the result says how 
 recorded timing to within a few milliseconds, and can take a part (`--from`, `--to`), repeat it
 (`--loop`), play several devices into several ports on one clock (`--map 0=3 --map 1=4`), and record
 what the program writes back (`--capture`). `detach` stops a replay as it stops a bridge.
+`serial info` says when a file was cut off (`truncated`: read up to its last whole block) and how
+many blocks were too short for what they say they hold (`corrupt_blocks`), which it skips.
 
 ### The program's environment
 

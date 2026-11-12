@@ -489,6 +489,10 @@ pub struct SerialInfo {
     pub unknown_blocks: u64,
     /// Whether it was cut off (read up to its last whole block).
     pub truncated: bool,
+    /// Blocks too short for what they say they hold (a packet longer than its block, an option
+    /// running past it), skipped. Absent from older qnx-mac versions.
+    #[serde(default)]
+    pub corrupt_blocks: u64,
 }
 
 /// A port a replay plays into.

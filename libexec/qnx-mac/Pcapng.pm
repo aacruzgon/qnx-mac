@@ -226,7 +226,7 @@ sub open {
     CORE::open(my $fh, "<", $path) or die "can't read $path: $!\n";
     binmode $fh;
     my $self = bless { fh => $fh, path => $path, interfaces => [], base => 0, sections => 0,
-        unknown_blocks => 0, truncated => 0, le => 1 }, $class;
+        unknown_blocks => 0, corrupt_blocks => 0, truncated => 0, le => 1 }, $class;
     my $head = '';
     read($fh, $head, 12);
     die "$path isn't a pcapng recording\n" unless length $head == 12 && substr($head, 0, 4) eq pack('V', Pcapng::SHB);
@@ -241,7 +241,7 @@ sub u64 {
     return $self->{le} ? unpack('Q<', $b) : unpack('Q>', $b);
 }
 
-# A block's options as a list of [code, value].
+# A block's options as a list of [code, value]; undef if one runs past the end of the block.
 sub parse_options {
     my ($self, $data) = @_;
     my @options;
@@ -250,10 +250,11 @@ sub parse_options {
         my $code = $self->u16(substr($data, $at, 2));
         my $len = $self->u16(substr($data, $at + 2, 2));
         last if $code == 0;
+        return undef if $at + 4 + $len > length $data;
         push @options, [$code, substr($data, $at + 4, $len)];
         $at += 4 + $len + (4 - $len % 4) % 4;
     }
-    return @options;
+    return \@options;
 }
 
 # A timestamp in nanoseconds, from the interface's resolution.
@@ -268,7 +269,8 @@ sub to_ns {
 # The next block of interest, as a hash: {type => 'packet', if, t, direction ('in', 'out' or
 # undef), data}, {type => 'event', if, t, comment, dropped}, {type => 'interface', ...} or
 # {type => 'section', ...}; undef at the end. A block cut off at the end of the file ends the
-# reading and sets truncated.
+# reading and sets truncated. A block too short for what it says it holds (a packet longer than its
+# block, an option running past it, lengths that disagree) is skipped and counted in corrupt_blocks.
 sub next_block {
     my ($self) = @_;
     my $fh = $self->{fh};
@@ -291,62 +293,84 @@ sub next_block {
         my $body = '';
         my $want = $length - 8;
         if (read($fh, $body, $want) != $want) { $self->{truncated} = 1; return undef }
-        $body = substr($body, 0, $want - 4);
-        if ($type == Pcapng::SHB) {
-            $self->{base} = scalar @{$self->{interfaces}};
-            $self->{sections}++;
-            my %s = (type => 'section');
-            for my $o ($self->parse_options(substr($body, 16))) {
-                $s{comment} = $o->[1] if $o->[0] == 1;
-                $s{hardware} = $o->[1] if $o->[0] == 2;
-                $s{os} = $o->[1] if $o->[0] == 3;
-                $s{userappl} = $o->[1] if $o->[0] == 4;
-            }
-            return \%s;
+        my $block = $self->block($type, substr($body, 0, $want - 4));
+        if (!defined $block || $self->u32(substr($body, $want - 4, 4)) != $length) {
+            $self->{corrupt_blocks}++;
+            next;
         }
-        if ($type == Pcapng::IDB) {
-            my %i = (type => 'interface', index => scalar @{$self->{interfaces}},
-                linktype => $self->u16(substr($body, 0, 2)), tsresol => 6);
-            for my $o ($self->parse_options(substr($body, 8))) {
-                $i{name} = $o->[1] if $o->[0] == 2;
-                $i{description} = $o->[1] if $o->[0] == 3;
-                $i{speed} = $self->u64($o->[1]) if $o->[0] == 8 && length $o->[1] == 8;
-                $i{tsresol} = unpack('C', $o->[1]) if $o->[0] == 9;
-            }
-            push @{$self->{interfaces}}, \%i;
-            return \%i;
-        }
-        if ($type == Pcapng::EPB || $type == Pcapng::ISB) {
-            my $if = $self->{base} + $self->u32(substr($body, 0, 4));
-            my $interface = $self->{interfaces}[$if];
-            unless ($interface) { $self->{unknown_blocks}++; next }
-            my $ts = $self->u32(substr($body, 4, 4)) * 2**32 + $self->u32(substr($body, 8, 4));
-            my $t = to_ns($ts, $interface->{tsresol});
-            if ($type == Pcapng::EPB) {
-                my $caplen = $self->u32(substr($body, 12, 4));
-                my $data = substr($body, 20, $caplen);
-                my $direction;
-                for my $o ($self->parse_options(substr($body, 20 + $caplen + (4 - $caplen % 4) % 4))) {
-                    next unless $o->[0] == 2 && length $o->[1] == 4;
-                    my $flags = $self->u32($o->[1]) & 3;
-                    $direction = $flags == 1 ? 'in' : $flags == 2 ? 'out' : undef;
-                }
-                return { type => 'packet', if => $if, t => $t, direction => $direction, data => $data };
-            }
-            my %e = (type => 'event', if => $if, t => $t, dropped => 0);
-            for my $o ($self->parse_options(substr($body, 12))) {
-                $e{comment} = $o->[1] if $o->[0] == 1;
-                $e{dropped} = $self->u64($o->[1]) if $o->[0] == 5 && length $o->[1] == 8;
-            }
-            return \%e;
-        }
-        $self->{unknown_blocks}++;
+        return $block if ref $block;
     }
+}
+
+# A block's contents: a hash for the kinds next_block returns, 0 for a block to skip, undef for one
+# that is too short for what it says it holds.
+sub block {
+    my ($self, $type, $body) = @_;
+    my $size = length $body;
+    if ($type == Pcapng::SHB) {
+        return undef if $size < 16;
+        my $options = $self->parse_options(substr($body, 16)) or return undef;
+        $self->{base} = scalar @{$self->{interfaces}};
+        $self->{sections}++;
+        my %s = (type => 'section');
+        for my $o (@$options) {
+            $s{comment} = $o->[1] if $o->[0] == 1;
+            $s{hardware} = $o->[1] if $o->[0] == 2;
+            $s{os} = $o->[1] if $o->[0] == 3;
+            $s{userappl} = $o->[1] if $o->[0] == 4;
+        }
+        return \%s;
+    }
+    if ($type == Pcapng::IDB) {
+        return undef if $size < 8;
+        my $options = $self->parse_options(substr($body, 8)) or return undef;
+        my %i = (type => 'interface', index => scalar @{$self->{interfaces}},
+            linktype => $self->u16(substr($body, 0, 2)), tsresol => 6);
+        for my $o (@$options) {
+            $i{name} = $o->[1] if $o->[0] == 2;
+            $i{description} = $o->[1] if $o->[0] == 3;
+            $i{speed} = $self->u64($o->[1]) if $o->[0] == 8 && length $o->[1] == 8;
+            $i{tsresol} = unpack('C', $o->[1]) if $o->[0] == 9 && length $o->[1] == 1;
+        }
+        push @{$self->{interfaces}}, \%i;
+        return \%i;
+    }
+    if ($type == Pcapng::EPB || $type == Pcapng::ISB) {
+        return undef if $size < ($type == Pcapng::EPB ? 20 : 12);
+        my $if = $self->{base} + $self->u32(substr($body, 0, 4));
+        my $interface = $self->{interfaces}[$if];
+        unless ($interface) { $self->{unknown_blocks}++; return 0 }
+        my $ts = $self->u32(substr($body, 4, 4)) * 2**32 + $self->u32(substr($body, 8, 4));
+        my $t = to_ns($ts, $interface->{tsresol});
+        if ($type == Pcapng::EPB) {
+            my $caplen = $self->u32(substr($body, 12, 4));
+            my $padded = $caplen + (4 - $caplen % 4) % 4;
+            return undef if 20 + $padded > $size;
+            my $options = $self->parse_options(substr($body, 20 + $padded)) or return undef;
+            my $direction;
+            for my $o (@$options) {
+                next unless $o->[0] == 2 && length $o->[1] == 4;
+                my $flags = $self->u32($o->[1]) & 3;
+                $direction = $flags == 1 ? 'in' : $flags == 2 ? 'out' : undef;
+            }
+            return { type => 'packet', if => $if, t => $t, direction => $direction, data => substr($body, 20, $caplen) };
+        }
+        my $options = $self->parse_options(substr($body, 12)) or return undef;
+        my %e = (type => 'event', if => $if, t => $t, dropped => 0);
+        for my $o (@$options) {
+            $e{comment} = $o->[1] if $o->[0] == 1;
+            $e{dropped} = $self->u64($o->[1]) if $o->[0] == 5 && length $o->[1] == 8;
+        }
+        return \%e;
+    }
+    $self->{unknown_blocks}++;
+    return 0;
 }
 
 sub interfaces { return $_[0]{interfaces} }
 sub truncated { return $_[0]{truncated} }
 sub unknown_blocks { return $_[0]{unknown_blocks} }
+sub corrupt_blocks { return $_[0]{corrupt_blocks} }
 sub close { CORE::close($_[0]{fh}) }
 
 1;

@@ -1,5 +1,6 @@
 {
    "application" : null,
+   "corrupt_blocks" : 0,
    "duration_seconds" : 1,
    "events" : [
       {

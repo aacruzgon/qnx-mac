@@ -1479,6 +1479,7 @@ sub read_recording {
     $rec{events} = [grep { $_->{type} eq 'event' } @blocks];
     $rec{interfaces} = $r->interfaces;
     $rec{unknown_blocks} = $r->unknown_blocks;
+    $rec{corrupt_blocks} = $r->corrupt_blocks;
     $rec{truncated} = $r->truncated;
     return \%rec;
 }
@@ -1524,11 +1525,12 @@ sub cmd_info {
             $e{index}, $e{device} // '(no name)', defined $e{label} ? " ($e{label})" : '', defined $e{baud} ? " at $e{baud} baud" : '',
             $e{bytes_from_device}, $e{packets_from_device}, $e{bytes_to_device}, $e{packets_to_device}) } @interfaces)
         . join('', map { my %e = @$_; sprintf("  %.3fs interface %d: %s\n", $e{seconds}, $e{interface}, $e{event} // '') } @events)
-        . ($rec->{unknown_blocks} ? "  $rec->{unknown_blocks} blocks of other kinds, skipped\n" : '');
+        . ($rec->{unknown_blocks} ? "  $rec->{unknown_blocks} blocks of other kinds, skipped\n" : '')
+        . ($rec->{corrupt_blocks} ? "  $rec->{corrupt_blocks} damaged blocks (too short for what they say they hold), skipped\n" : '');
     done(obj(ok => JSON::PP::true, file => $file, start => $start, duration_seconds => 0 + sprintf('%.6f', $last // 0),
         recorded_by => $section->{comment}, application => $section->{userappl}, sections => scalar @{$rec->{sections}},
         interfaces => \@interfaces, events => \@events, unknown_blocks => $rec->{unknown_blocks},
-        truncated => bool($rec->{truncated})), $text);
+        truncated => bool($rec->{truncated}), corrupt_blocks => $rec->{corrupt_blocks}), $text);
 }
 
 my %commands = (list => \&cmd_list, attach => \&cmd_attach, detach => \&cmd_detach, reset => \&cmd_reset,
