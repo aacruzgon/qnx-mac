@@ -63,13 +63,14 @@ nothing_left() {  # Usage: nothing_left <name>
 rm -rf "$out"
 space="$out/debug sources"
 mkdir -p "$space"
-cp "$root/tests/debug/threads.cpp" "$root/tests/debug/shared-lib.c" "$root/tests/debug/shared-main.c" "$space/"
+cp "$root/tests/debug/threads.cpp" "$root/tests/debug/shared-lib.c" "$root/tests/debug/shared-main.c" "$root/tests/debug/env.c" "$space/"
 # Built in their own directory, so that DWARF records the path with the space in it.
 (
   cd "$space" || exit 1
   "$root/bin/qnx-clang++" -g -O0 threads.cpp -o threads || exit 1
   "$root/bin/qnx-clang" -g -O0 -fPIC -shared -Wl,-soname,libtwice.so.1 shared-lib.c -o libtwice.so.1 || exit 1
   "$root/bin/qnx-clang" -g -O0 shared-main.c libtwice.so.1 -o shared || exit 1
+  "$root/bin/qnx-clang" -g -O0 env.c -o env || exit 1
 ) || exit 1
 threads="$space/threads"
 compute_line=22
@@ -146,7 +147,7 @@ done
 # --env: the variables reach the program through pdebug, intact, and GDB's own environment in the
 # container (QNX_HOST, which the SDP's script sets) doesn't.
 # shellcheck disable=SC2016  # passed as it is
-"$qnx_mac" debug --env E1=1 --env 'E2=two words, "q" $HOME' --env LD_LIBRARY_PATH=/mine "$threads" env E1 E2 QNX_HOST LD_LIBRARY_PATH \
+"$qnx_mac" debug --env E1=1 --env 'E2=two words, "q" $HOME' --env LD_LIBRARY_PATH=/mine "$space/env" E1 E2 QNX_HOST LD_LIBRARY_PATH \
   <<<$'continue\nquit' >"$out/env.out" 2>&1
 check "--env: GDB's status" 0 "$?"
 contains "--env: a plain value" 'env E1 [1]' "$out/env.out"
