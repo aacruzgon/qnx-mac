@@ -53,7 +53,7 @@ bin/qnx-mac run hello
 ```text
 qnx-mac: building the QNX image
 qnx-mac: booting QNX 8.0 in QEMU
-qnx-mac: QNX booted in 25s, running the program
+qnx-mac: QNX booted in 2s, running the program
 Hello from QNX 8.0.0 on QEMU_virt (qnx-mac)
 CPU clock: 62500000 cycles per second
 qnx-mac: exit status 0 after 0.0s
@@ -72,7 +72,8 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac doctor [--json]` | Checks the host, LLVM, the container runtime, the installed SDP, your license, the target files and QEMU, and says how to fix anything missing. |
 | `qnx-mac setup` | Builds the tools image, installs SDP 8.0 into the `qnx-mac-sdp` volume, and copies the target files to `~/.qnx-mac/qnx800`. Run again to recopy. `--installer <file>` picks the installer, `--package <id>[,<id>...]` adds SDP packages, `--sync-only` only recopies. |
 | `qnx-mac build [--json] <args>` | Compiles and links with `qnx-clang`, or `qnx-clang++` when there is a C++ source file or `-x c++`, then reports the binary's architecture, size and libraries. `--json` gives a machine-readable result, with the compiler's output, for scripts and coding agents. To link C++ object files with no C++ source on the command line, run `qnx-clang++` directly. |
-| `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0, runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, and `--json` prints one result object for scripts and coding agents. |
+| `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, and `--json` prints one result object for scripts and coding agents. |
+| `qnx-mac vm start\|stop\|status\|shell` | Runs a persistent QNX VM, so that `qnx-mac run` deploys into it in under a second instead of booting. See [The persistent VM](#the-persistent-vm). |
 | `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces an existing `.clangd`, `--headers c\|c++` says how to read `.h` files, `--print` prints the configuration and writes nothing, and `--vscode` also writes VS Code's settings for it (see [VS Code](#vs-code)). |
 | `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
 | `qnx-mac env` | Prints exports for `PATH`, `CC`, `CXX`, `AR`, `RANLIB`, `STRIP`, `NM` and `QNX_MAC_CMAKE_TOOLCHAIN` (the [CMake toolchain file](#cmake)): `eval "$(bin/qnx-mac env)"`. |
@@ -267,14 +268,62 @@ data, data), where GNU ld makes two.
 ### Running programs
 
 Each `qnx-mac run` builds a fresh image (about 3 seconds, or 11 the first time) and boots it, so a
-run takes about 30 seconds. QEMU emulates the CPU, so timings inside QNX don't reflect real
+run takes about 8 seconds. QEMU emulates the CPU, so timings inside QNX don't reflect real
 hardware. The program runs as root at the end of startup, from `/tmp` (which is `/data/var/tmp` on
-QNX), with no network and no standard input. It and its `--file` files are in `/system/qnx-mac`,
-which is on `LD_LIBRARY_PATH` so that QNX's loader finds libraries installed with it;
+QNX), with no standard input. Sockets work: QNX has a virtual network card and a loopback
+interface, so a program can talk to itself over `127.0.0.1`, but the network is isolated
+(QEMU's `restrict=on`), so it can't reach the Mac or the internet. It and its `--file` files are
+in `/system/qnx-mac`, which is on `LD_LIBRARY_PATH` so that QNX's loader finds libraries installed
+with it;
 their names can only use letters, digits and `. _ + -`. qnx-mac stops reading the output when the
 program exits, so output from a background process it started is lost after that. One virtual
 machine runs at a time, and Ctrl-C stops it, also while the image is being built. The image and
 console log are in `~/.qnx-mac/vm`.
+
+### The persistent VM
+
+`qnx-mac vm start` boots a QNX VM and leaves it running, so `qnx-mac run` copies the program in over
+SSH and runs it, in about 0.7 seconds instead of 8:
+
+```sh
+qnx-mac vm start                       # boot it (seconds; rebuilds its image only when needed)
+qnx-mac run ./hello                    # deploys into the running VM, about 0.7s
+qnx-mac vm status [--json]             # exits 0 only if it's running and SSH answers
+qnx-mac vm shell                       # an interactive QNX shell
+qnx-mac vm shell -- ls -l /proc/boot   # one command; arguments are passed as given
+qnx-mac vm stop                        # clean shutdown; leaves no QEMU behind
+```
+
+`qnx-mac run` keeps its options and exit statuses, and its JSON adds a `vm` field: `"persistent"`
+when the VM was running and healthy, `"one-shot"` when it booted as usual. In the persistent VM each
+run gets a directory of its own (`/tmp/qnx-mac-<unique>`, also the working directory), so several
+`run`s at once don't interfere, and the directory is removed afterwards, also after a failure.
+`--timeout` still applies: it kills the program on QNX, not just the connection, and the VM stays up.
+The run's directory is first on `LD_LIBRARY_PATH`, so shared libraries installed with `--file` are
+found, as in a one-shot run.
+
+Differences from a one-shot run: the program's standard output is a pipe, so C `stdio` buffers it
+(flush, or use `setvbuf`, to see output before a crash); `--console` has no effect; and files the
+program writes outside its run directory stay in the VM until it stops. Programs in the persistent
+VM can use `127.0.0.1` too; the network stays isolated (`restrict=on`).
+
+SSH is forwarded on a free port on `127.0.0.1` only, never on other interfaces, with a key pair that
+qnx-mac generates under `$QNX_MAC_HOME/vm/persistent` (mode 600) and a known-hosts file of its own, so
+your `~/.ssh` is neither read nor changed. `sshd-auth`, which the SDP's `sshd` needs and `mkqnximage`
+leaves out, is added from your SDP when the image is built.
+
+The VM and one-shot `run`s use one lock. `vm start` while a one-shot run holds the VM, or a
+one-shot `run` while `vm start` is booting, fails with a clear message. The lock is a kernel `flock`
+that the VM's QEMU holds, so a killed QEMU, a killed `vm start` or a rebooted Mac can't leave it
+stuck: `vm status` checks the QEMU process is really that QEMU and that SSH answers, and `vm start`
+recovers from stale state by itself. Ctrl-C during `vm start` leaves no QEMU behind.
+
+`vm start` rebuilds the image when its inputs change: the settings (the options passed to
+`mkqnximage`, the SSH key, the tools image and volume names) or the target files (each file's name,
+size and modification time under `~/.qnx-mac/qnx800`, so a `qnx-mac setup` resync is noticed). A
+running VM keeps the image it booted; `vm status` says if a new one is due
+(`image_stale`); `vm stop` then `vm start` rebuilds it. `vm start --timeout <seconds>` (default 120)
+limits the image build and the boot together.
 
 qnx-mac exits with the program's exit status, or with one of its own:
 
@@ -282,6 +331,7 @@ qnx-mac exits with the program's exit status, or with one of its own:
 | --- | --- |
 | 124 | The timeout passed. It counts from the start of the image build. |
 | 125 | QEMU stopped before the program finished. If QNX didn't finish booting, qnx-mac also shows the last console lines. |
+| 124 (persistent VM) | The timeout passed; it counts from the start of the deploy. The program is killed on QNX and the VM stays up. |
 | 126 | qnx-mac couldn't run the program: a bad option, a busy virtual machine, Docker not running, a failed image build, and so on. With `--json`, it prints `{"ok":false,"exit_code":126,"error":"..."}`. |
 
 QNX's shell gives a program killed by a signal the status 128 plus the signal number, so a segfault
@@ -336,19 +386,22 @@ The toolchain file does what a Linux-style project expects on QNX:
   exceptions and RTTI across the boundary. `tests/gonogo-atomic.c` runs every `<atomic.h>` function
   on fixed inputs and from four threads; `tests/target-tests.sh` compares its results between the
   `qnx-clang` and `qcc` builds. `tests/target-tests.sh` builds all of them natively and runs them
-  with `qnx-mac run`; all pass on QNX 8.0.0 aarch64le in QEMU's `virt` board, as does the qcc build
-  of `gonogo.cpp`.
+  with `qnx-mac run`, with or without a persistent VM; all pass on QNX 8.0.0 aarch64le in QEMU's
+  `virt` board, as does the qcc build of `gonogo.cpp`. `tests/sockets.c` checks TCP and UDP over
+  loopback and that the network stays closed.
+- `tests/run-host.sh` tests `qnx-mac run` and `qnx-mac vm` on the Mac with fake docker, QEMU, ssh and
+  scp, including the lock, stale state and Ctrl-C. `tests/vm-tests.sh` tests the persistent VM on
+  real QNX: deploy, statuses, timeouts, concurrent runs, shared libraries, `vm shell` and recovery
+  after `kill -9`.
 
 ## Status
 
 Working: setup, doctor, native compiling and linking of C and C++ executables and shared libraries
-for QNX 8.0 aarch64le, running them on QNX in QEMU, CMake projects with the toolchain file, and editor support
-through clangd.
+for QNX 8.0 aarch64le, running them on QNX in QEMU (one-shot or in a persistent VM with fast deploys
+over SSH), CMake projects with the toolchain file, and editor support through clangd.
 
 Not yet:
 
-- A QNX virtual machine that stays running, with programs copied in over the network, so a run
-  doesn't have to boot each time.
 - Static linking (`-static`), LTO and sanitizers.
 - x86-64 QNX targets.
 - Debugging with GDB or LLDB.

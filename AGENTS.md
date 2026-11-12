@@ -13,7 +13,7 @@ runs QNX.
 
 | Path | What it is |
 | --- | --- |
-| `bin/qnx-mac` | The CLI: `doctor`, `setup`, `build`, `run`, `editor`, `container`, `env` |
+| `bin/qnx-mac` | The CLI: `doctor`, `setup`, `build`, `run`, `vm`, `editor`, `container`, `env` |
 | `bin/qnx-clang`, `bin/qnx-clang++` | Symlinks to `libexec/qnx-mac/qnx-clang`, the gcc-style compiler driver (mode from the name) |
 | `bin/qnx-{ar,ranlib,strip,nm,objcopy,objdump,readelf}` | Symlinks to `libexec/qnx-mac/qnx-llvm-tool`, which runs the LLVM tool |
 | `libexec/qnx-mac/config.sh` | Settings shared by every script, each one overridable from the environment |
@@ -21,7 +21,9 @@ runs QNX.
 | `share/qnx-mac/include/aarch64/atomic.h` | qnx-mac's replacement for the one SDP header Clang can't compile; the only file in that directory |
 | `share/qnx-mac/qnx-mac.toolchain.cmake` | CMake toolchain file; `qnx-mac env` prints its path |
 | `container/` | The tools image (`Dockerfile`), the SDP install (`install-sdp.sh`) and the target-file copy (`sync-target.sh`) |
-| `tests/` | Test scripts, the `gonogo` programs that run on QNX (`gonogo.c`, `gonogo.cpp`, `gonogo-shared.*`, `gonogo-atomic.c`), and `fake-docker` |
+| `libexec/qnx-mac/vm-run.pl` | Deploys into the persistent VM over SSH during `qnx-mac run` and prints the result |
+| `libexec/qnx-mac/RunResult.pm` | JSON and signal-name code shared by the two `run` back ends |
+| `tests/` | Test scripts, the programs that run on QNX (`gonogo.c`, `gonogo.cpp`, `gonogo-shared.*`, `gonogo-atomic.c`, `sockets.c`, `vm-probe.c`), and `fake-docker` |
 | `tests/editor/` | Programs that `tests/editor.sh` checks with clangd: a pulse, a resource manager, ABI checks |
 | `tests/cmake/` | The project `tests/cmake.sh` builds with the toolchain file |
 | `examples/hello/` | A small program and Makefile |
@@ -61,9 +63,10 @@ Run these before you finish a change. All take a few seconds except `target-test
 shellcheck bin/qnx-mac libexec/qnx-mac/qnx-clang libexec/qnx-mac/qnx-llvm-tool \
   libexec/qnx-mac/config.sh container/*.sh tests/*.sh
 perl -c libexec/qnx-mac/watch-console.pl
+perl -c libexec/qnx-mac/vm-run.pl
 /bin/bash tests/driver-args.sh   # driver argument handling; needs LLVM and the target files
 /bin/bash tests/cli.sh           # setup, build, container with a fake docker
-/bin/bash tests/run-host.sh      # qnx-mac run with fake docker and QEMU
+/bin/bash tests/run-host.sh      # qnx-mac run and vm with fake docker, QEMU, ssh and scp
 /bin/bash tests/editor.sh        # qnx-mac editor: clangd --check finds no errors; needs the target files
 /bin/bash tests/cmake.sh         # the CMake toolchain file; skipped if cmake isn't installed
 ```
@@ -73,12 +76,14 @@ drivers, `qnx-mac run`, the container or the image:
 
 ```sh
 /bin/bash tests/abi-check.sh     # every ABI macro matches qcc's, for C and C++
-/bin/bash tests/target-tests.sh  # the gonogo programs pass on QNX in QEMU, about four minutes
+/bin/bash tests/target-tests.sh  # the gonogo programs and sockets pass on QNX in QEMU, with or without a persistent VM
+/bin/bash tests/vm-tests.sh      # the persistent VM on real QNX: deploys, timeouts, vm shell; a minute or two
 make -C examples/hello && bin/qnx-mac run examples/hello/hello
 ```
 
-Only one QNX virtual machine runs at a time. If `qnx-mac run` says the VM is busy, wait for the
-other run to finish; don't kill its QEMU.
+Only one QNX virtual machine runs at a time, per `QNX_MAC_HOME`. If `qnx-mac run` says the VM is
+busy, wait for the other run to finish; don't kill its QEMU. `tests/vm-tests.sh` starts and stops
+its own persistent VM and refuses to run if one is already up.
 
 When a test fails, fix the code, not the test, unless the test is wrong. A new behaviour or a fixed
 bug gets a case in the matching test script. Check that the case fails without the change.
@@ -91,7 +96,13 @@ bug gets a case in the matching test script. Check that the case fails without t
   removing them. It must stay valid JSON for any program output, including invalid UTF-8 and
   control characters.
 - `qnx-mac run` exits with the program's status, or 124 (timeout), 125 (QEMU stopped) or 126
-  (qnx-mac couldn't run the program). Keep those three meanings.
+  (qnx-mac couldn't run the program), in a one-shot boot and in a persistent VM alike. Keep those
+  three meanings.
+- The persistent VM's state is `$QNX_MAC_HOME/vm/persistent/state`, one `key=value` per line (`state`,
+  `pid`, `started`, `ssh_port`, `ssh_user`, `ssh_key`, `known_hosts`, `image`, `console`). `vm_forward_port`
+  and `vm_start_program` in `bin/qnx-mac` forward a port and start a program in the VM, for a later
+  `qnx-mac debug`. Sourcing `bin/qnx-mac` defines its functions without running a command, which
+  the tests use.
 - `qnx-mac editor` takes the compile flags from `qnx-clang --print-compile-flags`, so a flag added to
   the driver reaches editors without other changes; users run `qnx-mac editor --force` again to
   pick it up. Keep that mode printing every flag the driver compiles with.

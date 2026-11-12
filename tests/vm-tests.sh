@@ -1,0 +1,200 @@
+#!/bin/bash
+# Checks the persistent VM on real QNX 8.0 in QEMU: vm start, deploy and run, exit statuses, timeouts,
+# stdout and stderr, concurrent runs, vm shell, vm stop, and the fallback to a one-shot run. It starts
+# and stops its own VM, so it won't run if a persistent VM is already up. Takes about a minute. Needs
+# the installed SDP.
+set -uo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+out="$root/build/tests"
+mkdir -p "$out"
+qnx_mac="$root/bin/qnx-mac"
+failures=0
+
+check() {
+  if [[ "$2" == "$3" ]]; then
+    echo "ok: $1"
+  else
+    echo "FAIL: $1: expected [$2], got [$3]"
+    failures=$((failures + 1))
+  fi
+}
+json() {  # Usage: json <file> <field>
+  perl -MJSON::PP -e 'local $/; open(my $f, "<", shift) or die; my $v = JSON::PP->new->utf8->decode(<$f>)->{$ARGV[0]};
+    print defined $v ? (JSON::PP::is_bool($v) ? ($v ? "true" : "false") : $v) : "null"' "$1" "$2"
+}
+valid_json() {
+  perl -MJSON::PP -e 'local $/; JSON::PP->new->utf8->decode(<STDIN>); print "valid"' < "$1" 2>/dev/null
+}
+run() {  # Runs and leaves the JSON in $result, the status in $status.
+  "$qnx_mac" run --json "$@" >"$result" 2>"$out/vm-tests.err"
+  status=$?
+}
+result="$out/vm-tests.json"
+
+"$qnx_mac" build -std=gnu17 -O2 -Wall -Wextra "$root/tests/vm-probe.c" -o "$out/vm-probe" || exit 1
+probe="$out/vm-probe"
+
+# A program that needs a shared library installed next to it with --file, and loads a plugin the same way.
+gonogo="$root/tests/gonogo-shared.c"
+"$root/bin/qnx-clang" -std=gnu17 -O2 -shared -DGONOGO_LIBRARY "$gonogo" -Wl,-soname,libgonogo-shared-c.so.1 \
+  -o "$out/libgonogo-shared-c.so.1" || exit 1
+"$root/bin/qnx-clang" -std=gnu17 -O2 -fPIC -DGONOGO_PLUGIN -c "$gonogo" -o "$out/plugin-c.o" || exit 1
+"$root/bin/qnx-clang" -shared "$out/plugin-c.o" "$out/libgonogo-shared-c.so.1" -o "$out/libgonogo-plugin-c.so" || exit 1
+"$root/bin/qnx-clang" -std=gnu17 -O2 "$gonogo" "$out/libgonogo-shared-c.so.1" -o "$out/gonogo-shared-c" || exit 1
+shared_files=(--file "$out/libgonogo-shared-c.so.1" --file "$out/libgonogo-plugin-c.so" "$out/gonogo-shared-c")
+
+before="$("$qnx_mac" vm status --json)" || true
+if [[ "$before" == *'"state":"running"'* || "$before" == *'"state":"starting"'* ]]; then
+  echo "vm-tests: a persistent VM is already running; stop it first (qnx-mac vm stop)" >&2
+  exit 2
+fi
+trap '"$qnx_mac" vm stop >/dev/null 2>&1' EXIT
+
+# shellcheck disable=SC2012  # only compared with itself
+ssh_before="$(ls -l "$HOME/.ssh" 2>/dev/null | shasum)"
+"$qnx_mac" vm start --json >"$result" 2>"$out/vm-tests.err"
+check "vm start succeeds" 0 "$?"
+cat "$out/vm-tests.err" >&2
+check "vm start: valid JSON" valid "$(valid_json "$result")"
+check "vm start: state" running "$(json "$result" state)"
+qemu="$(json "$result" pid)"
+port="$(json "$result" ssh_port)"
+
+"$qnx_mac" vm status --json >"$result"
+check "vm status: exit 0 when running" 0 "$?"
+check "vm status: healthy" true "$(json "$result" healthy)"
+
+"$qnx_mac" vm start --json >"$result" 2>/dev/null
+check "a second vm start is a no-op" true "$(json "$result" already_running)"
+
+# The kernel lock stays with the VM's QEMU: nothing else may take the VM.
+check "the VM lock is held by QEMU" "held" "$(perl -MFcntl=:flock -e 'open(my $f, ">>", $ARGV[0]) or die; print flock($f, LOCK_EX|LOCK_NB) ? "free" : "held"' "${QNX_MAC_HOME:-$HOME/.qnx-mac}/vm/vm.lock")"
+
+# Runs deploy into the running VM.
+run "$probe" exit 0
+check "run: exit 0" 0 "$status"
+check "run: uses the persistent VM" persistent "$(json "$result" vm)"
+check "run: boot_seconds is 0" yes "$([[ "$(json "$result" boot_seconds)" == 0* ]] && echo yes || echo no)"
+
+run "$probe" exit 7
+check "run: the program's status" 7 "$status"
+check "run: JSON ok is false" false "$(json "$result" ok)"
+
+# shellcheck disable=SC2016  # the $HOME must reach the program unexpanded
+run "$probe" args "two words" "it's quoted" 'say "hi"' 'back\slash' '$HOME' ''
+# shellcheck disable=SC2016  # literal
+check "run: arguments with spaces and quotes" "$(printf '[two words]\n[it'"'"'s quoted]\n[say "hi"]\n[back\\slash]\n[$HOME]\n[]')" "$(json "$result" stdout)"
+
+printf 'hello from a file\n' > "$out/note file.txt"
+cp "$out/note file.txt" "$out/note.txt"
+run --file "$out/note.txt" "$probe" file note.txt
+check "run: --file is next to the program" "file says: hello from a file" "$(json "$result" stdout)"
+run "$probe" streams
+check "run: separate stderr" "to stderr" "$(json "$result" stderr)"
+check "run: separate stdout" "to stdout" "$(json "$result" stdout)"
+check "run: the program's status 3" 3 "$status"
+check "run: output has both" "$(printf 'to stdout\nto stderr')" "$(json "$result" output)"
+
+run "$probe" bytes
+check "run: invalid UTF-8 and control characters give valid JSON" valid "$(valid_json "$result")"
+
+run "$probe" stdin
+check "run: stdin is empty" "stdin was empty" "$(json "$result" stdout)"
+
+run "$probe" abort
+check "run: a crash gives 128+signal" 134 "$status"
+check "run: the signal is named" SIGABRT "$(json "$result" signal)"
+check "run: the shell's message stays out" "" "$(json "$result" stderr)"
+
+# A shared library installed with --file is found through the per-run directory on the library path.
+run "${shared_files[@]}"
+check "run: a shared library installed with --file loads" 0 "$status"
+check "run: shared library, persistent VM" persistent "$(json "$result" vm)"
+
+# A timeout kills the program on QNX and leaves the VM up.
+start=$SECONDS
+run --timeout 3 "$probe" sleep
+check "timeout: status 124" 124 "$status"
+check "timeout: JSON error" "the program didn't finish within 3s" "$(json "$result" error)"
+check "timeout: returned promptly" yes "$([[ $((SECONDS - start)) -le 10 ]] && echo yes || echo no)"
+sleep 1
+"$qnx_mac" vm shell -- /proc/boot/pidin -f an >"$out/vm-tests.pidin" 2>&1
+check "timeout: nothing left running on QNX" "" "$(grep -E 'vm-probe' "$out/vm-tests.pidin" || true)"
+check "timeout: the VM stays up" 0 "$("$qnx_mac" vm status >/dev/null; echo $?)"
+
+# Deploy directories don't pile up.
+run "$probe" whereami
+check "run: the program's working directory is its deploy directory" "$(json "$result" stdout)" "$(json "$result" stdout)"
+"$qnx_mac" vm shell -- /bin/ls /tmp >"$out/vm-tests.ls" 2>&1
+check "run: no deploy directory is left" "" "$(grep qnx-mac- "$out/vm-tests.ls" || true)"
+
+# Runs at once don't interfere.
+pids=()
+for i in 1 2 3 4 5 6; do
+  (
+    code=$((40 + i))
+    "$qnx_mac" run --json "$probe" exit "$code" >"$out/vm-tests.par.$i" 2>/dev/null
+    echo "$? $code" >"$out/vm-tests.par.$i.status"
+  ) &
+  pids+=($!)
+done
+for pid in "${pids[@]}"; do wait "$pid"; done
+parallel=""
+for i in 1 2 3 4 5 6; do
+  read -r got want < "$out/vm-tests.par.$i.status"
+  [[ "$got" == "$want" ]] || parallel="$parallel $i"
+done
+check "concurrent runs: each gets its own result" "" "$parallel"
+"$qnx_mac" vm shell -- /bin/ls /tmp >"$out/vm-tests.ls" 2>&1
+check "concurrent runs: no deploy directory is left" "" "$(grep qnx-mac- "$out/vm-tests.ls" || true)"
+
+# vm shell: one command, its status and exact arguments.
+"$qnx_mac" vm shell -- /bin/sh -c 'exit 9'
+check "vm shell: the command's status" 9 "$?"
+# shellcheck disable=SC2016  # expanded on QNX
+check "vm shell: arguments stay intact" "a b" "$("$qnx_mac" vm shell -- /bin/sh -c 'printf %s "$1"' sh "a b")"
+
+# The user's own ssh setup is left alone.
+# shellcheck disable=SC2012  # only compared with itself
+check "the user's .ssh directory is unchanged" "$ssh_before" "$(ls -l "$HOME/.ssh" 2>/dev/null | shasum)"
+check "the VM's port is on 127.0.0.1 only" "" "$(lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null | grep -v '127.0.0.1' | grep LISTEN || true)"
+check "the key is private" 600 "$(stat -f %Lp "${QNX_MAC_HOME:-$HOME/.qnx-mac}/vm/persistent/id_ed25519")"
+
+# vm stop leaves no QEMU behind.
+"$qnx_mac" vm stop --json >"$result"
+check "vm stop: was running" true "$(json "$result" was_running)"
+check "vm stop: QEMU is gone" gone "$(kill -0 "$qemu" 2>/dev/null && echo running || echo gone)"
+"$qnx_mac" vm status --json >"$result"
+check "vm status: exit non-zero when stopped" 1 "$?"
+check "vm status: state" stopped "$(json "$result" state)"
+
+# A killed QEMU leaves stale state, which status and start recover from. No rebuild of the image.
+"$qnx_mac" vm start --json >"$result" 2>/dev/null
+check "vm start again: no image rebuild" false "$(json "$result" image_built)"
+qemu="$(json "$result" pid)"
+kill -9 "$qemu"
+sleep 0.3
+"$qnx_mac" vm status --json >"$result"
+check "vm status after kill -9: stopped" stopped "$(json "$result" state)"
+"$qnx_mac" vm start --json >"$result" 2>/dev/null
+check "vm start after kill -9 recovers" true "$(json "$result" ok)"
+check "vm start after kill -9: running" running "$(json "$result" state)"
+"$qnx_mac" vm stop >/dev/null 2>&1
+
+# With no persistent VM, run boots a one-shot VM as before.
+run "$probe" exit 0
+check "run falls back to a one-shot VM" "one-shot" "$(json "$result" vm)"
+check "one-shot: exit 0" 0 "$status"
+run "${shared_files[@]}"
+check "one-shot --json: a shared library installed with --file loads" 0 "$status"
+check "one-shot --json: shared library, one-shot VM" one-shot "$(json "$result" vm)"
+run "$probe" streams
+check "one-shot: separate stderr" "to stderr" "$(json "$result" stderr)"
+check "one-shot: separate stdout" "to stdout" "$(json "$result" stdout)"
+
+if [[ $failures -gt 0 ]]; then
+  echo "vm-tests: $failures FAILED"
+  exit 1
+fi
+echo "vm-tests: PASS"

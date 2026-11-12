@@ -116,13 +116,15 @@ never the Mac, `-lsocket` is linked only where used, and `$<LINK_LIBRARY:WHOLE_A
 
 ```sh
 qnx-mac run --json [--file <file>]... [--timeout <seconds>] <program> [args...]
+qnx-mac vm start|stop|status [--json]   # optional: a VM that stays running makes runs fast
+qnx-mac vm shell [-- <command> [args...]]
 ```
 
 `<program>` is the executable on the Mac, as a relative or absolute path. qnx-mac exits with the
 same status as `exit_code`, so `$?` works in scripts too.
 
 ```json
-{"ok":true,"exit_code":0,"signal":null,"boot_seconds":25.0,"run_seconds":0.0,"output":"three=3"}
+{"ok":true,"exit_code":0,"signal":null,"vm":"one-shot","boot_seconds":2.1,"run_seconds":0.0,"output":"three=3","stdout":"three=3","stderr":""}
 ```
 
 | Field | Meaning |
@@ -130,8 +132,11 @@ same status as `exit_code`, so `$?` works in scripts too.
 | `ok` | true only when the program exited 0 |
 | `exit_code` | The program's exit status, or 124, 125 or 126 below |
 | `signal` | For a status of 128 plus a signal number, the signal it probably was (`"SIGSEGV"` for 139), else null |
-| `boot_seconds`, `run_seconds` | Time to boot QNX and time the program ran; null if it didn't get that far |
+| `vm` | Where it ran: `"persistent"` (deployed into a running VM from `qnx-mac vm start`) or `"one-shot"` (booted for this run) |
+| `boot_seconds`, `run_seconds` | Time to boot QNX (0 in a persistent VM) and time the program ran; null if it didn't get that far |
 | `output` | The program's stdout and stderr, interleaved, with `\r\n` turned into `\n` |
+| `stdout`, `stderr` | The two streams separately; invalid UTF-8 becomes U+FFFD |
+| `deploy_seconds` | Persistent VM only: time to copy the program in |
 | `error` | Only on 124, 125 or 126: what went wrong |
 | `console_tail` | Only when QNX didn't finish booting: its last console lines, to see how far it got |
 
@@ -144,15 +149,27 @@ same status as `exit_code`, so `$?` works in scripts too.
 
 How a run works, and what it means for testing:
 
-- Every run builds a fresh image and boots QNX, about 30 seconds, under CPU emulation. Put many
-  checks in one test program that prints a line per check and exits non-zero if any failed,
-  rather than running many small programs.
-- One virtual machine at a time: run qnx-mac runs one after another, never in parallel.
-- The program runs as root from `/data/var/tmp`, with no network and no standard input (reads get
-  end of file). Arguments after the program are passed to it.
-- The program and each `--file` are installed in `/system/qnx-mac/`. File names may only use
-  letters, digits and `. _ + -`. Open a data file as `/system/qnx-mac/<name>`. That directory is on
-  `LD_LIBRARY_PATH`, so shared libraries installed with `--file` are found, by `dlopen` too.
+- Without a persistent VM, every run builds a fresh image and boots QNX, about 8 seconds, under CPU
+  emulation. Put many checks in one test program that prints a line per check and exits non-zero if
+  any failed, rather than running many small programs.
+- With a persistent VM up (`qnx-mac vm start`, which takes seconds), `qnx-mac run` deploys into it
+  over SSH in about 0.7 seconds, and the JSON says `"vm":"persistent"`. Prefer this for a long
+  build-test-fix loop: start the VM once, stop it with `qnx-mac vm stop` when you finish.
+- One virtual machine at a time: one-shot `qnx-mac run`s run one after another, never in parallel;
+  runs into a persistent VM can overlap. `qnx-mac vm start` during a one-shot run, or a one-shot
+  run during `vm start`, fails with a clear message: wait and retry, don't kill anything.
+- The program runs as root from `/data/var/tmp`, with no standard input (reads get end of file).
+  Arguments after the program are passed to it.
+- Sockets work (link with `-lsocket`): a program can use `127.0.0.1` for local TCP and UDP. The
+  network is isolated, so it can't reach the Mac or the internet, and it never gets a request from
+  outside.
+- The program and each `--file` are installed in `/system/qnx-mac/` (one-shot) or a directory of
+  their own in `/tmp` that is also the working directory (persistent VM). File names may only use
+  letters, digits and `. _ + -`. To find a data file in both modes, open `<dirname of argv[0]>/<name>`.
+  That directory is on `LD_LIBRARY_PATH` in both modes, so shared libraries installed with `--file`
+  are found, by `dlopen` too.
+- In a persistent VM, stdout is a pipe, so `stdio` buffers it: call `fflush` or `setvbuf` before a
+  crash you want to see output from. A timeout kills the program but keeps the VM running.
 - Output is collected until the program exits. Output from a background process it started is
   lost after that, so wait for children before returning.
 - QEMU emulates the CPU, so time measured inside QNX doesn't reflect real hardware. Don't treat
