@@ -381,7 +381,9 @@ FAKE_GDB=exit:0 debug "$tmp/project/rusty"
 check "Rust: a session" 0 "$status"
 contains "Rust: the printers are mounted, read-only" "type=bind,\"src=$tmp/rust-sysroot/lib/rustlib/etc\",\"dst=/opt/qnx-mac-debug/rust-printers\",readonly" "$run_args"
 contains "Rust: std's sources are mounted, read-only" "type=bind,\"src=$tmp/rust-sysroot/lib/rustlib/src/rust/library\",\"dst=$tmp/rust-sysroot/lib/rustlib/src/rust/library\",readonly" "$run_args"
-contains "Rust: GDB finds the printers on its source path" "directory /opt/qnx-mac-debug/rust-printers" "$run_args"
+# On the source path, where GDB looks for a .debug_gdb_scripts script; not the auto-load scripts
+# directories, where it doesn't (on QNX it then warned "Missing auto-load script").
+check "Rust: GDB finds the printers on its source path" 1 "$(grep -cx 'directory /opt/qnx-mac-debug/rust-printers' "$run_args")"
 contains "Rust: and may load them" "add-auto-load-safe-path /opt/qnx-mac-debug/rust-printers" "$run_args"
 check "Rust: before the program is read" "-iex" "$(grep -B1 -x 'directory /opt/qnx-mac-debug/rust-printers' "$run_args" | head -1)"
 check "Rust: the program is still GDB's last argument" "$tmp/project/rusty" "$(tail -1 "$run_args")"
