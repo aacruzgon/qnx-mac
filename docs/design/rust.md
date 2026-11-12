@@ -243,7 +243,7 @@ Runs cargo with:
   `Arc(strong=1, weak=0) = {...}` **[VM]**; the SDP's GDB has Python 3.13.7, and the script registers 18
   Rust printers in it. For that, the scripts must be visible in the GDB container: `qnx-mac debug`
   mounts only the program's sources (a copy placed in a new folder outside them wasn't visible), so
-  the design adds a read-only mount of `20 20 12 61 79 80 81 701 33 98 100 204 250 395 398 399 400rustc --print sysroot)/lib/rustlib/etc` and sources the
+  the design adds a read-only mount of `$(rustc --print sysroot)/lib/rustlib/etc` and sources the
   script when the program's DWARF says it is Rust (`DW_LANG_Rust`), or always (it does nothing for C).
 
 ## What works and what doesn't
