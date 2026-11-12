@@ -390,9 +390,11 @@ check "--json stays valid JSON for a directory with a quote, a tab and a newline
 
 text_output() {
   local out
-  out="$(cd "$projects" && PATH="$tools_path:$PATH" "$qnx_mac" new --no-editor c text-probe 2>&1)" || { echo "$out"; return 1; }
+  out="$(cd "$projects" && PATH="$tools_path:$PATH" "$qnx_mac" new c text-probe 2>&1)" || { echo "$out"; return 1; }
   echo "$out"
   grep -qx "qnx-mac: wrote text-probe/ from the c template (version 1): $(expected_files c | wc -l | tr -d ' ') files" <<< "$out" &&
+    grep -qx "qnx-mac: configured text-probe/build with cmake --preset qnx" <<< "$out" &&
+    grep -qx "qnx-mac: wrote .clangd and .vscode/ for clangd and VS Code" <<< "$out" &&
     grep -qx 'qnx-mac: next: cd text-probe && cmake --build --preset qnx && qnx-mac vm start && ctest --preset qnx' <<< "$out" &&
     [[ -d "$projects/text-probe/src" ]]
 }

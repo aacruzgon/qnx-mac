@@ -338,10 +338,14 @@ if ($editor) {
     $editor_error = @lines ? ($lines[-1] =~ s/^qnx-mac: //r) : "qnx-mac editor failed (status $status)";
   }
   if (!$json_mode && $editor{clangd}) {
-    my @what = ('.clangd');
-    push @what, '.vscode/' if $editor{vscode};
-    push @what, '.zed/debug.json' if $editor{zed};
-    say_err('wrote ' . join(', ', @what) . ' for clangd' . ($editor{vscode} ? ', VS Code' : '') . ($editor{zed} ? ', Zed' : ''));
+    my (@what, @for);
+    for (['clangd', '.clangd', 'clangd'], ['vscode', '.vscode/', 'VS Code'], ['zed', '.zed/debug.json', 'Zed']) {
+      next unless $editor{$_->[0]};
+      push @what, $_->[1];
+      push @for, $_->[2];
+    }
+    my $list = sub { @_ > 1 ? join(', ', @_[0 .. $#_ - 1]) . " and $_[-1]" : $_[0] };
+    say_err('wrote ' . $list->(@what) . ' for ' . $list->(@for));
   }
   say_err("warning: the editor files weren't all written: $editor_error") if !$json_mode && defined $editor_error;
   # qnx-mac editor's notes, such as which clangd the editor will start, after the summary.
