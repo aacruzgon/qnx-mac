@@ -253,6 +253,44 @@ check "--json test: doctests, from rustdoc's report" "prog 0 1 0" \
   "$(json "$tmp/out" tests/2/doctests) $(json "$tmp/out" tests/2/exit_code) $(json "$tmp/out" tests/2/passed) $(json "$tmp/out" tests/2/failed)"
 contains "--json test: rustdoc's report in output" "test src/lib.rs - add (line 3) ... ok" "$tmp/out"
 
+# The runner, in a copy of the tree with a fake bin/qnx-mac that records when each run starts and ends:
+# without a persistent VM, runs wait for each other (rustdoc runs doctests several at once, and only
+# one QEMU boots at a time); into a running VM they go side by side. With --results, each run's JSON
+# goes to a file in order, and nothing is printed.
+mkdir -p "$tmp/tree/bin" "$tmp/tree/libexec/qnx-mac" "$tmp/runner-home/vm/persistent"
+cp "$root/libexec/qnx-mac/cargo-runner" "$root/libexec/qnx-mac/config.sh" "$tmp/tree/libexec/qnx-mac/"
+cat > "$tmp/tree/bin/qnx-mac" <<'EOF'
+#!/bin/bash
+perl -MTime::HiRes=time -e 'printf "start %.3f\n", time' >> "$FAKE_DIR/runner-log"
+sleep 0.5
+perl -MTime::HiRes=time -e 'printf "end %.3f\n", time' >> "$FAKE_DIR/runner-log"
+printf '{"ok":true,"exit_code":3,"args":"%s"}\n' "$*"
+exit 3
+EOF
+chmod +x "$tmp/tree/bin/qnx-mac"
+runner_pair() {  # Two runs at once; prints "overlap" or "one at a time". Usage: runner_pair [--results <dir>]
+  rm -f "$tmp/runner-log"
+  for _ in 1 2; do
+    QNX_MAC_HOME="$tmp/runner-home" FAKE_DIR="$tmp" "$tmp/tree/libexec/qnx-mac/cargo-runner" "$@" --timeout 9 -- /x/prog a >>"$tmp/runner-out" &
+  done
+  wait
+  perl -e 'my @e = map { [split] } <STDIN>; my ($depth, $max) = (0, 0);
+    for (sort { $a->[1] <=> $b->[1] } @e) { $depth += $_->[0] eq "start" ? 1 : -1; $max = $depth if $depth > $max }
+    print $max > 1 ? "overlap" : "one at a time"' < "$tmp/runner-log"
+}
+check "the runner without a persistent VM: one boot at a time" "one at a time" "$(runner_pair)"
+echo "state=running" > "$tmp/runner-home/vm/persistent/state"
+check "the runner into a running VM: side by side" overlap "$(runner_pair)"
+rm -f "$tmp/runner-home/vm/persistent/state" "$tmp/runner-out"
+mkdir -p "$tmp/results"
+QNX_MAC_HOME="$tmp/runner-home" FAKE_DIR="$tmp" "$tmp/tree/libexec/qnx-mac/cargo-runner" --results "$tmp/results" \
+  --env A=1 -- /x/prog 'two words' >"$tmp/runner-out"
+check "the runner with --results: the program's status" 3 "$?"
+check "the runner with --results: nothing printed" "" "$(cat "$tmp/runner-out")"
+check "the runner with --results: the run's arguments" '["/x/prog","two words"]' "$(cat "$(head -1 "$tmp/results/index").argv")"
+check "the runner with --results: qnx-mac run --json's result" "run --json --env A=1 -- /x/prog two words" \
+  "$(json "$(head -1 "$tmp/results/index")" args)"
+
 # --print-config: the same settings as a .cargo/config.toml.
 fcargo --env RUST_BACKTRACE=1 --print-config
 check "--print-config: 0" 0 "$status"

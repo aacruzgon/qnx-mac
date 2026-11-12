@@ -368,7 +368,8 @@ GDB
   contains "Rust: the toolchain's pretty-printers are loaded" "Yes     gdb_load_rust_pretty_printers.py" "$out/rust.out"
   contains "Rust: a Vec, pretty-printed" "Vec(size=3) = {10, 20, 30}" "$out/rust.out"
   check "Rust: no warning of a missing script" "" "$(grep 'Missing auto-load script' "$out/rust.out" "$out/rust.err" || true)"
-  contains "Rust: the program ran on to its end" "vec: 60" "$out/rust.out"
+  # The program's output comes through GDB, on its standard error when that isn't a terminal.
+  contains "Rust: the program ran on to its end" "vec: 60" "$out/rust.err"
   nothing_left "Rust"
 else
   echo "skipped: Rust (qnx-mac cargo build failed or there is no Rust toolchain with rust-src; see $out/rust-build.log)"
