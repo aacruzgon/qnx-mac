@@ -284,9 +284,11 @@ fn target_args(target: &CargoTarget, manifest: &Path) -> Result<Vec<String>, Car
 }
 
 /// cargo's arguments for `qnx_cargo_test`, after the command: what to build, the test target,
-/// and the filter after `--`.
+/// and the filter after `--`. Every test binary runs, past a failing one (`--no-fail-fast`), so that
+/// one call reports every failure.
 fn test_args(params: &CargoTestParams, manifest: &Path) -> Result<Vec<String>, CargoParamError> {
     let mut args = target_args(&params.target, manifest)?;
+    args.push("--no-fail-fast".to_owned());
     if let Some(test) = &params.test {
         if !cargo_name(test, false) {
             return Err(CargoParamError::BadName {
@@ -397,7 +399,8 @@ impl Server {
     }
 
     /// Builds a Rust cargo project's tests for QNX and runs them on QNX with `qnx-mac cargo test`:
-    /// unit tests, integration tests and doctests, each test binary with qnx-mac run. Start the
+    /// unit tests, integration tests and doctests, each test binary with qnx-mac run, all of them
+    /// even after one fails. Start the
     /// persistent VM first (`qnx_vm_start`): without it each test binary boots QNX. The result has
     /// each binary's counts in `tests` and its output in `runs`. Build scripts and proc macros run
     /// on this Mac. If it takes longer than `wait_seconds`, this returns a running job for
@@ -594,6 +597,7 @@ mod tests {
                 "/p/Cargo.toml",
                 "--profile",
                 "abort",
+                "--no-fail-fast",
                 "--test",
                 "integration",
                 "--",

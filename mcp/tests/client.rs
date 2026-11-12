@@ -792,6 +792,7 @@ async fn a_cargo_test_runs_on_qnx_with_counts_and_cut_output() {
             "test",
             "--manifest-path",
             &manifest,
+            "--no-fail-fast",
             "--test",
             "integration",
             "--",

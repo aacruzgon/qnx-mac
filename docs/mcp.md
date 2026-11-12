@@ -760,7 +760,8 @@ on the Mac, as for any cargo build.
 
 Builds the project's tests for QNX and runs them on QNX with `qnx-mac cargo --json test`, as a job:
 unit tests, integration tests and doctests, each test binary through qnx-mac cargo's runner, that
-is `qnx-mac run`. The description says to start the persistent VM first: without it each binary
+is `qnx-mac run`, with `--no-fail-fast`, so that one call reports every failing binary rather than
+the first. The description says to start the persistent VM first: without it each binary
 boots QNX.
 
 - **Input**: as `qnx_cargo_build`, plus `test?` (an integration test target), `filter?` (passed to
