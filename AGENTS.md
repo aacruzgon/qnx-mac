@@ -77,6 +77,7 @@ perl -c libexec/qnx-mac/vm-run.pl
 perl -c libexec/qnx-mac/debug-sources.pl
 perl -c libexec/qnx-mac/debug-input.pl
 perl -c mcp/tests/fake-qnx-mac
+perl -c mcp/tests/mi/record-qnx-mac
 /bin/bash tests/driver-args.sh   # driver argument handling; needs LLVM and the target files
 /bin/bash tests/cli.sh           # setup, build, container with a fake docker
 /bin/bash tests/run-host.sh      # qnx-mac run and vm with fake docker, QEMU, ssh and scp

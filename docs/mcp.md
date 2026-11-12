@@ -420,6 +420,7 @@ mcp/
     support/         starting the built server as clients do, with rmcp's client
     client.rs        the built binary against the fake qnx-mac, over MCP
     e2e.rs           the same against real QNX, behind QNX_MAC_MCP_E2E=1
+    mi/              MI transcripts recorded on real QNX, and record-qnx-mac, the relay that records them
     clients/         claude-code.sh and codex.sh, the checks in the real clients
 ```
 
@@ -1165,6 +1166,13 @@ leftover checks of [Shutdown](#shutdown-and-cleanup), each first shown to see th
 exists; then the same after closing the server's input mid-session and after `SIGKILL`;
 `qnx_vm_stop`. `AGENTS.md` lists it with the other real-QNX checks.
 
+With `QNX_MAC_MCP_E2E_RECORD=<dir>` the server runs `mcp/tests/mi/record-qnx-mac` as its qnx-mac, a
+relay that writes each debug session's MI lines, both ways and in order, with the Mac's paths
+replaced. `mcp/tests/mi/*.mi` are six such sessions recorded on QNX 8.0 (a launch run to its end,
+a pause, an attach, a core file, a refused `$_shell`, end of input); a parser test reads every line
+GDB wrote in them. The test stops its scratch VM before it starts and when it ends, a panic
+included.
+
 ### Testing in the clients
 
 | Client | Check | Who |
@@ -1335,17 +1343,16 @@ The design picks these; the owner may want them otherwise.
 
 ## Not verified
 
-As of the implementation (2026-11-11), against the fake qnx-mac only, because other work held the
-Mac's QNX VMs:
+As of 2026-11-11. The end-to-end test passes on real QNX 8.0 in the persistent VM (85 seconds),
+and so do `tests/debug-tests.sh`, `tests/target-tests.sh` and `mcp/tests/clients/claude-code.sh
+--run`; its first runs found a real bug (`--frame` without `--thread`, which GDB refuses) that the
+fake had accepted. Not verified yet:
 
-- the end-to-end test on real QNX (`mcp/tests/e2e.rs`), and with it the GDB/MI behaviour of
-  `-exec-until`, `-exec-finish`'s `return_value`, `-break-watch`, `-data-read-memory-bytes`,
-  `-var-set-format` and `-stack-info-depth` against `pdebug`, which the fake answers as the GDB
-  manual says;
-- the MI transcripts recorded from real QNX that the design puts in `mcp/tests/mi/`: the parser is
-  tested on hand-written records from the GDB manual and on generated ones;
-- `qnx_run` against the real `bin/qnx-mac` and real QNX: `--max-output` is tested with
-  `tests/run-host.sh`'s fakes of QEMU and ssh, and the server with the fake qnx-mac;
+- the GDB/MI behaviour of `-exec-until`, `-break-watch`, `-var-set-format` (a hexadecimal
+  evaluation) and `-stack-info-depth` (more frames than `max_frames`) against `pdebug`: the
+  end-to-end test doesn't reach them, so only the fake, which answers as the GDB manual says, does;
+- `run --max-output` on real QNX: the server always passes it and the end-to-end runs used it, but
+  only `tests/run-host.sh`'s fakes produce output long enough to be cut;
 - Claude Desktop in the app: its protocol version, 60-second limit and environment are read from
   its bundled code (5.1231.2), and the launch test starts the server as that code would, but only
   the owner's trial runs it in the app.
