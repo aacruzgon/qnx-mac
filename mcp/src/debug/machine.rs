@@ -1579,16 +1579,12 @@ impl Machine {
                     self.prompt_seen = true;
                     // The guard goes first: nothing from a tool runs before it is in place.
                     if self.stopping.is_none() {
+                        // Every setup command comes from Setup::command, this first one too.
                         let setup = Setup {
                             step: SetupStep::Guard,
                         };
-                        self.send(
-                            None,
-                            Op::Setup(setup),
-                            &shell_guard_command(),
-                            now,
-                            &mut actions,
-                        );
+                        let command = Setup::command(&setup.step, &self.mode);
+                        self.send(None, Op::Setup(setup), &command, now, &mut actions);
                     }
                 }
             }
