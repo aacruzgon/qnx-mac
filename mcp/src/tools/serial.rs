@@ -170,7 +170,8 @@ pub struct ReplayParams {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StepParams {
-    /// The port of a replay started with `step: true`.
+    /// The port of a replay started with `step: true`. With several ports (`map`), each goes at its
+    /// own pace: only this port's packets are sent, and the result counts this port's alone.
     #[schemars(range(min = 2, max = 8))]
     pub port: u8,
     /// Send this many packets, 1 to 100,000 (default 1).

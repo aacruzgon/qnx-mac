@@ -1139,8 +1139,22 @@ sub replay_loop {
     my $stall_since;
     my $loops = 0;
     my $position = $from;      # recorded seconds from the recording's start
-    my $released_until = -1;   # with --step: packets up to this index may go
     my $base = time;           # when the current pass started
+    # With --step, each port goes at its own pace: its packets' indexes in order (packed), how many of
+    # them have been released into its queue, how many it may release, where it is, and what it sent.
+    my (%order, %of_port, %cursor, %allowed, %port_position, %port_packets, %port_bytes);
+    if ($how eq 'step') {
+        for my $i (0 .. $total - 1) {
+            $order{$r->{port_of}{$packets->interface($i)}} .= pack('V', $i);
+        }
+        for my $port (@ports) {
+            $of_port{$port} = length($order{$port} // '') / 4;
+            ($cursor{$port}, $allowed{$port}, $port_position{$port}) = (0, 0, $from);
+            ($port_packets{$port}, $port_bytes{$port}) = (0, 0);
+        }
+    }
+    my $port_index = sub { my ($port, $k) = @_; return unpack('V', substr($order{$port}, 4 * $k, 4)) };
+    my $step_pending = sub { return grep { $cursor{$_} < $allowed{$_} } @ports };
     my $state = $how eq 'step' ? 'waiting_for_step' : 'playing';
     my $why = 'finished';
     my $next_stats = 0;
@@ -1167,13 +1181,18 @@ sub replay_loop {
         print STDOUT iso_time(), " capture stopped: $error; the replay goes on\n";
         $write_stats->();
     };
+    # A step is answered once its port has sent what it released.
     my $answer_steps = sub {
-        while (@steps && $steps[0]{until} < $next && !grep { @{$queue{$_}} } @ports) {
-            my $s = shift @steps;
-            ctl_reply($s->{client}, obj(ok => JSON::PP::true, port => $s->{port}, sent_packets => $sent_packets - $s->{packets0},
-                sent_bytes => $sent_bytes - $s->{bytes0}, position_seconds => 0 + sprintf('%.6f', $position),
-                remaining_packets => $total - $next, done => bool($next >= $total && !$r->{loop})));
-        }
+        @steps = grep {
+            my $s = $_;
+            my $port = $s->{port};
+            my $answered = $cursor{$port} >= $s->{until} && !@{$queue{$port}};
+            ctl_reply($s->{client}, obj(ok => JSON::PP::true, port => $port, sent_packets => $port_packets{$port} - $s->{packets0},
+                sent_bytes => $port_bytes{$port} - $s->{bytes0}, position_seconds => 0 + sprintf('%.6f', $port_position{$port}),
+                remaining_packets => $of_port{$port} - $cursor{$port},
+                done => bool($cursor{$port} >= $of_port{$port} && !$r->{loop}))) if $answered;
+            !$answered;
+        } @steps;
     };
     my $read_guests = sub {
         my ($rout) = @_;
@@ -1193,16 +1212,31 @@ sub replay_loop {
     until ($quit) {
         my $now = time;
         # Release what is due into the ports' queues; a full queue (a guest not reading) holds it back.
-        while ($next < $total) {
+        # With --step, each port releases what its steps allow.
+        for my $port ($how eq 'step' ? @ports : ()) {
+            while ($cursor{$port} < $allowed{$port}) {
+                my $queued = 0;
+                $queued += length $_->{data} for @{$queue{$port}};
+                last if $queued >= 65536;
+                my $i = $port_index->($port, $cursor{$port});
+                my $data = eval { $packets->data($i) };
+                unless (defined $data) {
+                    $why = "$@" =~ s/\n$//r;
+                    $quit = 'gone';
+                    last;
+                }
+                push @{$queue{$port}}, { data => $data, due => $now, started => 0, seconds => $packets->seconds($i) };
+                $cursor{$port}++;
+                $next++;
+            }
+        }
+        while ($how ne 'step' && $next < $total) {
             my $port = $r->{port_of}{$packets->interface($next)};
             my $queued = 0;
             $queued += length $_->{data} for @{$queue{$port}};
             last if $queued >= 65536;
             my $when;
-            if ($how eq 'step') {
-                last if $next > $released_until;
-                $when = $now;
-            } elsif ($how eq 'max') {
+            if ($how eq 'max') {
                 $when = $now;
             } else {
                 $when = $due->($next);
@@ -1223,7 +1257,9 @@ sub replay_loop {
             $next = 0;
             $base += $r->{period} / $speed if $how eq 'speed';
             $base = $now if $how eq 'speed' && $base < $now - 1;
-            $released_until = -1 if $how eq 'step';
+            if ($how eq 'step') {
+                ($cursor{$_}, $allowed{$_}, $port_position{$_}) = (0, 0, $from) for @ports;
+            }
             $position = $from;
             next;
         }
@@ -1294,11 +1330,16 @@ sub replay_loop {
                     $r->{capture}{$port}->packet('in', $head->{data}) if $r->{capture}{$port};
                 }
                 $sent_bytes += $w;
+                $port_bytes{$port} += $w if $how eq 'step';
                 substr($head->{data}, 0, $w, '');
                 last if length $head->{data};
                 shift @$q;
                 $sent_packets++;
                 $position = $head->{seconds} if $head->{seconds} > $position;
+                if ($how eq 'step') {
+                    $port_packets{$port}++;
+                    $port_position{$port} = $head->{seconds} if $head->{seconds} > $port_position{$port};
+                }
             }
         }
         # A queue that can't be written to is a stall: the guest isn't reading.
@@ -1308,7 +1349,7 @@ sub replay_loop {
         } else {
             $stalled += $now - $stall_since if defined $stall_since;
             undef $stall_since;
-            $state = $how eq 'step' && $next > $released_until && !$waiting ? 'waiting_for_step' : 'playing' unless $finished;
+            $state = $how eq 'step' && !$step_pending->() && !$waiting ? 'waiting_for_step' : 'playing' unless $finished;
         }
         $answer_steps->();
 
@@ -1343,20 +1384,19 @@ sub replay_loop {
                     position_seconds => 0 + sprintf('%.6f', $position), remaining_packets => 0, done => JSON::PP::true));
                 next;
             }
-            my $start = $released_until + 1;
-            $start = $next if $start < $next;
-            my $until;
+            # The port's next packets: so many, or those in the next so many recorded seconds.
+            my $until = $allowed{$port};
             if ($unit eq 'packets') {
-                $until = $start + int($amount) - 1;
-                $until = $total - 1 if $until > $total - 1;
+                $until += int($amount);
+                $until = $of_port{$port} if $until > $of_port{$port};
             } else {
-                my $target = $position + $amount;
-                $until = $start - 1;
-                $until++ while $until + 1 < $total && $packets->seconds($until + 1) <= $target;
-                $position = $target;
+                my $target = $port_position{$port} + $amount;
+                $until++ while $until < $of_port{$port} && $packets->seconds($port_index->($port, $until)) <= $target;
+                $port_position{$port} = $target;
+                $position = $target if $target > $position;
             }
-            $released_until = $until if $until > $released_until;
-            push @steps, { client => $c, port => $port, until => $until, packets0 => $sent_packets, bytes0 => $sent_bytes };
+            $allowed{$port} = $until;
+            push @steps, { client => $c, port => $port, until => $until, packets0 => $port_packets{$port}, bytes0 => $port_bytes{$port} };
             $state = 'playing';
         }
         $check_capture->();

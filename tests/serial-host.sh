@@ -626,6 +626,24 @@ step 3 --packets 100
 check "step to the end: done" "35 0 true" "$(json "$result" sent_packets) $(json "$result" remaining_packets) $(json "$result" "done")"
 wait_free 3 5
 check "a stepped replay ends after its last packet" false "$(port_field 3 attached)"
+# --step with --map: each port goes at its own pace; a step sends only its port's packets.
+fresh_guest 3
+fresh_guest 4
+replay "$tmp/synthetic.pcapng" --map A0=3 --map A1=4 --step
+step 4
+check "step on one port of a --map replay: that port's next packet" "0 4 1 4 false" \
+  "$status $(for f in port sent_packets remaining_packets "done"; do json "$result" $f; echo; done | paste -sd' ' -)"
+step 3 --packets 2
+check "step on the other port: its own next packets" "3 2 39" "$(json "$result" port) $(json "$result" sent_packets) $(json "$result" remaining_packets)"
+step 4 --seconds 0.5
+check "step --seconds on a --map port: that port's next 0.5 s" "2 1 2" "$(json "$result" sent_packets) $(json "$result" position_seconds) $(json "$result" remaining_packets)"
+wait_for "port 3's packets" content "$FAKE_DIR/guest/3.in" "p00p01"
+wait_for "port 4's packets" content "$FAKE_DIR/guest/4.in" "q0q1q2"
+check "step with --map: each port got only its own packets" "p00p01 q0q1q2" "$(cat "$FAKE_DIR/guest/3.in") $(cat "$FAKE_DIR/guest/4.in")"
+step 4 --packets 10
+check "step to the end of one port: it is done, the replay goes on" "2 0 true true" \
+  "$(json "$result" sent_packets) $(json "$result" remaining_packets) $(json "$result" "done") $(port_field 3 attached)"
+"$qnx_mac" vm serial detach 3 --json >/dev/null
 replay "$tmp/synthetic.pcapng" --interface 0 --port 3
 step 3
 check "step on a replay that isn't stepped: refused" "1 port 3's replay isn't stepped: start it with --step" "$status $(json "$result" error)"

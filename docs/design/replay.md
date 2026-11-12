@@ -187,7 +187,10 @@ writes into the port's socket.
   in 9 ms into the echo guest **[tested]**.
 - **Stepped** (`--step`): nothing is sent until `qnx-mac vm serial step <port>` asks, for one packet,
   `--packets N`, or `--seconds S` of recorded time. The replay process listens on `serial/N.ctl` (a
-  Unix socket, relative path for the 104-byte limit) for those requests.
+  Unix socket, relative path for the 104-byte limit) for those requests. With `--map`, each port goes
+  at its own pace: a step on a port sends only that port's next packets, its result counts that
+  port's alone (`sent_packets`, `position_seconds`, `remaining_packets`, `done`), and the replay
+  ends once every port is done.
 - `--from S` and `--to S` (seconds from the recording's start) choose a part; `--loop` repeats it.
   At `--speed`, a pass ends at `--to`, or one average packet interval after the part's last packet,
   so that the next pass's first packet doesn't go out with the last one; a part with no length (one

@@ -668,7 +668,7 @@ qnx-mac vm serial attach /dev/cu.usbserial-0001 --baud 460800 --record run1.pcap
 qnx-mac serial record /dev/cu.usbserial-0001 --baud 460800 --output bench.pcapng --duration 60   # no VM
 qnx-mac serial info run1.pcapng --json                # devices, bytes each way, span, events
 qnx-mac vm serial replay run1.pcapng --port 3         # in real time; --speed 4, --max or --step
-qnx-mac vm serial step 3 --packets 10                 # with --step: send the next 10 packets
+qnx-mac vm serial step 3 --packets 10                 # with --step: send port 3's next 10 packets
 ```
 
 A bare file name goes in `~/.qnx-mac/recordings/`, and an existing file is never overwritten. A
