@@ -1456,14 +1456,26 @@ or a request.
 
 ## Not verified
 
-As of 2026-11-11. The end-to-end test passes on real QNX 8.0 in the persistent VM (85 seconds),
-and so do `tests/debug-tests.sh`, `tests/target-tests.sh` and `mcp/tests/clients/claude-code.sh
---run`; its first runs found a real bug (`--frame` without `--thread`, which GDB refuses) that the
-fake had accepted. Not verified yet:
+As of 2026-11-12. On real QNX 8.0 in the persistent VM, these pass:
+- the end-to-end test (135 seconds), which now also checks a missing and a held attach, a memory
+  read at an address starting with `-`, the exit 0.75 s after `SIGTERM` with a session open, and
+  `kill -9` of QEMU under a running and a stopped session (both ended as `vm_gone` in 16 s, with
+  no container left);
+- `tests/vm-tests.sh`, `tests/target-tests.sh`, `tests/debug-tests.sh`, and
+  `mcp/tests/clients/claude-code.sh --run` and `codex.sh`.
 
-- the GDB/MI behaviour of `-exec-until`, `-break-watch`, `-var-set-format` (a hexadecimal
-  evaluation) and `-stack-info-depth` (more frames than `max_frames`) against `pdebug`: the
-  end-to-end test doesn't reach them, so only the fake, which answers as the GDB manual says, does;
+Checked by hand on QNX's GDB:
+- which commands take `--`;
+- `-break-delete 99` answering `^done`;
+- a partial memory read;
+- `run`'s status 141 and its output without a final newline, in both modes.
+
+Not verified yet:
+
+- the GDB/MI behaviour of `-exec-until`, `-var-set-format` (a hexadecimal evaluation) and
+  `-stack-info-depth` (more frames than `max_frames`) against `pdebug`: the end-to-end test doesn't
+  reach them, so only the fake, which answers as the GDB manual says, does (`-break-watch` was set
+  by hand on QNX, and stopped nothing that was checked);
 - `run --max-output` on real QNX: the server always passes it and the end-to-end runs used it, but
   only `tests/run-host.sh`'s fakes produce output long enough to be cut;
 - Claude Desktop in the app: its protocol version, 60-second limit and environment are read from
