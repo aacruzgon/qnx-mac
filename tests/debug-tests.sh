@@ -1,0 +1,257 @@
+#!/bin/bash
+# Checks qnx-mac debug on real QNX 8.0 in QEMU, with the SDP's GDB in the container. Starts its own persistent
+# VM (and won't run if one is up): a two-thread C++ program, breakpoints, backtraces, locals, stepping,
+# attach, a core file on QNX and on the Mac, a shared library, a source path with a space, MI and DAP
+# as an editor speaks them, two sessions at once, and that nothing is left behind however a session
+# ends. Needs the installed SDP. Takes a few minutes.
+set -uo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+out="$root/build/tests/debug"
+qnx_mac="$root/bin/qnx-mac"
+failures=0
+
+check() {
+  if [[ "$2" == "$3" ]]; then
+    echo "ok: $1"
+  else
+    echo "FAIL: $1: expected [$2], got [$3]"
+    failures=$((failures + 1))
+  fi
+}
+contains() {  # Usage: contains <name> <text> <file>
+  if grep -qF -- "$2" "$3"; then
+    echo "ok: $1"
+  else
+    echo "FAIL: $1: no [$2] in $3:"
+    sed 's/^/    /' "$3" | tail -30
+    failures=$((failures + 1))
+  fi
+}
+vm_quiet() { "$qnx_mac" vm shell -- /bin/sh -c "$1" 2>/dev/null; }
+# Waits for a session to have nothing left: no pdebug, no deploy directory, no container, no forward.
+# The watchdog after a kill -9 takes a moment to notice.
+nothing_left() {  # Usage: nothing_left <name>
+  local i left="" containers="" forward=""
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    left="$(vm_quiet 'pidin -F "%a %A" | grep -E "[p]debug|/tmp/[q]nx-mac-"; ls /tmp | grep qnx-mac-' || true)"
+    containers="$(docker ps -a --format '{{.Names}}' | grep qnx-mac-debug || true)"
+    forward="$(pgrep -f "ssh -p.*-L 127.0.0.1:.*${QNX_MAC_HOME:-$HOME/.qnx-mac}/vm/persistent/id_ed25519" || true)"
+    [[ -z "$left$containers$forward" ]] && break
+    sleep 1
+  done
+  check "$1: nothing left on QNX" "" "$left"
+  check "$1: no container" "" "$containers"
+  check "$1: no forward" "" "$forward"
+}
+
+rm -rf "$out"
+space="$out/debug sources"
+mkdir -p "$space"
+cp "$root/tests/debug/threads.cpp" "$root/tests/debug/shared-lib.c" "$root/tests/debug/shared-main.c" "$space/"
+# Built in their own directory, so that DWARF records the path with the space in it.
+(
+  cd "$space" || exit 1
+  "$root/bin/qnx-clang++" -g -O0 threads.cpp -o threads || exit 1
+  "$root/bin/qnx-clang" -g -O0 -fPIC -shared -Wl,-soname,libtwice.so.1 shared-lib.c -o libtwice.so.1 || exit 1
+  "$root/bin/qnx-clang" -g -O0 shared-main.c libtwice.so.1 -o shared || exit 1
+) || exit 1
+threads="$space/threads"
+compute_line=22
+
+before="$("$qnx_mac" vm status --json)" || true
+if [[ "$before" == *'"state":"running"'* || "$before" == *'"state":"starting"'* ]]; then
+  echo "debug-tests: a persistent VM is already running; stop it first (qnx-mac vm stop)" >&2
+  exit 2
+fi
+
+# No VM: a clear failure that doesn't start one.
+"$qnx_mac" debug "$threads" </dev/null >"$out/novm.out" 2>"$out/novm.err"
+check "no VM: exit 126" 126 "$?"
+contains "no VM: names vm start" "qnx-mac vm start" "$out/novm.err"
+check "no VM: nothing on stdout" "" "$(cat "$out/novm.out")"
+check "no VM: none was started" "$(echo "$before" | grep -c '"state":"stopped"')" "$("$qnx_mac" vm status --json | grep -c '"state":"stopped"')"
+
+trap '"$qnx_mac" vm stop >/dev/null 2>&1' EXIT
+"$qnx_mac" vm start --json >"$out/vm.json" 2>&1
+check "vm start" 0 "$?"
+
+# ---------------------------------------------------------------- interactive session, driven from stdin
+cat > "$out/session.gdb" <<'GDB'
+info sharedlibrary
+break compute
+continue
+bt
+info threads
+info locals
+up
+print job->label
+down
+next
+print value
+list 20,24
+info source
+quit
+GDB
+start=$SECONDS
+"$qnx_mac" debug "$threads" <"$out/session.gdb" >"$out/session.out" 2>"$out/session.err"
+check "session: GDB's status" 0 "$?"
+echo "session: took $((SECONDS - start))s"
+contains "session: stops at main" 'main (argc=' "$out/session.out"
+contains "session: libraries from the target files resolve" 'Yes         /home/qnxdev/qnx800/target/qnx/aarch64le/lib/libc.so.6' "$out/session.out"
+contains "session: breakpoint in a thread" "hit Breakpoint" "$out/session.out"
+contains "session: backtrace through worker" "in worker (arg=" "$out/session.out"
+contains "session: info threads" "pid " "$out/session.out"
+contains "session: locals" "value = " "$out/session.out"
+contains "session: step" "value *= 2" "$out/session.out"
+contains "session: a std::string local has its text" "alpha" "$out/session.out"
+contains "session: the source is found, in a path with a space" "long value = id * 100 + step" "$out/session.out"
+contains "session: the source path" "$space/threads.cpp" "$out/session.out"
+nothing_left "session"
+
+# Arguments with spaces and quotes reach the program.
+# The program's output comes through GDB, on its standard error when that isn't a terminal.
+"$qnx_mac" debug "$threads" args "two words" 'say "hi"' <<<$'continue\nquit' >"$out/args.out" 2>&1
+contains "args: two words" 'arg 0 [two words]' "$out/args.out"
+contains "args: quotes" 'arg 1 [say "hi"]' "$out/args.out"
+nothing_left "args"
+
+# GDB's status is the session's status, whatever it is: quit with a code.
+"$qnx_mac" debug "$threads" <<<'quit 7' >/dev/null 2>"$out/status.err"
+check "qnx-mac debug exits with GDB's status" 7 "$?"
+nothing_left "status"
+
+# ---------------------------------------------------------------- shared library installed with --file
+cat > "$out/shared.gdb" <<'GDB'
+break libtwice
+continue
+info sharedlibrary
+bt
+info source
+finish
+quit
+GDB
+"$qnx_mac" debug --file "$space/libtwice.so.1" "$space/shared" <"$out/shared.gdb" >"$out/shared.out" 2>"$out/shared.err"
+check "shared library: GDB's status" 0 "$?"
+contains "shared library: the --file library's symbols are read" "Yes         $space/libtwice.so.1" "$out/shared.out"
+contains "shared library: breakpoint in it" "libtwice (value=21)" "$out/shared.out"
+contains "shared library: its source is found" "shared-lib.c" "$out/shared.out"
+nothing_left "shared library"
+
+# ---------------------------------------------------------------- attach
+"$qnx_mac" run --timeout 60 "$threads" wait >"$out/attach.run" 2>/dev/null &
+runner=$!
+for _ in $(seq 1 60); do
+  grep -q 'waiting pid=' "$out/attach.run" 2>/dev/null && break
+  sleep 1
+done
+pid="$(sed -n 's/^waiting pid=//p' "$out/attach.run")"
+check "attach: the program is running" yes "$([[ -n "$pid" ]] && echo yes || echo no)"
+cat > "$out/attach.gdb" <<'GDB'
+bt
+detach
+quit
+GDB
+"$qnx_mac" debug --attach "$pid" "$threads" <"$out/attach.gdb" >"$out/attach.out" 2>"$out/attach.err"
+check "attach: GDB's status" 0 "$?"
+contains "attach: a backtrace into main" "main (argc=" "$out/attach.out"
+check "attach: the program goes on running" alive "$(vm_quiet "kill -0 $pid && echo alive")"
+vm_quiet "kill -KILL $pid" >/dev/null
+wait "$runner" 2>/dev/null
+nothing_left "attach"
+
+# ---------------------------------------------------------------- core files
+"$qnx_mac" run --json "$threads" crash >"$out/crash.json" 2>/dev/null
+check "core: the crash gives SIGSEGV" 139 "$?"
+core="$(vm_quiet 'ls -t /data/var/dumper/* | head -1')"
+check "core: a core file on QNX" yes "$([[ -n "$core" ]] && echo yes || echo no)"
+cat > "$out/core.gdb" <<'GDB'
+bt
+quit
+GDB
+"$qnx_mac" debug --core "$core" "$threads" <"$out/core.gdb" >"$out/core.out" 2>"$out/core.err"
+check "core on QNX: GDB's status" 0 "$?"
+contains "core on QNX: a backtrace" "main (argc=" "$out/core.out"
+nothing_left "core on QNX"
+# The same core file on the Mac needs no VM at all.
+"$qnx_mac" vm shell -- /bin/sh -c "cat '$core'" >"$out/copied core" 2>/dev/null
+"$qnx_mac" debug --core "$out/copied core" "$threads" <"$out/core.gdb" >"$out/mac-core.out" 2>"$out/mac-core.err"
+check "core on the Mac: GDB's status" 0 "$?"
+contains "core on the Mac: a backtrace" "main (argc=" "$out/mac-core.out"
+"$qnx_mac" debug --core /data/var/dumper/no-such "$threads" </dev/null >"$out/nocore.out" 2>"$out/nocore.err"
+check "a missing core file: exit 126" 126 "$?"
+contains "a missing core file: says so" "core file" "$out/nocore.err"
+
+# ---------------------------------------------------------------- MI and DAP, as an editor
+for mode in mi2 dap; do
+  python3 "$root/tests/debug-protocol.py" "$mode" "$qnx_mac" "$threads" "$space/threads.cpp" "$compute_line" >"$out/$mode.json" 2>&1
+  check "$mode: the editor session succeeds" 0 "$?"
+  grep -q '"failures": \[\]' "$out/$mode.json" || sed 's/^/    /' "$out/$mode.json" | head -30
+  check "$mode: nothing else on stdout" true "$(python3 -c 'import json,sys; print(str(json.load(open(sys.argv[1]))["clean"]).lower())' "$out/$mode.json")"
+done
+nothing_left "protocols"
+for mode in mi2 dap; do
+  QNX_MAC_TEST_PAUSE="wait" python3 "$root/tests/debug-protocol.py" "$mode" "$qnx_mac" "$threads" "$space/threads.cpp" 0 >"$out/pause-$mode.json" 2>&1
+  check "$mode: a running program: Pause (mi2) and ending the session work" 0 "$?"
+  grep -q '"failures": \[\]' "$out/pause-$mode.json" || sed 's/^/    /' "$out/pause-$mode.json" | head -30
+  nothing_left "pause, $mode"
+done
+
+# ---------------------------------------------------------------- the terminal
+python3 "$root/tests/debug-tty.py" "$qnx_mac" "$threads" >"$out/tty.out" 2>&1
+check "a terminal: stops at main, Ctrl-C stops the program, quit ends the session" 0 "$?"
+grep -q '^EXIT: 0' "$out/tty.out" || sed 's/^/    /' "$out/tty.out" | tail -20
+nothing_left "terminal"
+
+# ---------------------------------------------------------------- two sessions at once
+for i in 1 2; do
+  python3 "$root/tests/debug-protocol.py" mi2 "$qnx_mac" "$threads" "$space/threads.cpp" "$compute_line" >"$out/two-$i.json" 2>&1 &
+  eval "two$i=\$!"
+done
+# shellcheck disable=SC2154  # set by eval above
+wait "$two1"; first=$?
+# shellcheck disable=SC2154
+wait "$two2"; second=$?
+check "two sessions at once: both succeed" "0 0" "$first $second"
+nothing_left "two sessions"
+
+# ---------------------------------------------------------------- however a session ends, nothing is left
+# Starts a session that waits for commands forever, and prints its process id when it is at main.
+begin_session() {  # Usage: begin_session <fifo>
+  mkfifo "$1"
+  # The descriptor keeps the FIFO open after qnx-mac reads from it, so it doesn't see end-of-file.
+  exec 7<>"$1"
+  # Not a process substitution: bash 3.2 can't wait for one. Input comes from the FIFO on 7.
+  # A background process ignores SIGINT unless it is put back: the perl wrapper does that, as a terminal would.
+  perl -e '$SIG{INT}="DEFAULT"; exec @ARGV' "$qnx_mac" debug "$threads" <&7 >"$out/kill.out" 2>"$out/kill.err" &
+  session=$!
+  for _ in $(seq 1 90); do
+    grep -q 'main (argc=' "$out/kill.out" 2>/dev/null && break
+    sleep 1
+  done
+  check "$2: the session is up" 1 "$(grep -c 'main (argc=' "$out/kill.out")"
+}
+end_session() { exec 7>&-; wait "$session" 2>/dev/null; rm -f "$1"; }
+fifo="$out/session.fifo"
+for sig in TERM HUP INT; do
+  begin_session "$fifo" "SIG$sig"
+  kill -"$sig" "$session"
+  wait "$session" 2>/dev/null
+  status=$?
+  case "$sig" in TERM) want=143 ;; HUP) want=129 ;; INT) want=130 ;; esac
+  check "SIG$sig ends the session" "$want" "$status"
+  end_session "$fifo"
+  nothing_left "SIG$sig"
+done
+begin_session "$fifo" "kill -9"
+kill -9 "$session"
+wait "$session" 2>/dev/null
+end_session "$fifo"
+nothing_left "kill -9"
+check "the VM stays up through it all" 0 "$("$qnx_mac" vm status >/dev/null; echo $?)"
+
+if [[ $failures -gt 0 ]]; then
+  echo "debug-tests: $failures FAILED"
+  exit 1
+fi
+echo "debug-tests: PASS"

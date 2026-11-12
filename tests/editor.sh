@@ -342,10 +342,72 @@ vscode_writes() {
   cat vs.log
   [[ -f vs/.clangd ]] &&
     [[ "$(vscode_json vs/.vscode/settings.json)" == "{\"clangd.path\": \"$clangd\", \"C_Cpp.intelliSenseEngine\": \"disabled\"}" ]] &&
-    [[ "$(vscode_json vs/.vscode/extensions.json)" == '{"recommendations": ["llvm-vs-code-extensions.vscode-clangd"]}' ]] &&
+    [[ "$(vscode_json vs/.vscode/extensions.json)" == '{"recommendations": ["llvm-vs-code-extensions.vscode-clangd", "ms-vscode.cpptools"]}' ]] &&
     grep -q 'VS Code: done' vs.log && ! grep -qF '"clangd.path"' vs.log
 }
 check "--vscode writes .vscode/settings.json and extensions.json" vscode_writes
+# The launch configuration: valid JSON with comments, the extension's debugger, the wrapper as GDB, the
+# program asked for at launch, and no launch steps of the extension's own.
+vscode_launch_file() {
+  # shellcheck disable=SC2016  # VS Code's own variables
+  local program='${workspaceFolder}/${input:qnxProgram}' cfg
+  [[ "$(head -1 vs/.vscode/launch.json)" == '// Written by qnx-mac editor --vscode'* ]] || { echo "no mark"; return 1; }
+  cfg="$(grep -v '^ *//' vs/.vscode/launch.json | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+c = d["configurations"][0]
+print(c["type"], c["request"], c["MIMode"], c["miDebuggerPath"], c["customLaunchSetupCommands"], c["stopAtEntry"], c["program"] , c["miDebuggerArgs"], c["miDebuggerServerAddress"], c["launchCompleteCommand"], [i["id"] for i in d["inputs"]])')"
+  [[ "$cfg" == "cppdbg launch gdb $root/bin/qnx-gdb [] False $program \"$program\" qnx-mac exec-run ['qnxProgram']" ]] || { echo "configuration: $cfg"; return 1; }
+}
+check "--vscode writes launch.json: cppdbg, the wrapper, the program prompted for" vscode_launch_file
+vscode_launch_settings_stay() {
+  [[ "$(vscode_json vs/.vscode/settings.json)" == *'"C_Cpp.intelliSenseEngine": "disabled"'* ]]
+}
+check "--vscode keeps the C/C++ extension's IntelliSense off" vscode_launch_settings_stay
+vscode_launch_keeps_yours() {
+  mkdir -p lj/.vscode && printf '{"version": "0.2.0"}\n' > lj/.vscode/launch.json && cp lj/.vscode/launch.json lj/before.json &&
+    PATH="$work/apple-bin:/usr/bin:/bin" "$root/bin/qnx-mac" editor --force --vscode lj 2> lj.log || return 1
+  cat lj.log
+  cmp -s lj/.vscode/launch.json lj/before.json && grep -q 'left .*launch.json as it is: it has settings of your own' lj.log
+}
+check "--vscode leaves your own launch.json alone, even with --force" vscode_launch_keeps_yours
+vscode_launch_rewrites_own() {
+  echo '// Written by qnx-mac editor --vscode, an older version' > vs/.vscode/launch.json &&
+    "$root/bin/qnx-mac" editor --force --vscode vs 2> /dev/null &&
+    grep -qF 'miDebuggerPath' vs/.vscode/launch.json
+}
+check "--vscode rewrites its own launch.json" vscode_launch_rewrites_own
+# --zed: .zed/debug.json, by the same rules: GDB's DAP adapter with the wrapper.
+zed_writes() {
+  mkdir -p z && "$root/bin/qnx-mac" editor --zed z 2> z.log || return 1
+  [[ -f z/.clangd ]] || { echo "no .clangd"; return 1; }
+  [[ "$(head -1 z/.zed/debug.json)" == '// Written by qnx-mac editor --zed'* ]] || { echo "no mark"; return 1; }
+  local cfg
+  cfg="$(grep -v '^ *//' z/.zed/debug.json | python3 -c '
+import json, sys
+c = json.load(sys.stdin)[0]
+print(c["adapter"], c["request"], c["program"], c["cwd"], c["gdb_path"], c["gdb_args"][0], c["gdb_args"][1])')"
+  [[ "$cfg" == "GDB launch /opt/qnx-mac-debug/program /tmp $root/bin/qnx-gdb -i=dap \$ZED_WORKTREE_ROOT/a.out" ]] || { echo "configuration: $cfg"; return 1; }
+}
+check "--zed writes .zed/debug.json: the GDB adapter and the wrapper" zed_writes
+zed_keeps_yours() {
+  mkdir -p zm/.zed && echo '[]' > zm/.zed/debug.json && cp zm/.zed/debug.json zm/before.json &&
+    "$root/bin/qnx-mac" editor --force --zed zm 2> zm.log || return 1
+  cat zm.log
+  cmp -s zm/.zed/debug.json zm/before.json && grep -q 'left .*debug.json as it is: it has settings of your own' zm.log
+}
+check "--zed leaves your own debug.json alone, even with --force" zed_keeps_yours
+zed_rewrites_own() {
+  echo '// Written by qnx-mac editor --zed, an older version' > z/.zed/debug.json &&
+    "$root/bin/qnx-mac" editor --force --zed z 2> /dev/null && grep -qF '"GDB"' z/.zed/debug.json
+}
+check "--zed rewrites its own debug.json" zed_rewrites_own
+zed_not_dir() {
+  local status=0
+  mkdir -p zn && touch zn/.zed && "$root/bin/qnx-mac" editor --zed zn 2> zn.log || status=$?
+  [[ $status != 0 && ! -s zn/.zed ]] && grep -q "isn't a directory" zn.log
+}
+check "--zed refuses a .zed that isn't a directory" zed_not_dir
 vscode_rewrites_own() {
   echo '// Written by qnx-mac editor --vscode, an older version' > vs/.vscode/settings.json &&
     "$root/bin/qnx-mac" editor --force --vscode vs 2> /dev/null &&
@@ -382,9 +444,16 @@ check "--vscode refuses a .vscode that isn't a directory" vscode_not_dir
 vscode_print() {
   mkdir -p vprint && "$root/bin/qnx-mac" editor --print --vscode vprint > vprint.out 2> /dev/null &&
     [[ ! -e vprint/.clangd && ! -e vprint/.vscode ]] &&
-    [[ "$(grep -c '^==> ' vprint.out)" == 3 ]] && grep -q '"C_Cpp.intelliSenseEngine": "disabled"' vprint.out
+    [[ "$(grep -c '^==> ' vprint.out)" == 4 ]] && grep -q '"C_Cpp.intelliSenseEngine": "disabled"' vprint.out &&
+    grep -q 'cppdbg' vprint.out
 }
-check "--print --vscode prints the three files and writes nothing" vscode_print
+check "--print --vscode prints the four files and writes nothing" vscode_print
+zed_print() {
+  mkdir -p zprint && "$root/bin/qnx-mac" editor --print --zed zprint > zprint.out 2> /dev/null &&
+    [[ ! -e zprint/.clangd && ! -e zprint/.zed ]] &&
+    [[ "$(grep -c '^==> ' zprint.out)" == 2 ]] && grep -q '"adapter": "GDB"' zprint.out
+}
+check "--print --zed prints the two files and writes nothing" zed_print
 # A quote in the LLVM path must be escaped for JSON.
 vscode_quote() {
   ln -s "$QNX_MAC_LLVM" "$work/ll\"vm" && mkdir -p quote &&

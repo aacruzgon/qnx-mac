@@ -177,6 +177,24 @@ How a run works, and what it means for testing:
 - If the tool you run commands with has a timeout, make it longer than `--timeout` (default 300
   seconds) plus a minute.
 
+## 5. Debug on QNX
+
+To debug a program on QNX, the persistent VM must be running (`qnx-mac vm start`):
+
+```sh
+qnx-mac debug <program> [args...]           # stops at main; a GDB prompt on standard input
+qnx-mac debug --attach <pid> <program>      # a running process, left running afterwards
+qnx-mac debug --core <file> <program>       # a core file on the Mac, or on QNX (/data/var/dumper/...)
+qnx-mac debug --interpreter mi2 <program>   # MI on stdin and stdout, for a program that drives GDB
+```
+
+Build with `-g -O0`. GDB reads commands from standard input, so a script can feed it: pipe in `break
+main.cpp:10`, `continue`, `bt`, `info locals`, then `quit`, and read the replies. `--file <file>`
+installs a library next to the program, as `qnx-mac run` does, and finds its symbols. With no VM
+running it exits 126 naming `qnx-mac vm start`: start one, don't work around it. The exit status is
+GDB's; 126 means the session couldn't start. Everything the session started on QNX and in the
+container goes away when it ends, and the VM stays up.
+
 ## Example loop
 
 ```sh

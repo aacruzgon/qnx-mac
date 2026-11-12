@@ -1,0 +1,532 @@
+#!/bin/bash
+# Checks qnx-mac debug on the Mac alone, without QNX or a real container: fake docker, qemu-system-aarch64,
+# ssh and scp stand in for them. Covers the argument handling, the mounts and GDB commands prepared,
+# what stays clean on the protocol stream, the exit status, and that nothing is left however a session
+# ends. Needs LLVM and the target files, to build the program. Exits 0 only if every check passes.
+set -uo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+tmp="$(mktemp -d)"
+tmp="$(cd "$tmp" && pwd -P)"
+trap 'pkill -f "$tmp/" 2>/dev/null; rm -rf "$tmp"' EXIT
+failures=0
+
+check() {
+  if [[ "$2" == "$3" ]]; then
+    echo "ok: $1"
+  else
+    echo "FAIL: $1: expected [$2], got [$3]"
+    failures=$((failures + 1))
+  fi
+}
+contains() {  # Usage: contains <name> <fixed text> <file>
+  if grep -qF -- "$2" "$3" 2>/dev/null; then
+    echo "ok: $1"
+  else
+    echo "FAIL: $1: no [$2] in $3"
+    sed 's/^/    /' "$3" 2>/dev/null | tail -20
+    failures=$((failures + 1))
+  fi
+}
+lacks() {  # Usage: lacks <name> <fixed text> <file>
+  if grep -qF -- "$2" "$3" 2>/dev/null; then
+    echo "FAIL: $1: found [$2] in $3"
+    failures=$((failures + 1))
+  else
+    echo "ok: $1"
+  fi
+}
+valid_status() { [[ "$status" == "$1" ]]; }
+
+# The program with DWARF, in a project with sources, before QNX_MAC_HOME points elsewhere.
+mkdir -p "$tmp/project/src" "$tmp/bin"
+printf 'int value;\nint main(void) { return value; }\n' > "$tmp/project/src/prog.c"
+(cd "$tmp/project" && "$root/bin/qnx-clang" -g src/prog.c -o prog) || exit 1
+printf 'int lib(void) { return 1; }\n' > "$tmp/project/src/lib.c"
+(cd "$tmp/project" && "$root/bin/qnx-clang" -shared src/lib.c -o libthing.so.1) || exit 1
+program="$tmp/project/prog"
+# A program with no debug information.
+(cd "$tmp/project" && "$root/bin/qnx-clang" src/prog.c -o nodebug) || exit 1
+
+# The docker client: records each call. "run" is GDB, whose behaviour FAKE_GDB chooses:
+#   exit:<n>   exit with n
+#   output     print one protocol line to stdout, one to stderr, exit 0
+#   stdin      wait for end-of-file on stdin, exit 0
+#   hang       wait until docker kill is called for the container
+cat > "$tmp/bin/docker" <<'FAKE'
+#!/bin/bash
+echo "docker $*" >> "$FAKE_DIR/docker-calls"
+case "$1" in
+  info) [[ "${FAKE_DOCKER_DOWN:-0}" == 0 ]]; exit ;;
+  image) [[ "${FAKE_IMAGE_MISSING:-0}" == 0 ]]; exit ;;
+  kill)
+    shift
+    if [[ "$1" == -s ]]; then
+      echo "signal $2 $3" >> "$FAKE_DIR/docker-signals"
+    else
+      touch "$FAKE_DIR/killed-$1"
+    fi
+    exit 0 ;;
+  run) ;;
+  *) exit 0 ;;
+esac
+shift
+# qnx-mac vm start: the check for sshd-auth and the image build.
+if [[ "$*" == *mkqnximage* ]]; then
+  while [[ $# -gt 0 && "$1" != -w ]]; do shift; done
+  mkdir -p "$2/output"
+  echo fake-image > "$2/output/ifs.bin"
+  echo fake-disk > "$2/output/disk-qemu.vmdk"
+  exit 0
+fi
+[[ "$*" != *sshd-auth* ]] || exit 0
+printf '%s\n' "$@" > "$FAKE_DIR/docker-run"
+name="" session=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  [[ "${args[$i]}" == --name ]] && name="${args[$((i + 1))]}"
+  [[ "${args[$i]}" == /opt/qnx-mac/gdb-session.sh ]] && session="${args[$((i + 1))]}"
+done
+[[ -z "$session" ]] || cp "$session" "$FAKE_DIR/session.gdb"
+case "${FAKE_GDB:-exit:0}" in
+  exit:*) exit "${FAKE_GDB#exit:}" ;;
+  output) echo '=gdb-protocol-line'; echo 'a line on stderr' >&2; exit 0 ;;
+  stdin) cat >/dev/null; exit 0 ;;
+  hang)
+    trap '' TERM HUP
+    while [[ ! -e "$FAKE_DIR/killed-$name" ]]; do sleep 0.1; done
+    exit 137 ;;
+esac
+FAKE
+# QEMU: stays up until killed.
+cat > "$tmp/bin/qemu-system-aarch64" <<'FAKE'
+#!/bin/bash
+echo $$ > "$FAKE_DIR/qemu-pid"
+trap 'exit 0' TERM
+while :; do sleep 0.1 & wait $!; done
+FAKE
+# SSH: a forward listens on the port like the real one; commands are recognised by their text, recorded,
+# and answered as QNX would. The hold shell waits for end-of-file and then records what it would do.
+cat > "$tmp/bin/ssh" <<'FAKE'
+#!/bin/bash
+args=() forward=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -p | -i | -o | -F) shift 2 ;;
+    -L) forward="$2"; shift 2 ;;
+    -N | -T | -t | -tt | -n) shift ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+remote="${args[*]:1}"
+if [[ -n "$forward" ]]; then
+  echo "forward $forward $$" >> "$FAKE_DIR/ssh-log"
+  [[ "${FAKE_FORWARD:-up}" == up ]] || exit 255
+  IFS=: read -r _ port _ _ <<< "$forward"
+  exec perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen=>5,LocalAddr=>"127.0.0.1",LocalPort=>$ARGV[0],ReuseAddr=>1) or exit 1;
+    $SIG{TERM} = sub { exit 0 }; sleep 1 while 1' "$port"
+fi
+echo "ssh $remote" >> "$FAKE_DIR/ssh-log"
+[[ "${FAKE_SSH:-up}" == up ]] || { echo "ssh: connect to host 127.0.0.1 port 22: Connection refused" >&2; exit 255; }
+case "$remote" in
+  true | "") exit 0 ;;
+  *"pdebug -f"*) echo 777; exit 0 ;;
+  *netstat*)
+    attempts="$(cat "$FAKE_DIR/netstat-count" 2>/dev/null || echo 0)"
+    attempts=$((attempts + 1))
+    echo "$attempts" > "$FAKE_DIR/netstat-count"
+    [[ "$attempts" -gt "${FAKE_PDEBUG_FAILS:-0}" ]]
+    exit ;;
+  *"read -r x"*)
+    [[ -z "${FAKE_HOLD_LOST:-}" ]] || exit 255
+    cat >/dev/null
+    printf '%s\n' "$remote" >> "$FAKE_DIR/hold-ended"
+    exit 0 ;;
+esac
+exit 0
+FAKE
+cat > "$tmp/bin/scp" <<'FAKE'
+#!/bin/bash
+files=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -P | -i | -o | -F) shift 2 ;;
+    -O | -q | -r | -p) shift ;;
+    *) files+=("$1"); shift ;;
+  esac
+done
+echo "scp ${files[0]} -> ${files[1]}" >> "$FAKE_DIR/ssh-log"
+[[ "${FAKE_SSH:-up}" == up ]] || { echo "lost connection" >&2; exit 255; }
+case "${files[0]}" in
+  *:*)
+    # A file from QNX: the core file.
+    [[ "${FAKE_CORE:-ok}" == ok ]] || { echo "scp: /data/x: No such file or directory" >&2; exit 1; }
+    echo core > "${files[1]}" ;;
+  *) ;;
+esac
+exit 0
+FAKE
+chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp"
+export PATH="$tmp/bin:$PATH" FAKE_DIR="$tmp"
+
+home="$tmp/home"
+mkdir -p "$tmp/sysroot"
+# llvm-dwarfdump and llvm-readelf look at the real program; the sysroot only needs to exist.
+export QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot"
+vm_start() {
+  rm -f "$tmp/qemu-pid"
+  FAKE_GDB=exit:0 "$root/bin/qnx-mac" vm start >/dev/null 2>&1
+}
+reset_logs() {
+  rm -f "$tmp/ssh-log" "$tmp/docker-calls" "$tmp/docker-run" "$tmp/session.gdb" "$tmp/hold-ended" "$tmp/docker-signals" \
+    "$tmp"/killed-* "$tmp/netstat-count" "$tmp/out" "$tmp/err"
+}
+debug() {  # Runs qnx-mac debug with stdin from /dev/null. Leaves $status, $tmp/out, $tmp/err.
+  reset_logs
+  "$root/bin/qnx-mac" debug "$@" </dev/null >"$tmp/out" 2>"$tmp/err"
+  status=$?
+}
+session_was_torn_down() {  # Usage: session_was_torn_down <name>
+  local leftover
+  sleep 0.3
+  leftover="$(pgrep -f "perl -MIO::Socket::INET.*Listen" || true)"
+  check "$1: the forward is gone" "" "$leftover"
+  check "$1: the temporary files are gone" "" "$(find "$home/vm/persistent" -maxdepth 1 -name 'debug.*' 2>/dev/null)"
+}
+
+# ---------------------------------------------------------------------------------- arguments, no VM
+# Each with the message it must give: every later failure is also 126, so the status alone proves nothing.
+for case in "--bogus $program|unknown debug option" "--attach|--attach needs a process id" \
+  "--attach abc $program|a whole number above 0" "--core|--core needs a core file" \
+  "--interpreter|--interpreter needs mi2 or dap" "--interpreter vim $program|--interpreter needs mi2 or dap" \
+  "--file|--file needs a file"; do
+  bad="${case%%|*}"
+  # shellcheck disable=SC2086  # split on purpose
+  debug $bad
+  check "'qnx-mac debug $bad': 126" 126 "$status"
+  check "'qnx-mac debug $bad': nothing on stdout" "" "$(cat "$tmp/out")"
+  contains "'qnx-mac debug $bad': says so" "${case#*|}" "$tmp/err"
+done
+debug
+check "no arguments: 126" 126 "$status"
+contains "no arguments: usage" "usage: qnx-mac debug" "$tmp/err"
+debug --attach 12 --core /x "$program"
+check "--attach and --core together: 126" 126 "$status"
+contains "--attach and --core together: says so" "can't be used together" "$tmp/err"
+debug --attach 12 "$program" arg
+contains "--attach with arguments: says so" "arguments can't be given" "$tmp/err"
+debug "$tmp/project/does-not-exist"
+contains "a missing program: says so" "program not found" "$tmp/err"
+debug /bin/ls
+check "not a QNX program: 126" 126 "$status"
+contains "not a QNX program: says so" "isn't a QNX aarch64le program" "$tmp/err"
+debug --file "$tmp/no-such.so" "$program"
+contains "a missing --file: says so" "file not found" "$tmp/err"
+cp "$program" "$tmp/project/my prog"
+debug "$tmp/project/my prog"
+contains "a space in the program's name: says so" "names on QNX can only use" "$tmp/err"
+
+debug "$program"
+check "no VM: 126" 126 "$status"
+contains "no VM: names vm start" "qnx-mac vm start" "$tmp/err"
+check "no VM: none started" no "$([[ -e "$tmp/qemu-pid" ]] && echo yes || echo no)"
+check "no VM: docker wasn't run" "" "$(grep 'docker run' "$tmp/docker-calls" || true)"
+
+FAKE_DOCKER_DOWN=1 debug "$program"
+contains "container runtime down: says so" "container runtime" "$tmp/err"
+FAKE_IMAGE_MISSING=1 debug "$program"
+contains "no image: says so" "qnx-mac setup" "$tmp/err"
+
+vm_start
+check "the fake VM is up" 0 "$("$root/bin/qnx-mac" vm status >/dev/null 2>&1; echo $?)"
+FAKE_SSH=down debug "$program"
+check "the VM not answering: 126" 126 "$status"
+contains "the VM not answering: says so" "vm stop" "$tmp/err"
+FAKE_FORWARD=down FAKE_GDB=exit:0 debug "$program"
+check "a forward that fails: 126" 126 "$status"
+contains "a forward that fails: says so" "couldn't forward" "$tmp/err"
+contains "a forward that fails: the program's directory is removed anyway" "rm -rf '/tmp/qnx-mac-" "$tmp/ssh-log"
+
+# --------------------------------------------------------------------------------------- a session
+FAKE_GDB=exit:5 debug "$program" one "two words"
+check "the exit status is GDB's" 5 "$status"
+run_args="$tmp/docker-run"
+lacks "not a terminal: no docker -t" "-t" <(grep -x -- '-t' "$run_args")
+contains "the container's name" "--name" "$run_args"
+contains "never looks for the image online" "--pull" "$run_args"
+contains "the host name is added for runtimes that lack it" "--add-host=host.docker.internal:host-gateway" "$run_args"
+contains "the program is mounted at its own path, read-only" "type=bind,\"src=$program\",\"dst=$program\",readonly" "$run_args"
+contains "the source directory is mounted, read-only" "type=bind,\"src=$tmp/project/src\",\"dst=$tmp/project/src\",readonly" "$run_args"
+contains "the target files are mounted, read-only" "type=bind,\"src=$tmp/sysroot\",\"dst=$tmp/sysroot\",readonly" "$run_args"
+lacks "the home directory isn't mounted" "\"dst=$HOME\"" "$run_args"
+contains "GDB's session file is passed on" "/opt/qnx-mac/gdb-session.sh" "$run_args"
+contains "the forwarded port is given to the container" "QNX_MAC_DEBUG_PORT=" "$run_args"
+remote_dir="$(sed -n 's/^scp .* -> root@127.0.0.1:\(.*\)$/\1/p' "$tmp/ssh-log" | head -1)"
+check "the program goes to a directory of its own" yes "$([[ "$remote_dir" == /tmp/qnx-mac-* ]] && echo yes || echo no)"
+contains "pdebug on the library path of the session" "LD_LIBRARY_PATH='$remote_dir'" "$tmp/ssh-log"
+contains "pdebug is started" "pdebug -f" "$tmp/ssh-log"
+contains "the forward is on 127.0.0.1 only" "forward 127.0.0.1:" "$tmp/ssh-log"
+contains "stops at main: tbreak" "tbreak main" "$tmp/session.gdb"
+contains "stops at main: run" "run" "$tmp/session.gdb"
+contains "GDB connects to the host name it finds" "target qnx @HOST@:" "$tmp/session.gdb"
+contains "the program's remote path" "set nto-executable $remote_dir/prog" "$tmp/session.gdb"
+contains "arguments" 'set args "one" "two words"' "$tmp/session.gdb"
+contains "cleanup stops pdebug" "kill -KILL 777" "$tmp/hold-ended"
+contains "cleanup stops the program by its directory" "'$remote_dir'/*" "$tmp/hold-ended"
+contains "cleanup removes the directory" "rm -rf '$remote_dir'" "$tmp/hold-ended"
+check "cleanup happens once, in the shell on QNX" "" "$(grep -v 'read -r x' "$tmp/ssh-log" | grep -F "rm -rf '$remote_dir'" || true)"
+session_was_torn_down "a session"
+
+# The connection that holds the shell on QNX can be dropped by a busy VM; the cleanup must still happen.
+FAKE_HOLD_LOST=1 FAKE_GDB=exit:0 debug "$program"
+grep -v 'read -r x' "$tmp/ssh-log" > "$tmp/ssh-log-others"
+contains "a lost connection to QNX: pdebug is still stopped" "kill -KILL 777" "$tmp/ssh-log-others"
+contains "a lost connection to QNX: the directory is still removed" "rm -rf '/tmp/qnx-mac-" "$tmp/ssh-log-others"
+session_was_torn_down "a lost connection to QNX"
+
+# A second pdebug port is tried if the first won't bind, and a pdebug that never starts is reported.
+FAKE_PDEBUG_FAILS=1 FAKE_GDB=exit:0 debug "$program"
+check "pdebug on a busy port: tried again" 0 "$status"
+check "pdebug on a busy port: two tries" 2 "$(grep -c 'pdebug -f' "$tmp/ssh-log")"
+FAKE_PDEBUG_FAILS=99 FAKE_GDB=exit:0 debug "$program"
+check "pdebug that never starts: 126" 126 "$status"
+contains "pdebug that never starts: says so" "couldn't start pdebug" "$tmp/err"
+
+# A --file library is deployed and its directory is searched.
+FAKE_GDB=exit:0 debug --file "$tmp/project/libthing.so.1" "$program"
+contains "--file: mounted, read-only" "type=bind,\"src=$tmp/project/libthing.so.1\",\"dst=$tmp/project/libthing.so.1\",readonly" "$run_args"
+contains "--file: GDB searches its directory" "set solib-search-path $tmp/project" "$tmp/session.gdb"
+
+# A path with a space goes through the bind mount and to GDB unmangled.
+mkdir "$tmp/with space"
+cp "$program" "$tmp/with space/prog"
+FAKE_GDB=exit:0 debug "$tmp/with space/prog"
+contains "a space in a path: mounted" "\"src=$tmp/with space/prog\",\"dst=$tmp/with space/prog\"" "$run_args"
+contains "a space in a path: given to GDB whole" "$tmp/with space/prog" "$run_args"
+contains "a DAP client's fixed program path" "dst=/opt/qnx-mac-debug/program" "$run_args"
+
+# With no debug information, GDB still runs, with a warning.
+FAKE_GDB=exit:0 debug "$tmp/project/nodebug"
+contains "no sources for the program: a warning" "no source files found" "$tmp/err"
+
+# ------------------------------------------------------------------------------ the protocol stream
+for form in "--interpreter mi2" "--interpreter=mi2" "--interpreter dap"; do
+  # shellcheck disable=SC2086  # split on purpose
+  FAKE_GDB=output debug $form "$program"
+  check "$form: stdout has only GDB's line" "=gdb-protocol-line" "$(cat "$tmp/out")"
+  lacks "$form: no progress on stderr" "copying" "$tmp/err"
+  contains "$form: GDB gets the interpreter option" "--interpreter=${form##*[ =]}" "$run_args"
+  contains "$form: confirm off" "set confirm off" "$tmp/session.gdb"
+  lacks "$form: doesn't stop at main itself" "tbreak main" "$tmp/session.gdb"
+done
+
+# --------------------------------------------------------------------------------- attach and core
+FAKE_GDB=exit:0 debug --attach 12345 "$program"
+contains "attach: GDB attaches" "attach 12345" "$tmp/session.gdb"
+lacks "attach: nothing is copied" "scp" "$tmp/ssh-log"
+contains "attach: pdebug runs" "pdebug -f" "$tmp/ssh-log"
+contains "attach: pdebug is stopped" "kill -KILL 777" "$tmp/hold-ended"
+lacks "attach: the program isn't" "pidin" "$tmp/hold-ended"
+
+printf 'core' > "$tmp/core file"
+FAKE_GDB=exit:0 debug --core "$tmp/core file" "$program"
+contains "core on the Mac: mounted" "\"src=$tmp/core file\",\"dst=$tmp/core file\",readonly" "$run_args"
+contains "core on the Mac: GDB loads it, a path with a space unquoted" "core-file $tmp/core file" "$tmp/session.gdb"
+lacks "core on the Mac: no target" "target qnx" "$tmp/session.gdb"
+lacks "core on the Mac: no pdebug" "pdebug" "$tmp/ssh-log"
+FAKE_GDB=exit:0 debug --core /data/var/dumper/prog.core "$program"
+contains "core on QNX: copied from the VM" "root@127.0.0.1:/data/var/dumper/prog.core" "$tmp/ssh-log"
+contains "core on QNX: GDB loads the copy" "/session/core" "$tmp/session.gdb"
+FAKE_CORE=missing FAKE_GDB=exit:0 debug --core /data/x "$program"
+check "core on QNX, missing: 126" 126 "$status"
+contains "core on QNX, missing: says so" "couldn't copy the core file" "$tmp/err"
+debug --core relative "$program"
+contains "core nowhere: says so" "core file not found" "$tmp/err"
+"$root/bin/qnx-mac" vm stop >/dev/null 2>&1
+FAKE_GDB=exit:0 debug --core "$tmp/core file" "$program"
+check "a core on the Mac needs no VM" 0 "$status"
+debug --core /data/x "$program"
+contains "a core on QNX needs the VM: names vm start" "qnx-mac vm start" "$tmp/err"
+vm_start
+
+# --------------------------------------------------------------------------- signals and teardown
+session_status() {  # Starts a session in the background that waits forever; leaves its pid in $session.
+  reset_logs
+  # A background process ignores SIGINT unless it is put back, as a foreground one in a terminal gets.
+  FAKE_GDB=hang perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' "$root/bin/qnx-mac" debug "$@" </dev/null >"$tmp/out" 2>"$tmp/err" &
+  session=$!
+  for _ in $(seq 1 100); do
+    [[ -e "$tmp/docker-run" ]] && break
+    sleep 0.05
+  done
+  sleep 0.2
+}
+for sig in TERM:143 HUP:129 INT:130; do
+  name="${sig%:*}" expected="${sig#*:}"
+  session_status "$program"
+  kill "-$name" "$session"
+  wait "$session"
+  check "SIG$name: exit status" "$expected" "$?"
+  check "SIG$name: the container is killed" 1 "$(find "$tmp" -maxdepth 1 -name 'killed-*' | wc -l | tr -d ' ')"
+  contains "SIG$name: QNX cleans up" "rm -rf '/tmp/qnx-mac-" "$tmp/hold-ended"
+  session_was_torn_down "SIG$name"
+done
+
+# With --interpreter, SIGINT asks GDB to stop the program, and the session goes on.
+session_status --interpreter mi2 "$program"
+# Standard input is /dev/null here: its end-of-file already interrupted GDB once.
+sleep 0.2
+before="$(grep -c '^signal INT qnx-mac-debug' "$tmp/docker-signals")"
+kill -INT "$session"
+sleep 0.4
+check "--interpreter: SIGINT is passed to GDB" $((before + 1)) "$(grep -c '^signal INT qnx-mac-debug' "$tmp/docker-signals")"
+check "--interpreter: the session goes on" running "$(kill -0 "$session" 2>/dev/null && echo running || echo stopped)"
+kill -TERM "$session"
+wait "$session"
+check "--interpreter: SIGTERM still ends it" 143 "$?"
+session_was_torn_down "--interpreter SIGTERM"
+
+# Killed outright: the watchdog stops the Mac side, and QNX is told by the pipe.
+session_status "$program"
+kill -9 "$session"
+wait "$session" 2>/dev/null
+for _ in $(seq 1 40); do
+  [[ -e "$tmp/hold-ended" ]] && [[ "$(find "$tmp" -maxdepth 1 -name 'killed-*' | wc -l | tr -d ' ')" == 1 ]] && break
+  sleep 0.1
+done
+check "kill -9: the container is killed" 1 "$(find "$tmp" -maxdepth 1 -name 'killed-*' | wc -l | tr -d ' ')"
+contains "kill -9: QNX cleans up" "rm -rf '/tmp/qnx-mac-" "$tmp/hold-ended"
+session_was_torn_down "kill -9"
+
+# stdout closes as soon as GDB exits, with nothing holding it open: an editor reads to end-of-file.
+reset_logs
+start=$SECONDS
+FAKE_GDB=stdin "$root/bin/qnx-mac" debug --interpreter mi2 "$program" </dev/null | cat >/dev/null
+check "stdout closes when GDB exits" yes "$([[ $((SECONDS - start)) -lt 5 ]] && echo yes || echo no)"
+
+# Two sessions at once have their own resources.
+reset_logs
+FAKE_GDB=hang "$root/bin/qnx-mac" debug "$program" </dev/null >/dev/null 2>/dev/null &
+one=$!
+FAKE_GDB=hang "$root/bin/qnx-mac" debug "$program" </dev/null >/dev/null 2>/dev/null &
+two=$!
+for _ in $(seq 1 100); do [[ "$(grep -c 'read -r x' "$tmp/ssh-log")" == 2 ]] && break; sleep 0.05; done
+check "two sessions: different containers" 2 "$(grep -o 'docker run.*--name qnx-mac-debug-[0-9a-f-]*' "$tmp/docker-calls" | grep -o 'qnx-mac-debug-[0-9a-f-]*' | sort -u | wc -l | tr -d ' ')"
+check "two sessions: different directories" 2 "$(sed -n 's/^scp .* -> root@127.0.0.1:\(.*\)$/\1/p' "$tmp/ssh-log" | sort -u | wc -l | tr -d ' ')"
+kill -TERM "$one" "$two"
+wait "$one" "$two" 2>/dev/null
+
+"$root/bin/qnx-mac" vm stop >/dev/null 2>&1
+
+# --------------------------------------------------------------------- which sources get mounted
+sources="$root/libexec/qnx-mac/debug-sources.pl"
+plan() { printf '%s\n' "$@" | perl "$sources" "$tmp/fakehome" "$tmp/sysroot"; }
+mkdir -p "$tmp/fakehome/work/app/src" "$tmp/fakehome/work/app/lib/deep" "$tmp/sysroot/usr/include"
+touch "$tmp/fakehome/top.c" "$tmp/fakehome/work/app/main.c" "$tmp/fakehome/work/app/src/a.c" "$tmp/fakehome/work/app/lib/deep/b.c" "$tmp/sysroot/usr/include/c.h"
+check "a source directory is mounted, and only once" "$tmp/fakehome/work/app/src" "$(plan "$tmp/fakehome/work/app/src/a.c" "$tmp/fakehome/work/app/src/a.c")"
+check "a directory inside another adds nothing" "$tmp/fakehome/work/app" "$(plan "$tmp/fakehome/work/app/src/a.c" "$tmp/fakehome/work/app/main.c")"
+check "a source in the home directory is mounted as a file" "$tmp/fakehome/top.c" "$(plan "$tmp/fakehome/top.c")"
+check "a missing source is skipped" "" "$(plan "$tmp/fakehome/missing.c" "/builds/workspace/x.c")"
+check "the target files aren't mounted again" "" "$(plan "$tmp/sysroot/usr/include/c.h")"
+check "system directories are left alone" "" "$(plan /usr/include/stdio.h /bin/ls)"
+many=()
+for i in $(seq 1 70); do
+  mkdir -p "$tmp/fakehome/big/d$i"
+  touch "$tmp/fakehome/big/d$i/x.c"
+  many+=("$tmp/fakehome/big/d$i/x.c")
+done
+check "too many directories become their parent" "$tmp/fakehome/big" "$(plan "${many[@]}")"
+
+# ------------------------------------------------------------------------------------ the container script
+session_script="$root/container/gdb-session.sh"
+gdb_home="$tmp/gdb-home"
+mkdir -p "$gdb_home/qnx800"
+printf 'export FROM_SDP=1\n' > "$gdb_home/qnx800/qnxsdp-env.sh"
+# bash and the shell that finds the host: a fake timeout connects only to one name.
+cat > "$tmp/bin/timeout" <<'FAKE'
+#!/bin/bash
+# timeout <seconds> bash -c '...' <host> <port>: succeeds only for $FAKE_REACHABLE.
+[[ "$5" == "$FAKE_REACHABLE" ]]
+FAKE
+cat > "$tmp/bin/ntoaarch64-gdb" <<'FAKE'
+#!/bin/bash
+printf '%s\n' "$@" > "$FAKE_DIR/gdb-args"
+echo "FROM_SDP=${FROM_SDP:-}"
+FAKE
+chmod +x "$tmp/bin/timeout" "$tmp/bin/ntoaarch64-gdb"
+printf 'target qnx @HOST@:9\n' > "$tmp/s.gdb"
+rm -f /tmp/qnx-mac-session.gdb
+HOME="$gdb_home" QNX_MAC_DEBUG_PORT=9 QNX_MAC_DEBUG_PROBE_PORT=8 FAKE_REACHABLE=host.docker.internal \
+  /bin/bash "$session_script" "$tmp/s.gdb" --interpreter=mi2 >"$tmp/out" 2>"$tmp/err"
+check "the container script: the SDP's environment is sourced" "FROM_SDP=1" "$(cat "$tmp/out")"
+contains "the host found goes into the commands" "target qnx host.docker.internal:9" /tmp/qnx-mac-session.gdb
+contains "GDB gets the arguments" "--interpreter=mi2" "$tmp/gdb-args"
+HOME="$gdb_home" QNX_MAC_DEBUG_PORT=9 QNX_MAC_DEBUG_PROBE_PORT=8 FAKE_REACHABLE=host.lima.internal \
+  /bin/bash "$session_script" "$tmp/s.gdb" >/dev/null 2>"$tmp/err"
+contains "the second name is tried" "target qnx host.lima.internal:9" /tmp/qnx-mac-session.gdb
+HOME="$gdb_home" QNX_MAC_DEBUG_PORT=9 QNX_MAC_DEBUG_PROBE_PORT=8 QNX_MAC_DEBUG_HOST=mine.example FAKE_REACHABLE=mine.example \
+  /bin/bash "$session_script" "$tmp/s.gdb" >/dev/null 2>"$tmp/err"
+contains "QNX_MAC_DEBUG_HOST is tried first" "target qnx mine.example:9" /tmp/qnx-mac-session.gdb
+HOME="$gdb_home" QNX_MAC_DEBUG_PORT=9 QNX_MAC_DEBUG_PROBE_PORT=8 FAKE_REACHABLE=none \
+  /bin/bash "$session_script" "$tmp/s.gdb" >"$tmp/out" 2>"$tmp/err"
+check "no host reachable: 126" 126 "$?"
+contains "no host reachable: names the setting" "QNX_MAC_DEBUG_HOST" "$tmp/err"
+check "no host reachable: nothing on stdout" "" "$(cat "$tmp/out")"
+rm -f /tmp/qnx-mac-session.gdb
+
+# ----------------------------------------------------------------------------- the editor's input
+input_pump="$root/libexec/qnx-mac/debug-input.pl"
+pump_reset() { rm -f "$tmp/docker-signals"; }
+pump_reset
+printf '12-exec-next\n7-exec-interrupt\n-file-exec-and-symbols x\n' | perl "$input_pump" mi2 c1 > "$tmp/out"
+check "MI: lines pass unchanged, -exec-interrupt becomes a harmless command with its token" \
+  "$(printf '12-exec-next\n7-gdb-set confirm off\n-file-exec-and-symbols x')" "$(cat "$tmp/out")"
+check "MI: -exec-interrupt signals GDB, and end-of-file once more" 2 "$(grep -c '^signal INT c1' "$tmp/docker-signals")"
+pump_reset
+printf '5-gdb-exit\n' | perl "$input_pump" mi2 c2 > "$tmp/out"
+check "MI: -gdb-exit passes through" "5-gdb-exit" "$(cat "$tmp/out")"
+check "MI: -gdb-exit interrupts a running program" 2 "$(grep -c '^signal INT c2' "$tmp/docker-signals")"
+dap() { printf 'Content-Length: %d\r\n\r\n%s' "${#1}" "$1"; }
+pump_reset
+{ dap '{"seq":1,"command":"initialize"}'; dap '{"seq":2,"command":"disconnect"}'; } | perl "$input_pump" dap c3 > "$tmp/out"
+check "DAP: messages pass unchanged" "$({ dap '{"seq":1,"command":"initialize"}'; dap '{"seq":2,"command":"disconnect"}'; })" "$(cat "$tmp/out")"
+check "DAP: disconnect interrupts, and end-of-file" 2 "$(grep -c '^signal INT c3' "$tmp/docker-signals")"
+pump_reset
+{ dap '{"seq":1,"command":"pause"}'; } | perl "$input_pump" dap c4 > "$tmp/out"
+check "DAP: pause is left to GDB" 1 "$(grep -c '^signal INT c4' "$tmp/docker-signals")"
+# A message cut across reads is still seen whole.
+pump_reset
+message='{"seq":9,"command":"terminate"}'
+{ printf 'Content-Length: %d\r\n' "${#message}"; sleep 0.2; printf '\r\n%s' "$message"; } | perl "$input_pump" dap c5 > "$tmp/out"
+check "DAP: a message split across reads" 2 "$(grep -c '^signal INT c5' "$tmp/docker-signals")"
+
+# ------------------------------------------------------------------------------------- the editor wrapper
+wrapper="$root/bin/qnx-gdb"
+mkdir -p "$tmp/wrap/bin"
+wrapped() { (
+  # A fake qnx-mac next to the wrapper's real file isn't possible, so its root comes from a copy.
+  mkdir -p "$tmp/wrap/libexec/qnx-mac"
+  cp "$root/libexec/qnx-mac/qnx-gdb" "$tmp/wrap/libexec/qnx-mac/qnx-gdb"
+  ln -sf ../libexec/qnx-mac/qnx-gdb "$tmp/wrap/bin/qnx-gdb"
+  cat > "$tmp/wrap/bin/qnx-mac" <<'FAKE'
+#!/bin/bash
+printf '[%s]\n' "$@"
+FAKE
+  chmod +x "$tmp/wrap/bin/qnx-mac"
+  "$tmp/wrap/bin/qnx-gdb" "$@"
+) }
+check "the wrapper: MI, as VS Code starts it" "$(printf '[debug]\n[--interpreter]\n[mi2]\n[/p/prog]\n[a b]')" \
+  "$(wrapped --interpreter=mi /p/prog "a b")"
+check "the wrapper: drops VS Code's -x .gdbinit" "$(printf '[debug]\n[--interpreter]\n[mi2]\n[/p/prog]')" \
+  "$(wrapped --interpreter=mi /p/prog -x /p/.gdbinit)"
+check "the wrapper: DAP, as Zed starts it" "$(printf '[debug]\n[--interpreter]\n[dap]\n[--file]\n[lib.so]\n[/p/prog]')" \
+  "$(wrapped -i=dap --file lib.so /p/prog)"
+wrapped /p/prog >"$tmp/out" 2>"$tmp/err"
+check "the wrapper: no interpreter: 126" 126 "$?"
+check "the real wrapper file is what bin/qnx-gdb runs" "$root/libexec/qnx-mac/qnx-gdb" "$(readlink -f "$wrapper")"
+
+if [[ $failures -gt 0 ]]; then
+  echo "debug-host: $failures FAILED"
+  exit 1
+fi
+echo "debug-host: PASS"
