@@ -378,6 +378,11 @@ allows only when signed; this GDB runs in a container and debugs a program on QN
 fails for another reason, the extension shows the warning with that error, so read past it to the
 error.
 
+The Call Stack lists the program's threads by their QNX thread ids, as `[1]`, `[2]` and so on:
+GDB calls a QNX thread `pid P tid T`, a form the extension doesn't read and for which it would make
+up ids (-2, -3, shown as `[4294967294]`), so `qnx-mac debug --interpreter mi2` names it `Thread T` in
+GDB's replies.
+
 The Pause button stops the program, and a breakpoint added while the program runs takes effect
 without leaving it stopped. (GDB reports a program it stopped as having received signal 0, because
 of how `pdebug` reports it; the extension would take that for a signal the program got, so

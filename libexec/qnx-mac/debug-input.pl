@@ -10,7 +10,12 @@
 # how pdebug reports it. VS Code's debugger treats only SIGINT or SIGTRAP as the pause it asked for, and
 # anything else as the program receiving a signal: it would show an exception, and a breakpoint added
 # while the program runs would leave it stopped. So the *stopped record after an interrupt asked for
-# here is rewritten to say SIGINT. Every other line passes unchanged.
+# here is rewritten to say SIGINT.
+#
+# Thread ids (MI only): GDB names a QNX thread "pid P tid T" in target-id. VS Code's debugger doesn't
+# know that form and makes up an id for each thread, counting down from 2^32 - 1, so its threads show
+# as -2, -3 and " [4294967294]". A result record says "Thread T" there instead, a form it reads.
+# Every other line passes unchanged.
 #
 # Arguments (DAP only): GDB's DAP launch request sets the program's arguments from its "args", and to
 # none without one, replacing those qnx-mac's session set. A launch request without "args", or with
@@ -87,6 +92,9 @@ sub replies {
         my $out = '';
         while ($buffer =~ s/\A([^\n]*\n)//) {
             my $line = $1;
+            if ($line =~ /\A\d*\^done,/ && $line =~ /target-id="pid \d+ tid \d+"/) {
+                $line =~ s/target-id="pid \d+ tid (\d+)"/target-id="Thread $1"/g;
+            }
             if ($line =~ /\A\d*\*stopped,/) {
                 while (sysread($asked_read, my $bytes, 64)) {
                     $asked += length $bytes;

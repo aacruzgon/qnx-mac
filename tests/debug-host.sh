@@ -775,6 +775,13 @@ check "DAP: no arguments to give: the launch is unchanged" \
   "$(dap '{"seq":2,"command":"launch","arguments":{"program":"/p"}}')" \
   "$(dap '{"seq":2,"command":"launch","arguments":{"program":"/p"}}' | perl "$input_pump" dap c9 /dev/null -- 3>/dev/null)"
 
+# GDB's thread names: "pid P tid T" in a result record becomes "Thread T", which VS Code's debugger reads
+# as the thread's id; elsewhere it is left alone.
+threads_reply='1009^done,threads=[{id="1",target-id="pid 5 tid 1",details="JOIN",frame={level="0",addr="0x0000000078000000",func="ThreadJoin_r",args=[]},state="stopped"},{id="2",target-id="pid 5 tid 2",frame={level="0",addr="0x0000000010000000",func="compute",args=[{name="id",value="1"}]},state="stopped"}],current-thread-id="2"'
+replies mi2 '' "$(printf '%s\n' "$threads_reply" '~"[New pid 5 tid 2]\n"' '=thread-created,id="2",group-id="i1"')"$'\n'
+check "MI: a thread's target-id says Thread T, and other lines are unchanged" \
+  "$(printf '%s\n' "${threads_reply//pid 5 tid /Thread }" '~"[New pid 5 tid 2]\n"' '=thread-created,id="2",group-id="i1"')" "$(cat "$tmp/out")"
+
 # qnx-mac's SIGINT reaches GDB through the pump, which counts it as a pause asked for.
 pump_reset
 rm -f "$tmp/req" "$tmp/gdb-out" && mkfifo "$tmp/req" "$tmp/gdb-out"

@@ -212,8 +212,9 @@ installs a library next to the program, as `qnx-mac run` does, and finds its sym
 reach the program as with `qnx-mac run`, except an empty one or one that starts with `<`, `>` or
 `2>`, and any control character such as a newline: those are refused with 126. With no VM
 running it exits 126 naming `qnx-mac vm start`: start one, don't work around it. The exit status is
-GDB's; 126 means the session couldn't start. Everything the session started on QNX and in the
-container goes away when it ends, and the VM stays up; don't run `qnx-mac vm stop` during a session.
+GDB's; 126 means the session couldn't start. With `--interpreter mi2`, threads are named `Thread T`
+(the QNX thread id) in `target-id`. Everything the session started on QNX and in the container goes
+away when it ends, and the VM stays up; don't run `qnx-mac vm stop` during a session.
 
 ## Example loop
 

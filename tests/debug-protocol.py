@@ -13,7 +13,7 @@ MIEngine's source, github.com/microsoft/MIEngine at commit d8bfd113 (2026-09-22)
 version 18.10.10922.1, which C/C++ extension 1.35.6 ships: LocalTransport.cs and LaunchOptions.cs (the
 command line and the architecture), DebuggedProcess.cs GetInitializeCommands and ResumeFromLaunch (the
 launch steps), Debugger.cs SetTargetArch, CmdBreakInternal and CmdTerminate (the architecture, pause and
-stop) and MICommandFactory.cs (the commands after a stop). The program is
+stop), DebuggedThread.cs (thread ids) and MICommandFactory.cs (the commands after a stop). The program is
 ${workspaceFolder}/${input:qnxProgram}.
 """
 import json
@@ -222,6 +222,12 @@ if mode in ("mi2", "vscode"):
                         record.append(None)
                         break
                     record.append(text)
+                    # ThreadCache.ThreadCreatedEvent asks for each new thread at once, running or not.
+                    created = re.match(r'=thread-created,id="(\d+)"', text)
+                    if created:
+                        token[0] += 1
+                        send(f"{token[0]}-thread-info {created[1]}")
+                        result.setdefault("sent", []).append(f"{token[0]}-thread-info {created[1]}")
                 for i in range(start, len(record)):
                     if record[i] is None:
                         return None, i
@@ -234,13 +240,37 @@ if mode in ("mi2", "vscode"):
         def mi(text, ignore=False, timeout=TIMEOUT):
             """Sends a command with a token, as MIEngine does, and returns its result record."""
             token[0] += 1
+            mine = token[0]
             start = len(record)
-            send(f"{token[0]}{text}")
-            result.setdefault("sent", []).append(f"{token[0]}{text}")
-            got, _ = take(rf"^{token[0]}\^", start, timeout)
-            if got is None or (got.startswith(f"{token[0]}^error") and not ignore):
-                fail(f"{token[0]}{text}: {got}")
+            send(f"{mine}{text}")
+            result.setdefault("sent", []).append(f"{mine}{text}")
+            got, _ = take(rf"^{mine}\^", start, timeout)
+            if got is None or (got.startswith(f"{mine}^error") and not ignore):
+                fail(f"{mine}{text}: {got}")
             return got or ""
+
+        def thread_ids(reply):
+            """The thread ids VS Code gets for a -thread-info reply: DebuggedThread.cs TryGetTidFromTargetId
+            reads the target-id, and makes one up, counting down from 2**32 - 1, for a form it doesn't know.
+            The id VS Code shows is that number as a 32-bit signed int."""
+            ids = []
+            for gdb_id, target_id in re.findall(r'\{id="(\d+)",target-id="([^"]*)"', reply):
+                def number(text):
+                    return int(text) if re.fullmatch(r"\s*\d+\s*", text) and int(text) != 0 else None
+                lower = target_id.lower()
+                tid = number(target_id)
+                if tid is None and lower.startswith("thread "):
+                    tid = number(target_id[7:])
+                    lwp = re.search(r"\(LWP (\d+)\)", target_id)
+                    if tid is None and lwp and int(lwp[1]):
+                        tid = int(lwp[1])
+                    elif tid is None:
+                        # The chain ends there: the thread keeps GDB's id.
+                        tid = int(gdb_id)
+                elif tid is None and (lower.startswith("process ") or lower.startswith("lwp ")):
+                    tid = number(target_id.split(" ", 1)[1])
+                ids.append((target_id, tid))
+            return ids
 
         def launch_command(entry):
             # LaunchCommand: an MI command starts with "-"; anything else goes through the console.
@@ -357,7 +387,11 @@ if mode in ("mi2", "vscode"):
             finish()
         thread = (re.search(r'thread-id="(\d+)"', stop) or [None, "1"])[1]
         # What MIEngine asks for at a stop (MICommandFactory): threads, frames, locals, a watch.
-        mi("-thread-info")
+        threads = mi("-thread-info")
+        result["thread_ids"] = [[target_id, tid] for target_id, tid in thread_ids(threads)]
+        made_up = [target_id for target_id, tid in thread_ids(threads) if tid is None]
+        if made_up:
+            fail(f"MIEngine can't read target-id {made_up[0]!r} and makes up a thread id (-2 in VS Code)")
         frames = mi(f"-stack-list-frames --thread {thread} 0 1000")
         result["stack_function"] = (re.search(r'func="([^"]*)"', frames) or [None, None])[1]
         variables = mi(f"-stack-list-variables --thread {thread} --frame 0 --simple-values")
