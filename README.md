@@ -74,9 +74,9 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac doctor [--json]` | Checks the host, LLVM, the container runtime, the installed SDP, your license, the target files and QEMU, and says how to fix anything missing. |
 | `qnx-mac setup` | Builds the tools image, installs SDP 8.0 into the `qnx-mac-sdp` volume, and copies the target files to `~/.qnx-mac/qnx800`. Run again to recopy. `--installer <file>` picks the installer, `--package <id>[,<id>...]` adds SDP packages, `--sync-only` only recopies. |
 | `qnx-mac build [--json] <args>` | Compiles and links with `qnx-clang`, or `qnx-clang++` when there is a C++ source file or `-x c++`, then reports the binary's architecture, size and libraries. `--json` gives a machine-readable result, with the compiler's output, for scripts and coding agents. To link C++ object files with no C++ source on the command line, run `qnx-clang++` directly. |
-| `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, and `--json` prints one result object for scripts and coding agents. With `--json`, `--max-output <bytes>` (at least 256) keeps at most that many bytes of each of `output`, `stdout` and `stderr`: the first quarter and the last three quarters, with a line where the rest was left out, and `output_omitted_bytes`, `stdout_omitted_bytes` and `stderr_omitted_bytes` say how much. |
+| `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--env <NAME>=<value>` sets an environment variable for the program (see [The program's environment](#the-programs-environment)), `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, and `--json` prints one result object for scripts and coding agents. With `--json`, `--max-output <bytes>` (at least 256) keeps at most that many bytes of each of `output`, `stdout` and `stderr`: the first quarter and the last three quarters, with a line where the rest was left out, and `output_omitted_bytes`, `stdout_omitted_bytes` and `stderr_omitted_bytes` say how much. |
 | `qnx-mac vm start\|stop\|status\|shell` | Runs a persistent QNX VM, so that `qnx-mac run` deploys into it in under a second instead of booting. See [The persistent VM](#the-persistent-vm). |
-| `qnx-mac debug [options] <program> [args...]` | Debugs a program running on QNX in the persistent VM with the SDP's GDB, stopped at `main`; also `--attach <pid>`, `--core <file>` and `--interpreter mi2\|dap` for editors. Exits with GDB's status, or 126 if the session couldn't start, which includes arguments GDB can't pass as given. See [Debugging](#debugging). |
+| `qnx-mac debug [options] <program> [args...]` | Debugs a program running on QNX in the persistent VM with the SDP's GDB, stopped at `main`; `--file` and `--env` as for `run`; also `--attach <pid>`, `--core <file>` and `--interpreter mi2\|dap` for editors. Exits with GDB's status, or 126 if the session couldn't start, which includes arguments GDB can't pass as given. See [Debugging](#debugging). |
 | `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces an existing `.clangd`, `--headers c\|c++` says how to read `.h` files, `--print` prints the configuration and writes nothing, `--vscode` also writes VS Code's settings for it (see [VS Code](#vs-code)), and `--zed` writes a Zed debug configuration (see [Debugging](#debugging)). |
 | `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
 | `qnx-mac mcp build\|serve\|install` | Builds the [MCP server](#the-mcp-server) for coding agents, runs it on standard input and output as MCP clients do, or adds it to a client's configuration (`install --client claude-code\|codex\|claude-desktop\|vscode\|zed`, building it first if needed). |
@@ -277,6 +277,7 @@ qnx-mac vm start
 qnx-clang++ -g -O0 main.cpp -o app
 qnx-mac debug app one two            # copy app to QNX, run it under pdebug, stop at main
 qnx-mac debug --file libfoo.so.1 app # also install a library next to it
+qnx-mac debug --env LOG_LEVEL=debug app  # an environment variable for the program, as with run
 qnx-mac debug --attach 12345 app     # a process already running on QNX; left running afterwards
 qnx-mac debug --core /data/var/dumper/app.core app   # a crash: a path on QNX
 qnx-mac debug --core app.core app    # the same, on the Mac; needs no VM
@@ -597,6 +598,27 @@ adds before each `\n` is removed, so a program's own `\r` stays in both. What st
 - `--console` has no effect.
 - Files the program writes outside its run directory stay on the VM's disk, also across `vm stop`
   and `vm start` (`/tmp` is on the persistent `/data` partition), until the image is rebuilt.
+
+### The program's environment
+
+A program on QNX gets QNX's environment, never the Mac's. `--env <NAME>=<value>` sets one variable
+for it, in `run` and `debug`, in a one-shot run and in the persistent VM alike; give it once per
+variable, and the last one for a name wins:
+
+```sh
+qnx-mac run --env RUST_BACKTRACE=1 --env 'GREETING=hello, world' ./app
+```
+
+- The name uses letters, digits and `_`, and doesn't start with a digit, so that QNX's shell can set
+  it; anything else (`A-B=1`, `1X=1`, no `=`) is refused with status 126 before anything runs.
+- The value is passed exactly: spaces, quotes, `$`, backslashes and newlines included.
+- The variables are the program's alone: setting `PATH` or `IFS` changes nothing for the shell that
+  starts the program and reports its status.
+- `LD_LIBRARY_PATH` keeps the program's own directory first, so the libraries installed with
+  `--file` are still found: `--env LD_LIBRARY_PATH=/opt/lib` gives `<program's directory>:/opt/lib`.
+- In `qnx-mac debug`, the variables are given to `pdebug`, which starts the program with them; GDB's
+  own environment in the container never reaches it. They can't be given with `--attach` or
+  `--core`, where qnx-mac starts no program.
 
 Programs in the persistent VM can use `127.0.0.1` too; the network stays isolated (`restrict=on`).
 

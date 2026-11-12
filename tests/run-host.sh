@@ -81,7 +81,9 @@ EOF
 # file named prog becomes $FAKE_DIR/fake-prog, a script standing in for the QNX program.
 cat > "$tmp/bin/ssh" <<'EOF'
 #!/bin/bash
-echo "$*" >> "$FAKE_DIR/ssh-raw"
+# One line per connection: a remote command can hold a newline (an --env value).
+raw="$*"
+echo "${raw//$'\n'/\\n}" >> "$FAKE_DIR/ssh-raw"
 args=() forward=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -172,6 +174,7 @@ case "${FAKE_PROG:-exit:0}" in
   cwd) pwd ;;
   libpath) printf '%s\n%s\n' "$PWD" "$LD_LIBRARY_PATH" ;;
   env) env ;;
+  vars) printf '[%s]\n' "${E1-unset}" "${E2-unset}" "${E3-unset}" "${E4-unset}" "$LD_LIBRARY_PATH" ;;
   orphan) sleep 60 & echo "$!" > "$FAKE_DIR/fake-orphan-pid"; echo left ;;
   big) head -c "${FAKE_BIG_BYTES:-3000000}" /dev/zero | tr '\0' x; echo; echo done >&2 ;;
 esac
@@ -322,6 +325,55 @@ check "the install directory goes on the library path" /system/qnx-mac:/other \
   "$(LD_LIBRARY_PATH=/other /bin/sh -c "$(sed -n '2,3p' "$home/vm/payload/.qnx-mac-run"); printf %s \"\$LD_LIBRARY_PATH\"")"
 check "the library path is set when it was empty" /system/qnx-mac \
   "$(env -u LD_LIBRARY_PATH /bin/sh -c "$(sed -n '2,3p' "$home/vm/payload/.qnx-mac-run"); printf %s \"\$LD_LIBRARY_PATH\"")"
+
+# --env: the variables reach the program as given, whatever the characters, and change nothing for the
+# shell that reports its status. The scripts run here with a stand-in that prints them.
+cat > "$tmp/show-env" <<'EOF2'
+#!/bin/sh
+printf '[%s]\n' "${E1-unset}" "${E2-unset}" "${E3-unset}" "${E4-unset}" "$LD_LIBRARY_PATH"
+EOF2
+chmod +x "$tmp/show-env"
+# shellcheck disable=SC2016  # $HOME and the backticks are meant literally
+envs=(E1=1 'E2=two words' 'E3=it'"'"'s $HOME `x` "q" a=b' $'E4=line1\nline2\n')
+# shellcheck disable=SC2016  # literal
+expected_env="$(printf '[%s]\n' 1 'two words' 'it'"'"'s $HOME `x` "q" a=b' $'line1\nline2\n' /system/qnx-mac)"
+# Runs the program's script from the payload with the stand-in for the program and the status file in
+# $tmp, and prints what the stand-in printed.
+payload_env() {
+  sed -e "s#'/system/qnx-mac/prog'#'$tmp/show-env'#" -e "s#/tmp/.qnx-mac-status#$tmp/oneshot-status#g" \
+    "$home/vm/payload/.qnx-mac-run" > "$tmp/payload-run"
+  env -u LD_LIBRARY_PATH -u E1 /bin/sh "$tmp/payload-run" 2>&1
+}
+for mode in "" --json; do
+  FAKE_QEMU=exit:0 run $mode --env "${envs[0]}" --env "${envs[1]}" --env "${envs[2]}" --env "${envs[3]}" "$tmp/prog"
+  check "one-shot ${mode:-plain} --env: the run's status" 0 "$status"
+  if [[ -z "$mode" ]]; then
+    check "one-shot plain --env: the variables reach the program intact" "$expected_env" "$(payload_env)"
+  else
+    # With --json, standard output goes through a filter only on QNX's console; here the script's own
+    # output is the program's.
+    check "one-shot --json --env: the variables reach the program intact" "$expected_env" "$(payload_env | sed "s/^qnx-mac-[0-9a-f]* err //")"
+  fi
+done
+FAKE_QEMU=exit:0 run --json --env PATH=/nonexistent --env IFS=x "$tmp/prog"
+payload_env >/dev/null
+env -u E1 /bin/sh "$tmp/payload-run" >/dev/null 2>&1
+check "one-shot --env PATH and IFS: the script still reports the program's status" 0 "$?"
+FAKE_QEMU=exit:0 run --env LD_LIBRARY_PATH=/mine:/other "$tmp/prog"
+check "one-shot --env LD_LIBRARY_PATH: after the install directory" "[/system/qnx-mac:/mine:/other]" "$(payload_env | sed -n 5p)"
+FAKE_QEMU=exit:0 run "$tmp/prog"
+check "without --env, the script has no export for the program" "" "$(grep 'export E\|; exec' "$home/vm/payload/.qnx-mac-run")"
+# What can't be passed is refused before anything is built, with a message saying why.
+for bad in NOEQUALS =x 1A=x A-B=x 'A B=x' 'é=x'; do
+  run --json --env "$bad" "$tmp/prog"
+  error="$(json_field error)"
+  [[ "$error" != --env* ]] || error=refused
+  check "--env $bad: refused" "126 refused" "$status $error"
+done
+check "--env without a name: says so" "--env =x has no name before the =" "$(run --json --env =x "$tmp/prog"; json_field error)"
+run --json --env
+check "--env without a value: refused" "126 --env needs NAME=VALUE" "$status $(json_field error)"
+check "a refused --env builds no image" "" "$(cat "$tmp/docker-args" 2>/dev/null)"
 
 # Names in the image.
 mkdir "$tmp/other"
@@ -635,6 +687,20 @@ check "run: no variables from sshd" "" "$(json_field stdout | grep -E '^(SSH_[A-
 LD_LIBRARY_PATH=/other FAKE_PROG=libpath run --json "$tmp/prog"
 deployed="$(json_field stdout | sed -n 1p)"
 check "run: the existing library path is kept after it" "$deployed:/other" "$(json_field stdout | sed -n 2p)"
+# --env in the persistent VM: the variables are the program's, intact, and LD_LIBRARY_PATH's value
+# goes after the deploy directory.
+FAKE_PROG=vars run --json --env "${envs[0]}" --env "${envs[1]}" --env "${envs[2]}" --env "${envs[3]}" "$tmp/prog"
+check "run --env: the run's status" 0 "$status"
+check "run --env: the variables reach the program intact" "$(sed '$d' <<< "$expected_env")" "$(json_field stdout | sed '$d')"
+FAKE_PROG=libpath run --json --env LD_LIBRARY_PATH=/mine "$tmp/prog"
+deployed="$(json_field stdout | sed -n 1p)"
+check "run --env LD_LIBRARY_PATH: after the deploy directory" "$deployed:/mine" "$(json_field stdout | sed -n 2p)"
+FAKE_PROG=vars run --json --env E1=first --env E1=last "$tmp/prog"
+check "run --env twice: the last one wins" "[last]" "$(json_field stdout | sed -n 1p)"
+FAKE_PROG=exit:0 run --json --env 'd=x' --env 's=7' --env 'p=1' "$tmp/prog"
+check "run --env with the deploy shell's own names: no harm" "0 []" "$status [$(ls "$tmp/remote")]"
+run --json --env 2X=1 "$tmp/prog"
+check "run --env: a bad name is refused in the VM too" 126 "$status"
 
 # What the program leaves running in its process group is killed when it exits.
 rm -f "$tmp/fake-orphan-pid"

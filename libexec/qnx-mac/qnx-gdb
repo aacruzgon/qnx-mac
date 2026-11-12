@@ -19,7 +19,7 @@ while [[ $# -gt 0 ]]; do
     --interpreter=* | -i=*) interpreter="${1#*=}" ;;
     --interpreter | -i) interpreter="${2:-}"; [[ $# -lt 2 ]] || shift ;;
     -x) [[ $# -lt 2 ]] || shift ;;
-    --file | --core | --attach)
+    --file | --core | --attach | --env)
       args+=("$1")
       [[ $# -lt 2 ]] || { args+=("$2"); shift; } ;;
     --) args+=("$1"); shift; break ;;

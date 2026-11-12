@@ -54,6 +54,14 @@ int main(int argc, char **argv) {
         fflush(stdout);
         for (;;) sleep(1);
     }
+    if (argc > 1 && strcmp(argv[1], "env") == 0) {
+        // The variables named after "env", for --env.
+        for (int i = 2; i < argc; i++) {
+            const char *value = getenv(argv[i]);
+            printf("env %s [%s]\n", argv[i], value ? value : "(unset)");
+        }
+        return 0;
+    }
     std::vector<Job> jobs{{1, 0, "alpha"}, {2, 0, "beta"}};
     pthread_t threads[2];
     for (int i = 0; i < 2; i++) pthread_create(&threads[i], nullptr, worker, &jobs[i]);

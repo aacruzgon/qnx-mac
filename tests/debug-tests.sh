@@ -2,8 +2,8 @@
 # Checks qnx-mac debug on real QNX 8.0 in QEMU, with the SDP's GDB in the container. Starts its own persistent
 # VM (and won't run if one is up): a two-thread C++ program, breakpoints, backtraces, locals, stepping,
 # attach, a core file on QNX and on the Mac, a shared library, a source path with a space, MI and DAP
-# as an editor speaks them, two sessions at once, and that nothing is left behind however a session
-# ends. Needs the installed SDP. Takes a few minutes.
+# as an editor speaks them, two sessions at once, --env, and that nothing is left behind however a
+# session ends. Needs the installed SDP. Takes a few minutes.
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -142,6 +142,19 @@ for bad in "" "<in" ">out" "2>err"; do
   "$qnx_mac" debug "$threads" args first "$bad" last </dev/null >"$out/args-bad.out" 2>&1
   check "args: [$bad] is refused" 126 "$?"
 done
+
+# --env: the variables reach the program through pdebug, intact, and GDB's own environment in the
+# container (QNX_HOST, which the SDP's script sets) doesn't.
+# shellcheck disable=SC2016  # passed as it is
+"$qnx_mac" debug --env E1=1 --env 'E2=two words, "q" $HOME' --env LD_LIBRARY_PATH=/mine "$threads" env E1 E2 QNX_HOST LD_LIBRARY_PATH \
+  <<<$'continue\nquit' >"$out/env.out" 2>&1
+check "--env: GDB's status" 0 "$?"
+contains "--env: a plain value" 'env E1 [1]' "$out/env.out"
+# shellcheck disable=SC2016  # literal
+contains "--env: a value with spaces, quotes and \$" 'env E2 [two words, "q" $HOME]' "$out/env.out"
+contains "--env: nothing from GDB's environment" 'env QNX_HOST [(unset)]' "$out/env.out"
+check "--env LD_LIBRARY_PATH: after the session's directory" 1 "$(tr -d '\r' < "$out/env.out" | grep -cE '^env LD_LIBRARY_PATH \[/tmp/qnx-mac-[0-9a-f]+:/mine\]$')"
+nothing_left "--env"
 
 # GDB's status is the session's status, whatever it is: quit with a code.
 "$qnx_mac" debug "$threads" <<<'quit 7' >/dev/null 2>"$out/status.err"

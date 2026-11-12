@@ -31,6 +31,10 @@ Usage:
                                    or 141 (standard output closed: nobody read the result)
       --file <file>                Also install a file next to the program, on the library search
                                    path (repeatable)
+      --env <NAME>=<value>         Set an environment variable for the program on QNX, such as
+                                   RUST_BACKTRACE=1 (repeatable; the Mac's environment is never
+                                   passed). A name uses letters, digits and _; LD_LIBRARY_PATH's
+                                   value goes after the program's own directory
       --timeout <seconds>          Give up after this long, image build and boot included
                                    (default: 300)
       --console                    Also show QNX's boot messages
@@ -59,6 +63,8 @@ Usage:
                                    (/data/var/dumper/...); needs no VM if the file is on the Mac
       --file <file>                Also install a file next to the program, as qnx-mac run does,
                                    and find libraries in it (repeatable)
+      --env <NAME>=<value>         Set an environment variable for the program, as qnx-mac run
+                                   does (repeatable; not with --attach or --core)
       --interpreter mi2|dap        Speak GDB/MI or DAP on standard input and output, for an editor.
                                    Nothing else is written to standard output
   qnx-mac editor [options] [<project directory>]
@@ -501,6 +507,39 @@ shell_quote() {
   printf "'%s'" "${quoted%x}"
 }
 
+# Says why an --env value can't be passed to a program on QNX, or nothing if it can. A name must be
+# one the QNX shell can assign: letters, digits and _, not starting with a digit. The value may hold
+# anything, newlines and quotes included, since it is quoted for the shell. Usage: env_problem <NAME=VALUE>
+env_problem() {
+  local name="${1%%=*}"
+  if [[ "$1" != *=* ]]; then
+    printf -- '--env needs NAME=VALUE, such as --env RUST_BACKTRACE=1; got %s' "$(printf '%q' "$1")"
+  elif [[ -z "$name" ]]; then
+    printf -- '--env %s has no name before the =' "$(printf '%q' "$1")"
+  elif ! [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+    printf -- "--env %s: a variable's name can only use letters, digits and _, and can't start with a digit" \
+      "$(printf '%q' "$name")"
+  fi
+}
+
+# The --env values as words of shell text that assign them, each followed by a space, for the QNX shell:
+# NAME='value'. LD_LIBRARY_PATH keeps the directory the program was installed in first, so that the
+# libraries installed with it are still found: the value given goes after it.
+# Usage: env_assignments <the install directory, as shell text> [NAME=VALUE...]
+env_assignments() {
+  local dir="$1" pair name value
+  shift
+  for pair in "$@"; do
+    name="${pair%%=*}"
+    value="${pair#*=}"
+    if [[ "$name" == LD_LIBRARY_PATH ]]; then
+      printf '%s=%s%s ' "$name" "$dir" "${value:+:$(shell_quote "$value")}"
+    else
+      printf '%s=%s ' "$name" "$(shell_quote "$value")"
+    fi
+  done
+}
+
 # Takes the VM lock, and keeps it for as long as this shell's file descriptor 9 stays open. It is a
 # flock on a file, which the kernel releases when the last open descriptor closes: a run killed
 # outright, or a rebooted Mac, can't leave it behind, so nobody has to break a stale lock, and no
@@ -659,7 +698,7 @@ run_wait() {
 }
 
 run_program() {
-  local timeout=300 console=0 json=0 max_output="" files=() unknown=""
+  local timeout=300 console=0 json=0 max_output="" files=() envs=() unknown=""
   say() {
     [[ "$json" == 1 ]] || printf 'qnx-mac: %s\n' "$*" >&2
   }
@@ -681,6 +720,7 @@ run_program() {
       --max-output) [[ $# -ge 2 ]] || run_fail "--max-output needs a number of bytes"; max_output="$2"; shift ;;
       # A name that starts with a dash would read as an option to cp, basename and llvm-readelf.
       --file) [[ $# -ge 2 ]] || run_fail "--file needs a file"; files+=("${2/#-/./-}"); shift ;;
+      --env) [[ $# -ge 2 ]] || run_fail "--env needs NAME=VALUE"; envs+=("$2"); shift ;;
       --) shift; break ;;
       # Reported after the loop, so that a --json after it still applies.
       -*) unknown="${unknown:-$1}" ;;
@@ -690,6 +730,11 @@ run_program() {
   done
   [[ -z "$unknown" ]] || run_fail "unknown run option: $unknown"
   [[ $# -gt 0 ]] || run_fail "usage: qnx-mac run [options] <program> [args...]"
+  local pair problem
+  for pair in ${envs[@]+"${envs[@]}"}; do
+    problem="$(env_problem "$pair")"
+    [[ -z "$problem" ]] || run_fail "$problem"
+  done
   [[ "$timeout" =~ ^[1-9][0-9]*$ ]] || run_fail "--timeout needs a whole number of seconds above 0"
   if [[ -n "$max_output" ]] && ! [[ "$max_output" =~ ^[1-9][0-9]{0,14}$ && "$max_output" -ge 256 ]]; then
     run_fail "--max-output needs a whole number of bytes, at least 256"
@@ -764,6 +809,12 @@ run_program() {
   # the program and its --file files went to goes on it: a program finds the libraries installed with it.
   # shellcheck disable=SC2016  # expanded by the QNX shell
   local library_path='LD_LIBRARY_PATH="/system/qnx-mac${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"'
+  # The --env variables are exported in the program's own subshell, after the library path, so that
+  # they change nothing for the shell that reports the program's status.
+  local exports=""
+  if [[ ${#envs[@]} -gt 0 ]]; then
+    exports="export $(env_assignments /system/qnx-mac "${envs[@]}"); "
+  fi
   local token
   token="qnx-mac-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
   if [[ "$json" == 1 ]]; then
@@ -777,7 +828,7 @@ cd /tmp 2>/dev/null || cd /
 $library_path
 export LD_LIBRARY_PATH
 exec 3>&1
-( ( exec $command_line </dev/null 2>&4 4>&- ); echo \$? >/tmp/.qnx-mac-status ) 4>&1 1>&3 2>/dev/null 3>&- |
+( ( ${exports}exec $command_line </dev/null 2>&4 4>&- ); echo \$? >/tmp/.qnx-mac-status ) 4>&1 1>&3 2>/dev/null 3>&- |
   while IFS= read -r line || [ -n "\$line" ]; do printf '%s\n' "$token err \$line"; done
 status=\$(cat /tmp/.qnx-mac-status 2>/dev/null)
 rm -f /tmp/.qnx-mac-status
@@ -787,8 +838,8 @@ EOF
     # The same without the filter: the shell's message goes to /dev/null, and the program gets the
     # console as its standard error. The command is on lines of its own (an argument may hold a
     # newline), between "exec" and the closing parenthesis.
-    printf 'cd /tmp 2>/dev/null || cd /\n%s\nexport LD_LIBRARY_PATH\nexec 3>&2 2>/dev/null\n(\nexec </dev/null 2>&3 3>&-\nexec %s\n)\n' \
-      "$library_path" "$command_line" > "$vm/payload/.qnx-mac-run"
+    printf 'cd /tmp 2>/dev/null || cd /\n%s\nexport LD_LIBRARY_PATH\nexec 3>&2 2>/dev/null\n(\nexec </dev/null 2>&3 3>&-\n%sexec %s\n)\n' \
+      "$library_path" "$exports" "$command_line" > "$vm/payload/.qnx-mac-run"
   fi
 
   local entry
@@ -1079,7 +1130,9 @@ run_in_vm() {
   # with the program first on QNX's usual library path.
   remote+="unset SSH_CLIENT SSH_CONNECTION SSH_TTY SSH_AUTH_SOCK SSH_ORIGINAL_COMMAND USER LOGNAME SHELL MAIL; "
   remote+="LD_LIBRARY_PATH=\"\$d:\${LD_LIBRARY_PATH:-/proc/boot:/system/lib:/system/lib/dll}\"; export LD_LIBRARY_PATH; "
-  remote+="$command_line </dev/null 2>&3 3>&- & p=\$!; echo \$p > .qnx-mac-pid; wait \$p; s=\$?; "
+  # The --env variables are assignments before the command, so they are the program's alone.
+  # shellcheck disable=SC2016  # $d is expanded by the QNX shell
+  remote+="$(env_assignments '"$d"' ${envs[@]+"${envs[@]}"})$command_line </dev/null 2>&3 3>&- & p=\$!; echo \$p > .qnx-mac-pid; wait \$p; s=\$?; "
   remote+="kill -KILL -- -\$p 2>/dev/null; cd /; rm -rf \"\$d\"; echo \"$token exit \$s\" >&3"
   vm_ssh_options
   port="$(state_get ssh_port)"
@@ -1796,10 +1849,19 @@ debug_start_pdebug() {
     # shellcheck disable=SC2016  # expanded on QNX
     environment="LD_LIBRARY_PATH='$DEBUG_REMOTE_DIR'\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH} "
   fi
+  # The --env variables go to pdebug, whose environment the program it starts inherits: GDB's own
+  # environment, in the container, is never sent. A PATH among them would also be where the shell
+  # looks for pdebug, so then pdebug is found first, with QNX's own PATH.
+  local pdebug=pdebug pair
+  environment+="$(env_assignments "'$DEBUG_REMOTE_DIR'" ${DEBUG_ENV[@]+"${DEBUG_ENV[@]}"})"
+  for pair in ${DEBUG_ENV[@]+"${DEBUG_ENV[@]}"}; do
+    # shellcheck disable=SC2016  # expanded on QNX
+    [[ "$pair" != PATH=* ]] || pdebug='"$(command -v pdebug || echo pdebug)"'
+  done
   for attempt in 1 2 3 4 5; do
     port=$((DEBUG_GUEST_PORT_FIRST + RANDOM % DEBUG_GUEST_PORT_RANGE))
     # pdebug -f: runs in the foreground of its own shell, so the process id printed is pdebug's.
-    pid="$(vm_start_program "${environment}pdebug -f $port" </dev/null)" || continue
+    pid="$(vm_start_program "${environment}$pdebug -f $port" </dev/null)" || continue
     [[ "$pid" =~ ^[0-9]+$ ]] || continue
     # It needs a moment to bind its port; netstat lists listening sockets as *.port.
     if vm_ssh "i=0; while [ \$i -lt 100 ]; do kill -0 $pid 2>/dev/null || exit 1; netstat -an | grep -q '[.]$port ' && exit 0; sleep 0.1; i=\$((i+1)); done; exit 1" </dev/null >/dev/null 2>&1; then
@@ -1922,10 +1984,11 @@ debug_command() {
   DEBUG_INTERPRETER="" DEBUG_ATTACH="" DEBUG_CORE="" DEBUG_RUNNING=""
   DEBUG_CONTAINER="" DEBUG_REMOTE_DIR="" DEBUG_PDEBUG_PID="" DEBUG_WORK="" DEBUG_WATCHDOG=""
   DEBUG_HOLD_PID="" DEBUG_INPUT_PID=""
-  DEBUG_GOT_SIGNAL=0
+  DEBUG_GOT_SIGNAL=0 DEBUG_ENV=()
   local files=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      --env) [[ $# -ge 2 ]] || debug_fail "--env needs NAME=VALUE"; DEBUG_ENV+=("$2"); shift ;;
       --attach) [[ $# -ge 2 ]] || debug_fail "--attach needs a process id"; DEBUG_ATTACH="$2"; shift ;;
       --core) [[ $# -ge 2 ]] || debug_fail "--core needs a core file"; DEBUG_CORE="$2"; shift ;;
       --file) [[ $# -ge 2 ]] || debug_fail "--file needs a file"; files+=("$2"); shift ;;
@@ -1950,6 +2013,14 @@ debug_command() {
   if [[ -n "$DEBUG_ATTACH$DEBUG_CORE" && $# -gt 0 ]]; then
     debug_fail "arguments can't be given with --attach or --core: there is no program to start"
   fi
+  if [[ -n "$DEBUG_ATTACH$DEBUG_CORE" && ${#DEBUG_ENV[@]} -gt 0 ]]; then
+    debug_fail "--env can't be given with --attach or --core: there is no program to start"
+  fi
+  local pair problem
+  for pair in ${DEBUG_ENV[@]+"${DEBUG_ENV[@]}"}; do
+    problem="$(env_problem "$pair")"
+    [[ -z "$problem" ]] || debug_fail "$problem"
+  done
   local arg file
   for arg in ${DEBUG_ARGS[@]+"${DEBUG_ARGS[@]}"}; do
     debug_no_control "an argument" "$arg" tab

@@ -122,7 +122,7 @@ unless you add `-DCMAKE_CROSSCOMPILING_EMULATOR="$(command -v qnx-mac);run"`, wh
 ## 4. Run on QNX
 
 ```sh
-qnx-mac run --json [--file <file>]... [--timeout <seconds>] [--max-output <bytes>] <program> [args...]
+qnx-mac run --json [--file <file>]... [--env <NAME>=<value>]... [--timeout <seconds>] [--max-output <bytes>] <program> [args...]
 qnx-mac vm start|stop|status [--json]   # optional: a VM that stays running makes runs fast
 qnx-mac vm shell [-- <command> [args...]]
 ```
@@ -185,6 +185,11 @@ How a run works, and what it means for testing:
   at the start, when you need output from before a crash. `argv[0]` is under `/tmp/qnx-mac-<unique>/`
   there; the environment is the same as in a one-shot run. A timeout kills the program but keeps
   the VM running. Files written outside the run's directory stay on the VM's disk across restarts.
+- The program gets QNX's environment, never the Mac's. `--env NAME=value` (repeatable) sets a
+  variable for it, such as `--env RUST_BACKTRACE=1`; the value is passed exactly, newlines too. A
+  name must use only letters, digits and `_` and not start with a digit, or the run exits 126.
+  `--env LD_LIBRARY_PATH=<dirs>` goes after the program's own directory. `qnx-mac debug` takes
+  `--env` too, except with `--attach` or `--core`.
 - Output is collected until the program exits. Output from a background process it started is
   lost after that, so wait for children before returning. In a persistent VM, children still
   running in the program's process group are then killed; a daemon that called `setsid` escapes

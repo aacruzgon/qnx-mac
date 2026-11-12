@@ -78,7 +78,6 @@ int d(void) { return 4; }
 int main(void) { return a() + b() + c() + d(); }
 EOF
 (cd "$tmp/project" && "$root/bin/qnx-clang" -g src/crafted.c -o crafted) || exit 1
-
 # The docker client: records each call. "run" is GDB, whose behaviour FAKE_GDB chooses:
 #   exit:<n>   exit with n
 #   output     print one protocol line to stdout, one to stderr, exit 0
@@ -161,7 +160,7 @@ echo "ssh $remote" >> "$FAKE_DIR/ssh-log"
 [[ "${FAKE_SSH:-up}" == up ]] || { echo "ssh: connect to host 127.0.0.1 port 22: Connection refused" >&2; exit 255; }
 case "$remote" in
   true | "") exit 0 ;;
-  *"pdebug -f"*) echo 777; exit 0 ;;
+  *"pdebug -f"* | *'pdebug)" -f'*) echo 777; exit 0 ;;
   *netstat*)
     attempts="$(cat "$FAKE_DIR/netstat-count" 2>/dev/null || echo 0)"
     attempts=$((attempts + 1))
@@ -237,7 +236,10 @@ session_was_torn_down() {  # Usage: session_was_torn_down <name>
 for case in "--bogus $program|unknown debug option" "--attach|--attach needs a process id" \
   "--attach abc $program|a whole number above 0" "--core|--core needs a core file" \
   "--interpreter|--interpreter needs mi2 or dap" "--interpreter vim $program|--interpreter needs mi2 or dap" \
-  "--file|--file needs a file"; do
+  "--file|--file needs a file" "--env|--env needs NAME=VALUE" "--env NOVALUE $program|--env needs NAME=VALUE" \
+  "--env 1A=x $program|can only use letters, digits and _" "--env =x $program|has no name before the =" \
+  "--env A=1 --attach 12 $program|--env can't be given with --attach or --core" \
+  "--env A=1 --core /x $program|--env can't be given with --attach or --core"; do
   bad="${case%%|*}"
   # shellcheck disable=SC2086  # split on purpose
   debug $bad
@@ -338,6 +340,29 @@ contains "cleanup stops the program by its directory" "'$remote_dir'/*" "$tmp/ho
 contains "cleanup removes the directory" "rm -rf '$remote_dir'" "$tmp/hold-ended"
 check "cleanup happens once, in the shell on QNX" "" "$(grep -v 'read -r x' "$tmp/ssh-log" | grep -F "rm -rf '$remote_dir'" || true)"
 session_was_torn_down "a session"
+
+# --env: the variables go to pdebug, whose environment the program inherits, quoted for QNX's shell, and
+# LD_LIBRARY_PATH's value after the session's directory.
+# shellcheck disable=SC2016  # meant literally
+FAKE_GDB=exit:0 debug --env E1=1 --env 'E2=it'"'"'s $HOME `x`' --env LD_LIBRARY_PATH=/mine "$program"
+check "--env: a session" 0 "$status"
+remote_dir="$(sed -n 's/^scp .* -> root@127.0.0.1:\(.*\)$/\1/p' "$tmp/ssh-log" | head -1)"
+contains "--env: on pdebug's command line" "E1='1' E2='it'\\''s \$HOME \`x\`' LD_LIBRARY_PATH='$remote_dir':'/mine' pdebug -f" "$tmp/ssh-log"
+prefix="$(sed -n 's/^ssh \(.*\)pdebug -f .*/\1/p' "$tmp/ssh-log" | head -1)"
+# shellcheck disable=SC2016  # meant literally
+check "--env: the values reach pdebug intact" "$(printf '%s\n' 1 'it'"'"'s $HOME `x`' "$remote_dir:/mine")" \
+  "$(printf '#!/bin/sh\nprintf "%%s\\n" "$E1" "$E2" "$LD_LIBRARY_PATH"\n' > "$tmp/show-env"; chmod +x "$tmp/show-env"
+    env -u LD_LIBRARY_PATH /bin/sh -c "$prefix\"\$0\"" "$tmp/show-env")"
+contains "--env: the program is still on GDB's command line" "$program" "$run_args"
+lacks "--env: nothing of it reaches GDB" "E1" "$tmp/session.gdb"
+FAKE_GDB=exit:0 debug --env PATH=/nonexistent "$program"
+check "--env PATH: a session" 0 "$status"
+contains "--env PATH: pdebug is found with QNX's own PATH" "PATH='/nonexistent' \"\$(command -v pdebug || echo pdebug)\" -f" "$tmp/ssh-log"
+reset_logs
+FAKE_GDB=exit:0 "$root/bin/qnx-gdb" -i=dap --env E1=from-an-editor "$program" </dev/null >"$tmp/out" 2>"$tmp/err"
+check "bin/qnx-gdb --env: a session" 0 "$?"
+contains "bin/qnx-gdb --env: reaches pdebug" "E1='from-an-editor'" "$tmp/ssh-log"
+session_was_torn_down "--env"
 
 # The connection that holds the shell on QNX can be dropped by a busy VM; the cleanup must still happen.
 FAKE_HOLD_LOST=1 FAKE_GDB=exit:0 debug "$program"
