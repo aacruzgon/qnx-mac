@@ -75,6 +75,25 @@ Usage:
                                    Stop bridging; prints each port's byte counts
   qnx-mac vm serial reset <port|device> [--json]
                                    Reboot the board on a port, as attach --reset does
+  qnx-mac vm serial replay <file> [options]
+                                   Play what a recording's device sent into a port, in the
+                                   background, never dropping bytes: a program that doesn't read
+                                   holds it back. It ends after the last packet (with --capture,
+                                   at detach); vm serial detach stops it
+      --port <2-8>                 The port (default: the first free one)
+      --interface <i|name|label>   The recording's device, if it has several
+      --map <i>=<port>             Play several devices into several ports, on one clock
+                                   (repeatable; instead of --port and --interface)
+      --speed <factor>             Real time (1, the default), faster or slower (0.01 to 1000)
+      --max                        As fast as QNX reads
+      --step                       Only when asked, with vm serial step
+      --from <s>, --to <s>         Only this part, in seconds from the recording's start
+      --loop                       Play the part again and again, until detached
+      --capture <file>             Record what the program writes back, and what was played
+      --json                       Print one JSON result
+  qnx-mac vm serial step <port> [--packets <n> | --seconds <s>] [--json]
+                                   Send the next packet of a --step replay, or n packets, or s
+                                   seconds of the recording; returns when they are in the port
   qnx-mac serial record <device>... --output <file> [options]
                                    Record what serial devices send, without the VM, as pcapng,
                                    until Ctrl-C or --duration; nothing is written to them
@@ -1781,7 +1800,7 @@ serial_bridge() {
 # qnx-mac vm serial: Mac serial devices as serial ports in the persistent VM.
 vm_serial() {
   case "${1:-}" in
-    list | attach | detach | reset) serial_bridge "$@" ;;
+    list | attach | detach | reset | replay | step) serial_bridge "$@" ;;
     *) usage >&2; exit 2 ;;
   esac
 }

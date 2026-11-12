@@ -177,6 +177,8 @@ wait_field 3 bytes_to_device 8
 check "list: the counters" "true bridge 14 8 0 0 0" "$(for f in attached mode bytes_to_vm bytes_to_device dropped_to_vm dropped_to_device reopens; do port_field 3 $f; done | paste -sd' ' -)"
 check "list: the device and its port" "$tmp/devs/a0 3" "$(perl -MJSON::PP -e 'local $/; my ($d) = grep { $_->{attached} } @{decode_json(<STDIN>)->{ports}}; print "$d->{device} $d->{port}"' < "$tmp/list.json")"
 check "list: the other ports are free" "false false" "$(port_field 2 attached) $(port_field 4 attached)"
+# Numbers are JSON numbers, not strings: the MCP server's types need them so.
+check "list: numbers are numbers" yes "$(grep -q '"port":2,' "$tmp/list.json" && grep -q '"bytes_to_vm":14,' "$tmp/list.json" && grep -q '"baud":115200,' "$tmp/list.json" && echo yes || echo "no: $(head -c 300 "$tmp/list.json")")"
 "$qnx_mac" vm status --json >"$result"
 check "vm status: one attached" 1 "$(json "$result" serial_attached)"
 
@@ -400,6 +402,148 @@ wait "$recorder"
 check "serial record: Ctrl-C ends it normally" "0 recorded" "$? $(head -1 "$tmp/out" | cut -d' ' -f1)"
 "$qnx_mac" serial record "$tmp/devs/a0" >"$result" 2>&1
 check "serial record without --output: usage" 1 "$?"
+
+# ------------------------------------------------------------------------------------- replay
+
+# A synthetic recording: interface 0 sends p00 to p40 every 125 ms (5 s in all), with a write to the
+# device between them that a replay must not play; interface 1 sends q0 to q4, starting 0.5 s later.
+perl -I"$root/libexec/qnx-mac" -MPcapng -e 'my $w = Pcapng->create($ARGV[0], merge_us => 0);
+  $w->add_interface(name => "/dev/cu.fake0", description => "A0", speed => 460800);
+  $w->add_interface(name => "/dev/cu.fake1", description => "A1", speed => 115200);
+  my $t0 = 1_700_000_000_000_000_000;
+  for my $i (0 .. 40) {
+    $w->packet(0, "in", sprintf("p%02d", $i), $t0 + $i * 125_000_000);
+    $w->packet(0, "out", "cmd", $t0 + $i * 125_000_000 + 1_000_000) if $i % 10 == 0;
+    $w->packet(1, "in", "q$i", $t0 + 500_000_000 + $i * 250_000_000) if $i < 5;
+  }
+  $w->event(0, "recording stopped", 0); $w->close' "$tmp/synthetic.pcapng"
+replay() { "$qnx_mac" vm serial replay --json "$@" >"$result" 2>"$tmp/err"; status=$?; }
+step() { "$qnx_mac" vm serial step --json "$@" >"$result" 2>"$tmp/err"; status=$?; }
+# The span between the first and the last read of a port by the guest, in seconds.
+arrival_span() { perl -ne '($t) = split; $first //= $t; $last = $t; END { printf "%.3f", $last - $first }' "$FAKE_DIR/guest/$1.times"; }
+# Whether a number is within a bound of another. Usage: near <value> <target> <bound>
+near() { perl -e 'print abs($ARGV[0] - $ARGV[1]) <= $ARGV[2] ? "yes" : "no: $ARGV[0] for $ARGV[1]"' "$1" "$2" "$3"; }
+fresh_guest() { rm -f "$FAKE_DIR/guest/$1.in" "$FAKE_DIR/guest/$1.times"; }
+# Waits for a port to be free again, the replay done. Usage: wait_free <port> [<seconds>]
+wait_free() {
+  local i
+  for ((i = 0; i < ${2:-10} * 10; i++)); do
+    [[ "$(port_field "$1" attached)" == false ]] && return 0
+    sleep 0.1
+  done
+  echo "(port $1 still attached)"
+}
+expected_p="$(for i in $(seq 0 40); do printf 'p%02d' "$i"; done)"
+
+"$qnx_mac" vm start --json >"$result" 2>"$tmp/err"
+replay "$tmp/synthetic.pcapng" --port 3
+check "replay with two interfaces and no --interface: refused" \
+  "1 $tmp/synthetic.pcapng has 2 interfaces: choose one with --interface, or several with --map (qnx-mac serial info lists them)" \
+  "$status $(json "$result" error)"
+replay "$tmp/synthetic.pcapng" --interface A0 --speed 0
+check "replay --speed 0: refused" "1 --speed must be a factor from 0.01 to 1000, such as 1 (real time) or 4" "$status $(json "$result" error)"
+replay "$tmp/synthetic.pcapng" --interface A0 --max --step
+check "replay --max --step: refused" "1 choose one of --speed, --max and --step" "$status $(json "$result" error)"
+replay "$tmp/synthetic.pcapng" --interface 0 --from 9
+check "replay of an empty part: refused" "1 $tmp/synthetic.pcapng has no packets from the device in that part to replay" "$status $(json "$result" error)"
+
+# Real time: the span is kept within 50 ms over 5 s, and what was written to the device isn't played.
+fresh_guest 3
+replay "$tmp/synthetic.pcapng" --interface A0 --port 3
+check "replay: starts" "0 3 /dev/ser3 speed 1 41" \
+  "$status $(perl -MJSON::PP -e 'local $/; my $j = decode_json(<STDIN>); print "$j->{ports}[0]{port} $j->{ports}[0]{guest_device} $j->{mode} $j->{speed} $j->{packets}"' < "$result")"
+check "replay: the port shows it" "replay playing" "$(port_field 3 mode) $(port_field 3 state)"
+attach "$tmp/devs/a0" --port 3
+check "a replaying port can't be attached" "1 port 3 is in use: a replay of $tmp/synthetic.pcapng (process $(port_field 3 pid)); detach it with: qnx-mac vm serial detach 3" "$status $(json "$result" error)"
+"$qnx_mac" vm serial reset 3 --json >"$result" 2>/dev/null
+check "reset of a replaying port: refused" "port 3 is replaying a recording: there is no board to reset" "$(json "$result" error)"
+wait_free 3 10
+check "replay --speed 1: every packet from the device, in order, nothing else" "$expected_p" "$(cat "$FAKE_DIR/guest/3.in")"
+check "replay --speed 1: the 5 s span is kept within 50 ms" yes "$(near "$(arrival_span 3)" 5.0 0.05)"
+check "replay: the port is free when it ends" false "$(port_field 3 attached)"
+check "replay: list shows its result" "41 41" "$("$qnx_mac" vm serial list --json | perl -MJSON::PP -e 'local $/; my ($p) = grep { $_->{port} == 3 } @{decode_json(<STDIN>)->{ports}}; print "$p->{last_replay}{sent_packets} ", 41 - $p->{last_replay}{remaining_packets}')"
+
+fresh_guest 3
+replay "$tmp/synthetic.pcapng" --interface 0 --port 3 --speed 4
+wait_free 3 5
+check "replay --speed 4: a quarter of the span" yes "$(near "$(arrival_span 3)" 1.25 0.05)"
+check "replay --speed 4: every packet" "$expected_p" "$(cat "$FAKE_DIR/guest/3.in")"
+fresh_guest 3
+replay "$tmp/synthetic.pcapng" --interface 0 --port 3 --max
+wait_free 3 5
+check "replay --max: waits for nothing" yes "$(near "$(arrival_span 3)" 0 0.2)"
+check "replay --max: every packet" "$expected_p" "$(cat "$FAKE_DIR/guest/3.in")"
+fresh_guest 3
+replay "$tmp/synthetic.pcapng" --interface 0 --port 3 --max --from 1 --to 2
+wait_free 3 5
+check "replay --from 1 --to 2: only that part" "p08p09p10p11p12p13p14p15" "$(cat "$FAKE_DIR/guest/3.in")"
+
+# --map: two devices into two ports, on one clock.
+fresh_guest 3
+fresh_guest 4
+replay "$tmp/synthetic.pcapng" --map A0=3 --map 1=4
+check "replay --map: two ports" "0 3 4" "$status $(perl -MJSON::PP -e 'local $/; print join " ", map { $_->{port} } @{decode_json(<STDIN>)->{ports}}' < "$result")"
+wait_free 3 10
+check "replay --map: each port gets its device's packets" "$expected_p q0q1q2q3q4" "$(cat "$FAKE_DIR/guest/3.in") $(cat "$FAKE_DIR/guest/4.in")"
+check "replay --map: their relative timing is kept" yes \
+  "$(near "$(perl -e 'open(my $a, "<", $ARGV[0]); open(my $b, "<", $ARGV[1]); my ($x) = split " ", <$a>; my ($y) = split " ", <$b>; printf "%.3f", $y - $x' "$FAKE_DIR/guest/3.times" "$FAKE_DIR/guest/4.times")" 0.5 0.05)"
+
+# --step: nothing until asked, then exactly what was asked for.
+fresh_guest 3
+replay "$tmp/synthetic.pcapng" --interface 0 --port 3 --step
+sleep 1
+check "replay --step: nothing is sent before a step" "" "$(cat "$FAKE_DIR/guest/3.in" 2>/dev/null)"
+check "replay --step: waits for a step" waiting_for_step "$(port_field 3 state)"
+step 3
+check "step: one packet" "0 1 3 40 false" "$status $(for f in sent_packets sent_bytes remaining_packets "done"; do json "$result" $f; echo; done | paste -sd' ' -)"
+wait_for "the step's packet" content "$FAKE_DIR/guest/3.in" "p00"
+check "step: the guest got it" p00 "$(cat "$FAKE_DIR/guest/3.in")"
+step 3 --packets 3
+check "step --packets 3" "3 0.375" "$(json "$result" sent_packets) $(json "$result" position_seconds)"
+step 3 --seconds 0.3
+check "step --seconds 0.3: the packets in the next 0.3 s of the recording" "2 0.675" "$(json "$result" sent_packets) $(json "$result" position_seconds)"
+wait_for "the steps' packets" content "$FAKE_DIR/guest/3.in" "p00p01p02p03p04p05"
+check "step: exactly the packets asked for" "p00p01p02p03p04p05" "$(cat "$FAKE_DIR/guest/3.in")"
+step 3 --packets 100
+check "step to the end: done" "35 0 true" "$(json "$result" sent_packets) $(json "$result" remaining_packets) $(json "$result" "done")"
+wait_free 3 5
+check "a stepped replay ends after its last packet" false "$(port_field 3 attached)"
+replay "$tmp/synthetic.pcapng" --interface 0 --port 3
+step 3
+check "step on a replay that isn't stepped: refused" "1 port 3's replay isn't stepped: start it with --step" "$status $(json "$result" error)"
+"$qnx_mac" vm serial detach 3 --json >"$result"
+check "detach a replay: its result" "replay $tmp/synthetic.pcapng yes" \
+  "$(perl -MJSON::PP -e 'local $/; my $d = decode_json(<STDIN>)->{detached}[0]; print "$d->{mode} $d->{file} ", ($d->{sent_packets} < 41 ? "yes" : "no")' < "$result")"
+step 3
+check "step with nothing replaying: refused" "1 nothing is replaying on port 3: start a replay with qnx-mac vm serial replay <file> --step" "$status $(json "$result" error)"
+
+# A guest that doesn't read: the replay waits and says so, and drops nothing.
+perl -I"$root/libexec/qnx-mac" -MPcapng -e 'my $w = Pcapng->create($ARGV[0]); $w->add_interface(name => "/dev/cu.big");
+  for my $i (0 .. 599) { $w->packet(0, "in", sprintf("%04d", $i) x 256, 1_000_000_000 + $i * 1000) } $w->close' "$tmp/big.pcapng"
+fresh_guest 5
+touch "$FAKE_DIR/guest/5.stop"
+replay "$tmp/big.pcapng" --port 5 --max
+sleep 1.5
+check "a guest that doesn't read: the replay stalls" stalled "$(port_field 5 state)"
+rm "$FAKE_DIR/guest/5.stop"
+wait_free 5 10
+check "a stalled replay drops nothing" 614400 "$(wc -c < "$FAKE_DIR/guest/5.in" | tr -d ' ')"
+check "a stalled replay says how long it was held back" yes \
+  "$("$qnx_mac" vm serial list --json | perl -MJSON::PP -e 'local $/; my ($p) = grep { $_->{port} == 5 } @{decode_json(<STDIN>)->{ports}}; print $p->{last_replay}{stalled_seconds} > 0.5 ? "yes" : "no: $p->{last_replay}{stalled_seconds}"')"
+
+# --capture: what the program writes back is recorded, with what was played, until detach.
+touch "$FAKE_DIR/guest/6.echo"
+replay "$tmp/synthetic.pcapng" --interface 0 --port 6 --max --capture "$tmp/capture.pcapng"
+check "replay --capture" "0 $tmp/capture.pcapng" "$status $(json "$result" capture)"
+sleep 1
+check "with --capture the replay keeps the port after its last packet" "true capturing" "$(port_field 6 attached) $(port_field 6 state)"
+"$qnx_mac" vm serial detach 6 --json >"$result"
+check "the capture has what was played and what came back" "41 41 $expected_p $expected_p" \
+  "$(blocks "$tmp/capture.pcapng" | perl -ne '$i++, $in .= $1 if /^packet 0 in (.*)/; $o .= $1 if /^packet 0 out (.*)/; END { print "$i ", ($o =~ tr/p//), " $in $o" }')"
+rm "$FAKE_DIR/guest/6.echo"
+"$qnx_mac" vm stop >/dev/null 2>&1
+replay "$tmp/synthetic.pcapng" --interface 0
+check "replay with the VM stopped: refused" "1 the persistent VM isn't running; start it with: qnx-mac vm start" "$status $(json "$result" error)"
 
 # A VM that goes away (QEMU killed) ends its helpers by itself.
 "$qnx_mac" vm start --json >"$result" 2>"$tmp/err"

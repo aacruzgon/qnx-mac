@@ -17,6 +17,7 @@ use strict;
 use warnings;
 use FindBin;
 use lib $FindBin::RealBin;
+use B ();
 use Cwd qw(abs_path getcwd);
 use Errno qw(EAGAIN EWOULDBLOCK EINTR EIO ENXIO EPIPE ECONNRESET);
 use Fcntl qw(:flock O_RDWR O_CREAT);
@@ -49,7 +50,7 @@ my $json = 0;
 
 # An object whose keys keep their order: obj(key => value, ...).
 sub obj { return bless [@_], 'SerialBridge::Object' }
-my $JSON_SCALAR = JSON::PP->new->allow_nonref->ascii;
+my $JSON_SCALAR = JSON::PP->new->allow_nonref->ascii->canonical;
 sub num { my ($v) = @_; return defined $v && length $v ? 0 + $v : undef }
 sub bool { return $_[0] ? JSON::PP::true : JSON::PP::false }
 
@@ -66,6 +67,13 @@ sub encode {
     }
     return '[' . join(',', map { encode($_) } @$v) . ']' if ref $v eq 'ARRAY';
     return $v ? 'true' : 'false' if JSON::PP::is_bool($v);
+    return '{' . join(',', map { encode("$_") . ':' . encode($v->{$_}) } sort keys %$v) . '}' if ref $v eq 'HASH';
+    # A value Perl holds as a number is one, even if it was also used as a string (in a path, say);
+    # one read from a file or the command line is a string unless num() made it a number.
+    my $flags = B::svref_2object(\$v)->FLAGS;
+    if (($flags & (B::SVf_IOK() | B::SVf_NOK())) && $v =~ /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?$/) {
+        return $v + 0 eq $v ? "$v" : $JSON_SCALAR->encode($v + 0);
+    }
     # A string's bytes are read as UTF-8 where they can be; others stay as they are, escaped, so the
     # result is valid JSON whatever a path or a message holds.
     my $copy = $v;
@@ -585,7 +593,14 @@ sub port_entry {
     my ($port, $holder) = @_;
     my @entry = (port => $port, guest_device => guest_device($port), driver_device => driver_device($port),
         kind => port_kind($port), attached => bool($holder));
-    return obj(@entry) unless $holder;
+    unless ($holder) {
+        # The result of the replay that last ended on its own here.
+        if (open(my $f, '<', "$serial_dir/$port.last")) {
+            my $last = eval { JSON::PP->new->decode(scalar <$f>) };
+            push @entry, last_replay => $last if ref $last eq 'HASH';
+        }
+        return obj(@entry);
+    }
     my $stats = read_stats($port);
     my $mode = $holder->{mode} // 'bridge';
     push @entry, mode => $mode, pid => num($holder->{pid}), attached_at => $holder->{attached_at};
@@ -601,8 +616,10 @@ sub port_entry {
     return obj(@entry);
 }
 
-# For a replay; filled in by the replay's code.
-sub replay_entry { return () }
+sub replay_entry {
+    my ($port, $holder, $stats) = @_;
+    return replay_fields($port, $holder, $stats);
+}
 
 # The Mac's serial devices, without opening any, and which port has each.
 sub mac_devices {
@@ -658,7 +675,8 @@ sub cmd_list {
         my %e = @$d;
         $text .= "  $e{path}" . (defined $e{port} ? " (attached to port $e{port})" : '') . "\n";
     }
-    done(obj(ok => JSON::PP::true, vm => $vm_state, ports => \@ports, devices => $devices), $text);
+    done(obj(ok => JSON::PP::true, vm => ($vm_state eq 'running' ? 'running' : 'stopped'), ports => \@ports,
+        devices => $devices), $text);
 }
 
 sub cmd_attach {
@@ -779,8 +797,15 @@ sub stop_port {
     return obj(@entry);
 }
 
-# A replay's result; filled in by the replay's code.
-sub replay_result { return () }
+# A replay's result, for detach: what it sent, how late it was, how long QNX held it back.
+sub replay_result {
+    my ($port, $holder) = @_;
+    my $stats = read_stats($port);
+    return (file => $holder->{file}, sent_packets => num($stats->{sent_packets} // 0),
+        sent_bytes => num($stats->{sent_bytes} // 0), remaining_packets => num($stats->{remaining_packets}),
+        late_ms_max => num($stats->{late_ms_max} // 0), stalled_seconds => num($stats->{stalled_seconds} // 0),
+        loops => num($stats->{loops} // 0), capture => (length($holder->{capture} // '') ? $holder->{capture} : undef));
+}
 
 # Which ports a <port|device> argument names.
 sub ports_named {
@@ -861,6 +886,475 @@ sub cmd_count {
     exit 0;
 }
 
+# ----------------------------------------------------------------------------------------- replay
+
+# What a replay port shows in list: its file, where it is and how it is doing.
+sub replay_fields {
+    my ($port, $holder, $stats) = @_;
+    my ($interface) = map { /^(\d+):(\d+)$/ && $2 == $port ? $1 : () } split /,/, $holder->{map} // '';
+    return (file => $holder->{file}, interface => num($interface), how => $holder->{how},
+        speed => num($holder->{speed}), state => $stats->{state} // 'playing',
+        position_seconds => num($stats->{position_seconds} // 0), sent_packets => num($stats->{sent_packets} // 0),
+        sent_bytes => num($stats->{sent_bytes} // 0), remaining_packets => num($stats->{remaining_packets}),
+        late_ms_max => num($stats->{late_ms_max} // 0), stalled_seconds => num($stats->{stalled_seconds} // 0),
+        loops => num($stats->{loops} // 0),
+        capture => (length($holder->{capture} // '') ? $holder->{capture} : undef));
+}
+
+# The interface a --interface or --map names: an index, a device path or a label.
+sub find_interface {
+    my ($rec, $what) = @_;
+    my @interfaces = @{$rec->{interfaces}};
+    if ($what =~ /^\d+$/) {
+        return 0 + $what if $what < @interfaces;
+        fail("the recording has no interface $what: it has " . scalar(@interfaces) . " (qnx-mac serial info lists them)");
+    }
+    my @found = grep { ($_->{name} // '') eq $what || ($_->{description} // '') eq $what } @interfaces;
+    fail("the recording has no interface named $what (qnx-mac serial info lists them)") unless @found;
+    fail("$what names more than one interface in the recording: give its index") if @found > 1;
+    return $found[0]{index};
+}
+
+sub parse_seconds {
+    my ($value, $option) = @_;
+    fail("$option must be a number of seconds from the recording's start") unless $value =~ /^[0-9]*\.?[0-9]+$/;
+    return 0 + $value;
+}
+
+sub cmd_replay {
+    my @args = @_;
+    my @command_line = @args;
+    my ($file, $port, $interface, $how, $speed, $from, $to, $capture);
+    my ($loop, $merge_us, @map) = (0, 1000);
+    my $set_how = sub {
+        my ($new) = @_;
+        fail("choose one of --speed, --max and --step") if defined $how && $how ne $new;
+        $how = $new;
+    };
+    while (@args) {
+        my $a = shift @args;
+        if ($a eq '--json') { $json = 1 }
+        elsif ($a eq '--port') { $port = parse_port(need_value(\@args, $a), '--port') }
+        elsif ($a eq '--map') {
+            my $m = need_value(\@args, $a);
+            fail("--map takes <interface>=<port>, such as --map 0=3") unless $m =~ /^(.+)=([^=]+)$/;
+            push @map, [$1, parse_port($2, "--map's port")];
+        }
+        elsif ($a eq '--interface') { $interface = need_value(\@args, $a) }
+        elsif ($a eq '--speed') {
+            $set_how->('speed');
+            $speed = need_value(\@args, $a);
+            fail("--speed must be a factor from 0.01 to 1000, such as 1 (real time) or 4")
+                unless $speed =~ /^[0-9]*\.?[0-9]+$/ && $speed >= 0.01 && $speed <= 1000;
+        }
+        elsif ($a eq '--max') { $set_how->('max') }
+        elsif ($a eq '--step') { $set_how->('step') }
+        elsif ($a eq '--from') { $from = parse_seconds(need_value(\@args, $a), $a) }
+        elsif ($a eq '--to') { $to = parse_seconds(need_value(\@args, $a), $a) }
+        elsif ($a eq '--loop') { $loop = 1 }
+        elsif ($a eq '--capture') { $capture = recording_path(need_value(\@args, $a), $a) }
+        elsif ($a eq '--merge-us') { $merge_us = parse_merge(need_value(\@args, $a)) }
+        elsif ($a =~ /^-/) { fail("unknown option for vm serial replay: $a") }
+        elsif (defined $file) { fail("vm serial replay takes one recording") }
+        else { $file = $a }
+    }
+    fail("usage: qnx-mac vm serial replay <file> [--port N | --map I=N ...] [--interface I] [--speed X | --max | --step] [--from S] [--to S] [--loop] [--capture FILE] [--json]")
+        unless defined $file;
+    fail("--map chooses the interfaces and ports: give it instead of --port and --interface")
+        if @map && (defined $port || defined $interface);
+    fail("--to must be after --from") if defined $to && $to <= ($from // 0);
+    $how //= 'speed';
+    $speed = $how eq 'speed' ? 0 + ($speed // 1) : undef;
+    $from //= 0;
+    $file = absolute($file);
+    require_vm();
+    my $rec = read_recording($file);
+    my @interfaces = @{$rec->{interfaces}};
+    fail("$file has no interfaces: nothing to replay") unless @interfaces;
+
+    # Which interface goes into which port.
+    my @pairs;
+    if (@map) {
+        my %ports;
+        for my $m (@map) {
+            my $i = find_interface($rec, $m->[0]);
+            fail("port $m->[1] is given twice in --map") if $ports{$m->[1]}++;
+            push @pairs, [$i, $m->[1]];
+        }
+    } else {
+        my $i;
+        if (defined $interface) {
+            $i = find_interface($rec, $interface);
+        } elsif (@interfaces == 1) {
+            $i = 0;
+        } else {
+            fail("$file has " . scalar(@interfaces) . " interfaces: choose one with --interface, or several with --map (qnx-mac serial info lists them)");
+        }
+        push @pairs, [$i, $port];
+    }
+
+    # The packets: those from the devices, of the chosen interfaces, in the chosen part, in time order.
+    my %port_of = map { $_->[0] => $_ } @pairs;
+    my @packets = grep {
+        $port_of{$_->{if}} && ($_->{direction} // 'in') eq 'in' && $_->{seconds} >= $from && (!defined $to || $_->{seconds} < $to)
+    } @{$rec->{packets}};
+    fail("$file has no packets from the device" . ((defined $to || $from) ? " in that part" : '') . " to replay") unless @packets;
+    my $last = $packets[-1]{seconds};
+    my $span = defined $to ? $to - $from : $last - $from;
+
+    chdir $serial_dir or fail("can't use $serial_dir: $!");
+    my @locks;
+    for my $p (@pairs) {
+        my $lock;
+        if (defined $p->[1]) {
+            $lock = take_lock("$p->[1].lock");
+            unless ($lock) {
+                my $holder = read_kv("$p->[1].state") // {};
+                my $what = ($holder->{mode} // '') eq 'replay' ? "a replay of $holder->{file}" : ($holder->{device} // 'something');
+                fail("port $p->[1] is in use: $what" . ($holder->{pid} ? " (process $holder->{pid})" : '')
+                    . "; detach it with: qnx-mac vm serial detach $p->[1]");
+            }
+        } else {
+            for my $candidate (@PORT_ORDER) {
+                next if grep { defined $_->[1] && $_->[1] == $candidate } @pairs;
+                $lock = try_lock("$candidate.lock") or next;
+                $p->[1] = $candidate;
+                last;
+            }
+            fail("every serial port is in use; detach one with: qnx-mac vm serial detach <port>") unless $lock;
+        }
+        push @locks, $lock;
+        unlink "$p->[1].state", "$p->[1].stats", "$p->[1].last";
+    }
+    my (%sock, @keep);
+    for my $p (@pairs) {
+        my $s = IO::Socket::UNIX->new(Type => SOCK_STREAM, Peer => "$p->[1].sock")
+            or fail("can't connect to port $p->[1]'s socket ($serial_dir/$p->[1].sock): $!");
+        $s->blocking(0);
+        $sock{$p->[1]} = $s;
+        push @keep, fileno $s;
+    }
+    my ($writer, %capture_if);
+    if (defined $capture) {
+        $writer = open_recording($capture, $merge_us, 'vm serial replay', @command_line);
+        for my $p (@pairs) {
+            my $i = $interfaces[$p->[0]];
+            $capture_if{$p->[1]} = $writer->add_interface(name => $i->{name}, description => $i->{description}, speed => $i->{speed});
+        }
+        push @keep, fileno $writer->{fh};
+    }
+    my @ports = map { $_->[1] } @pairs;
+    my %bytes_of;
+    $bytes_of{$_->{if}} += length $_->{data} for @packets;
+    my %count_of;
+    $count_of{$_->{if}}++ for @packets;
+    my $attached_at = iso_time();
+    my $replay = { packets => \@packets, port_of => { map { $_->[0] => $_->[1] } @pairs }, sock => \%sock,
+        how => $how, speed => $speed, from => $from, span => $span, loop => $loop, ports => \@ports,
+        capture => \%capture_if, writer => $writer, file => $file };
+    my $pid = start_helper(\@ports,
+        [mode => 'replay', ports => join(',', @ports), file => $file,
+            map => join(',', map { "$_->[0]:$_->[1]" } @pairs), how => $how, speed => $speed // '',
+            capture => $capture // '', attached_at => $attached_at],
+        [@keep, map { fileno $_ } @locks],
+        sub { replay_loop($replay) });
+    my @entries = map {
+        my $i = $interfaces[$_->[0]];
+        obj(port => $_->[1], guest_device => guest_device($_->[1]), interface => $_->[0], device => $i->{name},
+            label => $i->{description}, packets => $count_of{$_->[0]} // 0, bytes => $bytes_of{$_->[0]} // 0)
+    } @pairs;
+    my $text = "replaying $file into " . join(', ', map { "port $_->[1] (" . guest_device($_->[1]) . ") from interface $_->[0]" } @pairs)
+        . ": " . scalar(@packets) . " packets over " . sprintf('%.3f', $span) . "s, "
+        . ($how eq 'speed' ? "at ${speed}x" : $how eq 'max' ? 'as fast as QNX reads them' : 'a step at a time (qnx-mac vm serial step ' . $ports[0] . ')')
+        . ($loop ? ', in a loop' : '') . "\n";
+    done(obj(ok => JSON::PP::true, ports => \@entries, mode => $how, speed => $speed,
+        duration_seconds => 0 + sprintf('%.6f', $span), from_seconds => $from, to_seconds => $to, loop => bool($loop),
+        packets => scalar @packets, pid => $pid, capture => $capture, file => $file, attached_at => $attached_at), $text);
+}
+
+# The replay's loop: writes each packet into its port's socket when it is due, never dropping any:
+# a port whose guest doesn't read holds the replay back, which is counted as lateness and stalls.
+sub replay_loop {
+    my ($r) = @_;
+    my @packets = @{$r->{packets}};
+    my @ports = @{$r->{ports}};
+    my %sock = %{$r->{sock}};
+    my ($how, $speed, $from, $span) = @$r{qw(how speed from span)};
+    my %ctl = map { $_ => listen_ctl($_) } @ports;
+    my (%clients, %client_buffer, %queue, @steps);
+    $queue{$_} = [] for @ports;
+    my $next = 0;              # the next packet to release into a queue
+    my $sent_packets = 0;
+    my $sent_bytes = 0;
+    my $late_max = 0;
+    my $stalled = 0;
+    my $stall_since;
+    my $loops = 0;
+    my $position = $from;      # recorded seconds from the recording's start
+    my $released_until = -1;   # with --step: packets up to this index may go
+    my $base = time;           # when the current pass started
+    my $state = $how eq 'step' ? 'waiting_for_step' : 'playing';
+    my $why = 'finished';
+    my $next_stats = 0;
+    my $finished;
+    my $due = sub {
+        my ($p) = @_;
+        return $base + ($p->{seconds} - $from) / $speed;
+    };
+    my $write_stats = sub {
+        my %extra = @_;
+        for my $port (@ports) {
+            write_kv("$port.stats", state => $state, position_seconds => sprintf('%.6f', $position),
+                sent_packets => $sent_packets, sent_bytes => $sent_bytes, remaining_packets => @packets - $next,
+                late_ms_max => sprintf('%.3f', $late_max * 1000), stalled_seconds => sprintf('%.3f', $stalled),
+                loops => $loops, updated => iso_time(), %extra);
+        }
+    };
+    my $answer_steps = sub {
+        while (@steps && $steps[0]{until} < $next && !grep { @{$queue{$_}} } @ports) {
+            my $s = shift @steps;
+            ctl_reply($s->{client}, obj(ok => JSON::PP::true, port => $s->{port}, sent_packets => $sent_packets - $s->{packets0},
+                sent_bytes => $sent_bytes - $s->{bytes0}, position_seconds => 0 + sprintf('%.6f', $position),
+                remaining_packets => @packets - $next, done => bool($next >= @packets && !$r->{loop})));
+        }
+    };
+    my $read_guests = sub {
+        my ($rout) = @_;
+        for my $port (@ports) {
+            next unless vec($rout, fileno $sock{$port}, 1);
+            my $got = sysread($sock{$port}, my $data, 65536);
+            if ($got) {
+                $r->{capture}{$port}->packet('out', $data) if $r->{capture}{$port};
+            } elsif (!defined $got && ($! == EAGAIN || $! == EWOULDBLOCK || $! == EINTR)) {
+            } else {
+                return 0;
+            }
+        }
+        return 1;
+    };
+
+    until ($quit) {
+        my $now = time;
+        # Release what is due into the ports' queues; a full queue (a guest not reading) holds it back.
+        while ($next < @packets) {
+            my $p = $packets[$next];
+            my $port = $r->{port_of}{$p->{if}};
+            my $queued = 0;
+            $queued += length $_->{data} for @{$queue{$port}};
+            last if $queued >= 65536;
+            my $when;
+            if ($how eq 'step') {
+                last if $next > $released_until;
+                $when = $now;
+            } elsif ($how eq 'max') {
+                $when = $now;
+            } else {
+                $when = $due->($p);
+                last if $when > $now;
+            }
+            push @{$queue{$port}}, { data => $p->{data}, due => $when, started => 0, seconds => $p->{seconds} };
+            $next++;
+        }
+        # A loop starts the part again once the last packet has gone.
+        if ($next >= @packets && $r->{loop} && !grep { @{$queue{$_}} } @ports) {
+            $loops++;
+            $next = 0;
+            $base += $span / $speed if $how eq 'speed';
+            $base = $now if $how eq 'speed' && $base < $now - 1;
+            $released_until = -1 if $how eq 'step';
+            $position = $from;
+            next;
+        }
+        if ($next >= @packets && !$r->{loop} && !grep { @{$queue{$_}} } @ports) {
+            $answer_steps->();
+            unless ($finished) {
+                $finished = 1;
+                $state = $r->{writer} ? 'capturing' : 'finished';
+                $write_stats->();
+            }
+            # With --capture, the replay goes on recording what the program writes until detach.
+            last unless $r->{writer};
+        }
+
+        my ($rin, $win) = ('', '');
+        for my $port (@ports) {
+            vec($rin, fileno $sock{$port}, 1) = 1;
+            vec($win, fileno $sock{$port}, 1) = 1 if @{$queue{$port}};
+            vec($rin, fileno $ctl{$port}, 1) = 1;
+        }
+        vec($rin, fileno $_->[0], 1) = 1 for values %clients;
+        my $timeout = 0.2;
+        if ($how eq 'speed' && $next < @packets) {
+            # Sleep until 2 ms before the next packet is due, then wait actively.
+            my $wait = $due->($packets[$next]) - $now - 0.002;
+            $timeout = $wait < $timeout ? ($wait > 0 ? $wait : 0) : $timeout;
+        } elsif ($how ne 'step' && $next < @packets) {
+            $timeout = 0;
+        }
+        if ($r->{writer}) {
+            my $d = $r->{writer}->flush_due;
+            $timeout = $d if defined $d && $d < $timeout;
+            $timeout = 0 if $timeout < 0;
+        }
+        my $n = select(my $rout = $rin, my $wout = $win, undef, $timeout);
+        last if $quit;
+        if ($n < 0) {
+            next if $! == EINTR;
+            die "select: $!\n";
+        }
+        $now = time;
+        $r->{writer}->flush if $r->{writer};
+        unless ($read_guests->($rout)) {
+            $why = 'the VM went away';
+            last;
+        }
+        my $waiting = 0;
+        my $progress = 0;
+        for my $port (@ports) {
+            my $q = $queue{$port};
+            next unless @$q;
+            $waiting = 1;
+            next unless vec($wout, fileno $sock{$port}, 1);
+            while (@$q) {
+                my $head = $q->[0];
+                my $w = syswrite($sock{$port}, $head->{data});
+                if (!defined $w) {
+                    last if $! == EAGAIN || $! == EWOULDBLOCK || $! == EINTR;
+                    $why = 'the VM went away';
+                    $quit = 'gone';
+                    last;
+                }
+                $progress = 1;
+                unless ($head->{started}) {
+                    $head->{started} = 1;
+                    my $late = $now - $head->{due};
+                    $late_max = $late if $late > $late_max;
+                    $r->{capture}{$port}->packet('in', $head->{data}) if $r->{capture}{$port};
+                }
+                $sent_bytes += $w;
+                substr($head->{data}, 0, $w, '');
+                last if length $head->{data};
+                shift @$q;
+                $sent_packets++;
+                $position = $head->{seconds} if $head->{seconds} > $position;
+            }
+        }
+        # A queue that can't be written to is a stall: the guest isn't reading.
+        if ($waiting && !$progress) {
+            $stall_since //= $now;
+            $state = 'stalled' if $now - $stall_since > 0.1;
+        } else {
+            $stalled += $now - $stall_since if defined $stall_since;
+            undef $stall_since;
+            $state = $how eq 'step' && $next > $released_until && !$waiting ? 'waiting_for_step' : 'playing' unless $finished;
+        }
+        $answer_steps->();
+
+        # Step requests (and anything else) on the control sockets.
+        for my $port (@ports) {
+            next unless vec($rout, fileno $ctl{$port}, 1);
+            if (my $c = $ctl{$port}->accept) {
+                $c->blocking(0);
+                $clients{fileno $c} = [$c, $port];
+                $client_buffer{fileno $c} = '';
+            }
+        }
+        for my $fd (keys %clients) {
+            next unless vec($rout, $fd, 1);
+            my ($c, $port) = @{$clients{$fd}};
+            my ($request, $eof) = ctl_read($c, \$client_buffer{$fd});
+            if ($eof) { delete $clients{$fd}; close $c; next }
+            next unless defined $request;
+            delete $clients{$fd};
+            if ($request !~ /^step (packets|seconds) ([0-9.]+)$/) {
+                ctl_reply($c, obj(ok => JSON::PP::false, error => $request eq 'reset'
+                    ? "port $port is replaying a recording: there is no board to reset" : "unknown request: $request"));
+                next;
+            }
+            my ($unit, $amount) = ($1, $2);
+            if ($how ne 'step') {
+                ctl_reply($c, obj(ok => JSON::PP::false, error => "port ${port}'s replay isn't stepped: start it with --step"));
+                next;
+            }
+            if ($finished) {
+                ctl_reply($c, obj(ok => JSON::PP::true, port => $port, sent_packets => 0, sent_bytes => 0,
+                    position_seconds => 0 + sprintf('%.6f', $position), remaining_packets => 0, done => JSON::PP::true));
+                next;
+            }
+            my $start = $released_until + 1;
+            $start = $next if $start < $next;
+            my $until;
+            if ($unit eq 'packets') {
+                $until = $start + int($amount) - 1;
+                $until = $#packets if $until > $#packets;
+            } else {
+                my $target = ($start <= $#packets ? $position : $position) + $amount;
+                $until = $start - 1;
+                $until++ while $until + 1 <= $#packets && $packets[$until + 1]{seconds} <= $target;
+                $position = $target;
+            }
+            $released_until = $until if $until > $released_until;
+            push @steps, { client => $c, port => $port, until => $until, packets0 => $sent_packets, bytes0 => $sent_bytes };
+            $state = 'playing';
+        }
+        if ($now >= $next_stats) {
+            $next_stats = $now + 1;
+            $write_stats->();
+        }
+    }
+    $why = 'detached' if $quit && $quit ne 'gone';
+    $stalled += time - $stall_since if defined $stall_since;
+    $state = 'ended';
+    if ($r->{writer}) {
+        $r->{writer}->event($_->number, 'recording stopped', 0) for values %{$r->{capture}};
+        $r->{writer}->close;
+    }
+    for my $s (@steps) {
+        ctl_reply($s->{client}, obj(ok => JSON::PP::false, error => "the replay ended: $why"));
+    }
+    $write_stats->(ended => $why);
+    my $result = encode(obj(file => $r->{file}, ports => [map { 0 + $_ } @ports], ended => $why,
+        sent_packets => $sent_packets, sent_bytes => $sent_bytes, remaining_packets => @packets - $next,
+        late_ms_max => 0 + sprintf('%.3f', $late_max * 1000), stalled_seconds => 0 + sprintf('%.3f', $stalled),
+        loops => $loops, finished_at => iso_time()));
+    for my $port (@ports) {
+        if (open(my $f, '>', "$port.last")) { print $f "$result\n"; close $f }
+    }
+    print STDOUT iso_time(), " replay into port @ports ended: $why\n";
+}
+
+sub cmd_step {
+    my @args = @_;
+    my ($port, $packets, $seconds);
+    while (@args) {
+        my $a = shift @args;
+        if ($a eq '--json') { $json = 1 }
+        elsif ($a eq '--packets') {
+            $packets = need_value(\@args, $a);
+            fail("--packets must be a whole number from 1 to 100000") unless $packets =~ /^[1-9][0-9]*$/ && $packets <= 100000;
+        }
+        elsif ($a eq '--seconds') {
+            $seconds = need_value(\@args, $a);
+            fail("--seconds must be a number of recorded seconds above 0") unless $seconds =~ /^[0-9]*\.?[0-9]+$/ && $seconds > 0;
+        }
+        elsif ($a =~ /^-/) { fail("unknown option for vm serial step: $a") }
+        elsif (defined $port) { fail("vm serial step takes one port") }
+        else { $port = parse_port($a, 'the port') }
+    }
+    fail("usage: qnx-mac vm serial step <port> [--packets N | --seconds S] [--json]") unless defined $port;
+    fail("choose --packets or --seconds, not both") if defined $packets && defined $seconds;
+    require_vm();
+    my $holder = port_holder($port) or fail("nothing is replaying on port $port: start a replay with qnx-mac vm serial replay <file> --step");
+    fail("port $port is bridged to $holder->{device}, not replaying") if ($holder->{mode} // '') ne 'replay';
+    my $request = defined $seconds ? "step seconds $seconds" : "step packets " . ($packets // 1);
+    my $reply = ctl_request($port, $request, 60);
+    fail($reply->{error} // "port ${port}'s replay gave no answer") unless $reply->{ok};
+    done(obj(ok => JSON::PP::true, map { $_ => $reply->{$_} } qw(port sent_packets sent_bytes position_seconds remaining_packets done)),
+        "sent $reply->{sent_packets} packets ($reply->{sent_bytes} bytes) into port $port; at "
+        . sprintf('%.3f', $reply->{position_seconds}) . "s, $reply->{remaining_packets} packets left"
+        . ($reply->{done} ? " (the replay is done)" : '') . "\n");
+}
+
 # ------------------------------------------------------------------------------- record and info
 
 # qnx-mac serial record: what one or more devices send, recorded without the VM, until --duration
@@ -868,7 +1362,8 @@ sub cmd_count {
 sub cmd_record {
     my @args = @_;
     my @command_line = @args;
-    my ($output, $baud, $duration, @devices, @labels) = (undef, 115200, undef);
+    my ($output, $duration, @devices, @labels);
+    my $baud = 115200;
     while (@args) {
         my $a = shift @args;
         if ($a eq '--json') { $json = 1 }
@@ -1037,7 +1532,8 @@ sub cmd_info {
 }
 
 my %commands = (list => \&cmd_list, attach => \&cmd_attach, detach => \&cmd_detach, reset => \&cmd_reset,
-    'stop-all' => \&cmd_stop_all, count => \&cmd_count, record => \&cmd_record, info => \&cmd_info);
+    'stop-all' => \&cmd_stop_all, count => \&cmd_count, record => \&cmd_record, info => \&cmd_info,
+    replay => \&cmd_replay, step => \&cmd_step);
 my $command = shift @ARGV // '';
 $json = 1 if grep { $_ eq '--json' } @ARGV;
 my $run = $commands{$command} or fail("unknown vm serial command: $command (try qnx-mac help)");

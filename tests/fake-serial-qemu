@@ -4,6 +4,7 @@
 # (-chardev socket,...,path=<relative path>,server=on), and plays the QNX side of each port. What the
 # guest does on port N is set by files in $FAKE_DIR/guest:
 #   N.in       every byte the Mac side sent to the port, appended
+#   N.times    a line per read of the port: when (seconds since the epoch) and how many bytes
 #   N.echo     if it exists, what arrives is sent back
 #   N.out      sent to the Mac side once a client is connected, then removed (write it elsewhere, then
 #              rename it into place)
@@ -17,6 +18,7 @@ use IO::Socket::UNIX;
 use IO::Select;
 use POSIX qw(EAGAIN EWOULDBLOCK);
 use Socket qw(SOCK_STREAM SOMAXCONN);
+use Time::HiRes ();
 
 my $dir = $ENV{FAKE_DIR} or die "FAKE_DIR isn't set\n";
 mkdir "$dir/guest";
@@ -83,6 +85,7 @@ until ($quit) {
             next;
         }
         append("$dir/guest/$port.in", $data);
+        append("$dir/guest/$port.times", sprintf("%.6f %d\n", Time::HiRes::time(), length $data));
         if (-e "$dir/guest/$port.echo") {
             $h->blocking(1);
             syswrite($h, $data);

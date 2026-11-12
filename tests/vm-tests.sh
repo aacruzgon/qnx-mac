@@ -297,6 +297,21 @@ for n in 2 3 4 5 6 7 8; do
 done
 "$qnx_mac" vm serial detach --all --json >"$result"
 check "serial: detach --all" 7 "$(perl -MJSON::PP -e 'local $/; print scalar @{decode_json(<STDIN>)->{detached}}' < "$result")"
+# A recording replayed into a port is read by a program byte for byte, and --capture holds what the
+# program wrote back.
+perl -I"$root/libexec/qnx-mac" -MPcapng -e 'my $w = Pcapng->create($ARGV[0]); $w->add_interface(name => "/dev/cu.fake", speed => 460800);
+  for my $i (0 .. 19) { $w->packet(0, "in", sprintf("frame-%02d\n", $i), 1_000_000_000 + $i * 20_000_000) } $w->close' "$out/serial-replay.pcapng.$$"
+mv -f "$out/serial-replay.pcapng.$$" "$out/serial-replay.pcapng"
+rm -f "$out/serial-capture.pcapng"
+"$qnx_mac" vm serial replay --json "$out/serial-replay.pcapng" --port 3 --capture "$out/serial-capture.pcapng" >"$result" 2>"$out/vm-tests.err"
+check "serial: replay a recording into /dev/ser3" "0 20" "$? $(json "$result" packets)"
+run "$sprobe" echo /dev/ser3 180 20
+check "serial: a program reads the replay byte for byte" "0 echoed 180" "$status $(json "$result" stdout)"
+sleep 1
+"$qnx_mac" vm serial detach 3 --json >/dev/null
+check "serial: --capture holds what the program wrote back" "$(for i in $(seq 0 19); do printf 'frame-%02d|' "$i"; done)" \
+  "$("$qnx_mac" serial info --json "$out/serial-capture.pcapng" >/dev/null && perl -I"$root/libexec/qnx-mac" -MPcapng -e 'my $r = Pcapng::Reader->open($ARGV[0]); my $o = "";
+    while (my $b = $r->next_block) { $o .= $b->{data} if $b->{type} eq "packet" && ($b->{direction} // "") eq "out" } $o =~ s/\n/|/g; print $o' "$out/serial-capture.pcapng")"
 check "serial: /dev/ser3 links to the virtio port /dev/vcon3" "/dev/vcon3" \
   "$("$qnx_mac" vm shell -- /bin/sh -c 'readlink /dev/ser3' 2>&1)"
 # With nothing attached on the Mac, a write returns at once and the bytes are thrown away.
