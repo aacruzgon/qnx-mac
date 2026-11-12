@@ -267,7 +267,7 @@ fn parse_exit_code(text: &str) -> Option<i32> {
 pub struct Thread {
     /// GDB's thread id, for the `thread` parameter of other tools.
     pub id: u32,
-    /// QNX's description, such as `pid 123 tid 2`.
+    /// GDB's description of the thread, `Thread <tid>` with QNX's thread id as qnx-mac relays it.
     pub target_id: Option<String>,
     /// The thread's name, if it has one.
     pub name: Option<String>,
@@ -617,11 +617,12 @@ mod tests {
     #[test]
     fn threads_and_frames() {
         let list = ThreadList::from_mi(&results(
-            r#"^done,threads=[{id="2",target-id="pid 7 tid 2",name="worker",frame={level="0",addr="0x2",func="compute",file="t.cpp",line="22"},state="stopped"},{id="1",target-id="pid 7 tid 1",frame={level="0",addr="0x3",func="pthread_join"},state="stopped"}],current-thread-id="2""#,
+            r#"^done,threads=[{id="2",target-id="Thread 2",name="worker",frame={level="0",addr="0x2",func="compute",file="t.cpp",line="22"},state="stopped"},{id="1",target-id="Thread 1",frame={level="0",addr="0x3",func="pthread_join"},state="stopped"}],current-thread-id="2""#,
         ));
         assert_eq!(list.current, Some(ThreadId::new(2)));
         assert_eq!(list.threads.len(), 2);
         assert_eq!(list.threads[0].name.as_deref(), Some("worker"));
+        assert_eq!(list.threads[0].target_id.as_deref(), Some("Thread 2"));
         assert_eq!(
             list.threads[1].frames[0].function.as_deref(),
             Some("pthread_join")

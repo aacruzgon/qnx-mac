@@ -406,8 +406,8 @@ sub answer {
     }
     if ($operation eq 'thread-info') {
         my ($func, $at) = $mode eq 'attach' ? ('nanosleep', 0) : $mode eq 'core' ? ('raise', 0) : ('compute', $line);
-        return say(qq($token^done,threads=[{id="1",target-id="pid 245782 tid 1",) . frame($func, $at)
-            . qq(,state="stopped",core="0"},{id="2",target-id="pid 245782 tid 2",name="worker",) . frame('worker', 30)
+        return say(qq($token^done,threads=[{id="1",target-id="Thread 1",) . frame($func, $at)
+            . qq(,state="stopped",core="0"},{id="2",target-id="Thread 2",name="worker",) . frame('worker', 30)
             . q(,state="stopped",core="1"}],current-thread-id="1"));
     }
     if ($operation eq 'stack-list-frames') {

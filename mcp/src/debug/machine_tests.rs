@@ -256,7 +256,7 @@ fn an_attach_takes_the_current_thread_s_frame() {
         actions = harness.feed(&format!("{token}^done"));
     }
     assert_eq!(writes(&actions), ["5-thread-info"]);
-    harness.feed(r#"5^done,threads=[{id="1",target-id="pid 9 tid 1",frame={level="0",addr="0x2",func="sleep",file="unistd.c",line="12"},state="stopped"}],current-thread-id="1""#);
+    harness.feed(r#"5^done,threads=[{id="1",target-id="Thread 1",frame={level="0",addr="0x2",func="sleep",file="unistd.c",line="12"},state="stopped"}],current-thread-id="1""#);
     let stop = harness.machine.snapshot().stop.unwrap();
     assert_eq!(
         (stop.reason, stop.thread),
@@ -492,6 +492,48 @@ fn commands_are_refused_while_the_program_runs_but_an_interrupt_goes_through() {
     let (_, actions) = harness.submit(Request::Interrupt);
     assert_eq!(reply(&actions), Ok(Outcome::NotRunning));
     none(&writes(&actions));
+}
+
+#[test]
+fn a_thread_lost_as_gdb_resumes_is_relayed_and_the_run_goes_on() {
+    // What qnx-mac relays when GDB resumes from a thread that has just ended and qnx-mac resumes the
+    // program from a live one: GDB's message, qnx-mac's note, extra prompts, a second *running.
+    let mut harness = Harness::stopped_at_main();
+    let (_, actions) = harness.submit(Request::Resume {
+        action: ResumeAction::Continue,
+        thread: None,
+    });
+    let token = Harness::token_of(&writes(&actions)[0]).to_owned();
+    harness.feed(&format!("{token}^running"));
+    for line in [
+        r#"*running,thread-id="all""#,
+        "(gdb) ",
+        r#"&"PC register is not available\n""#,
+        r#"&"qnx-mac: a thread ended as GDB resumed the program, and GDB left it stopped; resuming it\n""#,
+        "(gdb) ",
+        "(gdb) ",
+        r#"*running,thread-id="all""#,
+    ] {
+        none(&writes(&harness.feed(line)));
+        assert_eq!(harness.machine.phase(), Phase::Running, "after {line}");
+    }
+    harness.feed(r#"*stopped,reason="exited-normally""#);
+    let snapshot = harness.machine.snapshot();
+    assert_eq!(snapshot.phase, Phase::Exited);
+    assert_eq!(snapshot.generation, Generation(2), "one run, one stop");
+    // GDB's message went with no command, so the next one's answer doesn't carry it.
+    let (_, actions) = harness.submit(Request::Inspect(Inspect::Breakpoint(
+        BreakpointAction::List,
+    )));
+    let list = Harness::token_of(&writes(&actions)[0]).to_owned();
+    let actions = harness.feed(&format!("{list}^error,msg=\"No breakpoints.\""));
+    assert_eq!(
+        reply(&actions),
+        Err(Refusal::Gdb {
+            message: "No breakpoints.".into(),
+            log: String::new()
+        })
+    );
 }
 
 #[test]
@@ -1164,7 +1206,7 @@ fn a_stack_of_every_thread_counts_the_frames_left_out() {
         &[
             (
                 "thread-info",
-                r#"^done,threads=[{id="1",target-id="pid 5 tid 1",frame={level="0",func="main"},state="stopped"},{id="2",target-id="pid 5 tid 2",frame={level="0",func="compute"},state="stopped"}],current-thread-id="2""#,
+                r#"^done,threads=[{id="1",target-id="Thread 1",frame={level="0",func="main"},state="stopped"},{id="2",target-id="Thread 2",frame={level="0",func="compute"},state="stopped"}],current-thread-id="2""#,
             ),
             (
                 "stack-list-frames --thread 1 0 1",
