@@ -20,7 +20,7 @@
          "first_seconds" : 0,
          "index" : 0,
          "label" : "A0",
-         "last_seconds" : 0.05,
+         "last_seconds" : 0.9,
          "link_type" : 147,
          "packets_from_device" : 10,
          "packets_to_device" : 1

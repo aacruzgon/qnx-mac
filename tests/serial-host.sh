@@ -372,6 +372,13 @@ perl -e 'local $/; open(my $f, "<", $ARGV[0]) or die; binmode $f; my $d = <$f>;
   print substr($d, 0, $shb + $idb), $odd, substr($d, $shb + $idb)' "$recording" > "$tmp/odd.pcapng"
 info "$tmp/odd.pcapng"
 check "serial info: an unknown block is skipped" "1 1 1" "$(info_field unknown_blocks) $(info_field interfaces.0.packets_from_device) $(info_field interfaces.0.packets_to_device)"
+# An interface's first and last packets are its earliest and latest, whatever order the file has.
+perl -I"$root/libexec/qnx-mac" -MPcapng -e 'my $w = Pcapng->create($ARGV[0], merge_us => 0); $w->add_interface(name => "d");
+  $w->packet(0, "in", "late", 3_000_000_000); $w->packet(0, "in", "early", 1_000_000_000); $w->packet(0, "in", "middle", 2_000_000_000);
+  $w->close' "$tmp/unordered.pcapng"
+info "$tmp/unordered.pcapng"
+check "serial info: first and last are the earliest and latest packets" "0 2 2" \
+  "$(info_field interfaces.0.first_seconds) $(info_field interfaces.0.last_seconds) $(info_field duration_seconds)"
 # Damaged blocks are skipped and counted, never read as packets, and Perl says nothing on stderr: the
 # first packet (13 bytes, "board says hi") made to say it holds 1000, a packet block of 12 bytes
 # added, and the first packet's direction option made to run past its block.

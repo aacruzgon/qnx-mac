@@ -1506,8 +1506,9 @@ sub read_recording {
         my $c = $count{$b->{if}} //= { in_packets => 0, in_bytes => 0, out_packets => 0, out_bytes => 0 };
         $c->{"${direction}_packets"}++;
         $c->{"${direction}_bytes"} += $b->{length};
-        $c->{first} //= $t;
-        $c->{last} = $t;
+        # The earliest and latest, whatever order the blocks are in.
+        $c->{first} = $t if !defined $c->{first} || $t < $c->{first};
+        $c->{last} = $t if !defined $c->{last} || $t > $c->{last};
         $packets->add($t, $b->{offset}, $b->{length}, $b->{if}) if $o{index} && $direction eq 'in';
     }
     $r->close;
