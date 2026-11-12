@@ -11,7 +11,8 @@ changed in place below; the few decisions the owner should confirm are in
 
 Claims are labelled: **[tested]** means run on this Mac on 2026-11-11 (spikes in a scratch
 directory, not committed), **[source]** means read in the named source code, **[docs]** means read in
-the named documentation, and **[unverified]** means neither.
+the named documentation, **[read from the app, not tested]** means read in an installed app's
+bundled code (Claude Desktop 5.1231.2's, on 2026-11-11), and **[unverified]** means none of these.
 
 ## Contents
 
@@ -47,9 +48,9 @@ the named documentation, and **[unverified]** means neither.
   tasks extension are not used: the clients this must work in either don't support them or don't
   show them to the model (see [The protocol](#the-protocol)).
 - **No tool call lasts more than 45 seconds.** Codex and Zed end a tool call after 60 seconds by
-  default **[source]**, and Claude Desktop is reported to as well. A run, a VM start, a build or a
-  debug session that takes longer becomes a job or a session the model waits on with a second call.
-  Progress notifications are sent while waiting, for clients that show them.
+  default **[source]**, and so does Claude Desktop **[read from the app, not tested]**. A run, a VM
+  start, a build or a debug session that takes longer becomes a job or a session the model waits on
+  with a second call. Progress notifications are sent while waiting, for clients that show them.
 - The server calls `bin/qnx-mac` for everything, reading its `--json` output, and reimplements
   nothing. The debugger is `qnx-mac debug --interpreter mi2`, one child process per session, driven
   by a GDB/MI parser and a sans-I/O state machine.
@@ -75,7 +76,7 @@ the named documentation, and **[unverified]** means neither.
 | [VS Code MCP configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration), [MCP support in Copilot](https://code.visualstudio.com/api/extension-guides/ai/mcp) | fetched 2026-11-11; VS Code 1.145.3 installed | VS Code |
 | [Zed MCP docs](https://zed.dev/docs/ai/mcp); [zed-industries/zed](https://github.com/zed-industries/zed) `crates/context_server`, `crates/settings_content` | fetched 2026-11-11, `main`; Zed 1.27.0 installed | Zed |
 | GDB in `qnx-mac-tools:8.0` | `ntoaarch64-gdb` 14.2 (`qnx800-gdb-14.2-release-55-g85f1a3`) **[tested]** | the debugger |
-| `bin/qnx-mac`, `libexec/qnx-mac/*`, `tests/debug-protocol.py` in this repository | branch `agent/fix-debug` at `98e0583`; `agent/fix-vm` at `d101887` for run and vm | what the server calls |
+| `bin/qnx-mac`, `libexec/qnx-mac/*`, `tests/debug-protocol.py` in this repository | branch `agent/fix-debug` at `98e0583`; `agent/fix-vm` at `d101887` for run and vm; both merged on `agent/tools-merged` at `0e6c5bf`, which the implementation merged | what the server calls |
 
 No page or repository read for this design asked the reader to do anything.
 
@@ -196,7 +197,7 @@ progress notifications don't extend. Cursor is deferred (see [Future support](#f
 | **Codex** CLI 0.166.0 | `codex mcp add qnx-mac --env PATH=... -- <command>`, or `[mcp_servers.qnx-mac]` in `~/.codex/config.toml` (`command`, `args`, `env`, `env_vars`, `cwd`, `tool_timeout_sec`, `default_tools_approval_mode`, ...) **[docs]** | 2025-06-18 **[tested]**, 2026-07-28 behind a feature flag **[source]** | **60 s** (`tool_timeout_sec`); start-up 10 s (`startup_timeout_sec`) **[docs]** | Passes only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `USER`, `__CF_USER_TEXT_ENCODING`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR`, `TZ` plus `env` and `env_vars` **[source]**; tool names up to 128 characters with the namespace; stops a server with SIGTERM to its process group, then SIGKILL after 2 s **[source]**; reads structured content **[tested]** | **Yes**: `codex exec -s read-only -c 'mcp_servers.qnx-mac.command="..."' -c 'mcp_servers.qnx-mac.default_tools_approval_mode="approve"' "<prompt>" </dev/null` (codex exec reads a piped standard input as more prompt, and waits for its end) called a spike's tool **[tested]** (uses the account's tokens); `CODEX_HOME=<tmp> codex mcp add ...` then `codex mcp list --json` checks an installed config with no model call **[tested]** |
 | **VS Code** 1.145.3, GitHub Copilot | For the Copilot agent: `mcpServers` in `~/.copilot/mcp-config.json` (user) or `.mcp.json` at the workspace root; `.vscode/mcp.json` and `code --add-mcp` belong to the deprecated "Local" harness **[docs]** | unknown **[unverified]** | unknown **[unverified]** | Native servers' resources and prompts aren't shown in Copilot sessions; tools, elicitation, sampling, roots are supported; annotations don't bypass approval **[docs]** | Installed, but Copilot needs a sign-in and its chat UI: **by hand** |
 | **Zed** 1.27.0 | `context_servers` in `~/.config/zed/settings.json`: `{"qnx-mac": {"command": ..., "args": [...], "env": {...}, "timeout": 60}}`; the file is JSON with comments **[docs][source]** | 2025-11-25 **[source]** | **60 s** default (`timeout` per server, or `context_server_timeout`) **[source]** | Tools and prompts only; reloads on `tools/list_changed`; tool permissions are `mcp:<server>:<tool>` **[docs]** | Installed, but its agent is a GUI with a model sign-in: **by hand** |
-| **Claude Desktop** | `mcpServers` in `~/Library/Application Support/Claude/claude_desktop_config.json`; restart the app; logs in `~/Library/Logs/Claude/mcp*.log` **[docs]**. Or an `.mcpb` bundle (a zip with `manifest.json`), installed by double-click **[docs]** | unknown **[unverified]** | about 60 s by community reports, not configurable **[unverified]** | Started from the Dock with launchd's `PATH` (no Homebrew) **[unverified, but the reason for [Environment](#environment)]** | Not installed yet; the owner will install it and follow [the trial steps](#trying-it-in-claude-desktop) |
+| **Claude Desktop** 5.1231.2 | `mcpServers` in `~/Library/Application Support/Claude/claude_desktop_config.json`, a file that also holds the app's own preferences; restart the app; logs in `~/Library/Logs/Claude/mcp*.log` **[docs]**. Or an `.mcpb` bundle (a zip with `manifest.json`), installed by double-click **[docs]** | Its MCP SDK asks for 2025-11-25 and accepts 2025-06-18 back to 2024-10-07; one code path also probes 2026-07-28 for 2 s **[read from the app, not tested]** | **60 s** per request, the SDK's default, and progress doesn't reset it; a managed `mcp.toolTimeoutSec` raises it to at least 300 s; 60 s to connect **[read from the app, not tested]** | A server gets `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM` and `USER` from the app's environment, then the entry's `env`; the app reads the login shell's variables but takes only ones it lacks, so `PATH` stays launchd's (no Homebrew), the reason for [Environment](#environment); started in the app's working directory, `/` from the Dock **[read from the app, not tested]** | Installed (5.1231.2), but the app and its sign-in are the owner's: **by hand**, with [the trial steps](#trying-it-in-claude-desktop) |
 
 Design consequences, the lowest common denominator:
 
@@ -224,10 +225,10 @@ the same change in both files.
 quit and reopen Claude. *Tested*: the configuration that install writes is started by the MCP client
 test exactly as Claude Desktop starts it, from `/` with launchd's environment (see
 [Testing](#testing-in-the-clients)); the owner tries it in the app with [the steps below](#trying-it-in-claude-desktop).
-*Limits*: a tool call is reported to end after about 60 seconds, which the 45-second waits stay under;
-Claude Desktop starts the server from the Dock with launchd's `PATH`, which install's `env.PATH`
-covers; it has no project directory, so `--root` must be given; Claude asks before each tool's first
-use.
+*Limits*: a tool call ends after 60 seconds, progress or not, which the 45-second waits stay under
+(read from the app, not tested); Claude Desktop starts the server from the Dock with launchd's
+`PATH`, which install's `env.PATH` covers; install keeps the app's own keys in the file, in order;
+it has no project directory, so `--root` must be given; Claude asks before each tool's first use.
 
 **Claude Code**. *Configuration*: `qnx-mac mcp install --client claude-code` (user scope, through
 `claude mcp add-json`) or `--scope project` (`.mcp.json`). *Tested*: `mcp/tests/clients/claude-code.sh`
@@ -288,7 +289,9 @@ its time limit against the 45-second waits, and a manual trial with the checklis
 For the owner, once the server is implemented and Claude Desktop is installed and signed in. The VM
 need not be running; Claude starts it.
 
-1. Quit Claude Desktop (Claude > Quit Claude), so it rereads its configuration later.
+1. Quit Claude Desktop (Claude > Quit Claude). The app keeps its own preferences in the file that
+   install changes, so it shouldn't be running then, and it reads the new entry when it starts
+   again.
 2. In a terminal, in the qnx-mac checkout:
 
    ```sh
@@ -298,8 +301,11 @@ need not be running; Claude starts it.
    The two opt-in flags list `qnx_vm_shell` and `qnx_debug_console`, so that every tool can be tried;
    leave them out for everyday use. It builds the server if needed (a minute the first time) and
    prints what it wrote.
-3. Check the file, `~/Library/Application Support/Claude/claude_desktop_config.json`. It should hold,
-   next to any servers already there (with your own home directory and checkout):
+3. Check the file, `~/Library/Application Support/Claude/claude_desktop_config.json`. Its own keys
+   (`preferences`, `coworkUserFilesPath` and any others) are unchanged and in their order, and the
+   file as it was before the first install is kept as `claude_desktop_config.json.qnx-mac-backup`.
+   It should hold, after them and next to any servers already there (with your own home directory
+   and checkout):
 
    ```json
    {
@@ -357,13 +363,14 @@ So that the trial above works the first time:
 - **A launch test that is Claude Desktop's.** `mcp/tests/client.rs` runs `install --client
   claude-desktop` against a scratch copy of the configuration file, reads back the entry, and starts
   its `command` with its `args` and `env` exactly, in `/`, with an environment cleared down to what
-  launchd gives an app (`HOME`, `USER`, `LOGNAME`, `TMPDIR`, `PATH=/usr/bin:/bin:/usr/sbin:/sbin`,
-  overridden by the entry's `env`, and no `LANG`), then lists the tools and calls `qnx_doctor` and
-  `qnx_status` against the fake qnx-mac. A second run without the entry's `PATH` checks the server's
-  own fallback finds `docker` and QEMU.
+  the app passes on (`HOME`, `LOGNAME`, `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `SHELL`, `USER`, read
+  from the app; no `TERM`, `TMPDIR` or `LANG`), overridden by the entry's `env`, then lists the
+  tools and calls `qnx_doctor` and `qnx_status` against the fake qnx-mac. A second run without the
+  entry's `PATH` checks the server's own fallback finds `docker` and QEMU.
 - **Install handles a fresh Claude Desktop**: the directory or the file may not exist yet (create
-  them), or the file may be `{}` or hold other servers (merge, keep their order, back up the
-  original). It refuses a user scope without a root unless the current directory is a project, and
+  them), or the file may be `{}` or hold other servers and the app's own preferences (merge, keep
+  every key and value in its order, back up the original; a unit test uses a copy shaped like the
+  app's file). It refuses a user scope without a root unless the current directory is a project, and
   prints the exact `--root` to add.
 - **A start-up report on standard error**, the first lines in Claude Desktop's log: the server's
   version, the `bin/qnx-mac` it uses, the roots, the opt-in tools, the protocol the client
@@ -845,7 +852,8 @@ first breakpoint, and is `running` (interruptible) meanwhile.
   "program_output": "started\n",
   "program_output_omitted_bytes": 0,
   "ended": null,
-  "elapsed_seconds": 3.4
+  "elapsed_seconds": 3.4,
+  "note": null
 }
 ```
 
@@ -862,6 +870,9 @@ first breakpoint, and is `running` (interruptible) meanwhile.
   `reason` is `stopped`, `idle_timeout`, `vm_stopped`, `server_shutdown`, `start_failed`,
   `start_timed_out`, `setup_failed` (GDB refused the `$_shell` guard or a setting: `gdb_message`
   says what), `gdb_exited`, `gdb_stopped_answering` or `protocol_error`.
+- `note` says what went wrong with the call when the state doesn't: today only an interrupt
+  whose program didn't stop within `wait_seconds`, a failed operation that points to
+  `qnx_debug_stop` (GDB on QNX has been seen to answer an interrupt and never report a stop).
 - The other debug tools return these fields with their own next to them (`breakpoints`, `threads`,
   `arguments`, `value`, `memory`, `output`), so that every reply also carries the program's output
   since the previous one.
@@ -876,7 +887,7 @@ next stop like `qnx_debug_start`. Inspection commands take optional `thread` (GD
 | --- | --- | --- | --- |
 | `qnx_debug_wait` | `wait_seconds` (1 to 45, default 40) | none: reads the state | the state; returns at once unless `starting` or `running` |
 | `qnx_debug_resume` | `action`: `continue`, `next`, `step`, `finish`, `until`, `next_instruction`, `step_instruction`; `location` (for `until`); `thread` | `-exec-continue`, `-exec-next`, `-exec-step`, `-exec-finish`, `-exec-until [loc]`, `-exec-next-instruction`, `-exec-step-instruction` | the state; `finish` adds `return_value` |
-| `qnx_debug_interrupt` | `wait_seconds` (1 to 20, default 10) | `-exec-interrupt` (debug-input.pl signals GDB) | the state, stopped with `SIGINT`; a program that isn't running is returned as it is |
+| `qnx_debug_interrupt` | `wait_seconds` (1 to 20, default 10) | `-exec-interrupt` (debug-input.pl signals GDB) | the state, stopped with `SIGINT`; a program that isn't running is returned as it is; still `running` after `wait_seconds`, a failed operation with a `note` |
 | `qnx_debug_breakpoint` | `action`: `insert`, `delete`, `enable`, `disable`, `list`; `location` (insert); `kind`: `breakpoint` or `watchpoint`; `watch`: `write`, `read`, `access`; `condition`; `ignore_count` (0 to 1,000,000); `lifetime`: `permanent` or `temporary`; `thread`; `number` (delete, enable, disable) | `-break-insert [-t] [-f] [-c] [-i] [-p] loc`, `-break-watch [-r\|-a] expr` then `-break-condition` and `-break-after` for its condition and ignore count (a watchpoint whose condition GDB refuses is deleted again; a watchpoint can't be temporary or per thread), `-break-delete`, `-break-enable`, `-break-disable`, `-break-list` | `{breakpoints: [{number, kind, enabled, location, function?, file?, line?, address?, condition?, hits, ignore_count?, temporary, pending}]}`, the whole list after the change; `kind` is GDB's type (`breakpoint`, `hw watchpoint`, `read watchpoint`, `acc watchpoint`) |
 | `qnx_debug_stack` | `threads`: `current` or `all`; `thread`; `max_frames` (1 to 256, default 32) | `-thread-info`, `-stack-list-frames --thread N 0 <max-1>` | `{current_thread, threads: [{id, name?, state, frames: [frame]}], omitted_frames}` |
 | `qnx_debug_variables` | `thread`, `frame`, `max_value_bytes` (64 to 16,384, default 1,024) | `-stack-list-variables --thread N --frame N --simple-values` for the types, then `--all-values` | `{thread, frame, arguments: [{name, type?, value, truncated}], locals: [...], omitted_arguments, omitted_locals}`, values cut with `…`, at most 200 of each |
@@ -980,7 +991,7 @@ session ended: ..." rather than "unknown session".
 | --- | --- | --- |
 | A tool call's own wait | 45 s | Codex's and Zed's 60-second defaults |
 | Run output returned | 16 KiB per stream by default, 256 KiB at most: the first quarter and the last three quarters, cut at line ends, with `omitted_bytes` and a marker line where the gap is | Claude Code's 25,000-token default |
-| qnx-mac's JSON line read | 64 MiB, else the job fails "the program's output was too large" | qnx-mac holds all output in memory (see [Changes](#changes-to-binqnx-mac)) |
+| qnx-mac's JSON line read | 64 MiB, else the job fails "the program's output was too large" | a qnx-mac without `--max-output` prints all output in that line (see [Changes](#changes-to-binqnx-mac)); with it, the line is at most three times `max_output_bytes` and some |
 | Build diagnostics | 64 KiB | |
 | MI line | 1 MiB | |
 | Program output per debug reply | 16 KiB; 256 KiB ring per session | |
@@ -1173,9 +1184,9 @@ check `docker ps` shows no `qnx-mac-debug-` container and `qnx-mac vm shell -- p
 
 ## Changes to bin/qnx-mac
 
-For the worker who owns `bin/qnx-mac` (the `run` and `vm` code is being changed on `agent/fix-vm`;
-its JSON keeps every field and adds statuses 129/130/143 with `"error":"interrupted..."` and the
-output so far, which this design relies on for cancellation):
+All done on `agent/mcp-impl`, after `agent/fix-vm` (merged through `agent/tools-merged`), whose
+JSON keeps every field and adds statuses 129/130/143 with `"error":"interrupted..."` and the output
+so far, which this design relies on for cancellation, and `active_sessions` to `vm stop`:
 
 1. **`qnx-mac mcp build|serve|install`**, as in [Shipping](#shipping-and-installing), with the usage
    text, README (in its "Coding agents" section, the [Supported now and Future support
@@ -1183,17 +1194,33 @@ output so far, which this design relies on for cancellation):
    MCP server). The implementation worker writes the README part when the server ships.
    `.gitignore` gets `mcp/target/`.
 2. **Bounded run output.** `run --json` keeps all of the program's output in Perl's memory and prints
-   it in one line, so a program that prints gigabytes exhausts the Mac's memory. Add `--max-output
-   <bytes>` (keep the first quarter and the last three quarters of each of `output`, `stdout` and
-   `stderr`, and add `output_omitted_bytes`, `stdout_omitted_bytes`, `stderr_omitted_bytes`); the
-   server passes its `max_output_bytes`. New fields only, so nothing else changes.
+   it in one line, so a program that prints gigabytes exhausts the Mac's memory (fix-vm since moved
+   the output to files, but the line still holds all of it). Add `--max-output <bytes>` (keep the
+   first quarter and the last three quarters of each of `output`, `stdout` and `stderr`, and add
+   `output_omitted_bytes`, `stdout_omitted_bytes`, `stderr_omitted_bytes`); the server passes its
+   `max_output_bytes`. New fields only, so nothing else changes. *Done*: each field is cut as it is
+   read from its file, at line ends within 4 KiB of the cut and never inside a UTF-8 character,
+   with the line `[… <n> bytes left out by qnx-mac run --max-output …]` where the rest was, all
+   within `<bytes>` (at least 256); the three fields are present, 0 when nothing was cut,
+   whenever the option is given. `RunResult.pm` does the cutting for both back ends, which get the
+   limit in `QNX_MAC_RUN_MAX_OUTPUT`.
 3. **Ignore `SIGPIPE` in cleanup traps** (`run_cleanup`, `vm_start_cleanup`, `debug_cleanup`, and the
    Perl helpers' exits): with standard output closed, bash stops part-way through an EXIT trap that
-   writes to it **[tested]**, which would skip the rest of the cleanup.
+   writes to it **[tested]**, which would skip the rest of the cleanup. *Done*: each of the three
+   traps and `vm start`'s signal trap (`vm_interrupted`, which writes the JSON result, and whose
+   failed write no longer ends it through `set -e`) ignores `SIGPIPE` first, and `watch-console.pl`
+   and `vm-run.pl` ignore it while they print the result. Today's traps write only at the end, so
+   what SIGPIPE cost was the status: an interrupted run or `vm start` with its standard output
+   closed ended 141 instead of 143. `tests/run-host.sh` checks each case; `vm_start_cleanup` and
+   `debug_cleanup` write nothing on the paths it reaches, so theirs are guards. The helpers ignore
+   it only for the result, so that a run whose output nobody reads any more still ends as before.
 4. **Golden JSON for the server's tests**: `tests/cli.sh` and `tests/run-host.sh` write the JSON of
    `doctor`, `build`, `run` (one-shot and persistent, each exit status class), `vm start`, `vm stop`
    and `vm status` (each state) to `mcp/tests/golden/<command>-<case>.json`, and fail if a file
-   changes without being committed (`git diff --exit-code`).
+   changes without being committed (`git diff --exit-code`). *Done* by `tests/mcp-golden.sh` instead
+   ([Implementation decisions](#implementation-decisions), 15): 27 files, including `run
+   --max-output` in both modes, cut and not, runs interrupted with 143, 130 and 129, and an
+   interrupted `vm start`.
 5. Nothing else: `qnx-mac debug --interpreter mi2` already does what the server needs.
 
 ## Dependencies
@@ -1265,6 +1292,26 @@ in place above.
 15. **The goldens are written by a new script, `tests/mcp-golden.sh`**, rather than by
     `tests/cli.sh` and `tests/run-host.sh`, which were being changed on another branch; it copies
     `tests/run-host.sh`'s fakes. `qnx-mac mcp` is tested by `tests/mcp-cli.sh`.
+16. **`run --max-output` cuts within the limit, marker line included**, so the server, which
+    passes its own `max_output_bytes`, gets text it needn't cut again, and the marker it shows is
+    qnx-mac's. Only when invalid UTF-8 makes the text longer (each bad byte becomes three bytes of
+    U+FFFD) does the server cut again, with its own marker, and `omitted_bytes` adds the two.
+17. **`--max-output` is at least 256**, room for the marker and some output on each side; its three
+    `*_omitted_bytes` fields are present, 0 when nothing was cut, whenever it is given; the two
+    back ends get it in `QNX_MAC_RUN_MAX_OUTPUT` rather than as one more positional argument.
+18. **The Perl helpers ignore `SIGPIPE` only while they print the result**: a one-shot run whose
+    output nobody reads still ends at its first write to the closed pipe, as before, and qnx-mac
+    then reports it as its helper's failure.
+19. **`qnx_vm_stop` reports `active_sessions`**, qnx-mac's count of the runs and debug sessions that
+    stopping the VM ended, which fix-vm added to `vm stop --json`.
+20. **Claude Desktop's launch test uses the environment the app passes on**, read from the app
+    (`HOME`, `LOGNAME`, `PATH`, `SHELL`, `USER`), rather than everything launchd gives an app.
+21. **An interrupt that doesn't stop the program is a failed operation** with the state and a new
+    `note` field saying to call `qnx_debug_stop`, for the case fix-vscode found: after
+    `-break-delete` and `-exec-continue` in a two-thread program, no `*stopped` came for 120 s.
+    `qnx_debug_stop` still ends such a session within its 25 seconds (the client test
+    `a_program_that_never_stops_is_reported_and_its_session_still_ends_in_time`), and a session
+    nobody uses ends after its idle timeout.
 
 ## Decisions to confirm
 
@@ -1297,15 +1344,17 @@ Mac's QNX VMs:
   manual says;
 - the MI transcripts recorded from real QNX that the design puts in `mcp/tests/mi/`: the parser is
   tested on hand-written records from the GDB manual and on generated ones;
-- `qnx_run` against the real `bin/qnx-mac`, which doesn't take `--max-output` until "Bounded run
-  output" in [Changes to bin/qnx-mac](#changes-to-binqnx-mac) is done: until then every real run
-  fails with status 126, "unknown run option".
+- `qnx_run` against the real `bin/qnx-mac` and real QNX: `--max-output` is tested with
+  `tests/run-host.sh`'s fakes of QEMU and ssh, and the server with the fake qnx-mac;
+- Claude Desktop in the app: its protocol version, 60-second limit and environment are read from
+  its bundled code (5.1231.2), and the launch test starts the server as that code would, but only
+  the owner's trial runs it in the app.
 
 From the design:
 
-- Claude Desktop's protocol version, tool-call time limit and environment: it isn't installed here
-  yet, and the limit comes from issue reports. The trial settles them. (Cursor's 40-tool limit and
-  time limit, for later, come from its forum.)
+- Claude Desktop's protocol version, tool-call time limit and environment, now read from the app
+  (see [The clients](#the-clients)); the trial settles them. (Cursor's 40-tool limit and time
+  limit, for later, come from its forum.)
 - VS Code's Copilot agent: its protocol version and time limit, and that it reads
   `~/.copilot/mcp-config.json` and starts project servers in the workspace directory, are from its
   documentation only.
