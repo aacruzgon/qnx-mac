@@ -40,6 +40,8 @@ runs QNX.
 | `tests/` | Test scripts, the programs that run on QNX (`gonogo.c`, `gonogo.cpp`, `gonogo-shared.*`, `gonogo-atomic.c`, `sockets.c`, `vm-probe.c`, `debug/`), `fake-docker`, and `vscode-dap.pl`, the Debug Adapter Protocol client with which `vscode-core.sh` drives VS Code's C/C++ extension |
 | `tests/editor/` | Programs that `tests/editor.sh` checks with clangd: a pulse, a resource manager, ABI checks |
 | `tests/cmake/` | The project `tests/cmake.sh` builds with the toolchain file |
+| `share/qnx-mac/templates/` | The `qnx-mac new` templates (0BSD, so generated projects take any license), and `common/`, the files every project gets; their `README.md` explains placeholders and manifests |
+| `libexec/qnx-mac/new-project.pl` | `qnx-mac new`: checks the name, writes a template's files with its placeholders replaced, configures with CMake, runs `qnx-mac editor`, prints the result |
 | `examples/hello/` | A small program and Makefile |
 | `skills/qnx-mac/` | The Agent Skill for using qnx-mac; `.claude/skills/` and `.agents/skills/` link to it |
 | `mcp/` | The MCP server (`qnx-mac-mcp`), a Rust crate that `qnx-mac mcp` builds and runs; `mcp/tests/fake-qnx-mac` is the stand-in its tests drive it with, `mcp/tests/golden/` the JSON of the real `bin/qnx-mac` |
@@ -85,6 +87,7 @@ perl -c libexec/qnx-mac/debug-sources.pl
 perl -c libexec/qnx-mac/debug-input.pl
 perl -c libexec/qnx-mac/cargo-summary.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/core-store.pl
+perl -c libexec/qnx-mac/new-project.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/serial-bridge.pl
 perl -c tests/fake-serial-qemu
 perl -c tests/fake-serial-device
@@ -97,6 +100,7 @@ perl -c tests/vscode-dap.pl
 /bin/bash tests/editor.sh        # qnx-mac editor: clangd --check finds no errors; needs the target files
 /bin/bash tests/debug-host.sh    # qnx-mac debug with fake docker, QEMU and ssh; needs LLVM and the target files
 /bin/bash tests/cmake.sh         # the CMake toolchain file; skipped if cmake isn't installed
+/bin/bash tests/new.sh           # qnx-mac new: every template generated, built, read by clangd; needs the target files
 /bin/bash tests/cargo.sh         # qnx-mac cargo, with fakes, then real std builds (a minute or two); skips those without rustup and rust-src
 /bin/bash tests/mcp-cli.sh       # qnx-mac mcp build, serve and install, with a fake cargo
 /bin/bash tests/mcp-golden.sh    # qnx-mac's JSON for the MCP server: fails if mcp/tests/golden changed; needs LLVM and the target files

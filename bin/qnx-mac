@@ -190,6 +190,24 @@ Usage:
                                    clangd, turns off the Microsoft C/C++ extension's IntelliSense,
                                    and can debug a QNX program with qnx-mac debug
       --zed                        Also write .zed/debug.json, a debug configuration for Zed
+      --program <path>             The program the debug configurations name, relative to the
+                                   project (default: a.out)
+  qnx-mac new [options] <template> <name> [<directory>]
+                                   Write a QNX project from a template into <directory> (default:
+                                   ./<name>): CMake with qnx-mac's toolchain file and a qnx preset,
+                                   clangd's and VS Code's files, and tests that ctest runs on QNX
+                                   with qnx-mac run. The name is 1 to 32 characters, a lowercase
+                                   letter, then lowercase letters, digits, - and _. Exits 1 for a
+                                   bad name, an unknown template or a directory that exists and
+                                   isn't empty, 126 if the files couldn't be written; a failed
+                                   configure only warns
+  qnx-mac new --list [--json]      List the templates
+      --no-configure               Don't run cmake --preset qnx in the new project
+      --no-editor                  Don't write .clangd and .vscode/
+      --zed                        Also write .zed/debug.json, Zed's debug configuration
+      --force                      Write into a directory that isn't empty; a file already there
+                                   is never replaced
+      --json                       Print one JSON result
   qnx-mac mcp build                Build the MCP server for coding agents (needs Rust 1.92 or later)
   qnx-mac mcp serve [options]      Run the MCP server on standard input and output, as MCP clients
                                    do; never builds it
@@ -3140,7 +3158,7 @@ vscode_launch() {
       "id": "qnxProgram",
       "type": "promptString",
       "description": "QNX program to debug, relative to the project, built with -g",
-      "default": "a.out"
+      "default": $(json_string "${EDITOR_PROGRAM:-a.out}")
     },
     {
       "id": "qnxCore",
@@ -3163,7 +3181,7 @@ zed_debug() {
   local wrapper
   wrapper="$(json_string "$root/bin/qnx-gdb")"
   printf '%s. Debugs a QNX program with qnx-mac debug: start the\n' "$ZED_MARK"
-  printf '// persistent VM first (qnx-mac vm start). Replace a.out in gdb_args with your program'"'"'s path,\n'
+  printf '// persistent VM first (qnx-mac vm start). Replace %s in gdb_args with your program'"'"'s path,\n' "${EDITOR_PROGRAM:-a.out}"
   printf '// relative to the project, and put its arguments after it in gdb_args. Its output doesn'"'"'t reach Zed.\n'
   printf '// To keep qnx-mac editor from rewriting this file, delete this comment.\n'
   cat <<EOF
@@ -3175,7 +3193,7 @@ zed_debug() {
     "program": "$DEBUG_DAP_PROGRAM",
     "cwd": "/tmp",
     "gdb_path": $wrapper,
-    "gdb_args": ["-i=dap", "\$ZED_WORKTREE_ROOT/a.out"]
+    "gdb_args": ["-i=dap", $(json_string "\$ZED_WORKTREE_ROOT/${EDITOR_PROGRAM:-a.out}")]
   }
 ]
 EOF
@@ -3245,6 +3263,16 @@ editor() {
       --print) print=true ;;
       --vscode) vscode=true ;;
       --zed) zed=true ;;
+      --program | --program=*)
+        # The program VS Code's launch.json offers by default, and Zed's debug.json names.
+        if [[ "$1" == --program ]]; then
+          EDITOR_PROGRAM="${2:-}"
+          [[ $# -lt 2 ]] || shift
+        else
+          EDITOR_PROGRAM="${1#--program=}"
+        fi
+        [[ -n "$EDITOR_PROGRAM" && "$EDITOR_PROGRAM" != /* && "$EDITOR_PROGRAM" != *[[:cntrl:]]* ]] ||
+          die "--program needs the program's path relative to the project, such as build/hello" ;;
       --headers | --headers=*)
         if [[ "$1" == --headers ]]; then
           headers="${2:-}"
@@ -3677,6 +3705,14 @@ mcp_command() {
   esac
 }
 
+# ------------------------------------------------------------------------------------------------ new
+
+# qnx-mac new writes a project from a template in share/qnx-mac/templates; the Perl helper does the
+# work, and runs qnx-mac editor for the project's editor files.
+new_command() {
+  exec perl "$root/libexec/qnx-mac/new-project.pl" "$root" "$@"
+}
+
 # ------------------------------------------------------------------------------------------- commands
 
 # Sourced by a test that calls the internal functions directly: don't run a command.
@@ -3694,6 +3730,7 @@ case "${1:-help}" in
   cargo) shift; cargo_command "$@" ;;
   editor) shift; editor "$@" ;;
   mcp) shift; mcp_command "$@" ;;
+  new) shift; new_command "$@" ;;
   container)
     shift
     [[ $# -gt 0 ]] || die "usage: qnx-mac container <command> [args...]"
