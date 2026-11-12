@@ -122,7 +122,7 @@ unless you add `-DCMAKE_CROSSCOMPILING_EMULATOR="$(command -v qnx-mac);run"`, wh
 ## 4. Run on QNX
 
 ```sh
-qnx-mac run --json [--file <file>]... [--timeout <seconds>] <program> [args...]
+qnx-mac run --json [--file <file>]... [--timeout <seconds>] [--max-output <bytes>] <program> [args...]
 qnx-mac vm start|stop|status [--json]   # optional: a VM that stays running makes runs fast
 qnx-mac vm shell [-- <command> [args...]]
 ```
@@ -146,6 +146,7 @@ same status as `exit_code`, so `$?` works in scripts too.
 | `deploy_seconds` | Persistent VM only: time to copy the program in |
 | `error` | Only on 124, 125, 126 or an interrupt: what went wrong |
 | `console_tail` | Only when QNX didn't finish booting: its last console lines, to see how far it got |
+| `output_omitted_bytes`, `stdout_omitted_bytes`, `stderr_omitted_bytes` | Only with `--max-output <bytes>` (at least 256): the bytes left out of each field. A longer field keeps its first quarter and last three quarters, with a line `[… <n> bytes left out by qnx-mac run --max-output …]` where the rest was, in at most that many bytes. Use it for a program that may print a lot |
 
 | Exit status | Meaning | What to do |
 | --- | --- | --- |

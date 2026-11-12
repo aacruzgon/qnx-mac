@@ -11,6 +11,7 @@
 # error, write its own process id to <remote dir>/.qnx-mac-shell and the program's, which leads a
 # process group of its own, to <remote dir>/.qnx-mac-pid. Just before it gives its result,
 # vm-run.pl creates <run dir>/result, so that qnx-mac can tell when it was killed before that.
+# With json 1, QNX_MAC_RUN_MAX_OUTPUT, if set, bounds each output field (qnx-mac run --max-output).
 # Exit status: the program's, or 124 (timeout: the program is killed, the VM stays up), 125 (QEMU
 # stopped), 126 (qnx-mac couldn't run the program), or 130, 143 or 129 (interrupted by SIGINT,
 # SIGTERM or SIGHUP: the program is killed). If the process that started it dies, it kills the
@@ -321,7 +322,7 @@ if ($mode eq 'stop') {
     stop_remote_program();
     exit 0;
 }
-$spool = RunResult::Spool->new($run_dir) if $json;
+$spool = RunResult::Spool->new($run_dir, RunResult::max_output()) if $json;
 if (deploy()) {
     run_program();
 } elsif (!defined $status) {

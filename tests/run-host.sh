@@ -199,6 +199,25 @@ json_field() {
     my $v = $r->{$ARGV[0]}; print defined $v ? (JSON::PP::is_bool($v) ? ($v ? "true" : "false") : $v) : "null"' \
     "$1" < "$tmp/out" 2>/dev/null
 }
+# How a field of $tmp/out was cut by --max-output: "ok" if it is at most <max> bytes, has one marker
+# line whose count is <field>_omitted_bytes, and keeps the rest of the original's <total> bytes,
+# else what is wrong. Usage: cut_check <field> <max> <total>
+cut_check() {
+  perl -MJSON::PP -e 'local $/; my $r = JSON::PP->new->utf8->decode(<STDIN>); my ($field, $max, $total) = @ARGV;
+    my $text = $r->{$field}; utf8::encode($text);
+    my $omitted = $r->{"${field}_omitted_bytes"};
+    my @markers = $text =~ /^\[\xe2\x80\xa6 (\d+) bytes left out by qnx-mac run --max-output \xe2\x80\xa6\]\n/mg;
+    # The line end before the marker may be one it added.
+    my $added = $text =~ /\n\[\xe2\x80\xa6 \d+ bytes left out/ ? 1 : 0;
+    (my $kept = $text) =~ s/^\[\xe2\x80\xa6 \d+ bytes left out by qnx-mac run --max-output \xe2\x80\xa6\]\n//m;
+    my @wrong;
+    push @wrong, length($text) . " bytes" if length($text) > $max;
+    push @wrong, scalar(@markers) . " markers" if @markers != 1;
+    push @wrong, "marker says $markers[0], ${field}_omitted_bytes $omitted" if @markers && $markers[0] != ($omitted // -1);
+    my $sum = length($kept) + ($omitted // 0);
+    push @wrong, "kept " . length($kept) . " + omitted $omitted" if $sum != $total && $sum - $added != $total;
+    print @wrong ? join(", ", @wrong) : "ok"' "$1" "$2" "$3" < "$tmp/out" 2>&1
+}
 
 # QEMU stops early: 125 and the lock removed, also with a quote in QNX_MAC_HOME.
 FAKE_QEMU=die run "$tmp/prog"
@@ -231,6 +250,17 @@ check "with --json too, the install directory is on the library path" /system/qn
   "$(env -u LD_LIBRARY_PATH /bin/sh -c "$(sed -n '2,3p' "$home/vm/payload/.qnx-mac-run"); printf %s \"\$LD_LIBRARY_PATH\"")"
 FAKE_QEMU=exit:1 run --json "$tmp/prog"
 check "JSON signal for exit 1" null "$(json_field signal)"
+check "without --max-output, no *_omitted_bytes" null "$(json_field stdout_omitted_bytes)"
+# --max-output reaches the console watcher; output within it is whole, and says nothing was left out.
+FAKE_QEMU=exit:0 run --json --max-output 256 "$tmp/prog"
+check "one-shot --max-output: the run's status" 0 "$status"
+check "one-shot --max-output: short output is whole" "$(printf 'a\rb\n\xef\xbf\xbd\xef\xbf\xbd\nc\r')" "$(json_field stdout)"
+check "one-shot --max-output: nothing omitted" "0 0 0" \
+  "$(json_field output_omitted_bytes) $(json_field stdout_omitted_bytes) $(json_field stderr_omitted_bytes)"
+for bad in 255 0 abc 1e9 9999999999999999; do
+  run --json --max-output "$bad" "$tmp/prog"
+  check "--max-output $bad: refused" "126 --max-output needs a whole number of bytes, at least 256" "$status $(json_field error)"
+done
 
 # The virtual devices: QEMU hands out the virtio slots in reverse order, and the image's fixed
 # addresses need the disk, the network and the random number generator in that order.
@@ -355,6 +385,29 @@ mkdir -p "$tmp/spool"
 check "one-shot: 10 MB of output, all of it" "147456 16384" \
   "$(json_field stdout | grep -c .) $(json_field stderr | grep -c .)"
 check "one-shot: 10 MB of output in under 50 MB of memory" yes "$([[ "$(peak_rss "$tmp/time")" -lt 50 ]] && echo yes || echo "no: $(peak_rss "$tmp/time") MB")"
+# --max-output keeps the first quarter and the last three quarters of a longer field, at line ends,
+# with a marker line where the rest was, and still reads the output from files.
+QNX_MAC_RUN_MAX_OUTPUT=65536 /usr/bin/time -l perl "$root/libexec/qnx-mac/watch-console.pl" "$tmp/big-console.log" T $$ 60 0 1 "" \
+  "$tmp/mark" "$tmp/spool" >"$tmp/out" 2>"$tmp/time"
+check "one-shot --max-output: stdout cut" ok "$(cut_check stdout 65536 $((147456 * 64 - 1)))"
+check "one-shot --max-output: stderr cut" ok "$(cut_check stderr 65536 $((16384 * 64 - 1)))"
+check "one-shot --max-output: output cut" ok "$(cut_check output 65536 $((163840 * 64 - 1)))"
+check "one-shot --max-output: whole lines, the first and the last" "0 0000000000 0000163838" \
+  "$(json_field stdout | grep -cv -e '^[0-9]\{10\} 0\{52\}$' -e '^\[… [0-9]* bytes left out by qnx-mac run --max-output …\]$') $(json_field stdout | head -1 | cut -c1-10) $(json_field stdout | tail -1 | cut -c1-10)"
+check "one-shot --max-output: the head is a quarter" yes \
+  "$(n="$(json_field stdout | sed -n '/^\[… /q;p' | wc -c)"; [[ $n -gt 12000 && $n -le 16384 ]] && echo yes || echo "no: $n")"
+check "one-shot --max-output: in under 50 MB of memory" yes "$([[ "$(peak_rss "$tmp/time")" -lt 50 ]] && echo yes || echo "no: $(peak_rss "$tmp/time") MB")"
+# A cut never splits a UTF-8 character: 2- and 4-byte ones, without line ends to cut at, with each
+# head and tail size modulo 4.
+for char in 'é' '😀'; do
+  perl -e 'print $ARGV[0] x 3000' "$char" > "$tmp/utf8"
+  for max in 300 301 302 303 304 305 306 307; do
+    perl -I"$root/libexec/qnx-mac" -MRunResult=print_json_file -e 'print "{\"stdout\":"; print_json_file(\*STDOUT, @ARGV); print "}"' \
+      "$tmp/utf8" "$max" > "$tmp/out"
+    check "--max-output $max: $char isn't split" "$char" \
+      "$(json_field stdout | grep -v '^\[… ' | perl -CS -0777 -ne 's/\n//g; my %c = map { $_ => 1 } split //; print sort keys %c')"
+  done
+done
 
 # Many runs at once: exactly one result each, in valid JSON, and never more than one QEMU at a time.
 rm -rf "$home/vm"
@@ -549,6 +602,14 @@ FAKE_PROG=big FAKE_BIG_BYTES=10485760 QNX_MAC_HOME="$home" /usr/bin/time -l "$ro
   >"$tmp/out" 2>"$tmp/time"
 check "run: 10 MB of output, all of it" 10485760 "$(json_field stdout | wc -c | tr -d ' ')"
 check "run: 10 MB of output in under 50 MB of memory" yes "$([[ "$(peak_rss "$tmp/time")" -lt 50 ]] && echo yes || echo "no: $(peak_rss "$tmp/time") MB")"
+# --max-output in the VM: one 10 MB line is cut at character boundaries, still from files.
+FAKE_PROG=big FAKE_BIG_BYTES=10485760 QNX_MAC_HOME="$home" /usr/bin/time -l "$root/bin/qnx-mac" run --json --max-output 65536 \
+  "$tmp/prog" >"$tmp/out" 2>"$tmp/time"
+check "run --max-output: the run's status" 0 "$(json_field exit_code)"
+check "run --max-output: stdout cut" ok "$(cut_check stdout 65536 10485760)"
+check "run --max-output: output cut" ok "$(cut_check output 65536 10485765)"
+check "run --max-output: short stderr is whole" "done 0" "$(json_field stderr) $(json_field stderr_omitted_bytes)"
+check "run --max-output: in under 50 MB of memory" yes "$([[ "$(peak_rss "$tmp/time")" -lt 50 ]] && echo yes || echo "no: $(peak_rss "$tmp/time") MB")"
 
 # A crash keeps its status; a timeout kills the program on the VM and leaves the VM up.
 FAKE_PROG=exit:134 run --json "$tmp/prog"

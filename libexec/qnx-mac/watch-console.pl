@@ -10,6 +10,7 @@
 #   Just before it gives its result, it creates the file <result mark>, so that qnx-mac can tell
 #   when it was killed before that. With json 1, the program's output is kept in files in <spool
 #   directory> (a temporary one if none is given) until the result is printed, not in memory.
+#   QNX_MAC_RUN_MAX_OUTPUT, if set, bounds each output field (qnx-mac run --max-output).
 # Exit status: the program's, or 124 on timeout, or 125 if QEMU stopped before the program finished,
 # or 130, 143 or 129 if interrupted by SIGINT, SIGTERM or SIGHUP (qnx-mac then stops QEMU). If the
 # process that started it dies, it stops QEMU and exits without a result, since nobody is left to
@@ -49,7 +50,7 @@ my @recent;
 my $spool;
 if ($json) {
     $spool_dir = File::Temp::tempdir(CLEANUP => 1) unless defined $spool_dir && $spool_dir ne '';
-    $spool = RunResult::Spool->new($spool_dir);
+    $spool = RunResult::Spool->new($spool_dir, RunResult::max_output());
 }
 sub program_line {
     my ($stream, $line) = @_;
