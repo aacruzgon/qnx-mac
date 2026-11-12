@@ -11,6 +11,7 @@ pub mod cargo;
 pub mod core;
 pub mod debug;
 pub mod jobs;
+pub mod project;
 pub mod run;
 pub mod serial;
 pub mod setup;

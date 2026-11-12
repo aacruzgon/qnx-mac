@@ -63,7 +63,7 @@ bundled code (Claude Desktop 5.1231.2's, on 2026-11-11), and **[unverified]** me
 - The server calls `bin/qnx-mac` for everything, reading its `--json` output, and reimplements
   nothing. The debugger is `qnx-mac debug --interpreter mi2`, one child process per session, driven
   by a GDB/MI parser and a sans-I/O state machine.
-- 24 tools by default, 34 with the opt-in ones: a root command on QNX (`qnx_vm_shell`), raw GDB
+- 26 tools by default, 36 with the opt-in ones: a root command on QNX (`qnx_vm_shell`), raw GDB
   commands (`qnx_debug_console`) and the eight serial tools, which reach the user's hardware
   (`--allow-serial`), are listed only when the user turns them on in the server's command line.
 - `qnx-mac mcp build` builds it with cargo; `qnx-mac mcp serve` is what clients run;
@@ -214,7 +214,7 @@ Design consequences, the lowest common denominator:
 - tool names of letters, digits and `_`, prefixed `qnx_`, at most 25 characters, so
   `mcp__qnx-mac__<tool>` stays far below every limit and the names mean something in clients that
   show them without the server's name;
-- 24 tools by default, few enough for a client that caps the tools it shows (Cursor sends only 40,
+- 26 tools by default, few enough for a client that caps the tools it shows (Cursor sends only 40,
   for when it is supported);
 - an explicit `PATH` in every configuration, and a fallback in the server;
 - results as structured content and JSON text, with long text cut to a limit that fits Claude Code's
@@ -412,11 +412,13 @@ mcp/
                      the one shutdown path; how results become tool results
     schema.rs        the tools' JSON schemas, with every nested type written in place
     tools/           one module per tool family: setup.rs (doctor, status), vm.rs (with the shell),
-                     build.rs, run.rs, jobs.rs, debug.rs, serial.rs (opt-in); parameter and output
+                     build.rs, run.rs, jobs.rs, debug.rs, serial.rs (opt-in), project.rs (templates);
+                     parameter and output
                      types with schemas;
                      advice.rs, where an error gets the sentence that names the next tool
     cli.rs           runs bin/qnx-mac and parses its JSON into typed results (the goldens' reader)
     serial.rs        the typed results of vm serial and serial, and the {ok, error?, ...} reply
+    project.rs       the typed results of qnx-mac new, and the project name's rule
     jobs.rs          the job table (sans-I/O) and the tokio task that owns each job's qnx-mac
     ids.rs           session and job ids
     debug/
@@ -433,7 +435,7 @@ mcp/
     install.rs       qnx-mac mcp install: client configuration files
   tests/
     fake-qnx-mac     a Perl stand-in for bin/qnx-mac (run, vm, build, doctor, debug with a scripted GDB/MI;
-                     vm serial and serial answer from the serial goldens)
+                     vm serial, serial and new answer from the serial and new goldens)
     golden/          JSON from the real bin/qnx-mac, written by tests/mcp-golden.sh
     golden.rs        the server's types parse every golden and keep every field
     support/         starting the built server as clients do, with rmcp's client
@@ -610,13 +612,14 @@ errors is the same (`ok: false`, `diagnostics`).
 
 | Tool | readOnly | destructive | idempotent |
 | --- | --- | --- | --- |
-| `qnx_doctor`, `qnx_status`, `qnx_vm_processes`, `qnx_job_wait`, `qnx_debug_wait`, `qnx_debug_stack`, `qnx_debug_variables`, `qnx_debug_memory`, `qnx_core_list`, `qnx_core_show` | true | false | true |
+| `qnx_doctor`, `qnx_status`, `qnx_vm_processes`, `qnx_job_wait`, `qnx_debug_wait`, `qnx_debug_stack`, `qnx_debug_variables`, `qnx_debug_memory`, `qnx_core_list`, `qnx_core_show`, `qnx_project_templates` | true | false | true |
 | `qnx_vm_start` | false | false | true |
 | `qnx_vm_stop`, `qnx_debug_stop`, `qnx_core_delete` | false | true | true |
 | `qnx_job_cancel` | false | true | true |
 | `qnx_build`, `qnx_cargo_build` | false | false | true |
 | `qnx_cargo_test` | false | false | false |
 | `qnx_run`, `qnx_debug_start`, `qnx_debug_resume`, `qnx_debug_interrupt`, `qnx_debug_breakpoint`, `qnx_debug_evaluate` | false | false | false |
+| `qnx_project_new` | false | false | false |
 | `qnx_vm_shell`, `qnx_debug_console` (opt-in) | false | true | false |
 | `qnx_serial_list`, `qnx_serial_info` (opt-in) | true | false | true |
 | `qnx_serial_attach`, `qnx_serial_record`, `qnx_serial_replay`, `qnx_serial_step` (opt-in) | false | false | false |
@@ -809,6 +812,38 @@ boot) and reports what it got so far; then waits up to 15 seconds for that resul
 
 - **Input**: `job`.
 - **Output**: the job reply, `state: cancelled`, with the result if qnx-mac printed one.
+
+### qnx_project_templates
+
+Lists the templates `qnx_project_new` writes projects from ([design](design/new.md)). Calls
+`qnx-mac new --list --json`.
+
+- **Input**: none.
+- **Output**: `{ok, templates: [{name, version, description, programs, tests}]}`, in `--list`'s
+  order (`resmgr`, `msg`, `timer`, `sensor`, `c`, `cpp`); `programs` and `tests` have `@name@`
+  for the project's name.
+
+### qnx_project_new
+
+Writes a QNX project from a template: CMake with a `qnx` preset, clangd's and VS Code's files, a
+README and tests that `ctest` runs on QNX; configured once if CMake is installed. Calls `qnx-mac new
+--json -- <template> <name> <directory>` (a few seconds, within the quick-command limit).
+
+- **Input**: `template` (a name from `qnx_project_templates`), `name` (1 to 32 characters, a lowercase
+  letter, then lowercase letters, digits, `-` and `_`), `directory?` (a path inside a root, default
+  `<name>` in the first root).
+- **Output**: `qnx-mac new --json`'s result: `{ok, template, template_version, name, directory,
+  files, kept, configured, configure_error, editor: {clangd, vscode, zed}, editor_error, next}`.
+- The directory must not exist, or be empty: the server checks before calling qnx-mac and never
+  passes `--force`, so nothing of the user's is touched. A new directory is checked as a new build
+  output is ([Paths](#paths)): no `..`, no dot-directory.
+- `qnx_build` takes compiler arguments, not CMake, so the description gives the CMake commands
+  (`cmake --build --preset qnx`, `ctest --preset qnx`) for a model with a shell; without one,
+  `qnx_run` runs a program from the project's `build/` once it is built.
+- **Errors**: refusal for a bad name, an unknown template (naming the templates), or a directory
+  outside the roots or with files in it; failed operation if qnx-mac says `ok: false` (the
+  directory appeared meanwhile, or the files couldn't be written). A failed configure or editor
+  step is a normal result with `configure_error` or `editor_error`.
 
 ### qnx_vm_shell (opt-in: `--allow-vm-shell`)
 
@@ -1185,7 +1220,7 @@ session ended: ..." rather than "unknown session".
 ### Paths
 
 Every path from the client (a program, `files`, a core file on the Mac, build inputs and outputs,
-`cwd`) is checked in `paths.rs`:
+`cwd`, a new project's directory) is checked in `paths.rs`:
 
 1. Refuse control characters and NUL. Relative paths are resolved against the first root (for builds,
    against `cwd`).
@@ -1343,7 +1378,9 @@ size, writing a marker file when it gets `SIGTERM` and printing an interrupted r
 `doctor --json`; `cargo --json` (a build, compiler errors, qnx-mac's refusal, failing tests, a
 test that prints 100,000 bytes); `vm serial` and `serial`, answering from the `serial-*.json`
 goldens (a device named `/dev/cu.busy` is refused as taken, and `serial record` lasts
-`FAKE_RECORD_SECONDS` and ends on `SIGTERM` with `stopped_by: "signal"`); and `debug --interpreter mi2` with a scripted GDB/MI responder: prompt after a delay,
+`FAKE_RECORD_SECONDS` and ends on `SIGTERM` with `stopped_by: "signal"`); `new`, answering from
+the `new-*.json` goldens with the template, name and directory asked for (an unknown template is
+refused); and `debug --interpreter mi2` with a scripted GDB/MI responder: prompt after a delay,
 `-break-insert`, `-exec-run` with a stop later, `-exec-continue` with or without a stop,
 `-exec-interrupt` with a `SIGINT` stop, an exit, dying mid-command, never answering, and reporting
 how it ended (end of input, `SIGTERM`) in a marker file. These tests start the real binary and talk

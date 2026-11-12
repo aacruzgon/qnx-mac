@@ -157,7 +157,7 @@ async fn tools_are_listed_in_both_eras_with_schemas_and_annotations() {
         launch.era = era;
         let server = Server::start(launch).await;
         let tools = server.client.list_all_tools().await.unwrap();
-        assert_eq!(tools.len(), 24, "{era:?}");
+        assert_eq!(tools.len(), 26, "{era:?}");
         for tool in &tools {
             assert!(tool.output_schema.is_some(), "{}", tool.name);
             assert_eq!(
@@ -214,7 +214,7 @@ async fn opt_in_tools_need_their_flags() {
         .into_iter()
         .map(|t| t.name.into_owned())
         .collect();
-    assert_eq!(names.len(), 26);
+    assert_eq!(names.len(), 28);
     assert!(names.contains(&"qnx_vm_shell".into()) && names.contains(&"qnx_debug_console".into()));
     assert!(!names.iter().any(|name| name.starts_with("qnx_serial_")));
     server.close().await;
@@ -1042,7 +1042,7 @@ async fn serial_tools_are_listed_only_with_allow_serial() {
         .into_iter()
         .map(|t| t.name.into_owned())
         .collect();
-    assert_eq!(names.len(), 32, "{names:?}");
+    assert_eq!(names.len(), 34, "{names:?}");
     assert_eq!(
         names
             .iter()
@@ -2526,7 +2526,7 @@ async fn claude_desktop_starts_what_install_writes() {
             started.elapsed() < Duration::from_secs(5),
             "start-up is fast"
         );
-        assert_eq!(server.client.list_all_tools().await.unwrap().len(), 24);
+        assert_eq!(server.client.list_all_tools().await.unwrap().len(), 26);
         let doctor = server.call("qnx_doctor", json!({})).await;
         let checks = content(&doctor)["checks"].clone();
         let roots = checks
@@ -2554,4 +2554,96 @@ async fn claude_desktop_starts_what_install_writes() {
             assert!(!has_any || log.contains("added to PATH"), "{log}");
         }
     }
+}
+
+// ------------------------------------------------------------------------------------- projects
+
+#[tokio::test(flavor = "multi_thread")]
+async fn projects_start_from_a_template_in_a_new_directory_inside_a_root() {
+    let fixture = fixture();
+    let server = fixture.start(&[], &[]).await;
+
+    let list = server.call("qnx_project_templates", json!({})).await;
+    assert!(!is_error(&list), "{}", text(&list));
+    assert_eq!(content(&list)["templates"][0]["name"], "resmgr");
+    assert_eq!(content(&list)["templates"][3]["name"], "sensor");
+    assert_eq!(
+        fixture.calls().last().unwrap(),
+        &["new", "--list", "--json"]
+    );
+
+    // The default directory is the name, in the first root.
+    let created = server
+        .call(
+            "qnx_project_new",
+            json!({"template": "sensor", "name": "probe"}),
+        )
+        .await;
+    assert!(!is_error(&created), "{}", text(&created));
+    let directory = fixture.root.join("probe").display().to_string();
+    assert_eq!(content(&created)["ok"], true);
+    assert_eq!(content(&created)["template"], "sensor");
+    assert_eq!(content(&created)["directory"], directory.as_str());
+    assert_eq!(
+        fixture.calls().last().unwrap(),
+        &["new", "--json", "--", "sensor", "probe", &directory]
+    );
+
+    // Nothing of the user's is touched: a directory with files is refused before qnx-mac runs.
+    let calls = fixture.calls().len();
+    let again = server
+        .call(
+            "qnx_project_new",
+            json!({"template": "sensor", "name": "probe"}),
+        )
+        .await;
+    assert!(
+        is_error(&again) && text(&again).contains("isn't an empty directory"),
+        "{}",
+        text(&again)
+    );
+    // An empty directory is fine, and so is a new one below it.
+    std::fs::create_dir(fixture.root.join("empty")).unwrap();
+    let empty = server
+        .call(
+            "qnx_project_new",
+            json!({"template": "c", "name": "probe", "directory": "empty"}),
+        )
+        .await;
+    assert!(!is_error(&empty), "{}", text(&empty));
+
+    for (arguments, refused) in [
+        (
+            json!({"template": "c", "name": "probe", "directory": "/tmp/elsewhere"}),
+            "outside the server's root",
+        ),
+        (
+            json!({"template": "c", "name": "probe", "directory": ".hidden/probe"}),
+            "dot",
+        ),
+        (
+            json!({"template": "c", "name": "Probe"}),
+            "lowercase letter first",
+        ),
+        (
+            json!({"template": "nope", "name": "probe"}),
+            "resmgr, msg, timer, sensor, c, cpp",
+        ),
+    ] {
+        let result = server.call("qnx_project_new", arguments.clone()).await;
+        assert!(is_error(&result), "{arguments}: {}", text(&result));
+        assert!(
+            text(&result).contains(refused),
+            "{arguments}: {}",
+            text(&result)
+        );
+    }
+    // Refusals run nothing but the listing.
+    let ran: Vec<Vec<String>> = fixture.calls()[calls..]
+        .iter()
+        .filter(|call| !call.iter().any(|word| word == "--list"))
+        .cloned()
+        .collect();
+    assert_eq!(ran.len(), 1, "{ran:?}");
+    server.close().await;
 }

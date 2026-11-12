@@ -1,5 +1,5 @@
 #!/usr/bin/perl
-# A stand-in for bin/qnx-mac in the MCP server's tests: doctor, vm, build, run, cargo, debug and mcp serve,
+# A stand-in for bin/qnx-mac in the MCP server's tests: doctor, vm, build, run, cargo, debug, new and mcp serve,
 # each printing what the real script prints with --json, so the server can be tested without QNX,
 # docker or QEMU. debug --interpreter mi2 answers GDB/MI as GDB does through qnx-mac's
 # debug-input.pl, from a script of a two-thread program (tests/debug/threads.cpp).
@@ -32,8 +32,9 @@
 #   FAKE_DEBUG_INTERRUPT=ignore  -exec-interrupt is answered but the program never stops, as GDB on
 #                                QNX has been seen to do
 #   FAKE_RECORD_SECONDS=<s>      serial record takes this long, or until SIGTERM
-# vm serial and serial print the golden files tests/golden/serial-*.json (FAKE_GOLDEN: their directory),
-# and core list, show and rm the golden files core-*.json: core show nosuch gives core-refused.
+# vm serial, serial and new print the golden files tests/golden/serial-*.json and new-*.json (FAKE_GOLDEN:
+# their directory), and core list, show and rm the golden files core-*.json: core show nosuch gives
+# core-refused.
 # Markers in $FAKE_DIR: run-got-term, shell-got-term, record-got-term, and debug.log, with one "<pid> <event>" line
 # per debug event: start, guard, interrupt, detach, gdb-exit, eof, term.
 use strict;
@@ -209,6 +210,19 @@ sub serial_answer {
     }
     print STDERR "fake-qnx-mac: unknown $what command $sub\n";
     exit 2;
+}
+
+# new: the goldens of tests/golden/, with the template, name and directory asked for. The directory
+# gets a CMakeLists.txt, as the real command writes one; an unknown template is refused.
+if ($command eq 'new') {
+    golden('new-list') if grep { $_ eq '--list' } @ARGV;
+    my @words = grep { !/^--/ } @ARGV;
+    my ($template, $name, $directory) = @words;
+    golden('new-refused') unless ($template // '') =~ /^(resmgr|msg|timer|sensor|c|cpp)$/;
+    mkdir($directory) or die "fake-qnx-mac: $directory: $!\n" unless -d $directory;
+    open(my $fh, '>', "$directory/CMakeLists.txt") or die "fake-qnx-mac: $directory: $!\n";
+    close($fh);
+    golden('new-project', template => $template, name => $name, directory => $directory);
 }
 
 if ($command eq 'build') {

@@ -1,0 +1,4 @@
+{
+   "error" : "unknown template: nope (the templates are resmgr, msg, timer, sensor, c, cpp; qnx-mac new --list describes them)",
+   "ok" : false
+}

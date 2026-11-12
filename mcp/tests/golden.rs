@@ -14,6 +14,7 @@ use qnx_mac_mcp::cli::{
     self, BuildReport, CargoReport, DoctorReport, RunReport, VmOutcome, VmStatus, VmStopped,
 };
 use qnx_mac_mcp::core::{self as core_json, CoreList, CoreRemoved, CoreShow};
+use qnx_mac_mcp::project::{self, ProjectCreated, TemplateList};
 use qnx_mac_mcp::serial::{
     self as serial_json, SerialAttached, SerialDetached, SerialInfo, SerialList, SerialRecorded,
     SerialReplay, SerialReset, SerialStep,
@@ -112,6 +113,14 @@ fn reserialized(name: &str, bytes: &[u8]) -> Value {
             )),
             other => panic!("{name}: no type reads serial {other}; add one to this test"),
         }
+    } else if name.starts_with("new-list") {
+        to_value(serde_json::to_value(
+            project::parse::<TemplateList>("new --list", bytes).unwrap(),
+        ))
+    } else if name.starts_with("new-") {
+        to_value(serde_json::to_value(
+            project::parse::<ProjectCreated>("new", bytes).unwrap(),
+        ))
     } else {
         panic!("{name}: no type reads this golden; add one to this test");
     }
@@ -147,6 +156,9 @@ fn the_types_read_every_golden_and_keep_every_field() {
         "serial-info",
         "serial-replay",
         "serial-step",
+        "new-list",
+        "new-project",
+        "new-refused",
     ] {
         assert!(
             names.iter().any(|name| name.starts_with(prefix)),

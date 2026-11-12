@@ -1,0 +1,34 @@
+{
+   "configure_error" : "cmake isn't installed (brew install cmake), so the project wasn't configured",
+   "configured" : false,
+   "directory" : "/private/tmp/qnx-mac-golden/new/probe",
+   "editor" : {
+      "clangd" : false,
+      "vscode" : false,
+      "zed" : false
+   },
+   "editor_error" : null,
+   "files" : [
+      ".gitignore",
+      ".qnx-mac-template",
+      "CMakeLists.txt",
+      "CMakePresets.json",
+      "README.md",
+      "cmake/qnx-mac.cmake",
+      "cmake/qnx-mac.local.cmake",
+      "include/probe.h",
+      "src/probe.c",
+      "tests/probe_test.c"
+   ],
+   "kept" : [],
+   "name" : "probe",
+   "next" : [
+      "cmake --preset qnx",
+      "cmake --build --preset qnx",
+      "qnx-mac vm start",
+      "ctest --preset qnx"
+   ],
+   "ok" : true,
+   "template" : "sensor",
+   "template_version" : 1
+}

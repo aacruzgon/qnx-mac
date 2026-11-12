@@ -1,6 +1,6 @@
 #!/bin/bash
 # Writes mcp/tests/golden/: the JSON that the real bin/qnx-mac prints with --json for doctor, build,
-# run, cargo and vm, which the MCP server's Rust types parse (docs/rust-style.md, rule 30; mcp/tests/golden.rs
+# run, cargo, vm, serial and new, which the MCP server's Rust types parse (docs/rust-style.md, rule 30; mcp/tests/golden.rs
 # checks that they keep every field). Like tests/cli.sh and tests/run-host.sh, it runs qnx-mac with
 # fake docker, QEMU, ssh and scp, so nothing boots; the build cases and the program the run cases
 # use need LLVM and the target files. Values that differ between runs and Macs (times, process ids,
@@ -467,6 +467,17 @@ write serial-list-last-replay "$tmp/out"
 sq vm stop --json
 sq serial record --json "$sd/a0" --output "$sd/record.pcapng" --baud 460800 --label A0 --duration 1
 write serial-record "$tmp/out"
+
+# ---------------------------------------------------------------------------------------------- new
+# The list, a project (without cmake on PATH and without the editor files, so that the result is the
+# same on every Mac), and a refusal.
+"$qnx_mac" new --list --json > "$tmp/out"
+write new-list "$tmp/out"
+mkdir -p "$tmp/new"
+env PATH=/usr/bin:/bin "$qnx_mac" new --json --no-editor sensor probe "$tmp/new/probe" > "$tmp/out"
+write new-project "$tmp/out"
+"$qnx_mac" new --json nope probe "$tmp/new/unknown" > "$tmp/out"
+write new-refused "$tmp/out"
 
 # Every file here is one this script writes: a golden left from an old case is a mistake.
 for file in "$golden"/*.json; do
