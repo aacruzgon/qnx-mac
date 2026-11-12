@@ -116,8 +116,16 @@ if mode == "vscode":
 else:
     command_line = [qnx_mac, "debug", "--interpreter", mode, *extra, program, *([pause_arg] if pause_arg else []), *extra_args]
 
-# If qnx-mac exits early, writing to it fails: report what it said instead of a traceback.
+# If qnx-mac exits early, writing to it fails: report what it said instead of a traceback, and keep the
+# lines it printed (vscode).
+def write_log():
+    if log_file:
+        with open(log_file, "w") as f:
+            f.writelines(l + "\n" for l in globals().get("record", []) if l is not None)
+
+
 sys.excepthook = lambda *exc: (
+    write_log(),
     print(json.dumps({"mode": mode, "fatal": repr(exc[1]), "stderr": "".join(stderr_lines)[-2000:], "qnx_mac_status": proc.poll(), "failures": failures}, indent=2)),
     sys.exit(1),
 )
@@ -307,9 +315,7 @@ if mode in ("mi2", "vscode"):
             return got
 
         def finish():
-            if log_file:
-                with open(log_file, "w") as f:
-                    f.writelines(l + "\n" for l in record if l is not None)
+            write_log()
             if failures:
                 result["last_lines"] = [l for l in record[-20:] if l is not None]
             proc.stdin.close()
