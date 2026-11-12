@@ -169,6 +169,13 @@ case "${FAKE_PROG:-exit:0}" in
 esac
 EOF
 chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog"
+# Runs a command with its standard output a pipe whose reader has gone, as when a client that ran
+# qnx-mac exits. Usage: $tmp/closed-stdout <command> [args...]
+cat > "$tmp/closed-stdout" <<'EOF'
+#!/usr/bin/perl
+pipe(my $r, my $w) or die; close $r; open(STDOUT, '>&', $w) or die; close $w; exec @ARGV or die "$ARGV[0]: $!\n";
+EOF
+chmod +x "$tmp/closed-stdout"
 mkdir -p "$tmp/remote"
 export PATH="$tmp/bin:$PATH" FAKE_DIR="$tmp" FAKE_QEMU=die
 
@@ -448,8 +455,11 @@ interrupt_oneshot() {
   local signal="$1" target="$2" delay="$3"
   shift 3
   rm -f "$tmp/qemu-pid"
+  # INTERRUPT_STDOUT=closed runs it with its standard output closed.
+  local wrap=()
+  [[ "${INTERRUPT_STDOUT:-}" != closed ]] || wrap=("$tmp/closed-stdout")
   perl -e 'setpgrp(0, 0); exec @ARGV' /bin/bash -c 'QNX_MAC_HOME="$1" exec "${@:2}"' _ "$home" \
-    "$root/bin/qnx-mac" run "$@" "$tmp/prog" >"$tmp/out" 2>"$tmp/err" &
+    ${wrap[@]+"${wrap[@]}"} "$root/bin/qnx-mac" run "$@" "$tmp/prog" >"$tmp/out" 2>"$tmp/err" &
   local runner=$!
   sleep "$delay"
   case "$target" in
@@ -478,6 +488,15 @@ check "one-shot, kill -9 of watch-console.pl: 126" 126 "$status"
 check "one-shot, kill -9 of watch-console.pl: one JSON result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
 check "one-shot, kill -9 of watch-console.pl: says so" 1 "$(grep -c 'watch-console.pl stopped' "$tmp/out")"
 check "one-shot, kill -9 of watch-console.pl: QEMU stopped" stopped "$(qemu_left)"
+# With its standard output closed, an interrupted run still cleans up and exits with the signal's
+# status: the result it can't write ends neither qnx-mac's EXIT trap nor the watcher with SIGPIPE.
+FAKE_DOCKER_SLEEP=5 FAKE_QEMU=hang INTERRUPT_STDOUT=closed interrupt_oneshot TERM process 1 --json
+check "one-shot, stdout closed, SIGTERM during the image build: 143" 143 "$status"
+check "one-shot, stdout closed, SIGTERM during the image build: lock removed" removed "$(lock)"
+FAKE_QEMU=hang INTERRUPT_STDOUT=closed interrupt_oneshot TERM process 1 --json
+check "one-shot, stdout closed, SIGTERM while booting: 143" 143 "$status"
+check "one-shot, stdout closed, SIGTERM while booting: QEMU stopped" stopped "$(qemu_left)"
+check "one-shot, stdout closed, SIGTERM while booting: lock removed" removed "$(lock)"
 sleep 0.3
 check "one-shot, SIGTERM during the image build: the build is stopped" "" "$(pgrep -f "$tmp/bin/docker .*mkqnximage")"
 
@@ -633,8 +652,10 @@ interrupt() {
   local signal="$1" target="$2" i
   shift 2
   rm -f "$tmp/fake-prog-pid"
+  local wrap=()    # as in interrupt_oneshot
+  [[ "${INTERRUPT_STDOUT:-}" != closed ]] || wrap=("$tmp/closed-stdout")
   perl -e 'setpgrp(0, 0); exec @ARGV' /bin/bash -c 'QNX_MAC_HOME="$1" FAKE_PROG=sleep exec "${@:2}"' _ "$home" \
-    "$root/bin/qnx-mac" run "$@" "$tmp/prog" >"$tmp/out" 2>"$tmp/err" &
+    ${wrap[@]+"${wrap[@]}"} "$root/bin/qnx-mac" run "$@" "$tmp/prog" >"$tmp/out" 2>"$tmp/err" &
   local runner=$!
   for i in $(seq 1 50); do [[ -s "$tmp/fake-prog-pid" ]] && break; sleep 0.1; done
   case "$target" in
@@ -664,6 +685,9 @@ for case in "INT group 130 interrupted" "TERM process 143 interrupted_by_SIGTERM
   check "SIG$signal during a run: the output so far" waiting "$(json_field stdout)"
   check "SIG$signal during a run: nothing left" "" "$(leftovers)"
 done
+INTERRUPT_STDOUT=closed interrupt TERM process --json
+check "stdout closed, SIGTERM during a run: 143" 143 "$status"
+check "stdout closed, SIGTERM during a run: nothing left" "" "$(leftovers)"
 interrupt TERM process
 check "SIGTERM without --json: 143" 143 "$status"
 check "SIGTERM without --json: says so" 1 "$(grep -c 'qnx-mac: interrupted by SIGTERM' "$tmp/err")"
@@ -967,6 +991,19 @@ for case in "INT 130 0.2" "INT 130 0.5" "INT 130 0.9" "TERM 143 0.5" "HUP 129 0.
   check "SIG$signal while booting (after ${delay}s), --json: one result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
   check "SIG$signal while booting (after ${delay}s): QEMU stopped" stopped "$(sleep 0.3; qemu_left2 "$pid")"
 done
+# The same with standard output closed: vm start's signal trap writes the result, then exits.
+rm -f "$tmp/qemu-pid"
+FAKE_SSH=down FAKE_QEMU=hang QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot" "$tmp/closed-stdout" \
+  "$root/bin/qnx-mac" vm start --json 2>"$tmp/err" &
+starter=$!
+for _ in $(seq 1 30); do [[ -e "$tmp/qemu-pid" && -e "$vm/state" ]] && break; sleep 0.1; done
+sleep 0.5
+pid="$(cat "$tmp/qemu-pid")"
+kill -TERM "$starter"
+wait "$starter" 2>/dev/null
+check "stdout closed, SIGTERM while booting: 143" 143 "$?"
+check "stdout closed, SIGTERM while booting: QEMU stopped" stopped "$(sleep 0.3; qemu_left2 "$pid")"
+check "stdout closed, SIGTERM while booting: state gone" no "$([[ -e "$vm/state" ]] && echo yes || echo no)"
 
 # QEMU runs in a session of its own: Ctrl-C or a hangup meant for the terminal, or for a script that
 # ran vm start earlier, doesn't reach the VM.

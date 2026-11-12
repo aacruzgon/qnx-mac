@@ -343,6 +343,8 @@ $signal = !defined $failure ? signal_name($status) : undef;
 my $end = time;
 my $run_seconds = defined $program_started ? $end - $program_started : undef;
 
+# A reader gone (standard output closed) mustn't turn the run's status into SIGPIPE's.
+$SIG{PIPE} = 'IGNORE';
 if ($json) {
     # Each output field is written straight from its file, without the last newline.
     $| = 0;

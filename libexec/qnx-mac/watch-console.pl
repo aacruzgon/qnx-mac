@@ -152,6 +152,8 @@ if (defined $result_mark) {
     if (open(my $mark, ">", $result_mark)) { close $mark }
 }
 
+# A reader gone (standard output closed) mustn't turn the run's status into SIGPIPE's.
+$SIG{PIPE} = 'IGNORE';
 my $end = time;
 if ($json) {
     # Each output field is written straight from its file.

@@ -566,7 +566,9 @@ stop_orphan_qemu() {
 # can't report its program's status, so anything other than an interrupt becomes 126.
 run_cleanup() {
   local status=$?
-  trap '' INT TERM HUP
+  # With standard output closed (its reader gone), the write below would end this trap with SIGPIPE
+  # and the wrong status; ignored, the write just fails.
+  trap '' INT TERM HUP PIPE
   if [[ -n "${RUN_CHILD:-}" ]]; then
     [[ "${RUN_CHILD_FUNCTION:-0}" == 0 ]] || pkill -TERM -P "$RUN_CHILD" 2>/dev/null || true
     kill -TERM "$RUN_CHILD" 2>/dev/null || true
@@ -1275,9 +1277,10 @@ vm_fail() {
 
 # Ends vm start after a signal: 130 (SIGINT), 143 (SIGTERM) or 129 (SIGHUP). Usage: vm_interrupted <status>
 vm_interrupted() {
+  trap '' PIPE    # as in run_cleanup: a reader gone mustn't end this before the exit
   VM_RESULT=1
   if [[ "${VM_JSON:-0}" == 1 ]]; then
-    printf '{"ok":false,"error":"interrupted"}\n' >&6
+    printf '{"ok":false,"error":"interrupted"}\n' >&6 || true
   fi
   exit "$1"
 }
@@ -1286,6 +1289,7 @@ vm_interrupted() {
 # QEMU; nothing here may fail.
 vm_start_cleanup() {
   local status=$?
+  trap '' PIPE    # as in run_cleanup
   # An image build still running: docker passes SIGTERM on to the container.
   if [[ -n "${VM_BUILD_PID:-}" ]]; then
     pkill -TERM -P "$VM_BUILD_PID" 2>/dev/null || true
@@ -1739,6 +1743,7 @@ debug_teardown() {
 debug_cleanup() {
   local status=$?
   trap - EXIT INT TERM HUP
+  trap '' PIPE    # as in run_cleanup: nothing here writes today, but the teardown must finish
   if [[ -n "${DEBUG_WATCHDOG:-}" ]]; then
     kill "$DEBUG_WATCHDOG" 2>/dev/null || true
   fi
