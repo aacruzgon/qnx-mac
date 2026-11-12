@@ -1,5 +1,6 @@
 {
    "boot_seconds" : 0,
+   "core" : null,
    "deploy_seconds" : 0.25,
    "error" : "interrupted",
    "exit_code" : 130,
@@ -7,6 +8,7 @@
    "output" : "waiting",
    "run_seconds" : 0.5,
    "signal" : null,
+   "signal_source" : null,
    "stderr" : "",
    "stdout" : "waiting",
    "vm" : "persistent"

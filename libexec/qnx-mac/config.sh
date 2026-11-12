@@ -15,6 +15,11 @@ unset qnx_mac_one qnx_mac_two
 # copies from your licensed SDP. They never go in this repository.
 QNX_MAC_SYSROOT="${QNX_MAC_SYSROOT:-$QNX_MAC_HOME/qnx800}"
 
+# The core store, where qnx-mac run keeps a crashed program's core file and qnx-mac core reads them.
+# A core holds the process's memory, so keep it outside every project. Tests point it at a store of
+# their own, so that they never write to yours.
+QNX_MAC_CORE_STORE="${QNX_MAC_CORE_STORE:-$QNX_MAC_HOME/cores}"
+
 # Stock LLVM from Homebrew: `brew install llvm lld`.
 QNX_MAC_LLVM="${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}"
 QNX_MAC_LLD="${QNX_MAC_LLD:-/opt/homebrew/opt/lld}"

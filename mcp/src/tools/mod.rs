@@ -8,6 +8,7 @@
 pub mod advice;
 pub mod build;
 pub mod cargo;
+pub mod core;
 pub mod debug;
 pub mod jobs;
 pub mod run;

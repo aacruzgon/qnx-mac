@@ -7,6 +7,9 @@
 # VS Code settings that --vscode writes. Runs on the Mac only, without QEMU: it needs Homebrew's
 # clangd and the target files from `qnx-mac setup`. Exits 0 when every check passes.
 set -euo pipefail
+# Ctrl-C, or SIGINT to this script alone, ends the test: bash would otherwise only end the
+# command running and carry on. The EXIT trap still cleans up.
+trap 'exit 130' INT
 
 # The physical path: qnx-mac names its own files with readlink -f, so a checkout reached through a
 # symlink must compare as the same directory.
@@ -363,9 +366,25 @@ c = d["configurations"][0]
 steps = c["customLaunchSetupCommands"]
 harmless = bool(steps) and all(s["text"].startswith("-gdb-set ") for s in steps)
 print(c["type"], c["request"], c["MIMode"], c["miDebuggerPath"], "custom-steps-" + ("harmless" if harmless else repr(steps)), c["stopAtEntry"], c["program"] , c["miDebuggerArgs"], c["miDebuggerServerAddress"], c["launchCompleteCommand"], c.get("targetArchitecture"), [i["id"] for i in d["inputs"]])')"
-  [[ "$cfg" == "cppdbg launch gdb $root/bin/qnx-gdb custom-steps-harmless False $program \"$program\" qnx-mac exec-run arm64 ['qnxProgram']" ]] || { echo "configuration: $cfg"; return 1; }
+  [[ "$cfg" == "cppdbg launch gdb $root/bin/qnx-gdb custom-steps-harmless False $program \"$program\" qnx-mac exec-run arm64 ['qnxProgram', 'qnxCore']" ]] || { echo "configuration: $cfg"; return 1; }
 }
 check "--vscode writes launch.json: cppdbg, the wrapper, the program prompted for" vscode_launch_file
+# The second configuration opens a core: its id (latest by default) goes to the wrapper as --core,
+# and nothing is run once GDB is ready. coreDumpPath makes the C/C++ extension report the core's
+# program stopped, so that VS Code shows its stack (tests/vscode-core.sh drives the extension).
+vscode_core_launch() {
+  # shellcheck disable=SC2016  # VS Code's own variables
+  local program='${workspaceFolder}/${input:qnxProgram}' cfg
+  cfg="$(grep -v '^ *//' vs/.vscode/launch.json | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+c = d["configurations"][1]
+core = [i for i in d["inputs"] if i["id"] == "qnxCore"][0]
+print(c["name"], "|", c["type"], c["request"], c["miDebuggerPath"], c["miDebuggerArgs"], c.get("coreDumpPath"), c["launchCompleteCommand"], c.get("targetArchitecture"), "miDebuggerServerAddress" in c, core["type"], core["default"])')"
+  [[ "$cfg" == "QNX: open a core file | cppdbg launch $root/bin/qnx-gdb --core \"\${input:qnxCore}\" \"$program\" $program None arm64 False promptString latest" ]] ||
+    { echo "configuration: $cfg"; return 1; }
+}
+check "--vscode's launch.json opens a core file by its id" vscode_core_launch
 vscode_launch_settings_stay() {
   [[ "$(vscode_json vs/.vscode/settings.json)" == *'"C_Cpp.intelliSenseEngine": "disabled"'* ]]
 }

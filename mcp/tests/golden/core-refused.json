@@ -1,0 +1,4 @@
+{
+   "error" : "no kept core file has the id nosuch; qnx-mac core list shows them",
+   "ok" : false
+}

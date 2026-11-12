@@ -13,7 +13,7 @@ runs QNX.
 
 | Path | What it is |
 | --- | --- |
-| `bin/qnx-mac` | The CLI: `doctor`, `setup`, `build`, `run`, `vm`, `debug`, `cargo`, `editor`, `mcp`, `container`, `env` |
+| `bin/qnx-mac` | The CLI: `doctor`, `setup`, `build`, `run`, `vm`, `debug`, `core`, `cargo`, `editor`, `mcp`, `container`, `env` |
 | `bin/qnx-gdb` | Symlink to `libexec/qnx-mac/qnx-gdb`, what an editor runs as GDB; it runs `qnx-mac debug --interpreter` |
 | `bin/qnx-clang`, `bin/qnx-clang++` | Symlinks to `libexec/qnx-mac/qnx-clang`, the gcc-style compiler driver (mode from the name) |
 | `bin/qnx-{ar,ranlib,strip,nm,objcopy,objdump,readelf}` | Symlinks to `libexec/qnx-mac/qnx-llvm-tool`, which runs the LLVM tool |
@@ -33,9 +33,11 @@ runs QNX.
 | `tests/rust/` | The Rust project `tests/cargo.sh`, `target-tests.sh` and `debug-tests.sh` build with `qnx-mac cargo` |
 | `libexec/qnx-mac/serial-bridge.pl` | `qnx-mac vm serial` and `qnx-mac serial`: the commands, and the helper that bridges a Mac serial device to a VM port, records, or replays; `SerialDevice.pm` opens a device (TIOCEXCL, termios, IOSSIOSPEED, the reset sequence), `Pcapng.pm` writes and reads recordings |
 | `tests/fake-serial-qemu`, `tests/fake-serial-device` | For the serial tests: a QEMU that serves the ports' sockets and plays the guest, and a board made of a pseudo-terminal that can be unplugged |
+| `libexec/qnx-mac/CoreStore.pm` | The core store (`QNX_MAC_CORE_STORE`, by default `$QNX_MAC_HOME/cores`): adding a crash's core with copies of its binaries and `info.json`, retention, ids and prefixes; shared by both `run` back ends and `core-store.pl` |
+| `libexec/qnx-mac/core-store.pl` | `qnx-mac core`'s work: list, rm, export, pull's add, and show, which reads GDB/MI from `qnx-mac debug --interpreter mi2` |
 | `libexec/qnx-mac/RunResult.pm` | Code shared by the two `run` back ends: JSON escaping, signal names, and the files that hold a program's output until the result is printed |
 | `tests/mcp-golden.sh`, `tests/mcp-cli.sh` | Write `mcp/tests/golden/` from the real `bin/qnx-mac` with fakes; test `qnx-mac mcp` with a fake cargo |
-| `tests/` | Test scripts, the programs that run on QNX (`gonogo.c`, `gonogo.cpp`, `gonogo-shared.*`, `gonogo-atomic.c`, `sockets.c`, `vm-probe.c`, `debug/`), and `fake-docker` |
+| `tests/` | Test scripts, the programs that run on QNX (`gonogo.c`, `gonogo.cpp`, `gonogo-shared.*`, `gonogo-atomic.c`, `sockets.c`, `vm-probe.c`, `debug/`), `fake-docker`, and `vscode-dap.pl`, the Debug Adapter Protocol client with which `vscode-core.sh` drives VS Code's C/C++ extension |
 | `tests/editor/` | Programs that `tests/editor.sh` checks with clangd: a pulse, a resource manager, ABI checks |
 | `tests/cmake/` | The project `tests/cmake.sh` builds with the toolchain file |
 | `examples/hello/` | A small program and Makefile |
@@ -82,11 +84,13 @@ perl -c libexec/qnx-mac/vm-run.pl
 perl -c libexec/qnx-mac/debug-sources.pl
 perl -c libexec/qnx-mac/debug-input.pl
 perl -c libexec/qnx-mac/cargo-summary.pl
+perl -Ilibexec/qnx-mac -c libexec/qnx-mac/core-store.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/serial-bridge.pl
 perl -c tests/fake-serial-qemu
 perl -c tests/fake-serial-device
 perl -c mcp/tests/fake-qnx-mac
 perl -c mcp/tests/mi/record-qnx-mac
+perl -c tests/vscode-dap.pl
 /bin/bash tests/driver-args.sh   # driver argument handling; needs LLVM and the target files
 /bin/bash tests/cli.sh           # setup, build, container with a fake docker
 /bin/bash tests/run-host.sh      # qnx-mac run and vm with fake docker, QEMU, ssh and scp
@@ -107,6 +111,7 @@ drivers, `qnx-mac run`, the container or the image:
 /bin/bash tests/target-tests.sh  # the gonogo programs and sockets pass on QNX in QEMU, with or without a persistent VM
 /bin/bash tests/vm-tests.sh      # the persistent VM on real QNX: deploys, timeouts, vm shell, serial ports; a few minutes
 /bin/bash tests/debug-tests.sh   # qnx-mac debug on real QNX: GDB, attach, core, MI and DAP, cleanup; a few minutes
+/bin/bash tests/vscode-core.sh   # VS Code's core configuration through the C/C++ extension's adapter; skipped without it
 make -C examples/hello && bin/qnx-mac run examples/hello/hello
 ```
 
@@ -179,6 +184,16 @@ bug gets a case in the matching test script. Check that the case fails without t
   name. A port's helper holds `N.lock` (flock) for its life; that lock, not the state file, says
   whether the port is taken. A bridge never touches DTR or RTS unless `--reset` or `vm serial reset`
   asks. Recordings are the user's data: never overwrite one, never commit one (`*.pcapng` is ignored).
+- A crash's core file is the user's data, and holds the process's memory: it goes only to the store,
+  `QNX_MAC_CORE_STORE` (`$QNX_MAC_HOME/cores`; mode 700, outside every project), never into a
+  repository, a log or a test's output. Tests never write to the user's core store: each one that can
+  crash a program sets `QNX_MAC_CORE_STORE` to a store of its own and checks that the user's is
+  unchanged at its end. Both images restart `dumper` from
+  `/system/etc/qnx-mac/dumper.sh` (`vm_dumper_script`), keeping the running dumper's options and adding
+  `-I -H 128M`; the script is part of the persistent image's fingerprint. `run --json`'s `core` and
+  `signal_source`, and `core`'s JSON, are interfaces like the rest. `qnx-mac core` exits 0, 1 for an
+  id that names no kept core or several, or 126; `core debug` with GDB's status. `qnx-mac debug --core`
+  refuses a program whose build ID isn't the core's (126) unless `--force`.
 - `qnx-mac cargo` exits with cargo's status (for `cargo run`, the program's, with `run`'s meanings),
   or 126 when it refused before cargo ran. It never installs a toolchain or component, and sets
   `RUSTUP_AUTO_INSTALL=0` so that rustup doesn't either. Its `--json` result is an interface like

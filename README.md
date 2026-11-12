@@ -74,11 +74,12 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac doctor [--json]` | Checks the host, LLVM, the container runtime, the installed SDP, your license, the target files and QEMU, and says how to fix anything missing. |
 | `qnx-mac setup` | Builds the tools image, installs SDP 8.0 into the `qnx-mac-sdp` volume, and copies the target files to `~/.qnx-mac/qnx800`. Run again to recopy. `--installer <file>` picks the installer, `--package <id>[,<id>...]` adds SDP packages, `--sync-only` only recopies. |
 | `qnx-mac build [--json] <args>` | Compiles and links with `qnx-clang`, or `qnx-clang++` when there is a C++ source file or `-x c++`, then reports the binary's architecture, size and libraries. `--json` gives a machine-readable result, with the compiler's output, for scripts and coding agents. To link C++ object files with no C++ source on the command line, run `qnx-clang++` directly. |
-| `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--env <NAME>=<value>` sets an environment variable for the program (see [The program's environment](#the-programs-environment)), `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, and `--json` prints one result object for scripts and coding agents. With `--json`, `--max-output <bytes>` (at least 256) keeps at most that many bytes of each of `output`, `stdout` and `stderr`: the first quarter and the last three quarters, with a line where the rest was left out, and `output_omitted_bytes`, `stdout_omitted_bytes` and `stderr_omitted_bytes` say how much. |
+| `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--env <NAME>=<value>` sets an environment variable for the program (see [The program's environment](#the-programs-environment)), `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, `--no-core` keeps no core file of a crash (see [Crashes and core files](#crashes-and-core-files)), and `--json` prints one result object for scripts and coding agents. With `--json`, `--max-output <bytes>` (at least 256) keeps at most that many bytes of each of `output`, `stdout` and `stderr`: the first quarter and the last three quarters, with a line where the rest was left out, and `output_omitted_bytes`, `stdout_omitted_bytes` and `stderr_omitted_bytes` say how much. |
 | `qnx-mac vm start\|stop\|status\|shell` | Runs a persistent QNX VM, so that `qnx-mac run` deploys into it in under a second instead of booting. See [The persistent VM](#the-persistent-vm). |
 | `qnx-mac vm serial list\|attach\|detach\|reset\|replay\|step` | Bridges a serial device plugged into the Mac (`/dev/cu.*`) to a serial port in the persistent VM (`/dev/ser2` to `/dev/ser8`), records its traffic, reboots an ESP32-style board, and plays recordings back into a port, in real time, faster or a step at a time. See [Serial devices](#serial-devices). |
 | `qnx-mac serial record\|info` | Records what serial devices send, without the VM, as pcapng, and says what a recording holds. See [Recording and replay](#recording-and-replay). |
-| `qnx-mac debug [options] <program> [args...]` | Debugs a program running on QNX in the persistent VM with the SDP's GDB, stopped at `main`; `--file` and `--env` as for `run`; also `--attach <pid>`, `--core <file>` and `--interpreter mi2\|dap` for editors. Exits with GDB's status, or 126 if the session couldn't start, which includes arguments GDB can't pass as given. See [Debugging](#debugging). |
+| `qnx-mac debug [options] <program> [args...]` | Debugs a program running on QNX in the persistent VM with the SDP's GDB, stopped at `main`; `--file` and `--env` as for `run`; also `--attach <pid>`, `--core <file>` (refusing a program whose build ID isn't the one that crashed, unless `--force`) and `--interpreter mi2\|dap` for editors. Exits with GDB's status, or 126 if the session couldn't start, which includes arguments GDB can't pass as given. See [Debugging](#debugging). |
+| `qnx-mac core list\|show\|debug\|pull\|rm\|export` | The core files that crashes left, kept on the Mac with the binary that crashed: where every thread was, GDB at the crash, and the store's upkeep. See [Crashes and core files](#crashes-and-core-files). |
 | `qnx-mac cargo [options] <cargo command> [args...]` | Runs cargo for Rust's `aarch64-unknown-qnx`: std built from the toolchain's `rust-src`, linked by `qnx-clang`, C code from the `cc` crate compiled by `qnx-clang`, and `cargo run`, `test` and `bench` running each program on QNX with `qnx-mac run`. `--json` prints one result, `--timeout`, `--env` and `--file` go to `qnx-mac run`, `--print-config` prints the same settings for plain cargo, and `--help` prints this command's usage. See [Rust](#rust). |
 | `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces an existing `.clangd`, `--headers c\|c++` says how to read `.h` files, `--print` prints the configuration and writes nothing, `--vscode` also writes VS Code's settings for it (see [VS Code](#vs-code)), and `--zed` writes a Zed debug configuration (see [Debugging](#debugging)). |
 | `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
@@ -263,7 +264,16 @@ Besides the `.clangd`, it writes two files in `.vscode`:
   The rest of that extension, such as its debugger, keeps working.
 - `extensions.json` recommends the clangd extension and the Microsoft C/C++ extension, for its
   debugger, so VS Code offers to install them when the project opens.
-- `launch.json` has a "QNX: debug a program" configuration; see [Debugging](#debugging).
+- `launch.json` has a "QNX: debug a program" configuration (see [Debugging](#debugging)), and "QNX:
+  open a core file", which asks for a core's id from `qnx-mac core list` (default `latest`) and
+  opens it at the crash with the binary that crashed, kept with it, with no VM; the program it also
+  asks for is used only for a core pulled from QNX, which has none. The session starts stopped at
+  the crash, with the Call Stack, the variables and the source line shown. Continue and Step are
+  refused for a core, as GDB refuses them, and Stop ends the session (the Debug Console then says the
+  program "exited with code 42", the extension's own placeholder for a core). The configuration's
+  `coreDumpPath` is what makes the extension treat the session as a core's: without it, VS Code
+  shows the program running and never asks for its stack. It names the program, since the extension
+  only checks that the file exists, and `qnx-gdb` opens the core you asked for.
 
 VS Code has to trust the folder. In Restricted Mode, it runs neither the clangd extension nor the
 workspace settings, and a status bar showing no errors means nothing has been checked.
@@ -290,6 +300,7 @@ qnx-mac debug --env LOG_LEVEL=debug app  # an environment variable for the progr
 qnx-mac debug --attach 12345 app     # a process already running on QNX; left running afterwards
 qnx-mac debug --core /data/var/dumper/app.core app   # a crash: a path on QNX
 qnx-mac debug --core app.core app    # the same, on the Mac; needs no VM
+qnx-mac core debug app-2026          # a core that qnx-mac run kept, with the binary that crashed
 ```
 
 GDB reads its commands a line at a time, so a program argument, the program's path, a `--file` path
@@ -421,9 +432,10 @@ On macOS the extension checks that the GDB it starts is code-signed (`codesign -
 `qnx-gdb` is a shell script, so the Debug Console starts with "WARNING: Debugger executable
 '…/bin/qnx-gdb' is not signed. As a result, debugging may not work properly." It is only a message:
 no dialog, and nothing is blocked. It is meant for a GDB that debugs Mac programs, which macOS
-allows only when signed; this GDB runs in a container and debugs a program on QNX. If the launch
-fails for another reason, the extension shows the warning with that error, so read past it to the
-error.
+allows only when signed; this GDB runs in a container and debugs a program on QNX. No launch setting
+turns it off: the extension checks every GDB it starts itself, and skips the check only for LLDB
+(`"MIMode": "lldb"`) or a `pipeTransport`, neither of which fits. If the launch fails for another
+reason, the extension shows the warning with that error, so read past it to the error.
 
 The Call Stack lists the program's threads by their QNX thread ids, as `[1]`, `[2]` and so on:
 GDB calls a QNX thread `pid P tid T`, a form the extension doesn't read and for which it would make
@@ -449,6 +461,110 @@ Two things don't work in Zed, both limits of GDB 14.2's DAP interface with QNX's
 - **The program's output** doesn't reach Zed: GDB's DAP interface drops what the target forwards,
   and sends only GDB's own messages to Zed's console. Debug from the terminal or VS Code to see it,
   or have the program write to a file and read it with `qnx-mac vm shell`.
+
+## Crashes and core files
+
+When a program that `qnx-mac run` started is killed by a signal that makes QNX write a core file
+(`SIGSEGV`, `SIGABRT`, `SIGBUS`, `SIGFPE`, `SIGILL`, `SIGQUIT`, `SIGTRAP`, `SIGEMT`, `SIGSYS` or
+`SIGXCPU`), the run keeps that core on the Mac, with a copy of the program and its `--file` files
+exactly as they ran, and says where. Only the program's own core: a child process it started that
+crashes leaves its core in `/data/var/dumper` on QNX, and the run doesn't mention it. In the
+persistent VM, `qnx-mac core pull` keeps it; in a one-shot run it goes with the VM.
+
+```text
+$ qnx-mac run ./app crash
+qnx-mac: exit status 139 (SIGSEGV) after 0.4s
+qnx-mac: core file kept as app-20261112-134043-2330641 (3.2 MB): qnx-mac core show app-20261112-134043-2330641
+```
+
+```sh
+qnx-mac core show app-2026     # what crashed and where: the signal, every thread's backtrace
+qnx-mac core debug app-2026    # GDB at the crash, with the binary that crashed: bt, frame 1, info locals
+qnx-mac core list              # the kept cores, newest first
+```
+
+Neither `core show` nor `core debug` needs a VM: GDB runs in the container, on the Mac's copy. An id
+can be shortened to any start of it that names one core, as git takes a commit, or be `latest`.
+Rebuilding the program doesn't break an old core, since the store keeps the binary that crashed;
+GDB shows today's sources, and says when one is newer than the binary.
+
+| Command | What it does |
+| --- | --- |
+| `qnx-mac core list [--json]` | Lists the kept cores, newest first: id, time, signal, size and program. |
+| `qnx-mac core show [--json] [--max-frames <n>] [--force] <id \| core file> [<program>]` | Prints the signal, the thread that got it and every thread's backtrace (50 frames each, at most 200), read from GDB/MI. A core file on the Mac, given as a path with a `/` (`./core`), needs its program; a word without one is an id. |
+| `qnx-mac core debug [--interpreter mi2\|dap] [--force] <id> [<program>]` | Opens GDB on a kept core with the binary that crashed, as `qnx-mac debug --core` does, and exits with GDB's status. A program is needed only for a core pulled from QNX. |
+| `qnx-mac core pull [--json] [<path on QNX>...]` | Copies cores from the persistent VM's `/data/var/dumper` (all of them by default) into the store and removes them from QNX: crashes of programs that `run` didn't start, such as one started with `vm shell`, or a child of a run's program. |
+| `qnx-mac core rm [--json] <id>... \| --all` | Removes kept cores; every id is checked before any is removed. |
+| `qnx-mac core export <id> <directory>` | Copies a core, its binaries and `info.json` to `<directory>/<id>`, for a bug report. |
+
+Each exits 0, 1 for an id that names no kept core or several, or 126 when the work couldn't be done
+(no container runtime, a damaged core); `core debug` exits with GDB's status.
+
+**Where they are.** `~/.qnx-mac/cores/<id>/` (`$QNX_MAC_HOME/cores`, or `QNX_MAC_CORE_STORE` if you
+set it), mode 700, outside every project, so that a core, which holds the process's memory and maybe its secrets, never ends up in a
+repository by accident: `core export` copies one out when you mean to share it. Each entry has
+`core`, `program/` (the copies) and `info.json` (the program's path when it ran, its arguments, the
+signal, the process id, where it ran, the binary's build ID). The 20 newest cores are kept, and at
+most 1 GB in all, the oldest removed first each time one is added; `QNX_MAC_CORE_KEEP` and
+`QNX_MAC_CORE_MAX_MB` change that. `qnx-mac run --no-core` keeps none.
+
+**In the persistent VM** the core is copied over SSH as soon as the program's status is known, within
+the run's `--timeout`, and removed from QNX, whose `/data` is only 257 MB. **In a one-shot run**, whose
+VM is thrown away, QNX sends the core over its console, gzipped and in base64: about 5 seconds for a
+1 MB core, with 120 seconds of its own after the program ends, so that a program that crashes just
+before its timeout still gets it. A core over 16 MB gzipped (`QNX_MAC_CORE_CONSOLE_MAX`, in
+megabytes) is left behind, and the result says so: run in the persistent VM to keep it. Each line of
+the core starts with a colon, so anything else printed meanwhile, such as a child of the program
+still writing, stays the program's output and doesn't damage the core. The core's lines are taken
+out of `~/.qnx-mac/vm/console.log` once the run is over, and that log, like the persistent VM's, can
+be read only by you.
+
+The markers around the program's status and its core are plain lines on QNX's console, with a
+random token from the run's script, which the program can read (it runs as root). So a program that
+prints them on purpose can make a run report a status or a crash of its choosing, or send a file as
+its core. qnx-mac only checks what arrives: it keeps a file only if it is an ELF core file no
+larger than the size announced and the console's limit, and only as a new entry in the store; it
+never writes anywhere else, nor over another core.
+
+**The image's dumper.** Both images restart QNX's `dumper` at boot with `-I`, which puts the process
+id in a core's name (`app-2330641.core`), so that a run finds its own program's core and two crashes
+never overwrite one another, and with `-H 128M`, which writes no memory into the core of a process
+using more than 128 MB, rather than one that fills `/data`: such a core still has every thread's
+registers and the stacks' addresses, but not the heap. The other options are read from the dumper
+the image started, so a later SDP's own defaults are kept. The setting is part of the persistent
+image's fingerprint: the first `vm start` after updating qnx-mac rebuilds the image.
+
+**With `--json`**, `run`'s result has `signal_source`, `core` when a core file confirms the signal and
+`status` when it is only inferred from 128 + N (null without a signal), and `core`:
+
+```json
+{"ok": false, "exit_code": 139, "signal": "SIGSEGV", "signal_source": "core", "vm": "persistent",
+ "core": {"id": "app-20261112-134043-2330641", "path": "/Users/you/.qnx-mac/cores/app-20261112-134043-2330641/core",
+          "bytes": 3346432, "pid": 2330641, "build_id": "14649b2af4b238a7883b98dc3ba4f841", "skipped": null}, ...}
+```
+
+`core` is null when there was no core. `skipped` says why one that QNX wrote wasn't kept
+(`--no-core`, too large for the console, the store couldn't take it), with `id` and `path` null.
+`core show --json` gives `id`, `core`, `program`, `binary`, `signal`, `pid`, `args`, `qnx_command`,
+`build_id_match`, `faulting_thread`, `threads` (each with `id`, `name`, `frames` and `more_frames`;
+each frame with `level`, `function`, `file`, `line`, `address` and `library`) and `warnings`.
+`core list --json` gives `cores` (each with `id`, `created`, `program`, `signal`, `bytes`, `vm`, `pid`,
+`has_binary`, `core`, `binary` and `files`), `bytes_total` and `store`. A failure is
+`{"ok": false, "error": ...}`.
+
+**The right binary.** GDB itself only warns when a program is newer than its core, and then shows a
+backtrace that may be wrong. So `qnx-mac debug --core` (and `core show`, `core debug`) first reads the
+build IDs in the core with the SDP's `coreinfo`, in the container, and refuses a program whose GNU
+build ID isn't the one that crashed, with status 126, unless `--force`:
+
+```text
+qnx-mac: /Users/you/app (build ID 5b3306fe...) is not the binary that crashed (c781107c..., /tmp/qnx-mac-.../app on QNX): the backtrace would be wrong. Give the binary that crashed, or add --force to open the core with this one anyway
+```
+
+A program without a build ID (one that another linker made; `qnx-clang` always adds one) gives a
+warning instead, as does a core that `coreinfo` can't read, its license check included. QNX's own
+libraries in the core are compared with the Mac's target files too: after an SDP update they may
+differ, and a warning names the ones whose frames may be wrong.
 
 ## Coding agents
 
@@ -480,7 +596,9 @@ shell commands, `qnx-mac mcp` serves qnx-mac's commands as MCP tools: `qnx_docto
 `qnx_vm_start`, `qnx_vm_stop`, `qnx_vm_processes`, `qnx_build`, `qnx_run`, `qnx_job_wait`,
 `qnx_job_cancel`, Rust with `qnx_cargo_build` and `qnx_cargo_test`, and debugging with GDB across tool calls: `qnx_debug_start`, `qnx_debug_wait`,
 `qnx_debug_resume`, `qnx_debug_interrupt`, `qnx_debug_breakpoint`, `qnx_debug_stack`,
-`qnx_debug_variables`, `qnx_debug_evaluate`, `qnx_debug_memory` and `qnx_debug_stop`. Two more are
+`qnx_debug_variables`, `qnx_debug_evaluate`, `qnx_debug_memory` and `qnx_debug_stop`, and crashes'
+core files with `qnx_core_list`, `qnx_core_show` and `qnx_core_delete` (`qnx_debug_start` opens one
+with `core_id`; see [Crashes and core files](#crashes-and-core-files)). Two more are
 listed only if you turn them on: `qnx_vm_shell` (`--allow-vm-shell`) runs commands as root on QNX,
 `qnx_debug_console` (`--allow-gdb-console`) runs any GDB command, and the eight serial tools
 (`--allow-serial`), which reach the boards plugged into your Mac: `qnx_serial_list`,
@@ -724,7 +842,7 @@ recovers from stale state by itself. A `vm start` killed while booting leaves a 
 over; `vm status`, `vm start` and `run` take it for stopped and stop its QEMU. Ctrl-C during `vm start` leaves no QEMU behind.
 
 `vm start` rebuilds the image when its inputs change: the settings (the options passed to
-`mkqnximage`, what is added to the image, `sshd`'s options among them, the SSH key, the tools image's
+`mkqnximage`, what is added to the image, `sshd`'s and `dumper`'s options among them, the SSH key, the tools image's
 name and ID, the volume name) or the target files (each file's name,
 size and modification time under `~/.qnx-mac/qnx800`, so a `qnx-mac setup` resync is noticed). A
 running VM keeps the image it booted; `vm status` says if a new one is due
@@ -884,7 +1002,8 @@ so that `list` in a std frame shows its lines.
   for 16 combinations of `-shared`, `-fpic`, `-fPIC`, `-fpie`, `-fno-pic` and `-mcmodel`, and the
   macros that `<atomic.h>`, `<setjmp.h>` and `<csetjmp>` add.
 - `tests/driver-args.sh` and `tests/cli.sh` check argument handling, `setup`, `build` and
-  `container` on the Mac, without QNX; `tests/cli.sh` uses a fake `docker`.
+  `container` on the Mac, without QNX; `tests/cli.sh` uses a fake `docker`, and checks `core list`,
+  `show` (its reading of GDB/MI, from a stand-in), `rm` and `export` on a core store made by hand.
 - `tests/cmake.sh` builds a project with an executable, a static library, a shared library and
   `find_library(socket)` with Makefiles and Ninja, and checks what it found and linked, including
   that `pkg-config` finds a target package and none of the Mac's With `--target` (from
@@ -908,7 +1027,10 @@ so that `list` in a std frame shows its lines.
   `virt` board, as does the qcc build of `gonogo.cpp`. `tests/sockets.c` checks TCP and UDP over
   loopback and that the network stays closed.
 - `tests/run-host.sh` tests `qnx-mac run` and `qnx-mac vm` on the Mac with fake docker, QEMU, ssh and
-  scp, including the lock, stale state and Ctrl-C. `tests/vm-tests.sh` tests the persistent VM on
+  scp, including the lock, stale state and Ctrl-C, and cores: a crash's core kept in both kinds of
+  run (the one-shot run script itself runs on the Mac, its console transfer decoded, cut short
+  too), `--no-core`, retention, `core pull`, and the dumper restart script against stand-ins for
+  QNX's tools. `tests/vm-tests.sh` tests the persistent VM on
   real QNX: deploy, statuses, timeouts, concurrent runs, shared libraries, `vm shell` and recovery
   after `kill -9`.
 - `tests/serial-host.sh` tests the serial ports, the bridge, recording and replay on the Mac with a
@@ -934,11 +1056,17 @@ so that `list` in a std frame shows its lines.
   the programs with `llvm-readelf`. With `--target` (from `tests/target-tests.sh`) it runs the program
   and `cargo test` on QNX.
 - `tests/debug-host.sh` tests `qnx-mac debug` on the Mac with fake docker, ssh and QEMU: argument
-  handling, the mounts, the protocol stream, exit statuses and cleanup. Two copies can run at once.
+  handling, the mounts, the protocol stream, exit statuses and cleanup, the build-ID check of a core
+  against a stand-in `coreinfo`, and `qnx-gdb` opening a kept core by its id. Two copies can run at once.
   `tests/debug-tests.sh` tests it on real QNX: a two-thread C++ program, a shared library, attach, core
-  files, a path with a space, MI and DAP spoken as an editor speaks them, VS Code's own launch sequence
+  files (kept by `run` in the persistent VM and in a one-shot run, `core show` and `core debug`, two
+  crashes at once, a binary whose build ID differs), a path with a space, MI and DAP spoken as an editor speaks them, VS Code's own launch sequence
   replayed from its debugger's source, two sessions at once, that `pdebug` can't be reached from the
   Mac, `--env`, a Rust program's threads and pretty-printed `Vec`, and cleanup however a session ends.
+  `tests/vscode-core.sh` drives the Microsoft C/C++ extension's own debug adapter (`OpenDebugAD7`) with
+  the "QNX: open a core file" configuration, as VS Code does, on a real crash: the session must stop,
+  show `main` at the crash's line with its source and variables, and leave nothing behind. It is
+  skipped when the extension isn't installed.
 
 ## Status
 

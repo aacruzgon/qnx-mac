@@ -8,6 +8,9 @@
 # check passes; skips the real builds if rustup or rust-src is missing. With --target, also runs the
 # program and its tests on QNX in QEMU, as tests/target-tests.sh does: much faster with a persistent VM.
 set -uo pipefail
+# Ctrl-C, or SIGINT to this script alone, ends the test: bash would otherwise only end the
+# command running and carry on. The EXIT trap still cleans up.
+trap 'exit 130' INT
 run_on_qnx=false
 [[ "${1:-}" != --target ]] || run_on_qnx=true
 
@@ -19,6 +22,12 @@ tmp="$(cd "$tmp" && pwd -P)"
 trap 'rm -rf "$tmp"' EXIT
 failures=0
 passed=0
+# Tests never write to the person's core store: a crash here is kept in a store of this test's own,
+# and the person's is checked to be unchanged at the end.
+user_cores="${QNX_MAC_CORE_STORE:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/cores}"
+user_cores_before="$(ls -A "$user_cores" 2>/dev/null)"
+export QNX_MAC_CORE_STORE="$tmp/cores"
+rm -rf "$QNX_MAC_CORE_STORE"
 
 check() {
   if [[ "$2" == "$3" ]]; then
@@ -443,6 +452,7 @@ else
   fi
 fi
 
+check "the person's core store is unchanged" "$user_cores_before" "$(ls -A "$user_cores" 2>/dev/null)"
 if [[ $failures -gt 0 ]]; then
   echo "cargo: $failures FAILED"
   exit 1

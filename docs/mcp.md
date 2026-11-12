@@ -63,7 +63,7 @@ bundled code (Claude Desktop 5.1231.2's, on 2026-11-11), and **[unverified]** me
 - The server calls `bin/qnx-mac` for everything, reading its `--json` output, and reimplements
   nothing. The debugger is `qnx-mac debug --interpreter mi2`, one child process per session, driven
   by a GDB/MI parser and a sans-I/O state machine.
-- 21 tools by default, 31 with the opt-in ones: a root command on QNX (`qnx_vm_shell`), raw GDB
+- 24 tools by default, 34 with the opt-in ones: a root command on QNX (`qnx_vm_shell`), raw GDB
   commands (`qnx_debug_console`) and the eight serial tools, which reach the user's hardware
   (`--allow-serial`), are listed only when the user turns them on in the server's command line.
 - `qnx-mac mcp build` builds it with cargo; `qnx-mac mcp serve` is what clients run;
@@ -214,7 +214,7 @@ Design consequences, the lowest common denominator:
 - tool names of letters, digits and `_`, prefixed `qnx_`, at most 25 characters, so
   `mcp__qnx-mac__<tool>` stays far below every limit and the names mean something in clients that
   show them without the server's name;
-- 21 tools by default, few enough for a client that caps the tools it shows (Cursor sends only 40,
+- 24 tools by default, few enough for a client that caps the tools it shows (Cursor sends only 40,
   for when it is supported);
 - an explicit `PATH` in every configuration, and a fallback in the server;
 - results as structured content and JSON text, with long text cut to a limit that fits Claude Code's
@@ -610,9 +610,9 @@ errors is the same (`ok: false`, `diagnostics`).
 
 | Tool | readOnly | destructive | idempotent |
 | --- | --- | --- | --- |
-| `qnx_doctor`, `qnx_status`, `qnx_vm_processes`, `qnx_job_wait`, `qnx_debug_wait`, `qnx_debug_stack`, `qnx_debug_variables`, `qnx_debug_memory` | true | false | true |
+| `qnx_doctor`, `qnx_status`, `qnx_vm_processes`, `qnx_job_wait`, `qnx_debug_wait`, `qnx_debug_stack`, `qnx_debug_variables`, `qnx_debug_memory`, `qnx_core_list`, `qnx_core_show` | true | false | true |
 | `qnx_vm_start` | false | false | true |
-| `qnx_vm_stop`, `qnx_debug_stop` | false | true | true |
+| `qnx_vm_stop`, `qnx_debug_stop`, `qnx_core_delete` | false | true | true |
 | `qnx_job_cancel` | false | true | true |
 | `qnx_build`, `qnx_cargo_build` | false | false | true |
 | `qnx_cargo_test` | false | false | false |
@@ -722,9 +722,13 @@ QNX.
   `files` (at most 32 paths), `env` (an object of at most 64 variables, as in [Environment
   variables](#environment-variables)), `timeout_seconds` (1 to 3,600, default 300: qnx-mac's limit, boot
   included), `wait_seconds`, `max_output_bytes` (1,024 to 262,144, default 16,384, per stream: `output`, `stdout` and `stderr` together then stay under Claude Code's 25,000-token default).
-- **Output**: a job reply; `result` has `run --json`'s fields: `ok`, `exit_code`, `signal`, `vm`
-  (`one-shot` or `persistent`), `boot_seconds`, `run_seconds`, `deploy_seconds?`, `output`, `stdout`,
-  `stderr`, `error?`, `console_tail?`; plus `omitted_bytes: {output, stdout, stderr}` when cut.
+- **Output**: a job reply; `result` has `run --json`'s fields: `ok`, `exit_code`, `signal`,
+  `signal_source` (`core` when a core file confirms the signal, `status` when it is inferred from
+  the status), `vm` (`one-shot` or `persistent`), `boot_seconds`, `run_seconds`, `deploy_seconds?`,
+  `output`, `stdout`, `stderr`, `error?`, `console_tail?`, `core` (the crash's core file, kept with
+  the binary that crashed: `{id, path, bytes, pid, build_id, skipped}`, or null); plus
+  `omitted_bytes: {output, stdout, stderr}` when cut. The description says to call `qnx_core_show`
+  with `core.id` when it is set.
 - `exit_code` keeps qnx-mac's meanings: the program's status, 124 (timeout), 125 (QEMU stopped), 126
   (qnx-mac couldn't run it), 129/130/143 (interrupted, as after `qnx_job_cancel`).
 - **Errors**: failed operation for 125 and 126; refusal for paths outside the roots or the run
@@ -852,6 +856,26 @@ qnx_vm_start"). The types are in `mcp/src/serial.rs`; the goldens are `serial-*.
 A typical agent loop for a test: `qnx_serial_replay` with `step: true`, `qnx_run` the program in the
 background (a job), then `qnx_serial_step` and read the program's output after each step.
 
+### Core files
+
+A crash in `qnx_run` leaves its core file in qnx-mac's core store (`QNX_MAC_CORE_STORE`, by default
+`$QNX_MAC_HOME/cores`), with a copy of the binary that crashed (README, "Crashes and core files"). The
+store is outside the roots, and the server reaches it only through ids: it never takes a path into it
+from the model, so it needs no path rule. An id with a slash is refused before qnx-mac runs, since
+`qnx-mac core show` would take it as a core file's path (and so tell whether such a file exists). The
+tools are quick commands, not jobs.
+
+| Tool | Calls | Input | Output |
+| --- | --- | --- | --- |
+| `qnx_core_list` | `core list --json` | none | `ok`, `cores` (newest first, at most 100: `id`, `created`, `program`, `signal`, `bytes`, `vm`, `pid`, `has_binary`, `core`, `binary`, `files`), `bytes_total`, `store` |
+| `qnx_core_show` | `core show --json --max-frames <n> -- <id>` | `id` (an id, a unique start of one, or `latest`), `max_frames` (1 to 200, default 50) | `ok`, `id`, `core`, `program`, `binary`, `signal`, `pid`, `args`, `qnx_command`, `build_id_match`, `faulting_thread`, `threads` (`id`, `name`, `frames` of `{level, function, file, line, address, library}`, `more_frames`), `warnings` |
+| `qnx_core_delete` | `core rm --json <id>...` | `ids` (1 to 100; not `--all` or `latest`) | `ok`, `removed` |
+
+`qnx_core_show` gives a model the crash in one call, without a debug session: one GDB in a container
+and `coreinfo` in another, a few seconds. A bad id, or qnx-mac's own failure, is a failed operation
+with qnx-mac's `error`. `qnx_core_pull` isn't there: cores reach the store through `qnx_run`, and a
+person can run `qnx-mac core pull` for others.
+
 ### Debug tools
 
 Described in [Debug sessions](#debug-sessions): `qnx_debug_start`, `qnx_debug_wait`,
@@ -944,7 +968,7 @@ queue behind each other, because Claude Code calls read-only tools in parallel.
 `qnx_debug_start` input:
 
 - `mode`: `launch` (default), `attach` or `core`;
-- `program` (path; built with `-g` for sources and variables);
+- `program` (path; built with `-g` for sources and variables); optional with `core_id`;
 - `args` (launch only; qnx-mac refuses an empty argument, one starting with `<`, `>` or `2>`, and
   control characters, and its message reaches the model);
 - `files` (paths, installed next to the program as for `qnx_run`);
@@ -953,6 +977,11 @@ queue behind each other, because Claude Code calls read-only tools in parallel.
 - `pid` (attach: a process on QNX, from `qnx_vm_processes`);
 - `core` (core: a path inside the roots, or an absolute path on QNX such as
   `/data/var/dumper/app.core`);
+- `core_id` (core, instead of `core`: a kept core's id from `qnx_run`'s `core` or `qnx_core_list`,
+  a unique start of one, or `latest`). The server resolves it with `core list --json` and starts
+  `qnx-mac debug --core <the kept core> [--file <kept library>]... <the kept binary>`; a `program`
+  given replaces the kept binary, and is needed for a core pulled from QNX, which has none. No VM;
+  `qnx-mac debug` checks the binary's build ID against the core's and refuses another binary;
 - `breakpoints` (launch: at most 32 locations, inserted before the program starts);
 - `stop_at` (launch): `main` (default, a temporary breakpoint at `main`) or `first_breakpoint` (run
   until one of `breakpoints`, or the end); `first_breakpoint` without `breakpoints` is refused, since

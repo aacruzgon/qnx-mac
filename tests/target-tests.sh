@@ -4,10 +4,19 @@
 # tests/cargo.sh with --target), and exit 0 only if every check passes. Passes with or
 # without a persistent VM (`qnx-mac vm start`), which makes it much faster.
 set -euo pipefail
+# Ctrl-C, or SIGINT to this script alone, ends the test: bash would otherwise only end the
+# command running and carry on. The EXIT trap still cleans up.
+trap 'exit 130' INT
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$root/build/tests"
 mkdir -p "$out"
+# Tests never write to the person's core store: a crash here is kept in a store of this test's own,
+# and the person's is checked to be unchanged at the end.
+user_cores="${QNX_MAC_CORE_STORE:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/cores}"
+user_cores_before="$(ls -A "$user_cores" 2>/dev/null)"
+export QNX_MAC_CORE_STORE="$out/target-tests-cores"
+rm -rf "$QNX_MAC_CORE_STORE"
 
 "$root/bin/qnx-mac" build -std=gnu17 -O2 -Wall -Wextra "$root/tests/gonogo.c" -o "$out/gonogo-c" -lm
 "$root/bin/qnx-mac" build -std=gnu++17 -D_QNX_SOURCE -O2 -Wall -Wextra "$root/tests/gonogo.cpp" -o "$out/gonogo-cpp"
@@ -92,6 +101,11 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 if ! "$root/bin/qnx-mac" run "$out/sockets" "$(cat "$listener_port")"; then
   failed+=(sockets)
+fi
+
+if [[ "$(ls -A "$user_cores" 2>/dev/null)" != "$user_cores_before" ]]; then
+  echo "FAIL: the person's core store changed: $user_cores"
+  failed+=(core-store)
 fi
 
 if [[ ${#failed[@]} -gt 0 ]]; then

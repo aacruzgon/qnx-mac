@@ -4,6 +4,11 @@
 # pseudo-terminals behind symlinks. Fake docker and ssh stand in for the image build and the VM's SSH.
 # Covers the QEMU command line, the serial directory, and its cleanup. Needs nothing but macOS.
 set -uo pipefail
+# Ctrl-C, or SIGINT to this script alone, ends the test: bash would otherwise only end the
+# command running and carry on. The EXIT trap still cleans up.
+trap 'exit 130' INT
+# The person's own core store isn't this test's: its scratch QNX_MAC_HOME holds one.
+unset QNX_MAC_CORE_STORE
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 qnx_mac="$root/bin/qnx-mac"

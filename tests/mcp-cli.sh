@@ -3,6 +3,9 @@
 # so neither Rust nor the real server is needed. The server itself is tested in mcp/ with cargo test.
 # Usage: tests/mcp-cli.sh. Exits 0 when every case passes.
 set -uo pipefail
+# Ctrl-C, or SIGINT to this script alone, ends the test: bash would otherwise only end the
+# command running and carry on. The EXIT trap still cleans up.
+trap 'exit 130' INT
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 qnx_mac="$root/bin/qnx-mac"

@@ -4,6 +4,11 @@
 # lock, the payload, the exit statuses and the JSON results. Needs LLVM and the target files, to build
 # the program, and cc, for the stale-QEMU check. Exits 0 only if every check passes.
 set -uo pipefail
+# Ctrl-C, or SIGINT to this script alone, ends the test: bash would otherwise only end the
+# command running and carry on. The EXIT trap still cleans up.
+trap 'exit 130' INT
+# The person's own core store isn't this test's: its scratch QNX_MAC_HOME holds one.
+unset QNX_MAC_CORE_STORE
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d)"
@@ -51,19 +56,37 @@ exit "$status"
 EOF
 # FAKE_QEMU: die (the default) stops at once; hang never prints; exit:<n> prints the run's markers around some
 # output, as QNX would, with the program exiting n; unterminated prints what QNX's console showed for a
-# program whose standard output had no newline before its standard error and before its end.
+# program whose standard output had no newline before its standard error and before its end; script
+# runs the payload's real run script on the Mac, with fake-prog as the program and $FAKE_DIR/dumper
+# as dumper's directory, as post_start.custom would, and with FAKE_CONSOLE_CUT=<n> keeps only the
+# console's first n bytes and stops, as a QEMU that dies in the middle of the output.
 cat > "$tmp/bin/qemu-system-aarch64" <<'EOF'
 #!/bin/bash
 echo $$ > "$FAKE_DIR/qemu-pid"
 printf '%s\n' "$@" > "$FAKE_DIR/qemu-args"
 [[ "$FAKE_QEMU" == die ]] && exit 1
 trap 'trap - TERM; kill -TERM $$' TERM
-if [[ "$FAKE_QEMU" == exit:* || "$FAKE_QEMU" == unterminated ]]; then
+if [[ "$FAKE_QEMU" == exit:* || "$FAKE_QEMU" == unterminated || "$FAKE_QEMU" == script ]]; then
   for arg in "$@"; do [[ "$arg" == file:* ]] && console="${arg#file:}"; done
   token="$(sed -n 's/^echo "\(qnx-mac-[0-9a-f]*\) start"$/\1/p' \
     "$QNX_MAC_HOME/vm/image/local/snippets/post_start.custom")"
   if [[ "$FAKE_QEMU" == unterminated ]]; then
     printf 'booting\r\n%s start\r\nabc%s err E\r\ndef%s exit 0\r\n' "$token" "$token" "$token" > "$console"
+  elif [[ "$FAKE_QEMU" == script ]]; then
+    sed -e "s#'/system/qnx-mac/prog'#'$FAKE_DIR/fake-prog'#" -e "s#/tmp/.qnx-mac-#$FAKE_DIR/oneshot-#g" \
+      -e "s#/data/var/dumper#$FAKE_DIR/dumper#g" "$QNX_MAC_HOME/vm/payload/.qnx-mac-run" > "$FAKE_DIR/oneshot-run"
+    { printf 'booting\r\n%s start\r\n' "$token"; /bin/sh "$FAKE_DIR/oneshot-run" 2>&1; printf '%s exit %s\n' "$token" "$?"; } |
+      sed 's/$/\r/' > "$FAKE_DIR/oneshot-console"
+    # FAKE_CONSOLE_NOISE: other lines reach the console during the core's transfer, as from a child
+    # of the program still writing, or the kernel.
+    if [[ -n "${FAKE_CONSOLE_NOISE:-}" ]]; then
+      perl -pi -e 'if (/^:/ && $n++ % 3 == 1) { $_ .= "noise $n\r\nhello\r\nAAAA\r\n" }' "$FAKE_DIR/oneshot-console"
+    fi
+    if [[ -n "${FAKE_CONSOLE_CUT:-}" ]]; then
+      head -c "$FAKE_CONSOLE_CUT" "$FAKE_DIR/oneshot-console" > "$console"
+      exit 1
+    fi
+    cp "$FAKE_DIR/oneshot-console" "$console"
   else
     printf 'booting\r\n%s start\r\na\rb\r\n\xff\xfe\r\nc\r\r\n%s err from stderr\r\n%s exit %s\r\n' \
       "$token" "$token" "$token" "${FAKE_QEMU#exit:}" > "$console"
@@ -83,7 +106,9 @@ cat > "$tmp/bin/ssh" <<'EOF'
 #!/bin/bash
 # One line per connection: a remote command can hold a newline (an --env value).
 raw="$*"
-echo "${raw//$'\n'/\\n}" >> "$FAKE_DIR/ssh-raw"
+# One write per line: with several runs at once, an echo of a long line can be split and mixed with
+# another's.
+perl -e 'open(my $f, ">>", $ARGV[0]) or exit 1; syswrite($f, "$ARGV[1]\n")' "$FAKE_DIR/ssh-raw" "${raw//$'\n'/\\n}"
 args=() forward=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -116,6 +141,16 @@ case "$remote" in
     exit 255 ;;
 esac
 remote="${remote//\/tmp\/qnx-mac-/$FAKE_DIR/remote/qnx-mac-}"
+remote="${remote//\/data\/var\/dumper/$FAKE_DIR/dumper}"
+# FAKE_CORE_VANISH=<file>: that core in dumper's directory is taken (by a run, say) just before this
+# command claims it. FAKE_CORE_COPY_SLEEP=<s>: a run's copy of its core takes that long, once claimed.
+if [[ -n "${FAKE_CORE_VANISH:-}" && "$remote" == *"mv -f"*"$FAKE_CORE_VANISH"* ]]; then
+  rm -f "$FAKE_DIR/dumper/$FAKE_CORE_VANISH"
+fi
+# shellcheck disable=SC2016  # the remote command's own text
+if [[ -n "${FAKE_CORE_COPY_SLEEP:-}" && "$remote" == *'exec cat "$f.run"'* ]]; then
+  remote="${remote/exec cat/touch $FAKE_DIR/copying; sleep $FAKE_CORE_COPY_SLEEP; exec cat}"
+fi
 # The remote command runs in a session of its own, as under sshd. Like ssh, the fake can be killed
 # without that stopping the remote command, and when the VM (QEMU) stops, the session goes with it
 # and the connection closes.
@@ -177,9 +212,30 @@ case "${FAKE_PROG:-exit:0}" in
   vars) printf '[%s]\n' "${E1-unset}" "${E2-unset}" "${E3-unset}" "${E4-unset}" "$LD_LIBRARY_PATH" ;;
   orphan) sleep 60 & echo "$!" > "$FAKE_DIR/fake-orphan-pid"; echo left ;;
   big) head -c "${FAKE_BIG_BYTES:-3000000}" /dev/zero | tr '\0' x; echo; echo done >&2 ;;
+  # As dumper would after a SIGSEGV: a core named after the program and its process id. The fake's
+  # status is the one QNX's shell gives a program killed by SIGSEGV.
+  # An ELF core's first 18 bytes (ET_CORE), then noise.
+  crash) mkdir -p "$FAKE_DIR/dumper"
+    { printf '\177ELF\002\001\001'; head -c 9 /dev/zero; printf '\004\000'; echo "core of $$"; head -c "${FAKE_CORE_BYTES:-2000}" /dev/urandom; } \
+      > "$FAKE_DIR/dumper/prog-$$.core"
+    cp "$FAKE_DIR/dumper/prog-$$.core" "$FAKE_DIR/last-core"; echo "crashing"; exit 139 ;;
+  # A program that prints the run's core markers itself (it can read the run's script, which holds the
+  # token), then exits 0: with a file that isn't a core, or with more bytes than the console brings.
+  spoof:*) token="$(sed -n 's/^echo "\(qnx-mac-[0-9a-f]*\) ended .*/\1/p' "$FAKE_DIR/oneshot-run" | head -1)"
+    if [[ "${FAKE_PROG#spoof:}" == notcore ]]; then
+      printf 'not a core\n' | gzip -c > "$FAKE_DIR/spoof.gz"
+      echo "$token core 4242 $(wc -c < "$FAKE_DIR/spoof.gz" | tr -d ' ')"
+      base64 < "$FAKE_DIR/spoof.gz" | sed 's/^/:/'
+    else
+      echo "$token core 4242 99999999999"
+      echo ":AAAABBBB"
+    fi
+    echo "$token core-end"; echo "spoofed"; exit 0 ;;
 esac
 EOF
-chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog"
+# QNX's base64 writes lines of 76 characters; macOS's writes one line unless told.
+printf '#!/bin/sh\nexec /usr/bin/base64 -b 76 "$@"\n' > "$tmp/bin/base64"
+chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog" "$tmp/bin/base64"
 # Runs a command with its standard output a pipe whose reader has gone, as when a client that ran
 # qnx-mac exits. Usage: $tmp/closed-stdout <command> [args...]
 cat > "$tmp/closed-stdout" <<'EOF'
@@ -223,6 +279,21 @@ json_field() {
     my $v = $r->{$ARGV[0]}; print defined $v ? (JSON::PP::is_bool($v) ? ($v ? "true" : "false") : $v) : "null"' \
     "$1" < "$tmp/out" 2>/dev/null
 }
+# A field of the run's core object, or of a kept core's info.json. Usage: core_field <name>;
+# info_field <id> <name> (an array's elements are joined by commas, in brackets).
+core_field() {
+  perl -MJSON::PP -e 'local $/; my $r = JSON::PP->new->utf8->decode(<STDIN>)->{core};
+    my $v = ref $r ? $r->{$ARGV[0]} : undef; print defined $v ? $v : "null"' "$1" < "$tmp/out" 2>/dev/null
+}
+info_field() {
+  perl -MJSON::PP -e 'local $/; my $v = JSON::PP->new->utf8->decode(<STDIN>)->{$ARGV[0]};
+    print ref $v eq "ARRAY" ? "[" . join(",", @$v) . "]" : defined $v ? $v : "null"' "$2" < "$home/cores/$1/info.json" 2>/dev/null
+}
+# The ids of the kept cores, sorted, each followed by a space. Usage: core_ids; sorted_ids <id>...
+core_ids() { (cd "$home/cores" 2>/dev/null && for d in *; do [[ ! -d "$d" ]] || printf '%s\n' "$d"; done) | sort | tr '\n' ' '; }
+sorted_ids() { printf '%s\n' "$@" | sort | tr '\n' ' '; }
+same_file() { cmp -s "$1" "$2" && echo same || echo different; }
+
 # How a field of $tmp/out was cut by --max-output: "ok" if it is at most <max> bytes, has one marker
 # line whose count is <field>_omitted_bytes, and keeps the rest of the original's <total> bytes,
 # else what is wrong. Usage: cut_check <field> <max> <total>
@@ -281,6 +352,91 @@ check "unterminated output: stdout" abcdef "$(json_field stdout)"
 check "unterminated output: stderr" E "$(json_field stderr)"
 check "unterminated output: output in order" "$(printf 'abcE\ndef')" "$(json_field output)"
 
+# A crash in a one-shot run: the run script (run here on the Mac) finds dumper's core of the program by
+# its process id and sends it over the console; the watcher decodes it into the core store, with a
+# copy of the program, and the program's output stays its own.
+rm -rf "$home/cores" "$tmp/dumper"
+FAKE_QEMU=script FAKE_PROG=crash run --json "$tmp/prog" a1 "b 2"
+check "one-shot crash: the program's status" 139 "$status"
+check "one-shot crash: the signal is certain" "SIGSEGV core" "$(json_field signal) $(json_field signal_source)"
+check "one-shot crash: the output is the program's" crashing "$(json_field stdout)"
+id="$(core_field id)"
+check "one-shot crash: the core's id" yes "$([[ "$id" =~ ^prog-[0-9]{8}-[0-9]{6}-[0-9]+$ ]] && echo yes || echo "no: $id")"
+check "one-shot crash: the core arrives intact" same "$(same_file "$tmp/last-core" "$home/cores/$id/core")"
+check "one-shot crash: the path in the result" "$home/cores/$id/core" "$(core_field path)"
+check "one-shot crash: the bytes in the result" "$(wc -c < "$tmp/last-core" | tr -d ' ')" "$(core_field bytes)"
+check "one-shot crash: the pid in the result" "$(info_field "$id" pid)" "$(core_field pid)"
+check "one-shot crash: the program is kept with it" same "$(same_file "$tmp/prog" "$home/cores/$id/program/prog")"
+check "one-shot crash: its build ID" "$("${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/llvm-readelf" -n "$tmp/prog" | sed -n 's/.*Build ID: //p')" "$(core_field build_id)"
+check "one-shot crash: info.json" "one-shot SIGSEGV 139 [a1,b 2] $tmp/prog /data/var/dumper/prog-$(core_field pid).core" \
+  "$(for f in vm signal exit_code args program qnx_path; do printf '%s ' "$(info_field "$id" "$f")"; done | sed 's/ $//')"
+check "one-shot crash: the store and the entry are private" "700 700 600 600" \
+  "$(stat -f %Lp "$home/cores" "$home/cores/$id" "$home/cores/$id/core" "$home/cores/$id/info.json" | tr '\n' ' ' | sed 's/ $//')"
+check "one-shot crash: the core is gone from QNX's disk" "" "$(ls "$tmp/dumper")"
+# The core went through the console log, but stays only in the store: its lines are taken out of the
+# log, which only its owner can read.
+check "one-shot crash: the core's lines went over the console" yes "$([[ "$(grep -c '^:' "$tmp/oneshot-console")" -gt 5 ]] && echo yes || echo no)"
+check "one-shot crash: none of them stay in the console log" 0 "$(grep -c '^:' "$home/vm/console.log")"
+check "one-shot crash: the log says they were taken out" 1 "$(grep -c 'lines of a core file were taken out of this log' "$home/vm/console.log")"
+check "one-shot crash: the rest of the log stays" 1 "$(grep -c "^crashing" "$home/vm/console.log")"
+check "one-shot crash: the console log is private" 600 "$(stat -f %Lp "$home/vm/console.log")"
+# Other lines on the console during the transfer (a child of the program still writing, a kernel
+# message, even a word that is valid base64) are program output; the core arrives whole.
+FAKE_QEMU=script FAKE_PROG=crash FAKE_CONSOLE_NOISE=1 run --json "$tmp/prog"
+check "console noise during a core's transfer: the core is kept" yes "$([[ "$(core_field id)" != null ]] && echo yes || echo "no: $(core_field skipped)")"
+check "console noise during a core's transfer: it arrives intact" same "$(same_file "$tmp/last-core" "$home/cores/$(core_field id)/core")"
+check "console noise during a core's transfer: the noise is output" "$(printf 'crashing\nnoise 2\nhello\nAAAA')" "$(json_field stdout | head -4)"
+# A program can print the markers itself: what it sends is kept only if it is a core file, and a
+# size beyond the console's limit isn't even read.
+before="$(core_ids)"
+FAKE_QEMU=script FAKE_PROG=spoof:notcore run --json "$tmp/prog"
+check "a program that fakes a core: its own status" "0 null" "$status $(json_field signal)"
+check "a program that fakes a core: not kept" "null what arrived isn't a core file" "$(core_field id) $(core_field skipped)"
+check "a program that fakes a core: nothing in the store" "$before" "$(core_ids)"
+FAKE_QEMU=script FAKE_PROG=spoof:huge run --json "$tmp/prog"
+check "a program that fakes a huge core: refused" "null it was larger than the console may bring (95367.4 MB)" "$(core_field id) $(core_field skipped)"
+check "a program that fakes a huge core: its lines aren't output" spoofed "$(json_field stdout)"
+check "a program that fakes a huge core: nothing in the store" "$before" "$(core_ids)"
+# QNX_MAC_CORE_STORE puts the store elsewhere (the tests' own store, say): the core goes there, and
+# qnx-mac core reads it.
+before="$(core_ids)"
+QNX_MAC_CORE_STORE="$tmp/other store" FAKE_QEMU=script FAKE_PROG=crash run --json "$tmp/prog"
+check "QNX_MAC_CORE_STORE: the core is kept there" "$tmp/other store/$(core_field id)/core" "$(core_field path)"
+check "QNX_MAC_CORE_STORE: the file is there" yes "$([[ -f "$tmp/other store/$(core_field id)/core" ]] && echo yes || echo no)"
+check "QNX_MAC_CORE_STORE: nothing in QNX_MAC_HOME's store" "$before" "$(core_ids)"
+QNX_MAC_HOME="$home" QNX_MAC_CORE_STORE="$tmp/other store" "$root/bin/qnx-mac" core list --json >"$tmp/out" 2>/dev/null
+check "QNX_MAC_CORE_STORE: core list reads it" "$tmp/other store" "$(json_field store)"
+rm -rf "$tmp/other store"
+FAKE_QEMU=script FAKE_PROG=crash run "$tmp/prog"
+check "one-shot crash, plain: the status line" 1 "$(grep -c '^qnx-mac: exit status 139 (SIGSEGV) after' "$tmp/err")"
+check "one-shot crash, plain: says where the core is" 1 "$(grep -cE '^qnx-mac: core file kept as prog-[0-9-]+ \([0-9]+ KB\): qnx-mac core show prog-[0-9-]+$' "$tmp/err")"
+check "one-shot crash, plain: the output is the program's" crashing "$(cat "$tmp/out")"
+# A status of 139 with no core is only probably a signal.
+FAKE_QEMU=script FAKE_PROG=exit:139 run --json "$tmp/prog"
+check "one-shot 139 without a core: core null" "139 null status" "$status $(json_field core) $(json_field signal_source)"
+FAKE_QEMU=script FAKE_PROG=exit:0 run --json "$tmp/prog"
+check "one-shot success: no core, no signal" "0 null null" "$status $(json_field core) $(json_field signal_source)"
+# --no-core, a core too large for the console, and a transfer cut short: the program's status, and why.
+before="$(core_ids)"
+FAKE_QEMU=script FAKE_PROG=crash run --json --no-core "$tmp/prog"
+check "one-shot --no-core: skipped" "139 null --no-core core" "$status $(core_field id) $(core_field skipped) $(json_field signal_source)"
+check "one-shot --no-core: nothing kept" "$before" "$(core_ids)"
+FAKE_QEMU=script FAKE_PROG=crash run --no-core "$tmp/prog"
+check "one-shot --no-core, plain: nothing said about a core" "" "$(grep core "$tmp/err")"
+QNX_MAC_CORE_CONSOLE_MAX=0 FAKE_QEMU=script FAKE_PROG=crash run --json "$tmp/prog"
+check "one-shot core too large: the status" 139 "$status"
+check "one-shot core too large: says why" "larger than 0 MB gzipped" "$(core_field skipped | cut -c1-24)"
+check "one-shot core too large: nothing kept" "$before" "$(core_ids)"
+FAKE_QEMU=script FAKE_PROG=crash run --json "$tmp/prog"
+cut="$(perl -e 'local $/; my $c = <STDIN>; my $i = index($c, "core-end"); print $i - 200' < "$tmp/oneshot-console")"
+before="$(core_ids)"
+FAKE_QEMU=script FAKE_CONSOLE_CUT="$cut" FAKE_PROG=crash run --json "$tmp/prog"
+check "one-shot transfer cut short: the program's status" "139 false null" "$status $(json_field ok) $(json_field error)"
+check "one-shot transfer cut short: says why" "its transfer over the console was cut short: QEMU stopped" "$(core_field skipped)"
+check "one-shot transfer cut short: valid JSON" valid "$(valid_json "$tmp/out")"
+check "one-shot transfer cut short: nothing kept" "$before" "$(core_ids)"
+check "one-shot transfer cut short: no files left" "" "$(ls -d "$home"/vm/core.* 2>/dev/null)"
+
 # A program that succeeds, with no reader left for the result: 141, as SIGPIPE gives, with nothing
 # on standard error but what the run printed, and nothing left behind.
 for mode in --json ""; do
@@ -319,12 +475,70 @@ snippets="$home/vm/image/local/snippets"
 check "the program goes in /system/qnx-mac" 1 "$(grep -c "^\[perms=755\] qnx-mac/prog=/tmp/qnx-mac-vm/payload/prog$" "$snippets/system_files.custom")"
 check "no arguments in the preprocessed snippet" "" "$(grep -e BIN_PATH -e define "$snippets/post_start.custom")"
 check "arguments reach the command line verbatim" "$(printf '[%s]\n' /system/qnx-mac/prog "${args[@]}")" \
-  "$(sed -e '1,6d' -e '$d' -e "s/^exec /printf '[%s]\\\\n' /" "$home/vm/payload/.qnx-mac-run" | /bin/sh)"
+  "$(sed -n '/^exec <\/dev\/null/,/^)$/p' "$home/vm/payload/.qnx-mac-run" | sed -e '1d' -e '$d' -e "s|^exec /bin/sh -c '[^']*' sh |printf '[%s]\\\\n' |" | /bin/sh)"
 # A library installed with --file is next to the program, where QNX's loader doesn't look.
 check "the install directory goes on the library path" /system/qnx-mac:/other \
   "$(LD_LIBRARY_PATH=/other /bin/sh -c "$(sed -n '2,3p' "$home/vm/payload/.qnx-mac-run"); printf %s \"\$LD_LIBRARY_PATH\"")"
 check "the library path is set when it was empty" /system/qnx-mac \
   "$(env -u LD_LIBRARY_PATH /bin/sh -c "$(sed -n '2,3p' "$home/vm/payload/.qnx-mac-run"); printf %s \"\$LD_LIBRARY_PATH\"")"
+
+# dumper, which writes core files, is restarted with -I and -H by a script copied into the image as it
+# is, before the program starts.
+check "the dumper script goes in the one-shot image" 1 \
+  "$(grep -c '^\[perms=755\] etc/qnx-mac/dumper.sh=/tmp/qnx-mac-vm/image-files/dumper.sh$' "$snippets/system_files.custom")"
+# shellcheck disable=SC2016  # the script's own text
+check "the dumper script is written" 1 "$(grep -c '^dumper \$options' "$home/vm/image-files/dumper.sh")"
+check "dumper is restarted before the program starts" "sh /system/etc/qnx-mac/dumper.sh" \
+  "$(grep -B1 '^echo "qnx-mac-[0-9a-f]* start"$' "$snippets/post_start.custom" | head -1)"
+# The script itself, on the Mac, with stand-ins for QNX's pidin, dumper and waitfor: it keeps the
+# running dumper's options, adds -I and -H 128M unless they are there, and stops the old dumper
+# first. Usage: dumper_restart <the running dumper's command line, or nothing>
+mkdir -p "$tmp/dumper-bin"
+cat > "$tmp/dumper-bin/pidin" <<'EOF2'
+#!/bin/sh
+echo "     pid Arguments"
+[ -z "$FAKE_DUMPER" ] || echo "  $(cat "$FAKE_DIR/old-dumper-pid") $FAKE_DUMPER "
+echo "  4242 sshd -f x "
+EOF2
+# The stand-in dumper records its options, and starts (/proc/dumper appears) unless FAKE_DUMPER_REJECT
+# says to refuse -H, as a dumper that doesn't know it would.
+cat > "$tmp/dumper-bin/dumper" <<'EOF2'
+#!/bin/sh
+echo "$*" >> "$FAKE_DIR/new-dumper"
+case " $* " in (*" -H "*) [ -z "$FAKE_DUMPER_REJECT" ] || exit 1 ;; esac
+touch "$FAKE_DIR/dumper-up"
+EOF2
+cat > "$tmp/dumper-bin/waitfor" <<'EOF2'
+#!/bin/sh
+i=0
+while [ ! -e "$FAKE_DIR/dumper-up" ] && [ $i -lt 10 ]; do sleep 0.1; i=$((i + 1)); done
+[ -e "$FAKE_DIR/dumper-up" ]
+EOF2
+chmod +x "$tmp/dumper-bin/"*
+dumper_restart() {
+  rm -f "$tmp/new-dumper" "$tmp/dumper-up"
+  # Not a job of this shell's, which would report it killed.
+  (sleep 30 >/dev/null 2>&1 & echo $! > "$tmp/old-dumper-pid")
+  FAKE_DUMPER="$1" PATH="$tmp/dumper-bin:$PATH" /bin/sh "$home/vm/image-files/dumper.sh" 2>"$tmp/dumper-err"
+  sleep 0.2
+  local old
+  old="$(cat "$tmp/old-dumper-pid")"
+  if kill -0 "$old" 2>/dev/null; then echo "old dumper still running"; kill "$old"; fi
+  cat "$tmp/new-dumper" 2>/dev/null || echo "no dumper started"
+}
+check "dumper restart: the image's options kept, -I and -H added" \
+  "-U 30:30 -d /data/var/dumper -M 1000 -D cores -I -H 128M" \
+  "$(dumper_restart "dumper -U 30:30 -d /data/var/dumper -M 1000 -D cores")"
+check "dumper restart: -I and -H already there are kept as they are" "-d /data/var/dumper -I -H 64M" \
+  "$(dumper_restart "/proc/boot/dumper -d /data/var/dumper -I -H 64M")"
+check "dumper restart: a missing -d is added" "-U 30:30 -d /data/var/dumper -I -H 128M" \
+  "$(dumper_restart "dumper -U 30:30")"
+check "dumper restart: no dumper running starts one" "-U 30:30 -d /data/var/dumper -M 1000 -D cores -I -H 128M" \
+  "$(dumper_restart "" | grep -v 'old dumper')"
+# A dumper that refuses the options: the image's own dumper runs again, and the console says why.
+check "dumper restart refused: the image's options again" "$(printf '%s\n' "-U 30:30 -d /data/var/dumper -I -H 128M" "-U 30:30 -d /data/var/dumper")" \
+  "$(FAKE_DUMPER_REJECT=1 dumper_restart "dumper -U 30:30 -d /data/var/dumper")"
+check "dumper restart refused: the console says so" 1 "$(grep -c "^qnx-mac: dumper didn't start with -U 30:30 -d /data/var/dumper -I -H 128M; it runs with the image's own options again" "$tmp/dumper-err")"
 
 # --env: the variables reach the program as given, whatever the characters, and change nothing for the
 # shell that reports its status. The scripts run here with a stand-in that prints them.
@@ -340,9 +554,10 @@ expected_env="$(printf '[%s]\n' 1 'two words' 'it'"'"'s $HOME `x` "q" a=b' $'lin
 # Runs the program's script from the payload with the stand-in for the program and the status file in
 # $tmp, and prints what the stand-in printed.
 payload_env() {
-  sed -e "s#'/system/qnx-mac/prog'#'$tmp/show-env'#" -e "s#/tmp/.qnx-mac-status#$tmp/oneshot-status#g" \
+  sed -e "s#'/system/qnx-mac/prog'#'$tmp/show-env'#" -e "s#/tmp/.qnx-mac-#$tmp/oneshot-#g" \
     "$home/vm/payload/.qnx-mac-run" > "$tmp/payload-run"
-  env -u LD_LIBRARY_PATH -u E1 /bin/sh "$tmp/payload-run" 2>&1
+  # Without the line that says the program ended, which watch-console.pl reads.
+  env -u LD_LIBRARY_PATH -u E1 /bin/sh "$tmp/payload-run" 2>&1 | grep -v '^qnx-mac-[0-9a-f]* ended '
 }
 for mode in "" --json; do
   FAKE_QEMU=exit:0 run $mode --env "${envs[0]}" --env "${envs[1]}" --env "${envs[2]}" --env "${envs[3]}" "$tmp/prog"
@@ -628,6 +843,7 @@ rm -rf "$home"
 FAKE_QEMU=hang vm_cmd start --json
 check "vm start succeeds" 0 "$status"
 check "vm start: valid JSON" valid "$(valid_json "$tmp/out")"
+check "vm start: the console log, with programs' output, is private" 600 "$(stat -f %Lp "$home/vm/persistent/console.log")"
 check "vm start: running" running "$(vm_field state)"
 check "vm start: built the image" true "$(json_field image_built)"
 port="$(vm_field ssh_port)"
@@ -642,6 +858,12 @@ check "the public key is mode 600" 600 "$(stat -f %Lp "$vm/id_ed25519.pub")"
 check "the image build has this VM's key" 1 "$(grep -c -- "_ $home/vm .*--ssh-ident=/tmp/qnx-mac-vm/persistent/id_ed25519.pub" "$tmp/docker-args")"
 check "the image build names sshd-auth" 1 "$(grep -c 'sshd-auth' "$tmp/docker-args" | head -1)"
 check "sshd-auth comes from the SDP" 1 "$(grep -c 'usr/libexec/sshd-auth' "$vm/image/local/snippets/system_files.custom")"
+check "the dumper script goes in the persistent image" 1 \
+  "$(grep -c '^\[perms=755\] etc/qnx-mac/dumper.sh=/tmp/qnx-mac-vm/persistent/image-files/dumper.sh$' "$vm/image/local/snippets/system_files.custom")"
+check "the persistent image's dumper script is the one-shot's" "" \
+  "$(diff "$vm/image-files/dumper.sh" <(helper vm_dumper_script) 2>&1)"
+check "dumper is restarted before sshd" "sh /system/etc/qnx-mac/dumper.sh" \
+  "$(sed -n '/^\/system\/bin\/sshd /q; /^[^#]/p' "$vm/image/local/snippets/post_start.custom")"
 # Only root, with the VM's key: the image also has a qnxuser account with a known password.
 sshd_line="$(grep '^/system/bin/sshd ' "$vm/image/local/snippets/post_start.custom") "
 # mkqnximage runs snippets through the C preprocessor, which mangles lines ending in a backslash.
@@ -672,6 +894,125 @@ check "run: status 3" 3 "$status"
 check "run: separate stdout" "to stdout" "$(json_field stdout)"
 check "run: separate stderr" "to stderr" "$(json_field stderr)"
 check "run: output has both" "$(printf 'to stdout\nto stderr')" "$(json_field output)"
+# A crash in the persistent VM: the core is copied over SSH into the store with the program, and
+# removed from QNX.
+rm -rf "$home/cores" "$tmp/dumper"
+FAKE_PROG=crash run --json "$tmp/prog" x
+check "persistent crash: the program's status" "139 SIGSEGV core" "$status $(json_field signal) $(json_field signal_source)"
+id="$(core_field id)"
+check "persistent crash: the core is kept intact" same "$(same_file "$tmp/last-core" "$home/cores/$id/core")"
+check "persistent crash: the program is kept with it" same "$(same_file "$tmp/prog" "$home/cores/$id/program/prog")"
+check "persistent crash: info.json" "persistent SIGSEGV [x] /data/var/dumper/prog-$(core_field pid).core" \
+  "$(for f in vm signal args qnx_path; do printf '%s ' "$(info_field "$id" "$f")"; done | sed 's/ $//')"
+check "persistent crash: the core is gone from QNX" "" "$(ls "$tmp/dumper")"
+check "persistent crash: the output is the program's" crashing "$(json_field stdout)"
+FAKE_PROG=crash run "$tmp/prog"
+check "persistent crash, plain: says where the core is" 1 "$(grep -cE '^qnx-mac: core file kept as prog-[0-9-]+ \([0-9]+ KB\): qnx-mac core show prog-[0-9-]+$' "$tmp/err")"
+check "persistent crash, plain: the status line" 1 "$(grep -c '^qnx-mac: exit status 139 (SIGSEGV) after' "$tmp/err")"
+FAKE_PROG=exit:139 run --json "$tmp/prog"
+check "persistent 139 without a core: core null" "139 null status" "$status $(json_field core) $(json_field signal_source)"
+FAKE_PROG=exit:0 run --json "$tmp/prog"
+check "persistent success: no core" "0 null null" "$status $(json_field core) $(json_field signal_source)"
+before="$(core_ids)"
+FAKE_PROG=crash run --json --no-core "$tmp/prog"
+check "persistent --no-core: skipped" "139 --no-core core" "$status $(core_field skipped) $(json_field signal_source)"
+check "persistent --no-core: nothing kept, the core gone from QNX" "$before|" "$(core_ids)|$(ls "$tmp/dumper")"
+# Retention: the newest cores within the count and the size, the oldest removed first.
+rm -rf "$home/cores"
+for i in 1 2 3; do QNX_MAC_CORE_KEEP=2 FAKE_PROG=crash run --json "$tmp/prog"; ids[i]="$(core_field id)"; done
+check "retention: QNX_MAC_CORE_KEEP=2 keeps the two newest" "$(sorted_ids "${ids[2]}" "${ids[3]}")" "$(core_ids)"
+QNX_MAC_CORE_MAX_MB=0.01 FAKE_PROG=crash run --json "$tmp/prog"
+check "retention: QNX_MAC_CORE_MAX_MB keeps the newest, even alone over it" "$(core_field id) " "$(core_ids)"
+# The oldest go first: a small old core goes with the larger, newer one that passed the size, rather
+# than outliving it. Each entry is its core and a copy of the program.
+rm -rf "$home/cores"
+FAKE_CORE_BYTES=1000 FAKE_PROG=crash run --json "$tmp/prog"
+FAKE_CORE_BYTES=60000 FAKE_PROG=crash run --json "$tmp/prog"
+max="$(perl -e 'printf "%.6f", (2 * $ARGV[0] + 30000) / 1048576' "$(wc -c < "$tmp/prog")")"
+QNX_MAC_CORE_MAX_MB="$max" FAKE_CORE_BYTES=1000 FAKE_PROG=crash run --json "$tmp/prog"
+check "retention: past the size, everything older goes" "$(core_field id) " "$(core_ids)"
+# A store that can't be written: the run still gives the program's status, says why, and leaves the
+# core on QNX for core pull.
+rm -rf "$home/cores"
+echo blocked > "$home/cores"
+FAKE_PROG=crash run --json "$tmp/prog"
+check "an unwritable store: the program's status" "139 null" "$status $(core_field id)"
+check "an unwritable store: says why" "the core store couldn't take it" "$(core_field skipped | cut -c1-31)"
+check "an unwritable store: the core is left on QNX" 1 "$(find "$tmp/dumper" -type f | grep -c .)"
+dumper_files() { (cd "$tmp/dumper" 2>/dev/null && for f in *; do [[ ! -e "$f" ]] || printf '%s\n' "$f"; done); }
+check "an unwritable store: under its own name, for core pull" 1 "$(dumper_files | grep -cE '^prog-[0-9]+\.core$')"
+# A run claims its core on QNX (renamed to <core>.run) before it copies it, so that core pull leaves
+# it alone.
+# shellcheck disable=SC2016  # the remote command's own text
+check "persistent crash: the core is claimed before it is copied" yes "$(grep -q 'mv -f "$f" "$f.run"' "$tmp/ssh-log" && echo yes || echo no)"
+# Interrupted while the core is copied: one result, which says the core is still on QNX, where it has
+# its name back.
+rm -rf "$home/cores" "$tmp/dumper" "$tmp/copying"
+mkdir -p "$tmp/dumper"
+perl -e 'setpgrp(0, 0); exec @ARGV' /bin/bash -c 'QNX_MAC_HOME="$1" FAKE_PROG=crash FAKE_CORE_COPY_SLEEP=5 exec "${@:2}"' _ "$home" \
+  "$root/bin/qnx-mac" run --json "$tmp/prog" >"$tmp/out" 2>"$tmp/err" &
+runner=$!
+for _ in $(seq 1 100); do [[ -e "$tmp/copying" ]] && break; sleep 0.1; done
+kill -INT -- "-$runner"
+wait "$runner" 2>/dev/null
+status=$?
+check "SIGINT while the core is copied: 130, one result" "130 valid" "$status $(valid_json "$tmp/out")"
+check "SIGINT while the core is copied: the result says where the core is" yes \
+  "$([[ "$(core_field skipped)" == "the run was interrupted while the core file was copied from QNX; it is still at /data/var/dumper/prog-"*.core" on QNX: qnx-mac core pull copies it" ]] && echo yes || echo "no: $(core_field skipped)")"
+check "SIGINT while the core is copied: it has its name back on QNX" 1 "$(dumper_files | grep -cE '^prog-[0-9]+\.core$')"
+rm -rf "$tmp/dumper" "$tmp/copying"
+# core pull: the cores in dumper's directory that no run kept (a program started by hand, a child of
+# a run's program), each removed from QNX once it is kept.
+rm -rf "$home/cores" "$tmp/dumper"
+mkdir -p "$tmp/dumper"
+echo a > "$tmp/dumper/app-123.core"
+echo b > "$tmp/dumper/old.core"
+echo c > "$tmp/dumper/notes.txt"
+pull() { QNX_MAC_HOME="$home" "$root/bin/qnx-mac" core pull "$@" >"$tmp/out" 2>"$tmp/err"; status=$?; }
+pull --json
+check "core pull: both cores" "0 2" "$status $(perl -MJSON::PP -e 'local $/; print scalar @{JSON::PP->new->decode(<STDIN>)->{pulled}}' < "$tmp/out")"
+check "core pull: named after the program, with the pid" yes "$([[ "$(core_ids)" =~ ^app-[0-9]{8}-[0-9]{6}-123\ old-[0-9]{8}-[0-9]{6}\ $ ]] && echo yes || echo "no: $(core_ids)")"
+check "core pull: kept intact" a "$(cat "$home/cores"/app-*/core)"
+check "core pull: removed from QNX, other files left" notes.txt "$(ls "$tmp/dumper")"
+check "core pull: no binary for a pulled core" "null persistent /data/var/dumper/app-123.core" \
+  "$(id="$(cd "$home/cores" && echo app-*)"; for f in program_copy vm qnx_path; do printf '%s ' "$(info_field "$id" "$f")"; done | sed 's/ $//')"
+pull --json /data/var/dumper/missing.core
+check "core pull: a missing core: 126" 126 "$status"
+check "core pull: a missing core: says which" /data/var/dumper/missing.core \
+  "$(perl -MJSON::PP -e 'local $/; print JSON::PP->new->decode(<STDIN>)->{failed}[0]{qnx_path}' < "$tmp/out")"
+pull relative.core
+check "core pull: a relative path: 1" "1 1" "$status $(grep -c 'needs an absolute path' "$tmp/err")"
+pull
+check "core pull: nothing there" "0 1" "$status $(grep -c 'no core files in /data/var/dumper' "$tmp/err")"
+# A core that a run (or another pull) takes between the listing and the copy is theirs: neither kept
+# twice nor a failure.
+echo g > "$tmp/dumper/race-77.core"
+echo h > "$tmp/dumper/other-78.core"
+FAKE_CORE_VANISH=race-77.core pull --json
+check "core pull racing a run: not a failure" "0 true 0" "$status $(json_field ok) $(perl -MJSON::PP -e 'local $/; print scalar @{JSON::PP->new->decode(<STDIN>)->{failed}}' < "$tmp/out")"
+check "core pull racing a run: the other core is kept, the raced one isn't" "yes no" \
+  "$([[ "$(core_ids)" == *other-*-78\ * ]] && echo yes || echo no) $([[ "$(core_ids)" == *race-* ]] && echo yes || echo no)"
+# Odd names: a pid with leading zeros is a number; more digits than a pid has stay in the name; a name
+# too long for a file name (macOS allows 255 bytes) gives an id with its first 100 bytes.
+rm -rf "$home/cores"
+long="$(printf 'M%.0s' $(seq 1 240))"
+echo d > "$tmp/dumper/zeros-0123.core"
+echo e > "$tmp/dumper/digits-99999999999.core"
+echo f > "$tmp/dumper/$long-4242.core"
+pull --json
+check "core pull, odd names: all kept" "0 3" "$status $(perl -MJSON::PP -e 'local $/; print scalar @{JSON::PP->new->decode(<STDIN>)->{pulled}}' < "$tmp/out")"
+QNX_MAC_HOME="$home" "$root/bin/qnx-mac" core list --json >"$tmp/out" 2>/dev/null
+list_pid() {  # The pid of the kept core whose id starts with <prefix>, as core list --json writes it.
+  perl -e 'local $/; $_ = <STDIN>; my ($p) = /\{"id":"\Q$ARGV[0]\E[^"]*"[^{}]*?"pid":(null|"[^"]*"|[0-9]+)/; print $p // "none"' "$1" < "$tmp/out"
+}
+check "core pull: leading zeros: the pid is a number" 123 "$(list_pid zeros-)"
+check "core pull: more digits than a pid: no pid" null "$(list_pid digits-)"
+check "core pull: more digits than a pid: kept in the name" yes "$([[ "$(core_ids)" == *digits-99999999999-* ]] && echo yes || echo "no: $(core_ids)")"
+check "core pull: a long name: its first 100 bytes in the id" yes \
+  "$([[ "$(core_ids)" =~ (^| )M{100}-[0-9]{8}-[0-9]{6}-4242\  ]] && echo yes || echo "no: $(core_ids)")"
+check "core pull: a long name: kept whole in info.json" "$long" "$(info_field "$(cd "$home/cores" && echo M*)" name)"
+check "core pull, odd names: removed from QNX" notes.txt "$(ls "$tmp/dumper")"
+rm -rf "$home/cores" "$tmp/dumper"
 FAKE_PROG=bytes run --json "$tmp/prog"
 check "run: bad UTF-8 and control characters: valid JSON" valid "$(valid_json "$tmp/out")"
 printf 'data\n' > "$tmp/data.txt"
@@ -900,6 +1241,8 @@ check "ssh uses the VM's known hosts" no "$(grep -qv -- "UserKnownHostsFile=\"$v
 line="$(helper vm_forward_port 8000)"
 read -r fwd_port fwd_pid <<< "$line"
 check "vm_forward_port: a port and a process" yes "$([[ "$fwd_port" =~ ^[0-9]+$ && "$fwd_pid" =~ ^[0-9]+$ ]] && echo yes || echo no)"
+# The forwarding ssh runs in the background: its line in the log may take a moment.
+for _ in $(seq 1 30); do grep -q -- "-L 127.0.0.1:$fwd_port:" "$tmp/ssh-raw" && break; sleep 0.1; done
 check "vm_forward_port: 127.0.0.1 to the guest port" 1 "$(grep -c -- "-L 127.0.0.1:$fwd_port:127.0.0.1:8000" "$tmp/ssh-raw")"
 kill "$fwd_pid" 2>/dev/null
 check "vm_start_program: starts in the background" 1 "$(helper vm_start_program "/proc/boot/foo a" | grep -c .)"
@@ -976,6 +1319,12 @@ two_fingerprints() {
 }
 fingerprints="$(helper two_fingerprints | sort -u | grep -c .)"
 check "a changed sshd option changes the fingerprint" 2 "$fingerprints"
+# So is the dumper script, with its options.
+two_dumper_fingerprints() {
+  vm_fingerprint sha256:x
+  VM_CORE_MAX_MEMORY=64M vm_fingerprint sha256:x
+}
+check "a changed dumper option changes the fingerprint" 2 "$(helper two_dumper_fingerprints | sort -u | grep -c .)"
 
 # A build error, or no sshd-auth in the SDP, is reported clearly and leaves no VM.
 rm -rf "$vm/image"
@@ -1191,6 +1540,8 @@ check "run during vm start: says starting" 1 "$(grep -c 'still starting' "$tmp/o
 sed -i '' -e 's/^state=starting/state=running/' -e '/^owner=/d' "$vm/state"
 vm_cmd stop
 check "stopped afterwards: QEMU gone" stopped "$(qemu_left2 "$pid")"
+QNX_MAC_HOME="$home" "$root/bin/qnx-mac" core pull --json >"$tmp/out" 2>"$tmp/err"
+check "core pull without a VM: 126, says so" "126 1" "$? $(grep -c 'no persistent VM is running' "$tmp/out")"
 
 if [[ $failures -gt 0 ]]; then
   echo "run-host: $failures FAILED"

@@ -4,12 +4,21 @@
 # and stops its own VM, so it won't run if a persistent VM is already up. Takes about a minute. Needs
 # the installed SDP.
 set -uo pipefail
+# Ctrl-C, or SIGINT to this script alone, ends the test: bash would otherwise only end the
+# command running and carry on. The EXIT trap still cleans up.
+trap 'exit 130' INT
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$root/build/tests"
 mkdir -p "$out"
 qnx_mac="$root/bin/qnx-mac"
 failures=0
+# Tests never write to the person's core store: a crash here is kept in a store of this test's own,
+# and the person's is checked to be unchanged at the end.
+user_cores="${QNX_MAC_CORE_STORE:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/cores}"
+user_cores_before="$(ls -A "$user_cores" 2>/dev/null)"
+export QNX_MAC_CORE_STORE="$out/vm-tests-cores"
+rm -rf "$QNX_MAC_CORE_STORE"
 
 check() {
   if [[ "$2" == "$3" ]]; then
@@ -415,6 +424,7 @@ QNX_MAC_HOME="$spaced" "$qnx_mac" run --json "$probe" exit 6 >"$result" 2>"$out/
 check "a space in QNX_MAC_HOME: a run in the persistent VM" "6 persistent" "$? $(json "$result" vm)"
 QNX_MAC_HOME="$spaced" "$qnx_mac" vm stop >/dev/null 2>&1
 rm -rf "$spaced"
+check "the person's core store is unchanged" "$user_cores_before" "$(ls -A "$user_cores" 2>/dev/null)"
 
 if [[ $failures -gt 0 ]]; then
   echo "vm-tests: $failures FAILED"

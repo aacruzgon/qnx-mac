@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::jobs::start_and_wait;
 use super::{JobReply, advice, default_wait, in_range};
-use crate::cli::{RunReport, RunVm};
+use crate::cli::{RunCore, RunReport, RunVm};
 use crate::jobs::{JobKind, JobSpec, Slot, persistent_vm_running};
 use crate::limits;
 use crate::paths::Use;
@@ -85,6 +85,12 @@ pub struct RunResult {
     pub exit_code: i32,
     /// The signal the status probably means, for a status above 128, such as SIGSEGV for 139.
     pub signal: Option<String>,
+    /// `core` when the crash's core file confirms the signal, `status` when it is only inferred
+    /// from the status.
+    pub signal_source: Option<String>,
+    /// The core file the crash left: when its `id` is set, call `qnx_core_show` with it to see
+    /// where every thread was, or `qnx_debug_start` with `mode` core and `core_id` to inspect it.
+    pub core: Option<RunCore>,
     /// `persistent` (deployed into the persistent VM over SSH) or `one-shot` (QNX booted for this
     /// run); null if qnx-mac stopped before choosing.
     pub vm: Option<RunVm>,
@@ -132,6 +138,8 @@ impl RunResult {
             ok: report.ok,
             exit_code: report.exit_code,
             signal: report.signal.clone(),
+            signal_source: report.signal_source.clone(),
+            core: report.core.clone(),
             vm: report.vm,
             boot_seconds: report.boot_seconds,
             run_seconds: report.run_seconds,
@@ -288,6 +296,8 @@ mod tests {
             ok: true,
             exit_code: 0,
             signal: None,
+            signal_source: None,
+            core: None,
             vm: Some(RunVm::Persistent),
             boot_seconds: Some(0.0),
             run_seconds: Some(0.1),

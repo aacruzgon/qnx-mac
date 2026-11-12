@@ -7,19 +7,34 @@
 # take -x or -i too. Editors add options of their own: --interpreter=mi or -i=dap before the rest, and
 # VS Code's C/C++ extension appends -x <cwd>/.gdbinit at the very end when that file exists, which
 # makes no sense for GDB in the container. Both -x before the program and that final -x are dropped.
+#
+# --core takes a kept core's id too (qnx-mac core list), or latest, which VS Code's core
+# configuration asks for: the core is opened with the binary that crashed, kept with it, rather
+# than the program the editor names, which is used only for a core pulled from QNX without one.
 set -euo pipefail
 
 root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)"
 
 interpreter=""
 args=()
+core_id=""
 # Options before the program; qnx-mac debug's own that take a value keep it.
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --interpreter=* | -i=*) interpreter="${1#*=}" ;;
     --interpreter | -i) interpreter="${2:-}"; [[ $# -lt 2 ]] || shift ;;
     -x) [[ $# -lt 2 ]] || shift ;;
-    --file | --core | --attach | --env)
+    --core)
+      # A path (with a slash: a file on the Mac, ./core, or one on QNX) as qnx-mac debug takes it;
+      # anything else is a kept core's id, even if a file of that name is in the current directory.
+      if [[ $# -ge 2 && "$2" != */* ]]; then
+        core_id="$2"
+      else
+        args+=("$1")
+        [[ $# -lt 2 ]] || args+=("$2")
+      fi
+      [[ $# -lt 2 ]] || shift ;;
+    --file | --attach | --env)
       args+=("$1")
       [[ $# -lt 2 ]] || { args+=("$2"); shift; } ;;
     --) args+=("$1"); shift; break ;;
@@ -33,11 +48,25 @@ rest=("$@")
 if [[ ${#rest[@]} -ge 3 && "${rest[${#rest[@]} - 2]}" == -x && "${rest[${#rest[@]} - 1]}" == */.gdbinit ]]; then
   rest=("${rest[@]:0:${#rest[@]} - 2}")
 fi
-args+=(${rest[@]+"${rest[@]}"})
 
 case "$interpreter" in
   mi | mi1 | mi2 | mi3) interpreter=mi2 ;;
   dap) ;;
   *) echo "qnx-gdb: --interpreter=mi or --interpreter=dap is needed, as an editor passes it" >&2; exit 126 ;;
 esac
+
+if [[ -n "$core_id" ]]; then
+  # shellcheck source=libexec/qnx-mac/config.sh
+  source "$root/libexec/qnx-mac/config.sh"
+  # The kept core's arguments for qnx-mac debug, NUL-separated, in place of the editor's program.
+  list="$(mktemp)"
+  status=0
+  QNX_MAC_LLVM="$QNX_MAC_LLVM" perl "$root/libexec/qnx-mac/core-store.pl" debug-args "$QNX_MAC_CORE_STORE" "$core_id" \
+    --fallback "${rest[0]:-}" > "$list" || status=$?
+  if [[ $status != 0 ]]; then rm -f "$list"; exit 126; fi
+  rest=()
+  while IFS= read -r -d '' word; do rest+=("$word"); done < "$list"
+  rm -f "$list"
+fi
+args+=(${rest[@]+"${rest[@]}"})
 exec "$root/bin/qnx-mac" debug --interpreter "$interpreter" ${args[@]+"${args[@]}"}

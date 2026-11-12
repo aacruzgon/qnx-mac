@@ -1,10 +1,12 @@
 {
    "boot_seconds" : 0,
+   "core" : null,
    "exit_code" : 139,
    "ok" : false,
    "output" : "a\rb\n��\nfrom stderr",
    "run_seconds" : 0,
    "signal" : "SIGSEGV",
+   "signal_source" : "status",
    "stderr" : "from stderr",
    "stdout" : "a\rb\n��",
    "vm" : "one-shot"

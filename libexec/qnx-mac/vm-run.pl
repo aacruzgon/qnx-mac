@@ -7,11 +7,14 @@
 #                  <token> <remote command> <port> <ssh option...>
 # run copies <run dir>/files to <remote dir> and runs the program; stop only stops a program that an
 # earlier vm-run.pl run, killed outright, left on QNX. The timeout counts from <start>, in seconds
-# since the epoch. The remote command must print "<token> exit <status>" as its last line on standard
-# error, write its own process id to <remote dir>/.qnx-mac-shell and the program's, which leads a
-# process group of its own, to <remote dir>/.qnx-mac-pid. Just before it gives its result,
+# since the epoch. The remote command must print "<token> exit <status> <program's process id>" as its
+# last line on standard error, write its own process id to <remote dir>/.qnx-mac-shell and the
+# program's, which leads a process group of its own, to <remote dir>/.qnx-mac-pid. Just before it gives its result,
 # vm-run.pl creates <run dir>/result, so that qnx-mac can tell when it was killed before that.
 # With json 1, QNX_MAC_RUN_MAX_OUTPUT, if set, bounds each output field (qnx-mac run --max-output).
+# When a signal for which dumper writes a core ends the program, its core is copied into the core
+# store and removed from QNX, within the timeout (CoreStore.pm; QNX_MAC_RUN_CORE_STORE, empty for
+# --no-core, and QNX_MAC_CORE_RUN, the run's description, come from qnx-mac run).
 # Exit status: the program's, or 124 (timeout: the program is killed, the VM stays up), 125 (QEMU
 # stopped), 126 (qnx-mac couldn't run the program), or 130, 143 or 129 (interrupted by SIGINT,
 # SIGTERM or SIGHUP: the program is killed), or 141 (standard output closed, its reader gone: the
@@ -25,6 +28,7 @@ use IO::Select;
 use POSIX ();
 use Time::HiRes qw(time sleep);
 use RunResult qw(json_string signal_name);
+use CoreStore ();
 
 my ($mode, $json, $timeout, $start, $qemu_pid, $run_dir, $remote_dir, $token, $remote_command, $port, @ssh_options) = @ARGV;
 my $stage = "$run_dir/files";
@@ -53,7 +57,7 @@ my $parent = getppid();
 sub orphaned { return getppid() != $parent }
 sub stopping { return defined $interrupted || orphaned() }
 
-my ($status, $failure, $signal, $program_started);
+my ($status, $failure, $signal, $program_started, $program_ended, $program_pid, $core);
 # With --json the output is kept in files in <run dir> (RunResult::Spool), not in memory. What the
 # messages and the retries need is kept here: whether there was standard output, and the end of
 # standard error.
@@ -80,6 +84,7 @@ sub own_group {
 
 # Runs a command with a deadline and standard error collected. Returns its exit status, or undef
 # if it had to be killed. Unless <interruptible> is 0, a signal or the parent's death cuts it short.
+our $stdout_to;    # a file for run_until's command's standard output, instead of /dev/null
 sub run_until {
     my ($limit, $err_ref, $interruptible, @command) = @_;
     pipe(my $r, my $w) or die "qnx-mac: pipe: $!\n";
@@ -88,7 +93,7 @@ sub run_until {
         own_group();
         close $r;
         open(STDIN, '<', '/dev/null') or POSIX::_exit(126);
-        open(STDOUT, '>', '/dev/null') or POSIX::_exit(126);
+        open(STDOUT, '>', $stdout_to // '/dev/null') or POSIX::_exit(126);
         open(STDERR, '>&', $w) or POSIX::_exit(126);
         exec(@command) or POSIX::_exit(127);
     }
@@ -213,8 +218,9 @@ sub on_stderr_line {
     }
     my $at = index($line, "$token exit ");
     if ($at >= 0) {
-        my ($code) = substr($line, $at + length("$token exit ")) =~ /(\d+)/;
+        my ($code, $pid) = substr($line, $at + length("$token exit ")) =~ /(\d+)(?: (\d+))?/;
         $status = defined $code ? ($code > 255 ? 255 : $code + 0) : 255;
+        $program_pid = $pid;
         my $before = substr($line, 0, $at);
         $line = $before;
         return if $line eq '';
@@ -323,6 +329,60 @@ sub launch {
     }
 }
 
+# After a crash: copies the program's core file from QNX into the core store, waiting up to 2 seconds
+# for dumper to write it, and removes it from QNX once it is kept; with --no-core, only removes it.
+# Sets $core, or leaves it undef if there is no core. The core is first renamed to <core>.run, which
+# claims it: core pull, which claims the cores it takes the same way, then leaves it alone. If it
+# can't be kept (an interrupt, the timeout, a store that can't take it), it gets its name back, and
+# the result says where it is.
+sub fetch_core {
+    my ($store_dir, $run) = CoreStore::run_settings();
+    my $name = CoreStore::run_name($run);
+    return unless defined $name && defined $program_pid;
+    my $qnx = "$CoreStore::qnx_dir/$name-$program_pid.core";
+    my $wait = qq{f='$qnx'; i=0; while [ ! -f "\$f" ] && [ \$i -lt 20 ]; do sleep 0.1; i=\$((i + 1)); done; [ -f "\$f" ] || exit 3; };
+    if ($store_dir eq '') {
+        my $code = run_until($deadline, undef, 1, ssh_argv($wait . 'rm -f "$f"'));
+        $core = { pid => $program_pid, skipped => '--no-core' } if defined $code && $code == 0;
+        return;
+    }
+    my $local = "$run_dir/core";
+    my $err = '';
+    my $left = "it is still at $qnx on QNX: qnx-mac core pull copies it";
+    my $give_back = sub { run_until(time + 10, undef, 0, ssh_argv("mv -f '$qnx.run' '$qnx'")) };
+    my $code = do {
+        local $stdout_to = $local;
+        run_until($deadline, \$err, 1, ssh_argv($wait . 'mv -f "$f" "$f.run" 2>/dev/null || exit 3; exec cat "$f.run"'));
+    };
+    if (!defined $code) {
+        unlink $local;
+        $give_back->();
+        if (stopping()) {
+            interrupted_failure();
+            $core = { pid => $program_pid, skipped => "the run was interrupted while the core file was copied from QNX; $left" };
+            return;
+        }
+        $core = { pid => $program_pid, skipped => "the run's timeout (${timeout}s) ran out while the core file was copied from QNX; $left" };
+        return;
+    }
+    if ($code == 3) { unlink $local; return }
+    if ($code != 0) {
+        unlink $local;
+        $give_back->();
+        $err =~ s/\s+\z//;
+        $core = { pid => $program_pid, skipped => "couldn't copy it from QNX" . ($err ne '' ? ": $err" : '') . "; $left" };
+        return;
+    }
+    $core = CoreStore::keep_run_core(core => $local, name => $name, pid => $program_pid, exit_code => $status,
+        signal => signal_name($status), vm => 'persistent', qnx_path => $qnx, copies => $stage);
+    if (defined $core->{id}) {
+        run_until(time + 10, undef, 0, ssh_argv("rm -f '$qnx.run'"));
+    } else {
+        $give_back->();
+        $core->{skipped} .= "; $left";
+    }
+}
+
 if ($mode eq 'stop') {
     stop_remote_program();
     exit 0;
@@ -330,6 +390,8 @@ if ($mode eq 'stop') {
 $spool = RunResult::Spool->new($run_dir, RunResult::max_output()) if $json;
 if (deploy()) {
     run_program();
+    $program_ended = time;
+    fetch_core() if !defined $failure && CoreStore::dumper_status($status);
 } elsif (!defined $status) {
     $status = 126;
     $failure = "couldn't copy the program to the VM";
@@ -345,8 +407,9 @@ if (orphaned()) {
 if (open(my $mark, ">", "$run_dir/result")) { close $mark }
 
 $signal = !defined $failure ? signal_name($status) : undef;
+my $signal_source = !defined $signal ? undef : $core ? 'core' : 'status';
 my $end = time;
-my $run_seconds = defined $program_started ? $end - $program_started : undef;
+my $run_seconds = defined $program_started ? ($program_ended // $end) - $program_started : undef;
 
 if ($json) {
     # Each output field is written straight from its file, without the last newline.
@@ -355,6 +418,7 @@ if ($json) {
         '"ok":' . ($status == 0 ? 'true' : 'false'),
         "\"exit_code\":$status",
         '"signal":' . (defined $signal ? json_string($signal) : 'null'),
+        '"signal_source":' . (defined $signal_source ? json_string($signal_source) : 'null'),
         '"vm":"persistent"',
         sprintf('"boot_seconds":0.0'),
         sprintf('"run_seconds":%s', defined $run_seconds ? sprintf('%.1f', $run_seconds) : 'null'),
@@ -364,13 +428,16 @@ if ($json) {
         print ',';
         $spool->print_field(\*STDOUT, $name);
     }
+    print ',"core":' . CoreStore::run_core_json($core);
     print ',"error":' . json_string($failure) if defined $failure;
     print "}\n";
 } elsif (defined $failure) {
     print STDERR "qnx-mac: $failure\n";
+    print STDERR CoreStore::run_report_text($core);
 } else {
     printf STDERR "qnx-mac: exit status %d%s after %.1fs\n", $status,
-        defined $signal ? " (probably $signal)" : '', $end - $program_started;
+        defined $signal ? ($core ? " ($signal)" : " (probably $signal)") : '', ($program_ended // $end) - $program_started;
+    print STDERR CoreStore::run_report_text($core);
 }
 # A result its reader didn't take (gone before it was printed) is 141, as SIGPIPE gives, unless
 # the run was interrupted first.

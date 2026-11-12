@@ -13,6 +13,7 @@ use std::path::Path;
 use qnx_mac_mcp::cli::{
     self, BuildReport, CargoReport, DoctorReport, RunReport, VmOutcome, VmStatus, VmStopped,
 };
+use qnx_mac_mcp::core::{self as core_json, CoreList, CoreRemoved, CoreShow};
 use qnx_mac_mcp::serial::{
     self as serial_json, SerialAttached, SerialDetached, SerialInfo, SerialList, SerialRecorded,
     SerialReplay, SerialReset, SerialStep,
@@ -67,6 +68,20 @@ fn reserialized(name: &str, bytes: &[u8]) -> Value {
         match cli::parse_vm::<VmStatus>("vm", bytes).unwrap() {
             VmOutcome::Done(status) => to_value(serde_json::to_value(status)),
             VmOutcome::Failed(failure) => to_value(serde_json::to_value(failure)),
+        }
+    } else if let Some(core) = name.strip_prefix("core-") {
+        let reply = |value: Result<Value, serde_json::Error>| value.unwrap();
+        match core.split(['-', '.']).next().unwrap() {
+            "list" => reply(serde_json::to_value(
+                core_json::parse::<CoreList>("core list", bytes).unwrap(),
+            )),
+            "show" | "refused" => reply(serde_json::to_value(
+                core_json::parse::<CoreShow>("core show", bytes).unwrap(),
+            )),
+            "rm" => reply(serde_json::to_value(
+                core_json::parse::<CoreRemoved>("core rm", bytes).unwrap(),
+            )),
+            other => panic!("no type for core-{other}"),
         }
     } else if let Some(serial) = name.strip_prefix("serial-") {
         let reply = |value: Result<Value, serde_json::Error>| value.unwrap();

@@ -90,7 +90,8 @@ Not tried:
 
 
 Three features for working on a QNX program from the Mac: seeing what its threads did, opening its
-crashes, and starting a new one. Spiked on 2026-11-12 against QNX 8.0.0 in the persistent VM; the
+crashes, and starting a new one. `core` is implemented (`qnx-mac core`; README, "Crashes and core
+files"). Spiked on 2026-11-12 against QNX 8.0.0 in the persistent VM; the
 spikes' programs are in [spikes/](spikes/).
 
 | Document | Feature | Size |

@@ -1,0 +1,41 @@
+{
+   "args" : [
+      "crash"
+   ],
+   "binary" : "/tmp/qnx-mac-golden/home/cores/prog-20260101-000000-4242/program/prog",
+   "build_id_match" : true,
+   "core" : "/tmp/qnx-mac-golden/home/cores/prog-20260101-000000-4242/core",
+   "faulting_thread" : 1,
+   "id" : "prog-20260101-000000-4242",
+   "ok" : true,
+   "pid" : 4242,
+   "program" : "/tmp/qnx-mac-golden/prog",
+   "qnx_command" : "/tmp/qnx-mac-0123/prog crash",
+   "signal" : "SIGSEGV",
+   "threads" : [
+      {
+         "frames" : [
+            {
+               "address" : "0x0000004989edc288",
+               "file" : "/builds/lib/c/kercalls/aarch64/SignalKill.S",
+               "function" : "SignalKill",
+               "level" : 0,
+               "library" : null,
+               "line" : 7
+            },
+            {
+               "address" : "0x0000002e428ce8a0",
+               "file" : "prog.c",
+               "function" : "main",
+               "level" : 1,
+               "library" : null,
+               "line" : 3
+            }
+         ],
+         "id" : 1,
+         "more_frames" : false,
+         "name" : null
+      }
+   ],
+   "warnings" : []
+}

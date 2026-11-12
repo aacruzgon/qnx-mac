@@ -32,7 +32,8 @@
 #   FAKE_DEBUG_INTERRUPT=ignore  -exec-interrupt is answered but the program never stops, as GDB on
 #                                QNX has been seen to do
 #   FAKE_RECORD_SECONDS=<s>      serial record takes this long, or until SIGTERM
-# vm serial and serial print the golden files tests/golden/serial-*.json (FAKE_GOLDEN: their directory).
+# vm serial and serial print the golden files tests/golden/serial-*.json (FAKE_GOLDEN: their directory),
+# and core list, show and rm the golden files core-*.json: core show nosuch gives core-refused.
 # Markers in $FAKE_DIR: run-got-term, shell-got-term, record-got-term, and debug.log, with one "<pid> <event>" line
 # per debug event: start, guard, interrupt, detach, gdb-exit, eof, term.
 use strict;
@@ -157,6 +158,14 @@ if ($command eq 'vm') {
 
 if ($command eq 'serial') {
     serial_answer('serial', @ARGV);
+}
+
+if ($command eq 'core') {
+    my $sub = shift(@ARGV) // '';
+    golden('core-list') if $sub eq 'list';
+    golden(grep({ $_ eq 'nosuch' } @ARGV) ? 'core-refused' : 'core-show') if $sub eq 'show';
+    golden('core-rm') if $sub eq 'rm';
+    exit 2;
 }
 
 # vm serial and serial: what the real script printed in the golden files of tests/golden/, chosen

@@ -1,6 +1,7 @@
 # `qnx-mac core`: crash dumps and post-mortem debugging
 
-Status: design, with spikes. Not implemented. Size: **medium**.
+Status: implemented; [As built](#as-built) says where the implementation differs from this design.
+Size: **medium**.
 
 Opening a core file already works: `qnx-mac debug --core <file> <program>` takes a core on the Mac or
 at a path on QNX, and the MCP server's `qnx_debug_start` has `mode: core`. What is missing is
@@ -32,6 +33,7 @@ leave a core you can open with one command, in the terminal, in VS Code or throu
 - [Risks](#risks)
 - [Decisions for the owner](#decisions-for-the-owner)
 - [Not verified](#not-verified)
+- [As built](#as-built)
 
 ## Sources and labels
 
@@ -457,3 +459,70 @@ Each new case is checked to fail with its part of the change removed, as AGENTS.
 - Restarting `dumper` from the image's snippet at boot (it was restarted from `vm shell`).
 - GDB batch mode (`-batch`) through `qnx-mac debug`'s container.
 - A core from a program that runs as a non-root user (it would go to that user's `~/cores`).
+
+## As built
+
+The owner took the recommended option for each decision ([README](README.md#decided)); retention is
+20 cores and 1 GB. Where the implementation settled what the design left open, or differs from it:
+
+- **The dumper's options** are read from the running dumper (`pidin -p dumper -F '%a %A'`, which shows
+  `dumper -U 30:30 -d /data/var/dumper -M 1000 -D cores` in both images [tested]), and `-I` and
+  `-H 128M` are added unless present (`-d /data/var/dumper` too). The script is a file copied into
+  the image (`/system/etc/qnx-mac/dumper.sh`) rather than snippet lines, since snippets go through the
+  C preprocessor; the persistent image runs it before `sshd`, the one-shot image before the program.
+  `startup.sh` starts the image's dumper before `post_startup.sh` [tested].
+- **Persistent runs** learn the program's pid from the remote command's last line
+  (`<token> exit <status> <pid>`) and copy the core over a second SSH connection (`cat`), then remove
+  it with a third once it is kept, so that a core the store couldn't take stays on QNX for `core pull`.
+- **One-shot runs** start the program through `/bin/sh -c 'echo $$ >/tmp/.qnx-mac-pid && exec "$@"'`,
+  which records the pid that names the core, by its full path, since an `--env PATH` is already in
+  place. The script says `<token> ended <status>` as soon as the program ends, and the core follows
+  as `<token> core <pid> <gzipped bytes>`, base64 lines and `<token> core-end`, or `<token>
+  core-skipped <pid> <bytes> <no-core|too-large|gzip-failed>`. From `ended` on, the run's timeout no
+  longer counts and the transfer has 120 seconds; a transfer cut short gives the program's status,
+  with `core.skipped` saying why.
+- **`info.json`** keeps the program's build ID, not the libraries'. The libraries are checked when a
+  core is opened, by `coreinfo -l` in `qnx-mac debug --core`, which every `core show` and `core debug`
+  goes through, at a second's cost.
+- **`core show`** reads GDB/MI through `qnx-mac debug --interpreter mi2`, as designed; its text form
+  is made from the same records (with `-stack-list-arguments` for the arguments), not from GDB's
+  `bt`. Its JSON adds `ok`, `core`, `binary`, `qnx_command` and `more_frames` per thread; `core
+  list --json` adds `ok`, `pid`, `has_binary`, `core`, `binary`, `files` and `store`.
+- **Ids**: `latest` names the newest core (VS Code's prompt defaults to it). A core pulled from QNX
+  that dumper named without a pid has an id without one. `core debug <id> [<program>]` and `core show`
+  take a program for a pulled core, which has no kept binary, or in place of the kept one.
+- **`qnx-gdb --core <id>`** opens the kept binary rather than the program the editor names, which
+  is used only for a pulled core.
+- **MCP**: `qnx_debug_start`'s `program` became optional (with `core_id`); the server resolves
+  `core_id` through `core list --json`.
+
+### After the review
+
+- **The store's place** is a setting, `QNX_MAC_CORE_STORE` (default `$QNX_MAC_HOME/cores`), so that
+  tests keep their crashes in a store of their own and check that the user's is unchanged.
+- **One-shot transfers**: each base64 line starts with `:`, and any other line during a transfer is
+  program output, so a child still writing, or a kernel message, no longer damages the core. The
+  core's lines are taken out of `console.log` once the run is over, and both images' console logs
+  are mode 600. A program can print the markers itself, since it can read the run's script (it runs
+  as root); the watcher keeps what arrives only if it is an ELF core file (`ET_CORE`) of at most the
+  announced and allowed size, at most 1 GB uncompressed, as a new entry in the store.
+- **Retention**: going from the newest, the first entry past the count or the size is removed with
+  every older one, so the oldest always go first.
+- **Ids and paths**: an argument with a slash is a core file's path, anything else an id, even when
+  a file of that name is in the current directory (`core show`, `qnx-gdb --core`); the MCP server
+  refuses an id with a slash. Ids take at most the first 100 bytes of a program's name, and a pulled
+  file's pid is a number below 2^31 (leading zeros dropped), or no pid.
+- **Claims**: a run renames its core to `<core>.run`, and `core pull` each one it takes to
+  `<core>.pull`, before copying it; whoever renames first has it, and the other leaves it alone
+  (for a pull, a core taken since its listing isn't a failure). A core that can't be kept gets its
+  name back. dumper holds the crashed process until the core is written, so the program's status
+  comes back only once the file is whole [tested: a 106 MB core, the status after the last write].
+- **A dumper that refuses `-I -H`** (a later SDP's, say): the image's own dumper starts again with
+  its options, and the console says so; with none running, the console says crashes leave no cores.
+- **Warnings**: `qnx-mac debug --core` (so `core show` and `core debug`) warns when the core has
+  writable segments with nothing in the file, which dumper's `-H` leaves [tested: 89 such segments,
+  140 MB, in the core of a 140 MB process]; `core show` warns when no frame has a source line, or the
+  crashing thread's frames have no function names.
+- **VS Code**: the core configuration sets `coreDumpPath` (to the program, which exists), which makes
+  the C/C++ extension report the session stopped and ask for the stack; its custom setup commands
+  mean it never loads that path itself. `tests/vscode-core.sh` drives the extension's adapter.

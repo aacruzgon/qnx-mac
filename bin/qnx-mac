@@ -42,6 +42,10 @@ Usage:
       --max-output <bytes>         With --json, keep at most this much of each output field: its
                                    first quarter and last three quarters, with a line where the
                                    rest was left out, and *_omitted_bytes fields (at least 256)
+      --no-core                    Don't keep the core file of a crash. Without it, a program
+                                   killed by SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL and the like
+                                   leaves its core with a copy of the program in qnx-mac's core
+                                   store (qnx-mac core list), and --json's core field names it
   qnx-mac vm start [--json] [--timeout <seconds>]
                                    Boot a persistent QNX VM (rebuilding its image if needed); later
                                    qnx-mac runs deploy into it over SSH instead of booting. The
@@ -117,13 +121,44 @@ Usage:
                                    control characters such as a newline, in paths too
       --attach <pid> <program>     Debug a process already running on QNX, instead of starting one
       --core <core file> <program> Examine a core file, on the Mac or at a path on QNX
-                                   (/data/var/dumper/...); needs no VM if the file is on the Mac
+                                   (/data/var/dumper/...); needs no VM if the file is on the Mac.
+                                   A program whose build ID isn't the one in the core is refused
+                                   (qnx-mac core debug opens a kept core with its own binary)
+      --force                      With --core, open the core with that program anyway
       --file <file>                Also install a file next to the program, as qnx-mac run does,
                                    and find libraries in it (repeatable)
       --env <NAME>=<value>         Set an environment variable for the program, as qnx-mac run
                                    does (repeatable; not with --attach or --core)
       --interpreter mi2|dap        Speak GDB/MI or DAP on standard input and output, for an editor.
                                    Nothing else is written to standard output
+  qnx-mac core list [--json]       List the core files that crashes left, newest first. qnx-mac run
+                                   keeps each one with a copy of the binary that crashed: the 20
+                                   newest, 1 GB in all, in $QNX_MAC_HOME/cores. Each core command
+                                   exits 0, 1 for an id that names no kept core (or several), or
+                                   126 when the work couldn't be done
+  qnx-mac core show [options] <id | core file> [<program>]
+                                   What crashed and where: the signal, the thread that got it and
+                                   every thread's backtrace, from GDB in the container; needs no
+                                   VM. An id may be shortened to any unique start of it, or be
+                                   latest; a core file on the Mac (a path with a /, such as ./core)
+                                   needs its program
+      --json                       Print one JSON result
+      --max-frames <n>             Frames per thread (1 to 200; default 50)
+      --force                      Open a core file with a program whose build ID isn't the one
+                                   that crashed, as qnx-mac debug --force does
+  qnx-mac core debug [--interpreter mi2|dap] [--force] <id> [<program>]
+                                   Open GDB at the crash with the binary that crashed, as qnx-mac
+                                   debug --core does, and exit with its status. A program is
+                                   needed only for a core pulled from QNX, which has no kept binary
+  qnx-mac core pull [--json] [<path on QNX>...]
+                                   Copy core files from the persistent VM's /data/var/dumper (all
+                                   of them by default) into the store, and remove them from QNX:
+                                   crashes of programs that qnx-mac run didn't start
+  qnx-mac core rm [--json] <id>... | --all
+                                   Remove kept core files
+  qnx-mac core export <id> <directory>
+                                   Copy a kept core, its binaries and info.json to
+                                   <directory>/<id>, for a bug report: it holds the process's memory
   qnx-mac cargo [options] <cargo command> [cargo arguments...]
                                    Run cargo for QNX 8.0 aarch64le (aarch64-unknown-qnx): std built
                                    from the toolchain's rust-src, linked by qnx-clang, C code from
@@ -187,7 +222,10 @@ Usage:
 The compiler drivers bin/qnx-clang and bin/qnx-clang++ work like gcc and g++.
 Settings (environment): QNX_MAC_HOME, QNX_MAC_SYSROOT, QNX_MAC_LLVM, QNX_MAC_LLD,
 QNX_MAC_IMAGE, QNX_MAC_VOLUME, QNX_MAC_VERBOSE, QNX_MAC_DEBUG_HOST, QNX_MAC_MCP_TARGET,
-QNX_MAC_MCP_LOG, QNX_MAC_RUST_TOOLCHAIN.
+QNX_MAC_MCP_LOG, QNX_MAC_RUST_TOOLCHAIN, QNX_MAC_CORE_STORE (where cores are kept, default
+$QNX_MAC_HOME/cores), QNX_MAC_CORE_KEEP (cores kept, default 20),
+QNX_MAC_CORE_MAX_MB (their megabytes in all, default 1024), QNX_MAC_CORE_CONSOLE_MAX (the largest
+core a one-shot run carries back, in gzipped megabytes, default 16).
 EOF
 }
 
@@ -575,6 +613,55 @@ shift
 source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null
 exec mkqnximage "$@"'
 
+# Where QNX's dumper writes the core file of a crashed program run as root, in both images.
+VM_CORE_DIR=/data/var/dumper
+# dumper's -H: a process using more memory than this gets a core without its memory, which keeps the
+# registers, threads and stacks' addresses, rather than one that fills the VM's /data (257 MB).
+VM_CORE_MAX_MEMORY=128M
+# The script that restarts dumper, in both images, as a path under /system. It is copied into the
+# image as it is: mkqnximage runs snippets, but not files, through the C preprocessor.
+VM_DUMPER_SCRIPT=etc/qnx-mac/dumper.sh
+
+# Prints the script that restarts dumper with -I and -H, keeping the options the image started it
+# with, read from the running dumper's command line rather than repeated here: a later SDP's own
+# defaults are kept. -I puts the process id in a core's name (<program>-<pid>.core), so that a run
+# finds exactly its own program's core and two crashes never overwrite one another. Without a running
+# dumper, it starts one with the options QNX 8.0's image uses. A case pattern has its opening
+# parenthesis because the case is inside $(...).
+vm_dumper_script() {
+  cat <<EOF
+# Written by qnx-mac: restarts dumper, which writes a core file when a program crashes, with -I (the
+# process id in each core's name) and -H $VM_CORE_MAX_MEMORY (no memory in the core of a process using more),
+# keeping the options the image started it with.
+found=\$(pidin -p dumper -F '%a %A' 2>/dev/null | while read -r pid command options; do
+  case \$command in (dumper | */dumper) echo "\$pid \$options"; break ;; esac
+done)
+pid=\${found%% *}
+options=\${found#* }
+image_options=\$options
+[ -n "\$found" ] || options='-U 30:30 -d $VM_CORE_DIR -M 1000 -D cores'
+case " \$options " in (*" -d"*) ;; (*) options="\$options -d $VM_CORE_DIR" ;; esac
+case " \$options " in (*" -I "*) ;; (*) options="\$options -I" ;; esac
+case " \$options " in (*" -H"*) ;; (*) options="\$options -H $VM_CORE_MAX_MEMORY" ;; esac
+if [ -n "\$found" ]; then
+  kill "\$pid" 2>/dev/null
+  i=0
+  while kill -0 "\$pid" 2>/dev/null && [ \$i -lt 50 ]; do sleep 0.1; i=\$((i + 1)); done
+fi
+dumper \$options </dev/null >/dev/null 2>&1 &
+waitfor /proc/dumper 5 >/dev/null 2>&1 && exit 0
+# A dumper that refuses the options (a later SDP's, say) mustn't leave QNX with none: the image's own
+# starts again, and the console says so.
+if [ -n "\$found" ]; then
+  echo "qnx-mac: dumper didn't start with \$options; it runs with the image's own options again, so qnx-mac can't find crashes' core files" >&2
+  dumper \$image_options </dev/null >/dev/null 2>&1 &
+  waitfor /proc/dumper 5 >/dev/null 2>&1 && exit 0
+fi
+echo "qnx-mac: dumper isn't running: crashes leave no core files" >&2
+exit 1
+EOF
+}
+
 # Quote a word for the QNX shell that runs the program at boot.
 shell_quote() {
   # The x keeps $(...) from removing trailing newlines.
@@ -676,6 +763,84 @@ stop_orphan_qemu() {
   rm -f "$file" || true
 }
 
+# The core store, where a run keeps the core file of a crashed program (see libexec/qnx-mac/CoreStore.pm).
+CORE_STORE="$QNX_MAC_CORE_STORE"
+
+# An absolute path for a file, its directory resolved. Usage: absolute_path <file>
+absolute_path() {
+  printf '%s/%s' "$(cd "$(dirname "$1")" && pwd)" "$(basename "$1")"
+}
+
+# Writes what a kept core records about the run, for the helpers that keep it: the program's path,
+# the number of --file files, their paths, then the program's arguments, each followed by a NUL.
+# Reads program and files from run_program. Usage: core_run_file <file> [args...]
+core_run_file() {
+  local run_file="$1" file
+  shift
+  {
+    printf '%s\0' "$(absolute_path "$program")" "${#files[@]}"
+    for file in ${files[@]+"${files[@]}"}; do printf '%s\0' "$(absolute_path "$file")"; done
+    for file in "$@"; do printf '%s\0' "$file"; done
+  } > "$run_file"
+}
+
+# The environment a run's helper gets for keeping a core: the store (empty with --no-core), the
+# run's description from core_run_file, the directory with the program and its files as they ran,
+# and LLVM, for the binary's build ID. Reads core from run_program. Usage: core_env <file> <directory>
+core_env() {
+  CORE_ENV=("QNX_MAC_CORE_RUN=$1" "QNX_MAC_LLVM=$QNX_MAC_LLVM" "QNX_MAC_RUN_CORE_STORE=" "QNX_MAC_CORE_COPIES=$2")
+  [[ "$core" == 0 ]] || CORE_ENV[2]="QNX_MAC_RUN_CORE_STORE=$CORE_STORE"
+}
+
+# The largest core, gzipped, that a one-shot run carries back over QNX's console, in bytes:
+# QNX_MAC_CORE_CONSOLE_MAX megabytes (16 by default, about 90 seconds at the console's 190 KB/s).
+core_console_max() {
+  local mb="${QNX_MAC_CORE_CONSOLE_MAX:-16}"
+  [[ "$mb" =~ ^[0-9]+$ ]] || mb=16
+  printf '%d' $((mb * 1048576))
+}
+
+# The end of a one-shot run's script, for the QNX shell, once the program's status is in $s: it says
+# the program has ended, then, if a signal for which dumper writes a core ended it, waits up to 2
+# seconds for dumper's <program>-<pid>.core and writes it to the console, gzipped and in base64,
+# between markers that watch-console.pl decodes into the core store. Each line of base64 starts with
+# a colon, so that the watcher can tell it from anything else that reaches the console meanwhile (a
+# child of the program still writing, a kernel message), which stays program output. A core too
+# large for the console, or one not wanted (--no-core), is reported as skipped. The core goes from
+# QNX's disk either way: the VM is thrown away. Usage: oneshot_core_script <token> <program name> <send 0|1>
+oneshot_core_script() {
+  local token="$1" name="$2" send="$3" max pattern
+  max="$(core_console_max)"
+  pattern="$(perl -I"$root/libexec/qnx-mac" -MCoreStore -e 'print CoreStore::dumper_case_pattern()')"
+  cat <<EOS
+echo "$token ended \$s"
+case \$s in ($pattern)
+  p=\$(cat /tmp/.qnx-mac-pid 2>/dev/null)
+  f="$VM_CORE_DIR/$name-\$p.core"
+  i=0
+  while [ -n "\$p" ] && [ ! -f "\$f" ] && [ \$i -lt 20 ]; do sleep 0.1; i=\$((i + 1)); done
+  if [ -n "\$p" ] && [ -f "\$f" ]; then
+    if [ $send = 0 ]; then
+      echo "$token core-skipped \$p 0 no-core"
+    elif gzip -1 -c "\$f" >/tmp/.qnx-mac-core.gz; then
+      n=\$((\$(wc -c </tmp/.qnx-mac-core.gz)))
+      if [ \$n -gt $max ]; then
+        echo "$token core-skipped \$p \$n too-large"
+      else
+        echo "$token core \$p \$n"
+        base64 </tmp/.qnx-mac-core.gz | sed 's/^/:/'
+        echo "$token core-end"
+      fi
+    else
+      echo "$token core-skipped \$p 0 gzip-failed"
+    fi
+    rm -f "\$f" /tmp/.qnx-mac-core.gz
+  fi ;;
+esac
+exit "\$s"
+EOS
+}
+
 # The EXIT trap of a run: stops QEMU, then exits with the run's status. It must print a JSON result
 # for --json if nothing else has. Nothing in it may fail, because under set -e a failing command would
 # end the trap early, with the wrong status. A run that ends without a result (RUN_RESULT stays 0)
@@ -774,7 +939,7 @@ run_wait() {
 }
 
 run_program() {
-  local timeout=300 console=0 json=0 max_output="" files=() envs=() unknown=""
+  local timeout=300 console=0 json=0 max_output="" files=() envs=() unknown="" core=1
   say() {
     [[ "$json" == 1 ]] || printf 'qnx-mac: %s\n' "$*" >&2
   }
@@ -792,6 +957,7 @@ run_program() {
     case "$1" in
       --timeout) [[ $# -ge 2 ]] || run_fail "--timeout needs a number of seconds"; timeout="$2"; shift ;;
       --console) console=1 ;;
+      --no-core) core=0 ;;
       --json) json=1; RUN_JSON=1 ;;
       --max-output) [[ $# -ge 2 ]] || run_fail "--max-output needs a number of bytes"; max_output="$2"; shift ;;
       # A name that starts with a dash would read as an option to cp, basename and llvm-readelf.
@@ -893,6 +1059,11 @@ run_program() {
   fi
   local token
   token="qnx-mac-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+  # The program is started through a shell that records its process id, which names its core file,
+  # and then becomes the program: exec keeps the process id. By its full path, since an --env PATH
+  # is already in place.
+  # shellcheck disable=SC2016  # expanded by QNX's shell
+  local pid_wrapper='/bin/sh -c '"'"'echo $$ >/tmp/.qnx-mac-pid && exec "$@"'"'"' sh'
   if [[ "$json" == 1 ]]; then
     # With --json, standard error goes through a filter that marks each line, so that it can be told
     # from standard output on the single console. The program runs in a subshell of its own (exec),
@@ -904,27 +1075,32 @@ cd /tmp 2>/dev/null || cd /
 $library_path
 export LD_LIBRARY_PATH
 exec 3>&1
-( ( ${exports}exec $command_line </dev/null 2>&4 4>&- ); echo \$? >/tmp/.qnx-mac-status ) 4>&1 1>&3 2>/dev/null 3>&- |
+( ( ${exports}exec $pid_wrapper $command_line </dev/null 2>&4 4>&- ); echo \$? >/tmp/.qnx-mac-status ) 4>&1 1>&3 2>/dev/null 3>&- |
   while IFS= read -r line || [ -n "\$line" ]; do printf '%s\n' "$token err \$line"; done
 status=\$(cat /tmp/.qnx-mac-status 2>/dev/null)
 rm -f /tmp/.qnx-mac-status
-exit "\${status:-255}"
+s=\${status:-255}
+$(oneshot_core_script "$token" "$name" "$core")
 EOF
   else
     # The same without the filter: the shell's message goes to /dev/null, and the program gets the
     # console as its standard error. The command is on lines of its own (an argument may hold a
     # newline), between "exec" and the closing parenthesis.
-    printf 'cd /tmp 2>/dev/null || cd /\n%s\nexport LD_LIBRARY_PATH\nexec 3>&2 2>/dev/null\n(\nexec </dev/null 2>&3 3>&-\n%sexec %s\n)\n' \
-      "$library_path" "$exports" "$command_line" > "$vm/payload/.qnx-mac-run"
+    printf 'cd /tmp 2>/dev/null || cd /\n%s\nexport LD_LIBRARY_PATH\nexec 3>&2 2>/dev/null\n(\nexec </dev/null 2>&3 3>&-\n%sexec %s %s\n)\ns=$?\n%s\n' \
+      "$library_path" "$exports" "$pid_wrapper" "$command_line" "$(oneshot_core_script "$token" "$name" "$core")" > "$vm/payload/.qnx-mac-run"
   fi
 
   local entry
-  : > "$vm/image/local/snippets/system_files.custom"
+  mkdir -p "$vm/image-files"
+  vm_dumper_script > "$vm/image-files/dumper.sh"
+  echo "[perms=755] $VM_DUMPER_SCRIPT=$CONTAINER_VM/image-files/dumper.sh" > "$vm/image/local/snippets/system_files.custom"
   for entry in "$vm/payload"/* "$vm/payload/.qnx-mac-run"; do
     echo "[perms=755] qnx-mac/$(basename "$entry")=$CONTAINER_VM/payload/$(basename "$entry")" >> "$vm/image/local/snippets/system_files.custom"
   done
   cat > "$vm/image/local/snippets/post_start.custom" <<EOF
-# Written by qnx-mac run: runs the program once QNX has started, between markers the Mac watches for.
+# Written by qnx-mac run: restarts dumper for core files, then runs the program once QNX has started,
+# between markers the Mac watches for.
+sh /system/$VM_DUMPER_SCRIPT
 echo "$token start"
 sh /system/qnx-mac/.qnx-mac-run
 echo "$token exit \$?"
@@ -958,7 +1134,10 @@ EOF
   # as raw: QEMU rewrites the .vmdk descriptor that points at it on every boot, adding a line each
   # time, until after about twenty boots the descriptor no longer fits in its 512 bytes.
   say "booting QNX 8.0 in QEMU"
+  # The console log holds the program's output and, for a moment, its core: only its owner reads it.
+  # QEMU keeps the mode of a file that exists.
   rm -f "$vm/console.log"
+  (umask 077 && : > "$vm/console.log")
   # In a session of its own, so that Ctrl-C at the terminal reaches qnx-mac and the watcher, which
   # report it, rather than QEMU, which would just stop. The trap stops it.
   perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV or exit 127' qemu-system-aarch64 -machine virt-8.2 -cpu cortex-a710 -accel tcg -smp 2 -m 1G \
@@ -980,7 +1159,9 @@ EOF
   rm -rf "$vm/watch-result" "$vm/output"
   mkdir "$vm/output"
   RUN_STAGE="$vm/output"
-  run_wait env "QNX_MAC_RUN_MAX_OUTPUT=$max_output" perl "$root/libexec/qnx-mac/watch-console.pl" \
+  core_run_file "$vm/core-run" "$@"
+  core_env "$vm/core-run" "$vm/payload"
+  run_wait env "QNX_MAC_RUN_MAX_OUTPUT=$max_output" "${CORE_ENV[@]}" perl "$root/libexec/qnx-mac/watch-console.pl" \
     "$vm/console.log" "$token" "$QEMU_PID" "$timeout" "$console" "$json" "$started" "$vm/watch-result" \
     "$vm/output" || status=$?
   [[ -e "$vm/watch-result" ]] ||
@@ -1209,7 +1390,7 @@ run_in_vm() {
   # The --env variables are assignments before the command, so they are the program's alone.
   # shellcheck disable=SC2016  # $d is expanded by the QNX shell
   remote+="$(env_assignments '"$d"' ${envs[@]+"${envs[@]}"})$command_line </dev/null 2>&3 3>&- & p=\$!; echo \$p > .qnx-mac-pid; wait \$p; s=\$?; "
-  remote+="kill -KILL -- -\$p 2>/dev/null; cd /; rm -rf \"\$d\"; echo \"$token exit \$s\" >&3"
+  remote+="kill -KILL -- -\$p 2>/dev/null; cd /; rm -rf \"\$d\"; echo \"$token exit \$s \$p\" >&3"
   vm_ssh_options
   port="$(state_get ssh_port)"
   [[ "$console" != 1 ]] || say "--console has no effect: the persistent VM's console is in $VM_P/console.log"
@@ -1218,7 +1399,9 @@ run_in_vm() {
   RUN_RESULT=1
   local helper_args=("$json" "$timeout" "$started" "$(state_get pid)" "$run_dir" "$remote_dir" "$token"
     "$remote" "$port" "${VM_SSH_OPTIONS[@]}")
-  run_wait env "QNX_MAC_RUN_MAX_OUTPUT=$max_output" perl "$root/libexec/qnx-mac/vm-run.pl" run "${helper_args[@]}" || status=$?
+  core_run_file "$run_dir/core-run" "$@"
+  core_env "$run_dir/core-run" "$run_dir/files"
+  run_wait env "QNX_MAC_RUN_MAX_OUTPUT=$max_output" "${CORE_ENV[@]}" perl "$root/libexec/qnx-mac/vm-run.pl" run "${helper_args[@]}" || status=$?
   if [[ ! -e "$run_dir/result" ]]; then
     # vm-run.pl was killed before it gave a result: stop what it left, here and on QNX.
     pkill -KILL -f -- "$token" 2>/dev/null || true
@@ -1256,8 +1439,11 @@ vm_snippet() {
   case "$1" in
     system_files.custom)
       printf '[perms=755] bin/sshd-auth=usr/libexec/sshd-auth\n'
-      printf '[perms=755] bin/devc-virtio=sbin/devc-virtio\n' ;;
+      printf '[perms=755] bin/devc-virtio=sbin/devc-virtio\n'
+      printf '[perms=755] %s=%s/persistent/image-files/dumper.sh\n' "$VM_DUMPER_SCRIPT" "$CONTAINER_VM" ;;
     post_start.custom)
+      printf '# Written by qnx-mac: restarts dumper for core files (see %s), before sshd, so that\n' "/system/$VM_DUMPER_SCRIPT"
+      printf '# no run starts before it.\nsh /system/%s\n' "$VM_DUMPER_SCRIPT"
       cat <<'EOF'
 # Written by qnx-mac: the SDP's sshd needs the sshd-auth helper added to the image. Logins are
 # root's, with the VM's key only. Under emulation a connection takes a while to authenticate, so the
@@ -1321,10 +1507,11 @@ vm_tools_image_id() {
   printf '%s\n' "$id"
 }
 
-# A fingerprint of everything the image depends on: mkqnximage's options and the snippets, the SSH
-# key, the tools image (its name and ID, so that a rebuilt one is noticed), the volume name, and the
-# target files (each file's name, size and modification time, so a resync of the SDP is noticed;
-# hidden files are skipped, since qnx-mac editor writes .clangd there).
+# A fingerprint of everything the image depends on: mkqnximage's options, the snippets and the dumper
+# script (a changed dumper option rebuilds the image), the SSH key, the tools image (its name and ID,
+# so that a rebuilt one is noticed), the volume name, and the target files (each file's name, size
+# and modification time, so a resync of the SDP is noticed; hidden files are skipped, since qnx-mac
+# editor writes .clangd there).
 # Usage: vm_fingerprint [<tools image ID>]
 vm_fingerprint() {
   local sysroot="$QNX_MAC_SYSROOT" snippet
@@ -1334,6 +1521,7 @@ vm_fingerprint() {
     for snippet in "${VM_SNIPPETS[@]}"; do
       vm_snippet "$snippet" | sed "s|^|snippet $snippet: |"
     done
+    vm_dumper_script | sed 's|^|file dumper.sh: |'
     cat "$VM_KEY.pub" 2>/dev/null || true
     if [[ -d "$sysroot" ]]; then
       (cd "$sysroot" && find . -mindepth 1 -name '.*' -prune -o -type f -print0 | xargs -0 stat -f '%N %z %m')
@@ -1363,11 +1551,12 @@ vm_build_image() {
   [[ $status != 1 ]] || vm_fail "the SDP in volume $QNX_MAC_VOLUME has no aarch64le/usr/libexec/sshd-auth, which SSH into the VM needs. Add the OpenSSH package to the SDP, then run qnx-mac vm start again."
   [[ $status == 0 ]] || vm_fail "couldn't check the SDP in volume $QNX_MAC_VOLUME for sshd-auth (docker exit status $status)"
 
-  mkdir -p "$VM_P/image/local/snippets"
+  mkdir -p "$VM_P/image/local/snippets" "$VM_P/image-files"
   local snippet
   for snippet in "${VM_SNIPPETS[@]}"; do
     vm_snippet "$snippet" > "$VM_P/image/local/snippets/$snippet"
   done
+  vm_dumper_script > "$VM_P/image-files/dumper.sh"
   local force=()
   [[ -f "$VM_P/image/local/options" ]] || force=(--force)
   # docker waits in the background so that vm start's traps can interrupt it; see run_program.
@@ -1655,7 +1844,10 @@ vm_start() {
 # SIGINT and SIGHUP even when they are ignored. vm stop, and vm start's own cleanup, stop it by pid.
 vm_start_qemu() {
   local port="$1"
+  # Programs' output reaches the console log: only its owner reads it. QEMU keeps the mode of a file
+  # that exists.
   rm -f "$VM_P/console.log"
+  (umask 077 && : > "$VM_P/console.log")
   # The serial ports' directory starts empty: a QEMU that was killed leaves its sockets, and a
   # bridge's files there belong to a VM that is gone. Mode 700, since connecting to a socket needs
   # only write permission on it.
@@ -2187,8 +2379,98 @@ debug_write_session() {
   [[ -n "$DEBUG_CORE" ]] || debug_connected_check > "$DEBUG_WORK/session/connected.gdb"
 }
 
+# The GNU build ID of an ELF file, or nothing. Usage: elf_build_id <file>
+elf_build_id() {
+  "$QNX_MAC_LLVM/bin/llvm-readelf" -n "$1" 2>/dev/null | sed -n 's/^ *Build ID: *//p' | head -1
+}
+
+# Checks that a core file and the program given for it belong together, before GDB opens them: GDB
+# itself only warns when the program is newer than the core, then shows a backtrace that may be
+# wrong. The SDP's coreinfo (in the container) lists the build IDs of the binaries the core's process
+# had loaded, the program first. A program with another build ID is an error, unless --force; one
+# without a build ID (another linker), or a core coreinfo can't read (its license check, a damaged
+# file), gives a warning. QNX's libraries in the core are compared with the --file files and the
+# Mac's target files of the same name, which GDB reads their symbols from: after an SDP update they
+# may differ, and frames in them would be wrong, so those are named in a warning. Writes match,
+# mismatch or unknown to $QNX_MAC_DEBUG_CORE_CHECK_FILE, if set, for qnx-mac core show. Warnings go to
+# standard error even with --interpreter: only standard output is the protocol.
+debug_check_core() {
+  local result=unknown program_id listing ids status=0
+  program_id="$(elf_build_id "$DEBUG_PROGRAM")"
+  # shellcheck disable=SC2016  # expanded in the container
+  listing="$(in_container --mount "$(bind_mount "$DEBUG_CORE" /tmp/qnx-mac-core readonly)" -- \
+    bash -c 'source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null 2>&1; coreinfo -l /tmp/qnx-mac-core' </dev/null 2>&1)" || status=$?
+  # Each binary: "path: <path on QNX>", then "build id: (GNU) <hex>".
+  ids="$(printf '%s\n' "$listing" | perl -ne 'if (/^\s*path:\s*(\S.*?)\s*$/) { $p = $1 } elsif (/^\s*build id:\s*\(GNU\)\s*([0-9a-f]+)/) { print "$1 ", $p // "", "\n"; undef $p }')"
+  if [[ -z "$ids" ]]; then
+    local why
+    # Its last line that isn't blank, if any.
+    # shellcheck disable=SC2016  # sed's own $
+    why="$(printf '%s\n' "$listing" | sed -n '/[^ ]/h; ${x;p;}')"
+    printf "qnx-mac: warning: couldn't check that %s is the binary that crashed: coreinfo read no build IDs from the core (%s)\n" \
+      "$DEBUG_PROGRAM" "${why:-status $status}" >&2
+  else
+    local core_id core_path
+    read -r core_id core_path <<< "$(printf '%s\n' "$ids" | head -1)"
+    if [[ -z "$program_id" ]]; then
+      printf "qnx-mac: warning: %s has no build ID (it wasn't linked by qnx-clang), so it couldn't be checked against the core\n" "$DEBUG_PROGRAM" >&2
+    elif [[ "$program_id" == "$core_id" ]]; then
+      result=match
+    else
+      result=mismatch
+      [[ -z "${QNX_MAC_DEBUG_CORE_CHECK_FILE:-}" ]] || echo "$result" > "$QNX_MAC_DEBUG_CORE_CHECK_FILE"
+      local message="$DEBUG_PROGRAM (build ID $program_id) is not the binary that crashed ($core_id, ${core_path:-the program} on QNX): the backtrace would be wrong"
+      [[ "$DEBUG_FORCE" == 1 ]] || debug_fail "$message. Give the binary that crashed, or add --force to open the core with this one anyway"
+      printf 'qnx-mac: warning: %s; opening it anyway (--force)\n' "$message" >&2
+    fi
+    debug_check_libraries "$(printf '%s\n' "$ids" | tail -n +2)"
+  fi
+  debug_check_core_memory
+  [[ -z "${QNX_MAC_DEBUG_CORE_CHECK_FILE:-}" ]] || echo "$result" > "$QNX_MAC_DEBUG_CORE_CHECK_FILE"
+}
+
+# Warns when the core leaves out memory the process had: dumper -H writes only the stacks of a process
+# using more than its limit, and the rest shows as writable segments with nothing in the file (a core
+# written whole has none). GDB still gives every thread's backtrace, but values on the heap, and in
+# the program's data, can't be read.
+debug_check_core_memory() {
+  local missing
+  missing="$("$QNX_MAC_LLVM/bin/llvm-readelf" -l "$DEBUG_CORE" 2>/dev/null | perl -ne '
+    my ($file, $memory, $flags) = /^\s*LOAD\s+\S+\s+\S+\s+\S+\s+(0x[0-9a-f]+)\s+(0x[0-9a-f]+)\s+(.*?)\s+0x/ or next;
+    $m += hex $memory if hex($file) == 0 && $flags =~ /W/;
+    END { printf "%d", $m // 0 }')" || missing=0
+  [[ "$missing" =~ ^[0-9]+$ && "$missing" -ge 1048576 ]] || return 0
+  printf "qnx-mac: warning: the core leaves out %s MB of the process's memory: dumper writes only the stacks of a process using more than %s (-H), so the backtrace reads, but values on the heap don't\n" \
+    "$(perl -e 'printf "%.1f", $ARGV[0] / 1048576' "$missing")" "$VM_CORE_MAX_MEMORY" >&2
+}
+
+# Warns about QNX's libraries whose build ID in the core isn't that of the Mac's copy: a --file of
+# the same name first, else the target files'. Libraries with no copy on the Mac are left out.
+# Usage: debug_check_libraries <lines of "<build id> <path on QNX>">
+debug_check_libraries() {
+  [[ -n "$1" ]] || return 0
+  local sysroot="$QNX_MAC_SYSROOT/target/qnx/aarch64le" line id path base copy file differ=""
+  while read -r id path; do
+    [[ -n "$path" ]] || continue
+    base="${path##*/}"
+    copy=""
+    for file in ${files[@]+"${files[@]}"}; do
+      [[ "${file##*/}" != "$base" ]] || { copy="$file"; break; }
+    done
+    if [[ -z "$copy" ]]; then
+      for file in "$sysroot/lib/$base" "$sysroot/usr/lib/$base" "$sysroot/lib/dll/$base" "$sysroot/usr/lib/dll/$base"; do
+        [[ ! -f "$file" ]] || { copy="$file"; break; }
+      done
+    fi
+    [[ -n "$copy" ]] || continue
+    [[ "$(elf_build_id "$copy")" == "$id" ]] || differ+="${differ:+, }$base"
+  done <<< "$1"
+  [[ -z "$differ" ]] ||
+    printf "qnx-mac: warning: QNX's %s in the core differ from the Mac's copies, so frames in them may be wrong; after an SDP update, qnx-mac vm stop and vm start rebuild the VM's image\n" "$differ" >&2
+}
+
 debug_command() {
-  DEBUG_INTERPRETER="" DEBUG_ATTACH="" DEBUG_CORE="" DEBUG_RUNNING=""
+  DEBUG_INTERPRETER="" DEBUG_ATTACH="" DEBUG_CORE="" DEBUG_RUNNING="" DEBUG_FORCE=0
   DEBUG_CONTAINER="" DEBUG_REMOTE_DIR="" DEBUG_PDEBUG_PID="" DEBUG_WORK="" DEBUG_WATCHDOG=""
   DEBUG_HOLD_PID="" DEBUG_INPUT_PID=""
   DEBUG_GOT_SIGNAL=0 DEBUG_ENV=()
@@ -2198,6 +2480,7 @@ debug_command() {
       --env) [[ $# -ge 2 ]] || debug_fail "--env needs NAME=VALUE"; DEBUG_ENV+=("$2"); shift ;;
       --attach) [[ $# -ge 2 ]] || debug_fail "--attach needs a process id"; DEBUG_ATTACH="$2"; shift ;;
       --core) [[ $# -ge 2 ]] || debug_fail "--core needs a core file"; DEBUG_CORE="$2"; shift ;;
+      --force) DEBUG_FORCE=1 ;;
       --file) [[ $# -ge 2 ]] || debug_fail "--file needs a file"; files+=("$2"); shift ;;
       --interpreter) [[ $# -ge 2 ]] || debug_fail "--interpreter needs mi2 or dap"; DEBUG_INTERPRETER="$2"; shift ;;
       --interpreter=*) DEBUG_INTERPRETER="${1#*=}" ;;
@@ -2213,6 +2496,7 @@ debug_command() {
   esac
   [[ $# -gt 0 ]] || debug_fail "usage: qnx-mac debug [options] <program> [args...]"
   [[ -z "$DEBUG_ATTACH" || -z "$DEBUG_CORE" ]] || debug_fail "--attach and --core can't be used together"
+  [[ "$DEBUG_FORCE" == 0 || -n "$DEBUG_CORE" ]] || debug_fail "--force is for --core: it opens a core with a binary whose build ID isn't the one that crashed"
   [[ -z "$DEBUG_ATTACH" || "$DEBUG_ATTACH" =~ ^[1-9][0-9]*$ ]] || debug_fail "--attach needs a process id, a whole number above 0"
   DEBUG_PROGRAM="$1"
   shift
@@ -2325,6 +2609,7 @@ debug_command() {
     else
       debug_mount "$DEBUG_CORE"
     fi
+    debug_check_core
     DEBUG_GUEST_PORT=""
   else
     if [[ -z "$DEBUG_ATTACH" ]]; then
@@ -2407,6 +2692,214 @@ debug_command() {
   done
   # An ordinary exit: GDB has already stopped the program it ran. GDB's status is qnx-mac's.
   return "$status"
+}
+
+# ------------------------------------------------------------------------------------------------ core
+
+# qnx-mac core: the core files that crashes left. qnx-mac run keeps each one in $CORE_STORE with a copy
+# of the binary that crashed (libexec/qnx-mac/CoreStore.pm); libexec/qnx-mac/core-store.pl lists,
+# shows, removes and exports them, and core debug opens one with qnx-mac debug. An id is a kept
+# core's id, any unique prefix of one, or latest. Exit status: 0, 1 for a bad id or bad arguments,
+# 126 when the work couldn't be done; core debug exits with GDB's, as qnx-mac debug does.
+
+core_store() {
+  QNX_MAC_LLVM="$QNX_MAC_LLVM" perl "$root/libexec/qnx-mac/core-store.pl" "$@"
+}
+
+# Ends a core command with a message, as JSON with --json. Usage: core_error <json 0|1> <status> <message>
+core_error() {
+  if [[ "$1" == 1 ]]; then
+    printf '{"ok":false,"error":%s}\n' "$(json_string "$3")"
+  else
+    printf 'qnx-mac: %s\n' "$3" >&2
+  fi
+  exit "$2"
+}
+
+core_list() {
+  local json=0 arg
+  for arg in "$@"; do [[ "$arg" != --json ]] || json=1; done
+  for arg in "$@"; do [[ "$arg" == --json ]] || core_error "$json" 1 "usage: qnx-mac core list [--json]"; done
+  core_store list "$CORE_STORE" "$json"
+}
+
+core_show() {
+  local json=0 max=50 force=() rest=() arg
+  for arg in "$@"; do [[ "$arg" != --json ]] || json=1; done
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --json) ;;
+      --force) force=(--force) ;;
+      --max-frames)
+        [[ $# -ge 2 && "$2" =~ ^[1-9][0-9]{0,2}$ && "$2" -le 200 ]] || core_error "$json" 1 "--max-frames needs a whole number from 1 to 200"
+        max="$2"
+        shift ;;
+      --) shift; rest+=("$@"); break ;;
+      -*) core_error "$json" 1 "unknown core show option: $1" ;;
+      *) rest+=("$1") ;;
+    esac
+    shift
+  done
+  [[ ${#rest[@]} -ge 1 && ${#rest[@]} -le 2 ]] ||
+    core_error "$json" 1 "usage: qnx-mac core show [--json] [--max-frames <n>] [--force] <id | core file> [<program>]"
+  core_store show "$CORE_STORE" "$json" "$max" "$root/bin/qnx-mac" ${force[@]+"${force[@]}"} "${rest[@]}"
+}
+
+core_debug() {
+  local interpreter="" force=() rest=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --interpreter) [[ $# -ge 2 ]] || core_error 0 1 "--interpreter needs mi2 or dap"; interpreter="$2"; shift ;;
+      --interpreter=*) interpreter="${1#*=}" ;;
+      --force) force=(--force) ;;
+      --) shift; rest+=("$@"); break ;;
+      -*) core_error 0 1 "unknown core debug option: $1" ;;
+      *) rest+=("$1") ;;
+    esac
+    shift
+  done
+  [[ ${#rest[@]} -ge 1 && ${#rest[@]} -le 2 ]] ||
+    core_error 0 1 "usage: qnx-mac core debug [--interpreter mi2|dap] [--force] <id> [<program>]"
+  # qnx-mac debug's arguments for the kept core, NUL-separated: --core, --file for each kept library,
+  # and the binary that crashed.
+  local list args=() arg status=0
+  list="$(mktemp)"
+  core_store debug-args "$CORE_STORE" "${rest[@]}" > "$list" || status=$?
+  if [[ $status != 0 ]]; then rm -f "$list"; exit "$status"; fi
+  while IFS= read -r -d '' arg; do args+=("$arg"); done < "$list"
+  rm -f "$list"
+  debug_command ${interpreter:+--interpreter "$interpreter"} ${force[@]+"${force[@]}"} "${args[@]}"
+}
+
+core_rm() {
+  local json=0 ids=() arg
+  for arg in "$@"; do [[ "$arg" != --json ]] || json=1; done
+  for arg in "$@"; do
+    case "$arg" in
+      --json) ;;
+      --all) ids+=("$arg") ;;
+      -*) core_error "$json" 1 "unknown core rm option: $arg" ;;
+      *) ids+=("$arg") ;;
+    esac
+  done
+  local usage="usage: qnx-mac core rm [--json] <id>... | --all"
+  [[ ${#ids[@]} -gt 0 ]] || core_error "$json" 1 "$usage"
+  for arg in "${ids[@]}"; do
+    [[ "$arg" != --all || ${#ids[@]} == 1 ]] || core_error "$json" 1 "$usage"
+  done
+  core_store rm "$CORE_STORE" "$json" "${ids[@]}"
+}
+
+core_export() {
+  [[ $# == 2 && "$1" != -* ]] || core_error 0 1 "usage: qnx-mac core export <id> <directory>"
+  core_store export "$CORE_STORE" "$1" "$2"
+}
+
+# A name for a core pulled from QNX, as the store's ids use: <program>-<pid>.core gives the program
+# and the pid (a number below 2^31, its leading zeros gone; other digits stay in the name), and
+# characters other than letters, digits and . _ + - become _.
+# Usage: core_pull_name <path on QNX>: prints "<name> <pid or nothing>".
+core_pull_name() {
+  local base="${1##*/}" pid=""
+  base="${base%.core}"
+  if [[ "$base" =~ ^(.+)-([0-9]{1,10})$ ]] && (( 10#${BASH_REMATCH[2]} <= 2147483647 )); then
+    base="${BASH_REMATCH[1]}" pid="$((10#${BASH_REMATCH[2]}))"
+  fi
+  base="$(printf '%s' "$base" | LC_ALL=C tr -c 'A-Za-z0-9._+-' '_')"
+  base="${base#.}"
+  printf '%s %s' "${base:-core}" "$pid"
+}
+
+# Copies core files from the persistent VM's dumper directory (or the paths given) into the store,
+# each removed from QNX once it is kept: cores from runs are kept already; these are the others, such
+# as a crash of a program started by hand, or a child of a run's program. Each is claimed first by
+# renaming it to <core>.pull, as a run claims its own (<core>.run): a core that a run, or another
+# pull, takes between the listing and the copy is left to it, and isn't a failure. One that can't be
+# kept gets its name back.
+core_pull() {
+  local json=0 paths=() arg
+  for arg in "$@"; do [[ "$arg" != --json ]] || json=1; done
+  for arg in "$@"; do
+    case "$arg" in
+      --json) ;;
+      -*) core_error "$json" 1 "unknown core pull option: $arg" ;;
+      /*) [[ "$arg" != *[[:cntrl:]]* ]] || core_error "$json" 1 "a path on QNX can't hold a control character"; paths+=("$arg") ;;
+      *) core_error "$json" 1 "a core file on QNX needs an absolute path, such as $VM_CORE_DIR/app-1234.core" ;;
+    esac
+  done
+  [[ "$(vm_health)" == running ]] ||
+    core_error "$json" 126 "no persistent VM is running; start one with qnx-mac vm start (qnx-mac run keeps a crash's core by itself)"
+  # Cores found by listing dumper's directory, rather than named: one gone by the time it is copied
+  # isn't a failure.
+  local listed=0
+  if [[ ${#paths[@]} == 0 ]]; then
+    local listing name
+    listed=1
+    listing="$(vm_ssh "ls $VM_CORE_DIR" </dev/null 2>/dev/null)" ||
+      core_error "$json" 126 "couldn't list $VM_CORE_DIR on QNX"
+    while IFS= read -r name; do
+      [[ "$name" != *.core ]] || paths+=("$VM_CORE_DIR/$name")
+    done <<< "$listing"
+  fi
+  { mkdir -p "$CORE_STORE" && chmod 700 "$CORE_STORE"; } 2>/dev/null ||
+    core_error "$json" 126 "couldn't create the core store $CORE_STORE"
+  local path tmp names pulled="" failed="" result error count=0 failed_count=0 claim code
+  for path in ${paths[@]+"${paths[@]}"}; do
+    tmp="$(mktemp "$CORE_STORE/.pull.XXXXXX")"
+    error=""
+    claim="$(shell_quote "$path.pull")"
+    code=0
+    vm_ssh "mv -f $(shell_quote "$path") $claim 2>/dev/null || exit 3; exec cat $claim" </dev/null >"$tmp" 2>"$tmp.err" || code=$?
+    if [[ $code == 3 && "$listed" == 1 ]]; then
+      # Taken since the listing, by a run or another pull: theirs.
+      rm -f "$tmp" "$tmp.err"
+      [[ "$json" == 1 ]] || printf 'qnx-mac: %s: taken by a run or another pull meanwhile\n' "$path" >&2
+      continue
+    elif [[ $code == 3 ]]; then
+      error="no such file on QNX"
+    elif [[ $code != 0 ]]; then
+      error="couldn't copy it from QNX: $(tail -1 "$tmp.err")"
+      vm_ssh "mv -f $claim $(shell_quote "$path")" </dev/null >/dev/null 2>&1 || true
+    else
+      names="$(core_pull_name "$path")"
+      if result="$(core_store add "$CORE_STORE" "$tmp" "${names%% *}" "${names#* }" "$path" 2>"$tmp.err")"; then
+        vm_ssh "rm -f $claim" </dev/null >/dev/null 2>&1 || true
+        pulled+="${pulled:+,}$result"
+        count=$((count + 1))
+        [[ "$json" == 1 ]] || printf 'qnx-mac: pulled %s as %s\n' "$path" "$(printf '%s' "$result" | sed 's/^{"id":"\([^"]*\)".*/\1/')" >&2
+      else
+        error="$(tail -1 "$tmp.err")"
+        error="${error#qnx-mac: }"
+        vm_ssh "mv -f $claim $(shell_quote "$path")" </dev/null >/dev/null 2>&1 || true
+      fi
+    fi
+    rm -f "$tmp" "$tmp.err"
+    if [[ -n "$error" ]]; then
+      failed_count=$((failed_count + 1))
+      failed+="${failed:+,}{\"qnx_path\":$(json_string "$path"),\"error\":$(json_string "$error")}"
+      [[ "$json" == 1 ]] || printf 'qnx-mac: %s: %s\n' "$path" "$error" >&2
+    fi
+  done
+  if [[ "$json" == 1 ]]; then
+    printf '{"ok":%s,"pulled":[%s],"failed":[%s]}\n' "$([[ $failed_count == 0 ]] && echo true || echo false)" "$pulled" "$failed"
+  elif [[ ${#paths[@]} == 0 ]]; then
+    echo "qnx-mac: no core files in $VM_CORE_DIR on QNX" >&2
+  fi
+  [[ $failed_count == 0 ]] || exit 126
+}
+
+core_command() {
+  local command="${1:-}"
+  [[ $# == 0 ]] || shift
+  case "$command" in
+    list) core_list "$@" ;;
+    show) core_show "$@" ;;
+    debug) core_debug "$@" ;;
+    pull) core_pull "$@" ;;
+    rm) core_rm "$@" ;;
+    export) core_export "$@" ;;
+    *) usage >&2; exit 2 ;;
+  esac
 }
 
 # ---------------------------------------------------------------------------------------------- editor
@@ -2589,6 +3082,13 @@ vscode_extensions() {
 # architecture, as its own steps do ("show architecture"): it takes targetArchitecture as given, and
 # without one it gives up at once ("Specified argument was out of the range of valid values.
 # (Parameter 'arch')"). arm64 is the program's architecture, QNX's aarch64le, not the Mac's.
+# The second configuration opens a core file: bin/qnx-gdb takes a kept core's id (or latest) for
+# --core and opens it with the binary kept with it. coreDumpPath is what makes the extension treat the
+# session as a core's: it runs nothing, and once its setup commands are done it reports the program
+# stopped (as GDB has no *stopped record to give for a core) and asks for the threads and the stack.
+# Without it, VS Code shows the program running, with no stack. With custom setup commands the
+# extension never loads coreDumpPath itself (no -target-select core); it only checks that the file
+# exists, so it names the program, which must exist anyway, while qnx-gdb opens the core asked for.
 vscode_launch() {
   # shellcheck disable=SC2016  # VS Code's own variables
   local wrapper program='${workspaceFolder}/${input:qnxProgram}'
@@ -2596,8 +3096,10 @@ vscode_launch() {
   printf '%s. Debugs a QNX program with qnx-mac debug: start the\n' "$VSCODE_MARK"
   printf '// persistent VM first (qnx-mac vm start), then choose "QNX: debug a program" and give the program'"'"'s\n'
   printf '// path, relative to the project. Program arguments go after the program in miDebuggerArgs, not in\n'
-  printf '// "args", which this configuration doesn'"'"'t use. To keep qnx-mac editor from rewriting this file,\n'
-  printf '// delete this comment.\n'
+  printf '// "args", which this configuration doesn'"'"'t use. "QNX: open a core file" opens a crash'"'"'s core, needing no\n'
+  printf '// VM: give a core'"'"'s id from qnx-mac core list, or latest; it opens with the binary that crashed, and\n'
+  printf '// the program asked for is used only for a core pulled from QNX. To keep qnx-mac editor from\n'
+  printf '// rewriting this file, delete this comment.\n'
   cat <<EOF
 {
   "version": "0.2.0",
@@ -2616,6 +3118,21 @@ vscode_launch() {
       "customLaunchSetupCommands": [{"text": "-gdb-set confirm off"}],
       "launchCompleteCommand": "exec-run",
       "stopAtEntry": false
+    },
+    {
+      "name": "QNX: open a core file",
+      "type": "cppdbg",
+      "request": "launch",
+      "program": "$program",
+      "cwd": "\${workspaceFolder}",
+      "MIMode": "gdb",
+      "miDebuggerPath": $wrapper,
+      "miDebuggerArgs": "--core \"\${input:qnxCore}\" \"$program\"",
+      "coreDumpPath": "$program",
+      "targetArchitecture": "arm64",
+      "customLaunchSetupCommands": [{"text": "-gdb-set confirm off"}],
+      "launchCompleteCommand": "None",
+      "stopAtEntry": false
     }
   ],
   "inputs": [
@@ -2624,6 +3141,12 @@ vscode_launch() {
       "type": "promptString",
       "description": "QNX program to debug, relative to the project, built with -g",
       "default": "a.out"
+    },
+    {
+      "id": "qnxCore",
+      "type": "promptString",
+      "description": "Core to open: an id from qnx-mac core list (or the start of one), latest, or a core file's path",
+      "default": "latest"
     }
   ]
 }
@@ -3167,6 +3690,7 @@ case "${1:-help}" in
   vm) shift; vm_command "$@" ;;
   serial) shift; serial_command "$@" ;;
   debug) shift; debug_command "$@" ;;
+  core) shift; core_command "$@" ;;
   cargo) shift; cargo_command "$@" ;;
   editor) shift; editor "$@" ;;
   mcp) shift; mcp_command "$@" ;;

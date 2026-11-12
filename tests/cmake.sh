@@ -5,6 +5,9 @@
 # in QEMU, as tests/target-tests.sh does. Exits 0 when every check passes; skips if cmake isn't
 # installed.
 set -euo pipefail
+# Ctrl-C, or SIGINT to this script alone, ends the test: bash would otherwise only end the
+# command running and carry on. The EXIT trap still cleans up.
+trap 'exit 130' INT
 
 # The physical path: the drivers and `qnx-mac env` name their own files with readlink -f, so a
 # checkout reached through a symlink must compare as the same directory.

@@ -157,7 +157,7 @@ async fn tools_are_listed_in_both_eras_with_schemas_and_annotations() {
         launch.era = era;
         let server = Server::start(launch).await;
         let tools = server.client.list_all_tools().await.unwrap();
-        assert_eq!(tools.len(), 21, "{era:?}");
+        assert_eq!(tools.len(), 24, "{era:?}");
         for tool in &tools {
             assert!(tool.output_schema.is_some(), "{}", tool.name);
             assert_eq!(
@@ -214,7 +214,7 @@ async fn opt_in_tools_need_their_flags() {
         .into_iter()
         .map(|t| t.name.into_owned())
         .collect();
-    assert_eq!(names.len(), 23);
+    assert_eq!(names.len(), 26);
     assert!(names.contains(&"qnx_vm_shell".into()) && names.contains(&"qnx_debug_console".into()));
     assert!(!names.iter().any(|name| name.starts_with("qnx_serial_")));
     server.close().await;
@@ -1042,7 +1042,7 @@ async fn serial_tools_are_listed_only_with_allow_serial() {
         .into_iter()
         .map(|t| t.name.into_owned())
         .collect();
-    assert_eq!(names.len(), 29, "{names:?}");
+    assert_eq!(names.len(), 32, "{names:?}");
     assert_eq!(
         names
             .iter()
@@ -1805,6 +1805,121 @@ async fn attach_detaches_and_a_core_cannot_be_resumed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn kept_cores_are_listed_shown_deleted_and_opened_by_id() {
+    let fixture = fixture();
+    let server = fixture.start(&[], &[]).await;
+    let list = server.call("qnx_core_list", json!({})).await;
+    assert!(!is_error(&list), "{}", text(&list));
+    let cores = content(&list)["cores"].as_array().unwrap().clone();
+    assert_eq!(cores.len(), 1);
+    let id = cores[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(cores[0]["has_binary"], true);
+
+    let shown = server
+        .call("qnx_core_show", json!({"id": "latest", "max_frames": 20}))
+        .await;
+    assert!(!is_error(&shown), "{}", text(&shown));
+    let shown = content(&shown);
+    assert_eq!(shown["signal"], "SIGSEGV");
+    assert_eq!(shown["threads"][0]["frames"][1]["function"], "main");
+    let call = fixture
+        .calls()
+        .into_iter()
+        .rfind(|call| call[0] == "core")
+        .unwrap();
+    assert_eq!(
+        call,
+        [
+            "core",
+            "show",
+            "--json",
+            "--max-frames",
+            "20",
+            "--",
+            "latest"
+        ]
+    );
+    let unknown = server.call("qnx_core_show", json!({"id": "nosuch"})).await;
+    assert!(
+        is_error(&unknown) && text(&unknown).contains("no kept core file has the id nosuch"),
+        "{}",
+        text(&unknown)
+    );
+    for id in ["--all", "", "a\nb"] {
+        let refused = server.call("qnx_core_show", json!({"id": id})).await;
+        assert!(is_error(&refused), "{id:?} was taken");
+    }
+    let out_of_range = server
+        .call("qnx_core_show", json!({"id": "x", "max_frames": 0}))
+        .await;
+    assert!(is_error(&out_of_range));
+
+    // core_id: the kept core with the kept binary, no program needed, no VM.
+    let opened = server
+        .call(
+            "qnx_debug_start",
+            json!({"mode": "core", "core_id": id.get(..8).unwrap()}),
+        )
+        .await;
+    assert!(!is_error(&opened), "{}", text(&opened));
+    assert_eq!(content(&opened)["stop"]["reason"], "core");
+    let call = fixture
+        .calls()
+        .into_iter()
+        .rfind(|call| call[0] == "debug")
+        .unwrap();
+    let kept_core = cores[0]["core"].as_str().unwrap();
+    let kept_binary = cores[0]["binary"].as_str().unwrap();
+    assert_eq!(
+        call[call.len() - 3..],
+        [
+            "--core".to_owned(),
+            kept_core.to_owned(),
+            kept_binary.to_owned()
+        ],
+        "{call:?}"
+    );
+    server
+        .call("qnx_debug_stop", json!({"session": session(&opened)}))
+        .await;
+    for (params, why) in [
+        (json!({"mode": "core", "core_id": "nosuch"}), "No kept core"),
+        (
+            json!({"mode": "launch", "core_id": id}),
+            "core_id is for mode core",
+        ),
+        (
+            json!({"mode": "core", "core_id": id, "core": "app.core"}),
+            "not both",
+        ),
+        (json!({"mode": "launch"}), "program is needed"),
+    ] {
+        let refused = server.call("qnx_debug_start", params.clone()).await;
+        assert!(
+            is_error(&refused) && text(&refused).contains(why),
+            "{params}: {}",
+            text(&refused)
+        );
+    }
+
+    let deleted = server
+        .call("qnx_core_delete", json!({"ids": [id.clone()]}))
+        .await;
+    assert!(!is_error(&deleted), "{}", text(&deleted));
+    let call = fixture
+        .calls()
+        .into_iter()
+        .rfind(|call| call[0] == "core")
+        .unwrap();
+    assert_eq!(call, ["core", "rm", "--json", id.as_str()]);
+    for ids in [json!([]), json!(["--all"]), json!(["latest"])] {
+        let refused = server.call("qnx_core_delete", json!({"ids": ids})).await;
+        assert!(is_error(&refused), "{ids} was taken");
+    }
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn sessions_that_cannot_start_say_why() {
     let fixture = fixture();
     let server = fixture.start(&[], &[]).await;
@@ -2411,7 +2526,7 @@ async fn claude_desktop_starts_what_install_writes() {
             started.elapsed() < Duration::from_secs(5),
             "start-up is fast"
         );
-        assert_eq!(server.client.list_all_tools().await.unwrap().len(), 21);
+        assert_eq!(server.client.list_all_tools().await.unwrap().len(), 24);
         let doctor = server.call("qnx_doctor", json!({})).await;
         let checks = content(&doctor)["checks"].clone();
         let roots = checks
