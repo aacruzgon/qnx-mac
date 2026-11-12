@@ -55,4 +55,46 @@ for lang in c c++; do
     status=1
   fi
 done
+
+# qcc -shared compiles position-independent code instead of position-independent executables.
+shared_macros() {
+  grep -E '^#define (__PIC__|__pic__|__PIE__|__pie__|__AARCH64_CMODEL_SMALL__|PIC) ' | LC_ALL=C sort
+}
+(
+  cd "$workdir"
+  "$root/bin/qnx-mac" container qcc -Vgcc_ntoaarch64le -shared -E -dM empty.c </dev/null > qcc-shared.txt
+)
+"$root/bin/qnx-clang" -shared -E -dM -x c "$workdir/empty.c" > "$workdir/clang-shared.txt"
+shared_macros < "$workdir/qcc-shared.txt" > "$workdir/q"
+shared_macros < "$workdir/clang-shared.txt" > "$workdir/k"
+count="$(wc -l < "$workdir/q" | tr -d ' ')"
+if [[ "$count" -ge 3 ]] && diff -q "$workdir/q" "$workdir/k" >/dev/null; then
+  echo "abi-check: ok -shared ($count position-independence macros match qcc)"
+else
+  echo "abi-check: FAIL -shared (< qcc, > qnx-clang, $count macros)"
+  diff "$workdir/q" "$workdir/k" | grep '^[<>]' || true
+  status=1
+fi
+
+# Including <atomic.h>, qnx-mac's replacement of the SDP's <aarch64/atomic.h> adds the same macros as
+# qcc's: it mustn't leave helper macros behind or change a predefined one.
+atomic_added() {
+  LC_ALL=C comm -13 <(LC_ALL=C sort "$1") <(LC_ALL=C sort "$2") | awk '{print $2}' | sed 's/(.*//' | LC_ALL=C sort
+}
+printf '#include <atomic.h>\n' > "$workdir/atomic.c"
+(
+  cd "$workdir"
+  "$root/bin/qnx-mac" container qcc -Vgcc_ntoaarch64le -E -dM atomic.c </dev/null > qcc-atomic.txt
+)
+"$root/bin/qnx-clang" -E -dM "$workdir/atomic.c" > "$workdir/clang-atomic.txt"
+atomic_added "$workdir/qcc-c.txt" "$workdir/qcc-atomic.txt" > "$workdir/q"
+atomic_added "$workdir/clang-c.txt" "$workdir/clang-atomic.txt" > "$workdir/k"
+count="$(wc -l < "$workdir/q" | tr -d ' ')"
+if [[ "$count" -ge 2 ]] && diff -q "$workdir/q" "$workdir/k" >/dev/null; then
+  echo "abi-check: ok <atomic.h> adds the same $count macros as qcc"
+else
+  echo "abi-check: FAIL <atomic.h> macro names (< qcc, > qnx-clang, $count added)"
+  diff "$workdir/q" "$workdir/k" | grep '^[<>]' || true
+  status=1
+fi
 exit $status

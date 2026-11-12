@@ -26,7 +26,8 @@ Usage:
                                    Boot QNX in QEMU with the program installed, run it and show its
                                    output; exits with the program's exit status, or 124 (timeout),
                                    125 (QEMU stopped) or 126 (qnx-mac couldn't run the program)
-      --file <file>                Also install a file next to the program (repeatable)
+      --file <file>                Also install a file next to the program, on the library search
+                                   path (repeatable)
       --timeout <seconds>          Give up after this long, image build and boot included
                                    (default: 300)
       --console                    Also show QNX's boot messages
@@ -46,7 +47,8 @@ Usage:
                                    Run an SDP host tool (qcc, mkifs, mkqnximage) in the container,
                                    in the current directory
   qnx-mac env                      Print shell exports that put the drivers and tools on PATH and
-                                   set CC, CXX, AR, RANLIB, STRIP and NM: eval "$(qnx-mac env)"
+                                   set CC, CXX, AR, RANLIB, STRIP, NM and the path to the CMake
+                                   toolchain file as QNX_MAC_CMAKE_TOOLCHAIN: eval "$(qnx-mac env)"
 
 The compiler drivers bin/qnx-clang and bin/qnx-clang++ work like gcc and g++.
 Settings (environment): QNX_MAC_HOME, QNX_MAC_SYSROOT, QNX_MAC_LLVM, QNX_MAC_LLD,
@@ -552,7 +554,11 @@ run_program() {
   for arg in "$@"; do
     command_line+=" $(shell_quote "$arg")"
   done
-  printf 'cd /tmp 2>/dev/null || cd /\nexec %s </dev/null\n' "$command_line" > "$vm/payload/.qnx-mac-run"
+  # QNX's loader looks for libraries on the library path, not next to the program, so the directory
+  # the program and its --file files went to goes on it: a program finds the libraries installed with it.
+  # shellcheck disable=SC2016  # expanded by the QNX shell
+  printf 'cd /tmp 2>/dev/null || cd /\nLD_LIBRARY_PATH="/system/qnx-mac${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\nexport LD_LIBRARY_PATH\nexec %s </dev/null\n' \
+    "$command_line" > "$vm/payload/.qnx-mac-run"
 
   local token entry
   token="qnx-mac-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
@@ -933,6 +939,7 @@ case "${1:-help}" in
     # shellcheck disable=SC2016  # $PATH is for the shell that evaluates this
     printf 'export PATH=%q:"$PATH"\n' "$root/bin"
     printf 'export CC=qnx-clang CXX=qnx-clang++ AR=qnx-ar RANLIB=qnx-ranlib STRIP=qnx-strip NM=qnx-nm\n'
+    printf 'export QNX_MAC_CMAKE_TOOLCHAIN=%q\n' "$root/share/qnx-mac/qnx-mac.toolchain.cmake"
     ;;
   help | -h | --help) usage ;;
   *) usage >&2; exit 2 ;;

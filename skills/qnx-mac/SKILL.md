@@ -59,27 +59,34 @@ qnx-mac build --json -std=c++17 -O2 -Wall main.cpp util.cpp -o app
 
 On a failure, `ok` is false, `exit_code` is the compiler's and `diagnostics` has the compiler's
 messages, with file and line numbers as usual. `machine`, `interpreter`, `needed` and `bytes` appear
-only when an executable was written.
+only when an executable or a shared library was written.
 
-For Make, CMake or several commands, put the drivers on `PATH` first:
+For Make or several commands, put the drivers on `PATH` first. For CMake, use the toolchain file,
+which finds the drivers by itself; `qnx-mac env` prints its path as `QNX_MAC_CMAKE_TOOLCHAIN`:
 
 ```sh
 eval "$(qnx-mac env)"   # PATH, CC=qnx-clang CXX=qnx-clang++ AR=qnx-ar RANLIB=qnx-ranlib STRIP=qnx-strip NM=qnx-nm
 make
-cmake -S . -B build -DCMAKE_SYSTEM_NAME=QNX -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
-  -DCMAKE_C_COMPILER=qnx-clang -DCMAKE_CXX_COMPILER=qnx-clang++ && cmake --build build
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$QNX_MAC_CMAKE_TOOLCHAIN" && cmake --build build
 ```
+
+With the toolchain file, `find_library`, `find_path` and `find_package` search the target files and
+never the Mac, `-lsocket` is linked only where used, and `$<LINK_LIBRARY:WHOLE_ARCHIVE,lib>` works.
 
 `qnx-clang` and `qnx-clang++` behave like `gcc` and `g++` (`-c`, `-o`, `-I`, `-D`, `-L`, `-l`,
 `-Wl,`, `-MD`, `@file` and so on). Things to know:
 
 - Use `qnx-ar`, `qnx-ranlib`, `qnx-strip` and the other `qnx-` tools, never macOS's `ar`,
   `ranlib` or `strip`: those only handle Mach-O, and a library made with them links as if empty.
-- Refused on purpose: `-shared`, `-static`, `-no-pie`, `-flto`, `-fsanitize=`, and `--target`,
-  `-target` or `-arch`. Build executables (position-independent, dynamically linked against
-  QNX's libc), link your own code as static libraries made with `qnx-ar`, and test without
-  sanitizers. Don't try to get around these refusals.
+- Refused on purpose: `-static`, `-no-pie`, `-flto`, `-fsanitize=`, and `--target`, `-target` or
+  `-arch`. Build position-independent executables or shared libraries, dynamically linked against
+  QNX's libc, and test without sanitizers. Don't try to get around these refusals.
+- `-shared` builds a shared library (`qnx-clang -shared foo.c -Wl,-soname,libfoo.so.1 -o libfoo.so.1`).
+  Objects you link into one need `-fPIC` or `-shared` when you compile them. Install it with the
+  program using `qnx-mac run --file libfoo.so.1 prog`.
 - `-lpthread`, `-lrt` and `-ldl` are accepted and dropped, because QNX's libc has those functions.
+- `<atomic.h>` works, in C and C++: `atomic_add()`, `atomic_add_value()` and the rest are QNX's libc
+  functions. qnx-mac provides its own `<aarch64/atomic.h>`, because the SDP's doesn't compile with Clang.
   Sockets need `-lsocket`.
 - Strict standards (`-std=c11`, `-std=c++17`) hide POSIX and QNX declarations such as
   `CLOCK_MONOTONIC` and `getpid`, with qcc too. Use `-std=gnu11` or `-std=gnu++17`, or define
@@ -144,7 +151,8 @@ How a run works, and what it means for testing:
 - The program runs as root from `/data/var/tmp`, with no network and no standard input (reads get
   end of file). Arguments after the program are passed to it.
 - The program and each `--file` are installed in `/system/qnx-mac/`. File names may only use
-  letters, digits and `. _ + -`. Open a data file as `/system/qnx-mac/<name>`.
+  letters, digits and `. _ + -`. Open a data file as `/system/qnx-mac/<name>`. That directory is on
+  `LD_LIBRARY_PATH`, so shared libraries installed with `--file` are found, by `dlopen` too.
 - Output is collected until the program exits. Output from a background process it started is
   lost after that, so wait for children before returning.
 - QEMU emulates the CPU, so time measured inside QNX doesn't reflect real hardware. Don't treat

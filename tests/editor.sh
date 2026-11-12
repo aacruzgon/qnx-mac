@@ -103,7 +103,14 @@ write_config() {
 }
 check "qnx-mac editor writes .clangd, with .h files as C++ in a C++ project" write_config
 
-for file in gonogo.c gonogo.cpp hello.cpp resmgr.c pulse.c abi.c abi.cpp channel.h; do
+# clangd skips function bodies in headers, so it wouldn't report the assembly in the SDP's
+# <aarch64/atomic.h>: this checks that the editor is given qnx-mac's own copy of it, as a build is.
+atomic_override_flag() {
+  grep -q "share/qnx-mac/include" "$project/.clangd"
+}
+check ".clangd names the directory with qnx-mac's <aarch64/atomic.h>" atomic_override_flag
+
+for file in gonogo.c gonogo.cpp hello.cpp resmgr.c pulse.c abi.c abi.cpp atomic.c channel.h; do
   check "clangd: $file" clangd_check "$project/$file"
 done
 
