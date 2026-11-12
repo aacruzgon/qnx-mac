@@ -377,7 +377,7 @@ that [replay](replay.md#how) uses for steps.
 ### Changes to existing commands
 
 - `vm status --json` adds `serial_ports` (the number of ports, 7) and `serial_attached` (how many
-  have a helper).
+  are attached: a replay into several ports counts each).
 - `vm stop --json` adds `serial_detached` (how many helpers it stopped).
 - The usage text, `README.md` and `skills/qnx-mac/SKILL.md` get the new command in the same change.
 

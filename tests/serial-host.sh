@@ -575,6 +575,7 @@ fresh_guest 3
 fresh_guest 4
 replay "$tmp/synthetic.pcapng" --map A0=3 --map 1=4
 check "replay --map: two ports" "0 3 4" "$status $(perl -MJSON::PP -e 'local $/; print join " ", map { $_->{port} } @{decode_json(<STDIN>)->{ports}}' < "$result")"
+check "vm status counts both ports of a --map replay" 2 "$("$qnx_mac" vm status --json | perl -MJSON::PP -e 'local $/; print decode_json(<STDIN>)->{serial_attached}')"
 wait_free 3 10
 check "replay --map: each port gets its device's packets" "$expected_p q0q1q2q3q4" "$(cat "$FAKE_DIR/guest/3.in") $(cat "$FAKE_DIR/guest/4.in")"
 check "replay --map: their relative timing is kept" yes \

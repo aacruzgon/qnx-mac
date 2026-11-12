@@ -908,14 +908,10 @@ sub cmd_stop_all {
     exit 0;
 }
 
-# For vm status: how many ports have a helper.
+# For vm status: how many ports are attached (a replay into several ports counts each of them).
 sub cmd_count {
-    my %pids;
-    for my $port (@PORTS) {
-        my $holder = port_holder($port) or next;
-        $pids{$holder->{pid} // "port $port"} = 1;
-    }
-    print scalar(keys %pids), "\n";
+    my $count = grep { port_holder($_) } @PORTS;
+    print "$count\n";
     exit 0;
 }
 
