@@ -359,6 +359,12 @@ pub struct VmStatus {
     /// `vm start`: how long it took.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<f64>,
+    /// The VM's serial ports for `vm serial` (7: `/dev/ser2` to `/dev/ser8`).
+    #[serde(default)]
+    pub serial_ports: u32,
+    /// How many of them have a bridge or a replay attached.
+    #[serde(default)]
+    pub serial_attached: u32,
 }
 
 /// A `vm` subcommand that failed: `{"ok": false, "error": ...}`.
@@ -380,6 +386,9 @@ pub struct VmStopped {
     /// Runs and `qnx-mac debug` sessions in progress in the VM that stopping it ended.
     #[serde(default)]
     pub active_sessions: u32,
+    /// Serial bridges and replays that stopping it ended.
+    #[serde(default)]
+    pub serial_detached: u32,
 }
 
 /// A `vm` subcommand's result.
@@ -548,6 +557,36 @@ impl QnxMac {
                 status: captured.status,
                 stderr_tail: captured.stderr.last_lines(5),
             })
+    }
+
+    /// Runs `qnx-mac <args>` (a `vm serial` or `serial` command, with `--json` among them) within
+    /// `timeout` and reads its result.
+    pub async fn serial<T: serde::de::DeserializeOwned>(
+        &self,
+        command: &'static str,
+        args: Vec<String>,
+        timeout: Duration,
+    ) -> Result<crate::serial::SerialReply<T>, CliError> {
+        let captured = self
+            .capture(
+                command,
+                self.command(args),
+                timeout,
+                limits::CLI_JSON_MAX_BYTES,
+            )
+            .await?;
+        if captured.stdout_overflow == Overflow::Yes {
+            return Err(CliError::TooLarge {
+                command,
+                max: limits::CLI_JSON_MAX_BYTES,
+            });
+        }
+        let line = last_line(&captured.stdout).ok_or_else(|| CliError::NoResult {
+            command,
+            status: captured.status,
+            stderr_tail: captured.stderr.last_lines(5),
+        })?;
+        crate::serial::parse(command, line)
     }
 
     /// `qnx-mac doctor --json`.

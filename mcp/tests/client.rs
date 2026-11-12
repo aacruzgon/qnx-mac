@@ -77,6 +77,13 @@ impl Fixture {
                 self.root.join("threads.cpp").display().to_string(),
             ),
             ("QNX_MAC_MCP_LOG".into(), "debug".into()),
+            (
+                "FAKE_GOLDEN".into(),
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/golden")
+                    .display()
+                    .to_string(),
+            ),
         ];
         env.extend(
             extra
@@ -209,6 +216,7 @@ async fn opt_in_tools_need_their_flags() {
         .collect();
     assert_eq!(names.len(), 23);
     assert!(names.contains(&"qnx_vm_shell".into()) && names.contains(&"qnx_debug_console".into()));
+    assert!(!names.iter().any(|name| name.starts_with("qnx_serial_")));
     server.close().await;
     let server = fixture.start(&[], &[]).await;
     let refused = server
@@ -993,6 +1001,271 @@ async fn the_vm_starts_stops_and_shows_its_processes() {
     assert_eq!(content(&stopped)["active_sessions"], 2, "qnx-mac's count");
     let status = server.call("qnx_status", json!({})).await;
     assert_eq!(content(&status)["vm"]["state"], "stopped");
+    server.close().await;
+}
+
+// ------------------------------------------------------------------------------- serial
+
+#[tokio::test(flavor = "multi_thread")]
+async fn serial_tools_are_listed_only_with_allow_serial() {
+    let fixture = fixture();
+    let server = fixture.start(&[], &[]).await;
+    let names: Vec<String> = server
+        .client
+        .list_all_tools()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|t| t.name.into_owned())
+        .collect();
+    assert!(
+        !names.iter().any(|name| name.starts_with("qnx_serial_")),
+        "{names:?}"
+    );
+    let refused = server
+        .client
+        .call_tool(rmcp::model::CallToolRequestParams::new("qnx_serial_list"))
+        .await;
+    assert!(
+        refused.is_err() || refused.as_ref().is_ok_and(is_error),
+        "an unlisted tool can't be called: {refused:?}"
+    );
+    let status = server.call("qnx_status", json!({})).await;
+    assert_eq!(content(&status)["server"]["serial"], "disabled");
+    server.close().await;
+    let server = fixture.start(&["--allow-serial"], &[]).await;
+    let names: Vec<String> = server
+        .client
+        .list_all_tools()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|t| t.name.into_owned())
+        .collect();
+    assert_eq!(names.len(), 29, "{names:?}");
+    assert_eq!(
+        names
+            .iter()
+            .filter(|name| name.starts_with("qnx_serial_"))
+            .count(),
+        8
+    );
+    let status = server.call("qnx_status", json!({})).await;
+    assert_eq!(content(&status)["server"]["serial"], "enabled");
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn serial_tools_pass_their_parameters_and_report_qnx_mac_s_results() {
+    let fixture = fixture();
+    let server = fixture.start(&["--allow-serial"], &[]).await;
+    let list = server.call("qnx_serial_list", json!({})).await;
+    assert!(!is_error(&list));
+    assert_eq!(content(&list)["vm"], "stopped");
+    let no_vm = server
+        .call(
+            "qnx_serial_attach",
+            json!({"device": "/dev/cu.usbserial-0001"}),
+        )
+        .await;
+    assert!(
+        is_error(&no_vm) && text(&no_vm).contains("qnx_vm_start"),
+        "{}",
+        text(&no_vm)
+    );
+    let started = server.call("qnx_vm_start", json!({})).await;
+    assert_eq!(content(&started)["result"]["state"], "running");
+
+    // Only /dev/cu.* devices, recordings inside the roots, as .pcapng files.
+    for device in ["/dev/tty.usbserial-0001", "/dev/cu.a b", "/etc/passwd"] {
+        let refused = server
+            .call("qnx_serial_attach", json!({"device": device}))
+            .await;
+        assert!(is_error(&refused), "{device} was taken");
+    }
+    let outside = server
+        .call(
+            "qnx_serial_attach",
+            json!({"device": "/dev/cu.usbserial-0001", "record_path": "/tmp/a.pcapng"}),
+        )
+        .await;
+    assert!(is_error(&outside), "{}", text(&outside));
+    let not_pcapng = server
+        .call(
+            "qnx_serial_attach",
+            json!({"device": "/dev/cu.usbserial-0001", "record_path": "a.txt"}),
+        )
+        .await;
+    assert!(
+        is_error(&not_pcapng) && text(&not_pcapng).contains(".pcapng"),
+        "{}",
+        text(&not_pcapng)
+    );
+    let before = fixture.calls().len();
+    let attached = server
+        .call(
+            "qnx_serial_attach",
+            json!({"device": "/dev/cu.usbserial-0001", "port": 3, "baud": 460800,
+                   "record_path": "a.pcapng", "reset": true}),
+        )
+        .await;
+    assert!(!is_error(&attached), "{}", text(&attached));
+    let reply = content(&attached);
+    assert_eq!(
+        (reply["ok"].clone(), reply["port"].clone()),
+        (json!(true), json!(3))
+    );
+    assert_eq!(reply["guest_device"], "/dev/ser3");
+    let call = fixture.calls().get(before).cloned().unwrap();
+    let record = fixture.root.join("a.pcapng").display().to_string();
+    assert_eq!(
+        call,
+        [
+            "vm",
+            "serial",
+            "attach",
+            "--json",
+            "/dev/cu.usbserial-0001",
+            "--port",
+            "3",
+            "--baud",
+            "460800",
+            "--record",
+            &record,
+            "--reset"
+        ]
+    );
+    // qnx-mac couldn't: a failed operation with its error, not a refusal.
+    let busy = server
+        .call("qnx_serial_attach", json!({"device": "/dev/cu.busy"}))
+        .await;
+    assert!(is_error(&busy));
+    assert_eq!(content(&busy)["ok"], false);
+    assert!(
+        content(&busy)["error"]
+            .as_str()
+            .unwrap()
+            .contains("already in use"),
+        "{}",
+        content(&busy)
+    );
+    let status = server.call("qnx_status", json!({})).await;
+    assert_eq!(content(&status)["serial"].as_array().unwrap().len(), 7);
+    assert_eq!(content(&status)["serial"][1]["mode"], "bridge");
+
+    let both = server
+        .call("qnx_serial_detach", json!({"port": 3, "all": true}))
+        .await;
+    assert!(is_error(&both) && text(&both).contains("one of"));
+    let detached = server.call("qnx_serial_detach", json!({"all": true})).await;
+    assert_eq!(content(&detached)["detached"][0]["port"], 3);
+    assert_eq!(
+        fixture.calls().last().unwrap(),
+        &["vm", "serial", "detach", "--json", "--all"]
+    );
+
+    std::fs::write(fixture.root.join("r.pcapng"), "").unwrap();
+    let info = server
+        .call("qnx_serial_info", json!({"file": "r.pcapng"}))
+        .await;
+    assert_eq!(content(&info)["interfaces"][0]["label"], "A0");
+    let modes = server
+        .call(
+            "qnx_serial_replay",
+            json!({"file": "r.pcapng", "max": true, "step": true}),
+        )
+        .await;
+    assert!(is_error(&modes) && text(&modes).contains("at most one"));
+    let replay = server
+        .call(
+            "qnx_serial_replay",
+            json!({"file": "r.pcapng", "map": [{"interface": "A0", "port": 3}, {"interface": "1", "port": 4}],
+                   "speed": 4.0, "from_seconds": 1.5, "loop": true, "capture_path": "c.pcapng"}),
+        )
+        .await;
+    assert!(!is_error(&replay), "{}", text(&replay));
+    let capture = fixture.root.join("c.pcapng").display().to_string();
+    let file = fixture.root.join("r.pcapng").display().to_string();
+    assert_eq!(
+        fixture.calls().last().unwrap(),
+        &[
+            "vm",
+            "serial",
+            "replay",
+            "--json",
+            &file,
+            "--map",
+            "A0=3",
+            "--map",
+            "1=4",
+            "--speed",
+            "4",
+            "--from",
+            "1.5",
+            "--loop",
+            "--capture",
+            &capture
+        ]
+    );
+    let step = server
+        .call("qnx_serial_step", json!({"port": 5, "seconds": 0.25}))
+        .await;
+    assert_eq!(content(&step)["sent_packets"], 2);
+    assert_eq!(
+        fixture.calls().last().unwrap(),
+        &["vm", "serial", "step", "--json", "5", "--seconds", "0.25"]
+    );
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recording_is_a_job_that_cancel_ends_with_what_was_recorded() {
+    let fixture = fixture();
+    let server = fixture
+        .start(&["--allow-serial"], &[("FAKE_RECORD_SECONDS", "30")])
+        .await;
+    let started = server
+        .call(
+            "qnx_serial_record",
+            json!({"devices": ["/dev/cu.usbserial-0001"], "output": "bench.pcapng",
+                   "duration_seconds": 60, "labels": ["A0"], "wait_seconds": 1}),
+        )
+        .await;
+    let reply = content(&started);
+    assert_eq!(
+        (reply["kind"].clone(), reply["state"].clone()),
+        (json!("serial_record"), json!("running")),
+        "{reply}"
+    );
+    let output = fixture.root.join("bench.pcapng").display().to_string();
+    assert_eq!(
+        fixture.calls().last().unwrap(),
+        &[
+            "serial",
+            "record",
+            "--json",
+            "--output",
+            &output,
+            "--duration",
+            "60",
+            "--label",
+            "A0",
+            "/dev/cu.usbserial-0001"
+        ]
+    );
+    let cancelled = server
+        .call("qnx_job_cancel", json!({"job": reply["job"]}))
+        .await;
+    let reply = content(&cancelled);
+    assert_eq!(reply["result"]["stopped_by"], "signal", "{reply}");
+    assert!(fixture.fake_dir.join("record-got-term").exists());
+    let too_long = server
+        .call(
+            "qnx_serial_record",
+            json!({"devices": ["/dev/cu.usbserial-0001"], "output": "b.pcapng", "duration_seconds": 7200}),
+        )
+        .await;
+    assert!(is_error(&too_long) && text(&too_long).contains("duration_seconds"));
     server.close().await;
 }
 

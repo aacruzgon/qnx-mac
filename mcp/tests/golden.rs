@@ -13,6 +13,10 @@ use std::path::Path;
 use qnx_mac_mcp::cli::{
     self, BuildReport, CargoReport, DoctorReport, RunReport, VmOutcome, VmStatus, VmStopped,
 };
+use qnx_mac_mcp::serial::{
+    self as serial_json, SerialAttached, SerialDetached, SerialInfo, SerialList, SerialRecorded,
+    SerialReplay, SerialReset, SerialStep,
+};
 use serde_json::Value;
 
 /// Every key path in `golden` that `parsed` lacks.
@@ -64,6 +68,35 @@ fn reserialized(name: &str, bytes: &[u8]) -> Value {
             VmOutcome::Done(status) => to_value(serde_json::to_value(status)),
             VmOutcome::Failed(failure) => to_value(serde_json::to_value(failure)),
         }
+    } else if let Some(serial) = name.strip_prefix("serial-") {
+        let reply = |value: Result<Value, serde_json::Error>| value.unwrap();
+        match serial.split(['-', '.']).next().unwrap() {
+            "list" => reply(serde_json::to_value(
+                serial_json::parse::<SerialList>("vm serial list", bytes).unwrap(),
+            )),
+            "attach" => reply(serde_json::to_value(
+                serial_json::parse::<SerialAttached>("vm serial attach", bytes).unwrap(),
+            )),
+            "detach" => reply(serde_json::to_value(
+                serial_json::parse::<SerialDetached>("vm serial detach", bytes).unwrap(),
+            )),
+            "reset" => reply(serde_json::to_value(
+                serial_json::parse::<SerialReset>("vm serial reset", bytes).unwrap(),
+            )),
+            "record" => reply(serde_json::to_value(
+                serial_json::parse::<SerialRecorded>("serial record", bytes).unwrap(),
+            )),
+            "info" => reply(serde_json::to_value(
+                serial_json::parse::<SerialInfo>("serial info", bytes).unwrap(),
+            )),
+            "replay" => reply(serde_json::to_value(
+                serial_json::parse::<SerialReplay>("vm serial replay", bytes).unwrap(),
+            )),
+            "step" => reply(serde_json::to_value(
+                serial_json::parse::<SerialStep>("vm serial step", bytes).unwrap(),
+            )),
+            other => panic!("{name}: no type reads serial {other}; add one to this test"),
+        }
     } else {
         panic!("{name}: no type reads this golden; add one to this test");
     }
@@ -91,6 +124,14 @@ fn the_types_read_every_golden_and_keep_every_field() {
         "vm-start",
         "vm-status-",
         "vm-stop",
+        "serial-list",
+        "serial-attach",
+        "serial-detach",
+        "serial-reset",
+        "serial-record",
+        "serial-info",
+        "serial-replay",
+        "serial-step",
     ] {
         assert!(
             names.iter().any(|name| name.starts_with(prefix)),
@@ -105,6 +146,31 @@ fn the_types_read_every_golden_and_keep_every_field() {
         missing(&golden, &parsed, "", &mut found);
         assert!(found.is_empty(), "{name}: the types drop {found:?}");
     }
+}
+
+#[test]
+fn a_renamed_serial_field_or_value_fails() {
+    let golden = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/serial-step.json"),
+    )
+    .unwrap();
+    assert!(serial_json::parse::<SerialStep>("vm serial step", golden.as_bytes()).is_ok());
+    let renamed = golden.replace("remaining_packets", "packets_left");
+    assert!(
+        serial_json::parse::<SerialStep>("vm serial step", renamed.as_bytes()).is_err(),
+        "remaining_packets renamed"
+    );
+    let retyped = br#"{"ok":true,"vm":"halted","ports":[],"devices":[]}"#;
+    assert!(
+        serial_json::parse::<SerialList>("vm serial list", retyped).is_err(),
+        "an unknown vm state"
+    );
+    let failed = serial_json::parse::<SerialList>(
+        "vm serial list",
+        br#"{"ok":false,"error":"the persistent VM isn't running"}"#,
+    )
+    .unwrap();
+    assert!(!failed.ok && failed.result.is_none() && failed.error.is_some());
 }
 
 #[test]

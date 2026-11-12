@@ -31,7 +31,9 @@
 #   An attach to pid 999999 fails as on QNX: "Failed to attach" before the prompt, no threads.
 #   FAKE_DEBUG_INTERRUPT=ignore  -exec-interrupt is answered but the program never stops, as GDB on
 #                                QNX has been seen to do
-# Markers in $FAKE_DIR: run-got-term, shell-got-term, and debug.log, with one "<pid> <event>" line
+#   FAKE_RECORD_SECONDS=<s>      serial record takes this long, or until SIGTERM
+# vm serial and serial print the golden files tests/golden/serial-*.json (FAKE_GOLDEN: their directory).
+# Markers in $FAKE_DIR: run-got-term, shell-got-term, record-got-term, and debug.log, with one "<pid> <event>" line
 # per debug event: start, guard, interrupt, detach, gdb-exit, eof, term.
 use strict;
 use warnings;
@@ -146,7 +148,57 @@ if ($command eq 'vm') {
         print STDERR "to stderr\n";
         exit($ENV{FAKE_SHELL_STATUS} // 0);
     }
+    if ($sub eq 'serial') {
+        serial_answer('vm serial', @ARGV);
+    }
     print STDERR "fake-qnx-mac: unknown vm command $sub\n";
+    exit 2;
+}
+
+if ($command eq 'serial') {
+    serial_answer('serial', @ARGV);
+}
+
+# vm serial and serial: what the real script printed in the golden files of tests/golden/, chosen
+# by the subcommand. A device named /dev/cu.busy is refused as one already attached; serial record
+# lasts FAKE_RECORD_SECONDS (default 0) and ends early on SIGTERM, with stopped_by "signal".
+sub golden {
+    my ($name, %change) = @_;
+    my $file = ($ENV{FAKE_GOLDEN} // ((Cwd::abs_path(__FILE__) =~ s{/[^/]+$}{}r) . "/golden")) . "/$name.json";
+    open(my $fh, '<', $file) or die "fake-qnx-mac: $file: $!\n";
+    local $/;
+    my $value = decode_json(<$fh>);
+    $value->{$_} = $change{$_} for keys %change;
+    print $json->encode($value), "\n";
+    exit($value->{ok} ? 0 : 1);
+}
+
+sub serial_answer {
+    my ($what, $sub, @args) = @_;
+    $sub //= '';
+    my $vm_needed = $what eq 'vm serial' && $sub =~ /^(attach|reset|replay|step)$/;
+    if ($vm_needed && !vm_running()) {
+        print $json->encode({ ok => JSON::PP::false, error => "the persistent VM isn't running; start it with: qnx-mac vm start" }), "\n";
+        exit 1;
+    }
+    if ($what eq 'vm serial') {
+        golden(vm_running() ? 'serial-list' : 'serial-list-stopped') if $sub eq 'list';
+        golden(grep({ $_ eq '/dev/cu.busy' } @args) ? 'serial-attach-refused' : 'serial-attach') if $sub eq 'attach';
+        golden('serial-detach') if $sub eq 'detach';
+        golden('serial-reset-failed') if $sub eq 'reset';
+        golden('serial-replay') if $sub eq 'replay';
+        golden('serial-step') if $sub eq 'step';
+    } else {
+        golden('serial-info') if $sub eq 'info';
+        if ($sub eq 'record') {
+            my $stopped = 'duration';
+            $SIG{TERM} = sub { $stopped = 'signal'; touch('record-got-term') };
+            my $end = time + ($ENV{FAKE_RECORD_SECONDS} // 0);
+            sleep(0.05) while time < $end && $stopped eq 'duration';
+            golden('serial-record', stopped_by => $stopped);
+        }
+    }
+    print STDERR "fake-qnx-mac: unknown $what command $sub\n";
     exit 2;
 }
 

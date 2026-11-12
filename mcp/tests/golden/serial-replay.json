@@ -1,0 +1,25 @@
+{
+   "attached_at" : "2026-01-01T00:00:00Z",
+   "capture" : null,
+   "duration_seconds" : 0.9,
+   "file" : "/tmp/qnx-mac-golden/serial/a0.pcapng",
+   "from_seconds" : 0,
+   "loop" : false,
+   "mode" : "step",
+   "ok" : true,
+   "packets" : 10,
+   "pid" : 4242,
+   "ports" : [
+      {
+         "bytes" : 9999,
+         "device" : "/dev/cu.usbserial-0001",
+         "guest_device" : "/dev/ser5",
+         "interface" : 0,
+         "label" : "A0",
+         "packets" : 10,
+         "port" : 5
+      }
+   ],
+   "speed" : null,
+   "to_seconds" : null
+}

@@ -118,6 +118,8 @@ pub struct VmStopOutput {
     /// clients' or terminals', since this server's own were stopped first; 0 if qnx-mac couldn't
     /// count them.
     pub active_sessions: u32,
+    /// Serial bridges and replays that stopping it ended.
+    pub serial_detached: u32,
     /// Debug sessions of this server stopped first.
     pub stopped_sessions: Vec<SessionId>,
     /// Runs of this server in the VM cancelled first.
@@ -376,6 +378,7 @@ impl Server {
                 &VmStopOutput {
                     was_running: stopped.was_running,
                     active_sessions: stopped.active_sessions,
+                    serial_detached: stopped.serial_detached,
                     stopped_sessions,
                     cancelled_jobs,
                     error: None,
@@ -386,6 +389,7 @@ impl Server {
                 &VmStopOutput {
                     was_running: true,
                     active_sessions: 0,
+                    serial_detached: 0,
                     stopped_sessions,
                     cancelled_jobs,
                     error: Some(failure.error),

@@ -243,6 +243,95 @@ check "vm shell: the command's status" 9 "$?"
 # shellcheck disable=SC2016  # expanded on QNX
 check "vm shell: arguments stay intact" "a b" "$("$qnx_mac" vm shell -- /bin/sh -c 'printf %s "$1"' sh "a b")"
 
+# ------------------------------------------------------------------------------------- serial ports
+
+# The guest side of qnx-mac vm serial: /dev/ser2 (a UART) and /dev/ser3 to /dev/ser8 (links to the
+# virtio consoles /dev/vcon3 to /dev/vcon8), each fed by a Unix socket in the VM's serial directory.
+"$qnx_mac" build -std=gnu17 -O2 -Wall -Wextra "$root/tests/serial-probe.c" -o "$out/serial-probe" || exit 1
+sprobe="$out/serial-probe"
+serial_dir="${QNX_MAC_HOME:-$HOME/.qnx-mac}/vm/persistent/serial"
+# A Mac-side client of a port's socket, in the background: sends <bytes> of <text> repeated, keeps
+# what comes back in $out/serial.<port>.back and how much it sent in serial.<port>.back.sent, and
+# stays connected for <seconds>.
+# Usage: port_client <port> <text> <bytes> <seconds>
+port_client() {
+  (cd "$serial_dir" && perl -MIO::Socket::UNIX -MIO::Select -e '
+    my ($port, $text, $bytes, $seconds, $back) = @ARGV;
+    my $s = IO::Socket::UNIX->new(Peer => "$port.sock") or die "port $port: $!\n";
+    $s->blocking(0);
+    my $data = substr($text x (1 + int($bytes / length $text)), 0, $bytes);
+    open(my $f, ">", $back) or die; binmode $f; $f->autoflush(1);
+    my $end = time + $seconds;
+    while (time < $end) {
+      if (length $data && IO::Select->new($s)->can_write(0.05)) {
+        my $n = syswrite($s, $data, 65536);
+        if ($n) { substr($data, 0, $n, ""); open(my $p, ">", "$back.sent"); print $p $bytes - length $data }
+      }
+      if (IO::Select->new($s)->can_read(0.05)) { sysread($s, my $b, 65536) or last; print $f $b }
+    }' "$1" "$2" "$3" "$4" "$out/serial.$1.back") &
+}
+# Every port carries data both ways, the device names included: a console on the wrong bus would
+# leave its port silent. Each port is bridged to a fake board (a pseudo-terminal) with vm serial attach.
+devices="$out/serial-devices"
+rm -rf "$devices"
+mkdir -p "$devices"
+device_pids=()
+for n in 2 3 4 5 6 7 8; do
+  mkdir -p "$devices/b$n.d"
+  FAKE_TEST_PID=$$ "$root/tests/fake-serial-device" "$devices/b$n" "$devices/b$n.d" &
+  device_pids+=($!)
+done
+sleep 1
+for n in 2 3 4 5 6 7 8; do
+  "$qnx_mac" vm serial attach --json --port "$n" "$devices/b$n" >"$result" 2>"$out/vm-tests.err"
+  check "serial: attach a fake board to port $n" "0 /dev/ser$n" "$? $(json "$result" guest_device)"
+  printf 'to-ser%d;' "$n" > "$devices/b$n.d/out.tmp" && mv "$devices/b$n.d/out.tmp" "$devices/b$n.d/out"
+done
+for n in 2 3 4 5 6 7 8; do
+  run "$sprobe" echo "/dev/ser$n" 8 20
+  check "serial: a program on /dev/ser$n reads the board's bytes and writes back" "0 echoed 8" "$status $(json "$result" stdout)"
+done
+sleep 1
+for n in 2 3 4 5 6 7 8; do
+  check "serial: the board on port $n gets what the program wrote" "to-ser$n;" "$(cat "$devices/b$n.d/in" 2>/dev/null)"
+done
+"$qnx_mac" vm serial detach --all --json >"$result"
+check "serial: detach --all" 7 "$(perl -MJSON::PP -e 'local $/; print scalar @{decode_json(<STDIN>)->{detached}}' < "$result")"
+# A recording replayed into a port is read by a program byte for byte, and --capture holds what the
+# program wrote back.
+perl -I"$root/libexec/qnx-mac" -MPcapng -e 'my $w = Pcapng->create($ARGV[0]); $w->add_interface(name => "/dev/cu.fake", speed => 460800);
+  for my $i (0 .. 19) { $w->packet(0, "in", sprintf("frame-%02d\n", $i), 1_000_000_000 + $i * 20_000_000) } $w->close' "$out/serial-replay.pcapng.$$"
+mv -f "$out/serial-replay.pcapng.$$" "$out/serial-replay.pcapng"
+rm -f "$out/serial-capture.pcapng"
+"$qnx_mac" vm serial replay --json "$out/serial-replay.pcapng" --port 3 --capture "$out/serial-capture.pcapng" >"$result" 2>"$out/vm-tests.err"
+check "serial: replay a recording into /dev/ser3" "0 20" "$? $(json "$result" packets)"
+run "$sprobe" echo /dev/ser3 180 20
+check "serial: a program reads the replay byte for byte" "0 echoed 180" "$status $(json "$result" stdout)"
+sleep 1
+"$qnx_mac" vm serial detach 3 --json >/dev/null
+check "serial: --capture holds what the program wrote back" "$(for i in $(seq 0 19); do printf 'frame-%02d|' "$i"; done)" \
+  "$("$qnx_mac" serial info --json "$out/serial-capture.pcapng" >/dev/null && perl -I"$root/libexec/qnx-mac" -MPcapng -e 'my $r = Pcapng::Reader->open($ARGV[0]); my $o = "";
+    while (my $b = $r->next_block) { $o .= $b->{data} if $b->{type} eq "packet" && ($b->{direction} // "") eq "out" } $o =~ s/\n/|/g; print $o' "$out/serial-capture.pcapng")"
+check "serial: /dev/ser3 links to the virtio port /dev/vcon3" "/dev/vcon3" \
+  "$("$qnx_mac" vm shell -- /bin/sh -c 'readlink /dev/ser3' 2>&1)"
+# With nothing attached on the Mac, a write returns at once and the bytes are thrown away.
+for n in 2 3; do
+  run "$sprobe" flood "/dev/ser$n" 200000
+  check "serial: a write to /dev/ser$n with nothing attached returns" "0 wrote 200000" "$status $(json "$result" stdout | cut -d' ' -f1-2)"
+done
+# A virtio port that filled while nobody read loses nothing and keeps working for the next reader,
+# because its driver keeps flow control on.
+port_client 4 "0123456789abcdef" 400000 90
+filler=$!
+sleep 5
+sent="$(cat "$out/serial.4.back.sent" 2>/dev/null || echo 0)"
+check "serial: a port nobody reads fills, and QEMU stops taking bytes" yes \
+  "$([[ $sent -gt 0 && $sent -lt 400000 ]] && echo yes || echo "no: $sent sent")"
+run "$sprobe" count /dev/ser4 400000 60
+check "serial: the next reader of a full virtio port gets every byte" "0 got 400000" "$status $(json "$result" stdout | cut -d' ' -f1-2)"
+kill "$filler" 2>/dev/null
+wait "$filler" 2>/dev/null
+
 # The user's own ssh setup is left alone.
 # shellcheck disable=SC2012  # only compared with itself
 check "the user's .ssh directory is unchanged" "$ssh_before" "$(ls -l "$HOME/.ssh" 2>/dev/null | shasum)"
@@ -251,10 +340,17 @@ check "the key is private" 600 "$(stat -f %Lp "${QNX_MAC_HOME:-$HOME/.qnx-mac}/v
 
 # vm stop leaves no QEMU behind. A run in progress then ends with 125, as when QEMU stops during
 # a one-shot run.
+"$qnx_mac" vm serial attach --json "$devices/b3" >"$out/vm-tests.attach.json" 2>/dev/null
+bridge="$(json "$out/vm-tests.attach.json" pid)"
 "$qnx_mac" run --json "$probe" sleep >"$out/vm-tests.stopped.json" 2>/dev/null &
 runner=$!
 sleep 3
 "$qnx_mac" vm stop --json >"$result"
+check "vm stop: detaches the serial bridge" 1 "$(json "$result" serial_detached)"
+check "vm stop: no bridge is left" gone "$(kill -0 "$bridge" 2>/dev/null && echo running || echo gone)"
+check "vm stop: the serial directory is removed" gone \
+  "$([[ -e "${QNX_MAC_HOME:-$HOME/.qnx-mac}/vm/persistent/serial" ]] && echo there || echo gone)"
+kill "${device_pids[@]}" 2>/dev/null
 wait "$runner"
 check "vm stop during a run: the run gives 125" 125 "$?"
 check "vm stop during a run: one session ended" 1 "$(json "$result" active_sessions)"

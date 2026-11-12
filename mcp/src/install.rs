@@ -227,6 +227,9 @@ pub fn entry(
     if options.gdb_console == OptIn::Enabled {
         args.push("--allow-gdb-console".into());
     }
+    if options.serial == OptIn::Enabled {
+        args.push("--allow-serial".into());
+    }
     for (option, value) in &options.limits {
         args.push((*option).to_owned());
         args.push(value.clone());
@@ -916,6 +919,7 @@ mod tests {
             roots: Vec::new(),
             vm_shell: OptIn::Disabled,
             gdb_console: OptIn::Disabled,
+            serial: OptIn::Disabled,
             output: Output::Write,
             replace: Replace::OwnOnly,
             limits: Vec::new(),
@@ -947,6 +951,7 @@ mod tests {
         let mut options = options(&s, Client::ClaudeDesktop);
         options.vm_shell = OptIn::Enabled;
         options.gdb_console = OptIn::Enabled;
+        options.serial = OptIn::Enabled;
         let report = install(&s, &options).unwrap();
         let config = read_json(&desktop_file(&s));
         let entry = &config["mcpServers"]["qnx-mac"];
@@ -959,7 +964,8 @@ mod tests {
                 "--root",
                 s.project.display().to_string(),
                 "--allow-vm-shell",
-                "--allow-gdb-console"
+                "--allow-gdb-console",
+                "--allow-serial"
             ])
         );
         let path = entry["env"]["PATH"].as_str().unwrap();

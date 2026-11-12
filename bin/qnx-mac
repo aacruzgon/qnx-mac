@@ -51,6 +51,63 @@ Usage:
   qnx-mac vm shell [-- <command> [args...]]
                                    Open a shell on QNX, or run one command with its arguments as
                                    given, and exit with its status
+  qnx-mac vm serial list [--json]  Show the VM's serial ports (/dev/ser2, a UART; /dev/ser3 to
+                                   /dev/ser8, virtio ports, also /dev/vcon3 to /dev/vcon8), what
+                                   is attached to each, and the Mac's /dev/cu.* devices
+  qnx-mac vm serial attach <device> [options]
+                                   Bridge a Mac serial device (/dev/cu.*) to a port in the VM, in
+                                   the background, until detached or the VM stops. It is opened
+                                   exclusively, raw, 8N1, and opened again when it is plugged
+                                   back in; DTR and RTS are left as they are
+      --port <2-8>                 The port (default: the first free one, /dev/ser3 first and
+                                   /dev/ser2, the UART, last)
+      --baud <rate>                The device's rate (default 115200; 50 to 4000000)
+      --reset                      Reboot the board after opening it, for ESP32-style boards whose
+                                   DTR and RTS drive reset and boot mode: DTR off for 100 ms, then
+                                   RTS off, then both on
+      --record <file>              Record both directions as pcapng (a bare name goes in
+                                   $QNX_MAC_HOME/recordings); an existing file is refused
+      --merge-us <n>               In the recording, merge writes to the device that come within
+                                   n microseconds of each other (default 1000; 0 keeps them apart)
+      --label <name>               The device's label in the recording
+      --json                       Print one JSON result
+  qnx-mac vm serial detach <port|device>... | --all [--json]
+                                   Stop bridging; prints each port's byte counts
+  qnx-mac vm serial reset <port|device> [--json]
+                                   Reboot the board on a port, as attach --reset does
+  qnx-mac vm serial replay <file> [options]
+                                   Play what a recording's device sent into a port, in the
+                                   background, never dropping bytes: a program that doesn't read
+                                   holds it back. It ends after the last packet (with --capture,
+                                   at detach); vm serial detach stops it
+      --port <2-8>                 The port (default: the first free one)
+      --interface <i|name|label>   The recording's device, if it has several
+      --map <i>=<port>             Play several devices into several ports, on one clock
+                                   (repeatable; instead of --port and --interface)
+      --speed <factor>             Real time (1, the default), faster or slower (0.01 to 1000)
+      --max                        As fast as QNX reads
+      --step                       Only when asked, with vm serial step
+      --from <s>, --to <s>         Only this part, in seconds from the recording's start
+      --loop                       Play the part again and again, until detached; at --speed,
+                                   each pass ends at --to, or one average packet interval after
+                                   its last packet (a part with one packet needs --to or --max)
+      --capture <file>             Record what the program writes back, and what was played
+      --json                       Print one JSON result
+  qnx-mac vm serial step <port> [--packets <n> | --seconds <s>] [--json]
+                                   Send the port's next packet of a --step replay, or n packets,
+                                   or s seconds of the recording; returns when they are in the
+                                   port. With --map, each port is stepped on its own. Fails
+                                   once the replay has been stalled for 5 s (QNX not reading)
+  qnx-mac serial record <device>... --output <file> [options]
+                                   Record what serial devices send, without the VM, as pcapng,
+                                   until Ctrl-C or --duration; nothing is written to them
+      --baud <rate>                Their rate (default 115200)
+      --duration <seconds>         Stop after this long
+      --label <name>               A label for each device, in order (repeatable)
+      --json                       Print one JSON result at the end
+  qnx-mac serial info <file> [--json]
+                                   Show what a recording holds: devices, bytes each way, span,
+                                   events (unplugged, back, reset)
   qnx-mac debug [options] <program> [args...]
                                    Debug a program in the running persistent VM with GDB: copies
                                    the program and --file files to QNX, runs it under pdebug and
@@ -105,6 +162,8 @@ Usage:
                                    working directory, unless it is / or the home directory)
       --allow-vm-shell             List qnx_vm_shell, which runs commands as root on QNX
       --allow-gdb-console          List qnx_debug_console, which runs any GDB command
+      --allow-serial               List the qnx_serial_ tools, which open the Mac's serial
+                                   devices, bridge them into the VM, record and replay them
       --max-sessions <n>           Debug sessions at once (default 2, at most 4)
       --max-runs <n>               Runs in the persistent VM at once (default 4, at most 8)
       --session-idle-timeout <t>   Stop a debug session unused this long (default 30m)
@@ -114,7 +173,7 @@ Usage:
                                    claude-desktop, vscode, zed
       --scope user|project         The user's configuration (default) or the current project's
       --root <dir>                 As for serve; Claude Desktop needs one
-      --allow-vm-shell, --allow-gdb-console, --max-sessions <n>, --max-runs <n>,
+      --allow-vm-shell, --allow-gdb-console, --allow-serial, --max-sessions <n>, --max-runs <n>,
       --session-idle-timeout <t>   As for serve, written into the entry
       --print                      Print what would be written, and write nothing
       --force                      Replace a qnx-mac entry that something else wrote
@@ -1196,7 +1255,8 @@ VM_SNIPPETS=(system_files.custom post_start.custom)
 vm_snippet() {
   case "$1" in
     system_files.custom)
-      printf '[perms=755] bin/sshd-auth=usr/libexec/sshd-auth\n' ;;
+      printf '[perms=755] bin/sshd-auth=usr/libexec/sshd-auth\n'
+      printf '[perms=755] bin/devc-virtio=sbin/devc-virtio\n' ;;
     post_start.custom)
       cat <<'EOF'
 # Written by qnx-mac: the SDP's sshd needs the sshd-auth helper added to the image. Logins are
@@ -1206,8 +1266,50 @@ vm_snippet() {
 # backslash wrongly, so the command is one line.
 /system/bin/sshd -f /system/etc/ssh/sshd_config -o SshdAuthPath=/system/bin/sshd-auth -o AuthenticationMethods=publickey -o PubkeyAuthentication=yes -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o AllowUsers=root -o PermitRootLogin=prohibit-password -o AllowTcpForwarding=local -o AllowAgentForwarding=no -o AllowStreamLocalForwarding=no -o PermitTunnel=no -o X11Forwarding=no -o MaxStartups=64:30:128 -o PerSourcePenalties=no
 EOF
-      ;;
+      vm_serial_drivers ;;
   esac
+}
+
+# The persistent VM's serial ports, for qnx-mac vm serial: port 2 is QEMU's second PL011 UART, ports
+# 3 to 8 virtio consoles, one per virtio-serial device. Each is a Unix socket in $VM_P/serial on the
+# Mac, which a bridge (libexec/qnx-mac/serial-bridge.pl) connects to.
+VM_SERIAL_PORTS=(2 3 4 5 6 7 8)
+
+# The image's lines that start the serial drivers, after sshd. QEMU puts the virtio devices in the
+# virtio-mmio slots from 31 downwards in command-line order: after the disk (31), the network (30)
+# and the random number generator (29), port N's device is in slot 31-N, at 0xa000000 + 0x200 * slot,
+# with interrupt 48 + slot. devc-virtio keeps its flow control on (no -F): with it off, a full input
+# buffer stops the port for good. It names its ports /dev/vconN, so /dev/serN links to them.
+vm_serial_drivers() {
+  local port slot
+  printf '%s\n' "# Written by qnx-mac: the serial ports of qnx-mac vm serial. /dev/ser2 is the second PL011 UART;" \
+    "# /dev/ser3 to /dev/ser8 link to the virtio consoles /dev/vcon3 to /dev/vcon8." \
+    'devc-serpl011 -E -F -u2 0x9040000,40'
+  for port in "${VM_SERIAL_PORTS[@]}"; do
+    [[ $port == 2 ]] && continue
+    slot=$((31 - port))
+    printf 'devc-virtio -E -u%d 0x%x,%d\n' "$port" $((0xa000000 + 0x200 * slot)) $((48 + slot))
+  done
+  for port in "${VM_SERIAL_PORTS[@]}"; do
+    [[ $port == 2 ]] && continue
+    printf 'ln -sP /dev/vcon%d /dev/ser%d\n' "$port" "$port"
+  done
+}
+
+# QEMU's options for the serial ports, after the console's -serial and the existing devices (see
+# vm_serial_drivers for why the order matters). The socket paths are relative to $VM_P, where QEMU
+# runs: macOS limits a socket's path to 104 bytes, and QNX_MAC_HOME can be longer.
+vm_serial_qemu_options() {
+  local port
+  VM_SERIAL_QEMU_OPTIONS=()
+  for port in "${VM_SERIAL_PORTS[@]}"; do
+    VM_SERIAL_QEMU_OPTIONS+=(-chardev "socket,id=qser$port,path=serial/$port.sock,server=on,wait=off")
+    if [[ $port == 2 ]]; then
+      VM_SERIAL_QEMU_OPTIONS+=(-serial "chardev:qser$port")
+    else
+      VM_SERIAL_QEMU_OPTIONS+=(-device "virtio-serial-device,id=vs$port" -device "virtconsole,chardev=qser$port,bus=vs$port.0")
+    fi
+  done
 }
 
 # The tools image's ID, or, when docker can't say (it isn't running), the one the image was built
@@ -1404,6 +1506,8 @@ vm_print_status() {
   fingerprint="$(vm_fingerprint 2>/dev/null || true)"
   if [[ -n "$recorded" && -n "$fingerprint" && "$recorded" != "$fingerprint" ]]; then stale=true; fi
   if [[ "$health" == stopped || -z "$pid" ]]; then pid="" port=""; fi
+  local attached=0
+  [[ "$health" == stopped ]] || attached="$(vm_serial_attached)"
   if [[ "$json" == 1 ]]; then
     printf '{"ok":true,"state":%s,"healthy":%s' "$(json_string "$health")" \
       "$([[ "$health" == running ]] && echo true || echo false)"
@@ -1411,6 +1515,7 @@ vm_print_status() {
     printf ',"ssh_key":%s,"known_hosts":%s,"console":%s' \
       "$(json_string "$VM_KEY")" "$(json_string "$VM_KNOWN_HOSTS")" "$(json_string "$VM_P/console.log")"
     printf ',"image_stale":%s' "$stale"
+    printf ',"serial_ports":%d,"serial_attached":%d' "${#VM_SERIAL_PORTS[@]}" "$attached"
     [[ -z "$built" ]] || printf ',"image_built":%s' "$built"
     [[ -z "$already" ]] || printf ',"already_running":%s' "$already"
     [[ -z "$seconds" ]] || printf ',"seconds":%s' "$seconds"
@@ -1419,9 +1524,16 @@ vm_print_status() {
     printf 'state: %s\n' "$health"
     if [[ -n "$pid" ]]; then
       printf 'qemu process: %s\nssh: %s@127.0.0.1 port %s\nconsole log: %s\n' "$pid" "$VM_USER" "$port" "$VM_P/console.log"
+      printf 'serial ports: %d, %d attached (qnx-mac vm serial list)\n' "${#VM_SERIAL_PORTS[@]}" "$attached"
     fi
     [[ "$stale" == false ]] || printf 'image: out of date; qnx-mac vm stop and vm start rebuild it\n'
   fi
+}
+
+# How many of the VM's serial ports have a bridge or a replay attached.
+vm_serial_attached() {
+  [[ -d "$VM_P/serial" ]] || { echo 0; return 0; }
+  serial_bridge count </dev/null 2>/dev/null || echo 0
 }
 
 # Reads a --json and --timeout <seconds> pair of options for a vm subcommand. Sets json and timeout.
@@ -1544,16 +1656,25 @@ vm_start() {
 vm_start_qemu() {
   local port="$1"
   rm -f "$VM_P/console.log"
+  # The serial ports' directory starts empty: a QEMU that was killed leaves its sockets, and a
+  # bridge's files there belong to a VM that is gone. Mode 700, since connecting to a socket needs
+  # only write permission on it.
+  vm_serial_stop_all >/dev/null
+  rm -rf "$VM_P/serial"
+  mkdir -m 700 "$VM_P/serial"
+  vm_serial_qemu_options
   (
     # Closed by an exec of their own: bash 3.2 moves descriptors that an exec with a command closes
     # to others, which the command then inherits.
     exec 6>&- 7>&-
+    cd "$VM_P" || exit 1
     exec perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV or exit 127' qemu-system-aarch64 -machine virt-8.2 -cpu cortex-a710 -accel tcg -smp 2 -m 1G \
       -no-reboot -display none -monitor none \
       -drive file="$VM_P/image/output/disk-qemu",format=raw,if=none,id=drv0 -device virtio-blk-device,drive=drv0 \
       -netdev "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:$port-:22" -device virtio-net-device,netdev=net0 \
       -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-device,rng=rng0 \
-      -kernel "$VM_P/image/output/ifs.bin" -serial file:"$VM_P/console.log" </dev/null >"$VM_P/qemu.log" 2>&1
+      -kernel "$VM_P/image/output/ifs.bin" -serial file:"$VM_P/console.log" \
+      "${VM_SERIAL_QEMU_OPTIONS[@]}" </dev/null >"$VM_P/qemu.log" 2>&1
   ) &
   VM_QEMU_PID=$!
   disown
@@ -1594,7 +1715,9 @@ vm_stop() {
   local json=0 timeout=0
   VM_JSON=0
   vm_parse_options "$@"
-  local pid clean=1 was_running=false active=0
+  local pid clean=1 was_running=false active=0 detached
+  # The serial bridges first: each closes its device and recording before the VM goes.
+  detached="$(vm_serial_stop_all)"
   pid="$(vm_find_qemu)"
   if [[ -n "$pid" ]]; then
     was_running=true
@@ -1619,10 +1742,13 @@ vm_stop() {
       vm_fail "couldn't stop the VM's QEMU (process $pid)"
     fi
   fi
+  # QEMU removes its sockets when it stops cleanly, but not when it is killed.
+  rm -rf "$VM_P/serial"
   rm -f "$VM_STATE" "$VM_KNOWN_HOSTS"
   if [[ "$json" == 1 ]]; then
-    printf '{"ok":true,"was_running":%s,"active_sessions":%d}\n' "$was_running" "$active"
+    printf '{"ok":true,"was_running":%s,"active_sessions":%d,"serial_detached":%d}\n' "$was_running" "$active" "$detached"
   else
+    [[ "$detached" == 0 ]] || echo "qnx-mac: detached $detached serial port$([[ "$detached" == 1 ]] || echo s)" >&2
     [[ "$was_running" == true ]] && echo "qnx-mac: the persistent VM has been stopped" >&2 || echo "qnx-mac: no persistent VM is running" >&2
   fi
 }
@@ -1665,8 +1791,41 @@ vm_command() {
     stop) shift; vm_stop "$@" ;;
     status) shift; vm_status "$@" ;;
     shell) shift; vm_shell "$@" ;;
+    serial) shift; vm_serial "$@" ;;
     *) usage >&2; exit 2 ;;
   esac
+}
+
+# Runs libexec/qnx-mac/serial-bridge.pl, which does the work of vm serial, with the VM's directory
+# and state. Usage: serial_bridge <command> [args...]
+serial_bridge() {
+  QNX_MAC_SERIAL_VM_DIR="$VM_P" QNX_MAC_SERIAL_VM="$(vm_health_quick)" QNX_MAC_HOME="$QNX_MAC_HOME" \
+    perl "$root/libexec/qnx-mac/serial-bridge.pl" "$@"
+}
+
+# qnx-mac vm serial: Mac serial devices as serial ports in the persistent VM.
+vm_serial() {
+  case "${1:-}" in
+    list | attach | detach | reset | replay | step) serial_bridge "$@" ;;
+    *) usage >&2; exit 2 ;;
+  esac
+}
+
+# qnx-mac serial: recordings of serial devices, which need no VM. serial record ends on Ctrl-C, which
+# goes to it alone: it replaces this shell.
+serial_command() {
+  case "${1:-}" in
+    record | info)
+      QNX_MAC_SERIAL_VM_DIR="$VM_P" QNX_MAC_SERIAL_VM="$(vm_health_quick)" QNX_MAC_HOME="$QNX_MAC_HOME" \
+        exec perl "$root/libexec/qnx-mac/serial-bridge.pl" "$@" ;;
+    *) usage >&2; exit 2 ;;
+  esac
+}
+
+# Stops the serial ports' helpers, for vm stop and vm start, and prints how many there were.
+vm_serial_stop_all() {
+  [[ -d "$VM_P/serial" ]] || { echo 0; return 0; }
+  serial_bridge stop-all </dev/null 2>/dev/null 6>&- 7>&- 9>&- || echo 0
 }
 
 # ----------------------------------------------------------------------------------------------- debug
@@ -3006,6 +3165,7 @@ case "${1:-help}" in
   build) shift; build "$@" ;;
   run) shift; run_program "$@" ;;
   vm) shift; vm_command "$@" ;;
+  serial) shift; serial_command "$@" ;;
   debug) shift; debug_command "$@" ;;
   cargo) shift; cargo_command "$@" ;;
   editor) shift; editor "$@" ;;

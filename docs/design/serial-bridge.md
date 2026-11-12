@@ -1,6 +1,21 @@
 # Serial bridge: a Mac serial device as a serial port in the VM
 
-Status: design, not implemented. Working name `qnx-mac vm serial`.
+Status: implemented as `qnx-mac vm serial` (2026-11-12); the README's "Serial devices" section is
+the user's reference. This document keeps the design and its findings. Where the implementation
+differs or settles an open question:
+
+- `/dev/ser3` to `/dev/ser8` link to the virtio ports (`ln -sP`, tested in the VM): `guest_device` is
+  `/dev/serN`, and `driver_device` the driver's `/dev/vconN` (open question 1).
+- `attach` also takes a path to any other terminal device (a pseudo-terminal, as the host tests
+  use); a `/dev/tty.*` name is refused with the `/dev/cu.*` one to use. The MCP tools take only
+  `/dev/cu.*` names.
+- With nobody reading a virtio port, QEMU took 8 KB before holding the writer back (vm-tests.sh),
+  not the 272 KB measured in the spike; nothing is lost either way.
+- The helper's control socket `N.ctl` serves `reset` (and `step` for replays); `list` reports a
+  port's `last_error`, and the Mac's devices with `stable_name` (from the I/O Registry, opening
+  nothing). `attach` returns `warnings` for a name that depends on the USB port.
+- Still not measured: the real helper's CPU with six boards (question 2); `tcflush` on a virtio
+  port (question 3); the Mac sleeping or a hub resetting (question 4).
 
 A QNX program in qnx-mac's persistent VM should be able to read and write a serial device that is
 plugged into the Mac (`/dev/cu.*`, for example a USB-serial board), by opening a serial port in QNX,
@@ -73,7 +88,7 @@ One ESP32 sensor board with an automatic-reset circuit on DTR and RTS, the kind 
 lent by the owner for these tests:
 
 - USB: Silicon Labs "CP2104 USB to UART Bridge Controller", macOS driver `AppleUSBSLCOM`, device
-  `/dev/cu.usbserial-030AE01D`, where `030AE01D` is the chip's USB serial number (`ioreg`).
+  `/dev/cu.usbserial-01AB23CD`, where `01AB23CD` is the chip's USB serial number (`ioreg`).
 - ESP32 chip revision v3.1, 16 MB flash; the ROM prints its boot messages at 115200 baud, then an
   ESP-IDF v6.1 second-stage bootloader, then the owner's firmware, which frames its messages with
   COBS and a CRC-32 at **460800 baud**. That rate isn't written in the parts of the firmware's
@@ -250,7 +265,7 @@ spike uses only these]**. One process per port.
 | `N.sock` | QEMU | the chardev's socket |
 | `N.lock` | helper | `flock`ed for the helper's lifetime: a second attach to port N fails at once. QEMU itself would accept the second client only after the first leaves, so without this a second attach would hang silently **[tested: a second client's bytes were echoed only after the first disconnected]** |
 | `N.state` | attach, then helper | `key=value` lines, written atomically like `vm/persistent/state`: `mode` (`bridge` or `replay`), `device`, `baud`, `pid`, `started` (C-locale `ps -o lstart=`, as `started_at` records), `record`, `attached_at` |
-| `N.stats` | helper, once a second and at exit | `device_state` (`open`, `waiting`), `bytes_to_vm`, `bytes_to_device`, `dropped_to_vm`, `dropped_to_device`, `reopens`, `last_error` |
+| `N.stats` | helper, once a second and at exit | `device_state` (`open`, `waiting`), `bytes_to_vm`, `bytes_to_device`, `dropped_to_vm`, `dropped_to_device`, `reopens`, `last_error`, `record_error` (why the recording stopped being written, such as a full disk) |
 | `N.log` | helper | its messages |
 
 A device can be attached to one port only: the helper also `flock`s
@@ -362,7 +377,7 @@ that [replay](replay.md#how) uses for steps.
 ### Changes to existing commands
 
 - `vm status --json` adds `serial_ports` (the number of ports, 7) and `serial_attached` (how many
-  have a helper).
+  are attached: a replay into several ports counts each).
 - `vm stop --json` adds `serial_detached` (how many helpers it stopped).
 - The usage text, `README.md` and `skills/qnx-mac/SKILL.md` get the new command in the same change.
 
@@ -392,7 +407,7 @@ Reopening by path works when the path is stable across replugs. macOS names a US
 one of two ways **[tested: `ioreg -r -c IOSerialBSDClient` and the USB tree above each one]**:
 
 - after the chip's **USB serial number**, when it has one: the CP2104 (`AppleUSBSLCOM`) with serial
-  `030AE01D` is `/dev/cu.usbserial-030AE01D`. That name follows the board to any USB port.
+  `01AB23CD` is `/dev/cu.usbserial-01AB23CD`. That name follows the board to any USB port.
 - after its **USB location**, when it has none: a CH340 adapter (`1a86:7523`, `AppleUSBCHCOM`, no
   serial number) at location `0x01121200` was `/dev/cu.usbserial-112120`. Moved to another port or
   hub, it would come back under another name.
@@ -407,7 +422,7 @@ What a real unplug looks like, with the owner pulling the board's cable while a 
 **[board]**:
 
 - **Unplug**: the pending `read()` failed with `ENXIO` ("Device not configured", errno 6), and the
-  device node `/dev/cu.usbserial-030AE01D` was already gone at that moment. No write had failed before
+  device node `/dev/cu.usbserial-01AB23CD` was already gone at that moment. No write had failed before
   the read did. So the helper treats `ENXIO`, `EIO` and end of file alike as "gone", closes, and polls
   for the node.
 - **Replug**: the node came back under the **same name** (the chip's serial number), 12.6 s after it
@@ -617,7 +632,7 @@ commands below are enough to repeat them.
 - **Bridge**: a fake board on a pseudo-terminal sending 40 lines 50 ms apart, unplugging for a second
   halfway; the prototype helper at 921600 baud. Result: "sent 40, got 40 echoes back", `reopens=1`,
   351 bytes each way.
-- **The board** (`/dev/cu.usbserial-030AE01D`; `lsof` first showed nobody had it open). Perl
+- **The board** (`/dev/cu.usbserial-01AB23CD`; `lsof` first showed nobody had it open). Perl
   scripts with the modem-line ioctls (`TIOCMGET` `0x4004746a`, `TIOCMBIS` `0x8004746c`, `TIOCMBIC`
   `0x8004746b`), a frame codec checked against the framing crate's own decoder (10 of 10 frames), and the
   firmware's link test:

@@ -1,0 +1,35 @@
+{
+   "application" : null,
+   "corrupt_blocks" : 0,
+   "duration_seconds" : 1,
+   "events" : [
+      {
+         "dropped" : 0,
+         "event" : "recording stopped",
+         "interface" : 0,
+         "seconds" : 1.5
+      }
+   ],
+   "file" : "/tmp/qnx-mac-golden/serial/a0.pcapng",
+   "interfaces" : [
+      {
+         "baud" : 460800,
+         "bytes_from_device" : 80,
+         "bytes_to_device" : 4,
+         "device" : "/dev/cu.usbserial-0001",
+         "first_seconds" : 0,
+         "index" : 0,
+         "label" : "A0",
+         "last_seconds" : 0.9,
+         "link_type" : 147,
+         "packets_from_device" : 10,
+         "packets_to_device" : 1
+      }
+   ],
+   "ok" : true,
+   "recorded_by" : null,
+   "sections" : 1,
+   "start" : "2023-11-14T22:13:20.000Z",
+   "truncated" : false,
+   "unknown_blocks" : 0
+}

@@ -22,6 +22,7 @@ pub mod paths;
 pub mod process;
 pub mod program_env;
 pub mod schema;
+pub mod serial;
 pub mod server;
 pub mod tools;
 pub mod truncate;

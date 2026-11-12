@@ -1,6 +1,18 @@
 # Recording and replay of serial traffic
 
-Status: design, not implemented. Builds on [serial-bridge.md](serial-bridge.md).
+Status: implemented (2026-11-12) as `vm serial attach --record`, `serial record`, `serial info`,
+`vm serial replay` and `vm serial step`; the README's "Recording and replay" is the user's
+reference. Builds on [serial-bridge.md](serial-bridge.md). Where the implementation settles an open
+question or adds to the design:
+
+- Merging only towards the device, within 1 ms (question 1, as the owner decided).
+- Replay into a live bridge's port isn't supported (question 2): the port is taken.
+- No `serial record --reset` (question 3): `vm serial attach --reset --record` captures a board's
+  start-up; adding the option later changes nothing else.
+- With `--capture`, the replay records what was played as well as what the program wrote back, and
+  keeps the port after its last packet until `detach`, so that the program's last answer is kept.
+- A replay that ends on its own leaves its result in `N.last`, which `list` shows on the free port
+  as `last_replay`; `detach` of a replay into several ports (`--map`) stops all of them.
 
 Record a serial device's byte stream on the Mac with timestamps, and play it back later into a port
 in the VM, through the same bridge, in real time, faster, or a step at a time. The recording knows
@@ -48,7 +60,7 @@ Labels as in [serial-bridge.md](serial-bridge.md): **[tested]** (run on 2026-11-
 | Section Header Block | `shb_userappl` = `qnx-mac <version>`, `shb_hardware`/`shb_os` = the Mac, `opt_comment` = the command line that recorded it |
 | Interface Description Block, one per device | link type `LINKTYPE_USER0` (147), snap length 262144, `if_name` = the device path, `if_description` = the user's label (`--label`), `if_tsresol` = 9 (nanoseconds), `if_speed` = the baud rate |
 | Enhanced Packet Block, one per chunk | the bytes as read from or written to the device, the time, `epb_flags` direction: 1 inbound (from the device), 2 outbound (to the device) |
-| Interface Statistics Block | an event on that interface: `opt_comment` = `device gone`, `device back`, `recording stopped`; `isb_ifdrop` = the bytes dropped so far |
+| Interface Statistics Block | an event on that interface: `opt_comment` = `device gone`, `device back`, `recording stopped`; `isb_ifdrop` = the packets dropped so far, as the specification defines it: chunks read from the device or the VM that the bridge couldn't pass on, in whole or in part (the bytes are in `vm serial list`'s counters) |
 
 ### Why pcapng
 
@@ -114,6 +126,12 @@ bytes (above), so a board sending continuously at 460800 baud (46 KB/s) records 
 250 MB an hour; real sensor traffic is far less. Towards the device, QEMU hands the guest's writes to
 the socket a byte at a time: the spike's echo guest wrote 351 bytes in 332 chunks **[tested]**.
 
+Neither `serial info` nor a replay holds a recording in memory: `info` adds it up as it reads, and a
+replay keeps a 22-byte index entry per packet (time, file offset, length, interface) and reads each
+packet's bytes from the file as it plays it. Ten minutes at that rate (432,000 packets, 47 MB):
+`serial info` peaks at 16 MB in 1.5 s, and the replay at 36 MB while it loads (2 s), its helper then
+at 7 MB; reading the packets whole took 330 to 380 MB and 164 MB **[tested]**.
+
 So the two directions are treated differently:
 
 - **From the device**: every read is its own packet. Each one is a USB packet, the finest timing
@@ -169,8 +187,17 @@ writes into the port's socket.
   in 9 ms into the echo guest **[tested]**.
 - **Stepped** (`--step`): nothing is sent until `qnx-mac vm serial step <port>` asks, for one packet,
   `--packets N`, or `--seconds S` of recorded time. The replay process listens on `serial/N.ctl` (a
-  Unix socket, relative path for the 104-byte limit) for those requests.
+  Unix socket, relative path for the 104-byte limit) for those requests. With `--map`, each port goes
+  at its own pace: a step on a port sends only that port's next packets, its result counts that
+  port's alone (`sent_packets`, `position_seconds`, `remaining_packets`, `done`), and the replay
+  ends once every port is done. A step returns once its packets are in the port; if the replay
+  stays stalled for 5 s (the program in QNX isn't reading), it fails saying so, and its packets stay
+  queued until the program reads.
 - `--from S` and `--to S` (seconds from the recording's start) choose a part; `--loop` repeats it.
+  At `--speed`, a pass ends at `--to`, or one average packet interval after the part's last packet,
+  so that the next pass's first packet doesn't go out with the last one; a part with no length (one
+  packet, or all at one time) without `--to` is refused, since it would repeat as fast as QNX reads,
+  which is what `--max` is for.
 - Backpressure: unlike the live bridge, replay **never drops** bytes. If the guest stops reading,
   replay waits, and reports how late it fell (`late_ms_max`, `stalled_seconds`).
 

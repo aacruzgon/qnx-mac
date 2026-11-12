@@ -13,3 +13,5 @@ qnx800/
 
 # qnx-mac editor writes it with paths to your own target files.
 /.clangd
+# Recordings of serial devices are the user's data; the tests make their own at run time.
+*.pcapng

@@ -1,0 +1,4 @@
+{
+   "error" : "can't reset /tmp/qnx-mac-golden/serial/a0: its control lines can't be set (Inappropriate ioctl for device)",
+   "ok" : false
+}

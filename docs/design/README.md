@@ -34,7 +34,8 @@ The owner chose the recommended option for every decision on 2026-11-12:
 ## Sensor hardware and Rust
 
 Designs for three features that let a QNX program in qnx-mac's VM work with data from serial
-devices plugged into the Mac, and be written in Rust. None is implemented yet.
+devices plugged into the Mac, and be written in Rust. All three are implemented: `qnx-mac vm serial`,
+recording and replay, and `qnx-mac cargo`; the documents keep the designs and their findings.
 
 | Document | Feature | Size |
 | --- | --- | --- |

@@ -1,0 +1,17 @@
+{
+   "detached" : [
+      {
+         "bytes_to_device" : 0,
+         "bytes_to_vm" : 0,
+         "device" : "/tmp/qnx-mac-golden/serial/a0",
+         "dropped_to_device" : 0,
+         "dropped_to_vm" : 0,
+         "mode" : "bridge",
+         "port" : 3,
+         "record" : "/tmp/qnx-mac-golden/serial/bridge.pcapng",
+         "record_error" : null,
+         "reopens" : 0
+      }
+   ],
+   "ok" : true
+}
