@@ -303,10 +303,25 @@ mod tests {
                 output: "hi".into(),
                 stdout: "hi".into(),
                 output_omitted_bytes: None,
-                ..report
+                ..report.clone()
             },
             1024,
         );
         assert!(short.omitted_bytes.is_none());
+        // qnx-mac's own cut, with the same limit, fits: its marker is the only one, its count the
+        // total.
+        let marker = "[… 9000 bytes left out by qnx-mac run --max-output …]\n";
+        let cut_by_qnx_mac = format!("{}{marker}{}", "a\n".repeat(100), "b\n".repeat(300));
+        let cut = RunResult::new(
+            &RunReport {
+                stdout: cut_by_qnx_mac.clone(),
+                stdout_omitted_bytes: Some(9000),
+                output_omitted_bytes: None,
+                ..report
+            },
+            1024,
+        );
+        assert_eq!(cut.stdout, cut_by_qnx_mac);
+        assert_eq!(cut.omitted_bytes.unwrap().stdout, 9000);
     }
 }

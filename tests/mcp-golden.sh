@@ -115,7 +115,8 @@ fi
 exit "$status"
 EOF
 # FAKE_QEMU: die (the default) stops at once; hang never prints; exit:<n> prints the run's markers around some
-# output, as QNX would, with the program exiting n. Like QEMU on macOS, SIGTERM kills it.
+# output, as QNX would, with the program exiting n, and FAKE_QEMU_LINES more numbered lines on standard
+# output. Like QEMU on macOS, SIGTERM kills it.
 cat > "$tmp/bin/qemu-system-aarch64" <<'EOF'
 #!/bin/bash
 echo $$ > "$FAKE_DIR/qemu-pid"
@@ -126,8 +127,10 @@ if [[ "$FAKE_QEMU" == exit:* ]]; then
   for arg in "$@"; do [[ "$arg" == file:* ]] && console="${arg#file:}"; done
   token="$(sed -n 's/^echo "\(qnx-mac-[0-9a-f]*\) start"$/\1/p' \
     "$QNX_MAC_HOME/vm/image/local/snippets/post_start.custom")"
-  printf 'booting\r\n%s start\r\na\rb\r\n\xff\xfe\r\n%s err from stderr\r\n%s exit %s\r\n' \
-    "$token" "$token" "$token" "${FAKE_QEMU#exit:}" > "$console"
+  lines=""
+  for ((i = 1; i <= ${FAKE_QEMU_LINES:-0}; i++)); do lines+="line $i\r\n"; done
+  printf 'booting\r\n%s start\r\na\rb\r\n\xff\xfe\r\n%b%s err from stderr\r\n%s exit %s\r\n' \
+    "$token" "$lines" "$token" "$token" "${FAKE_QEMU#exit:}" > "$console"
 fi
 # wait, unlike sleep, is cut short by SIGTERM. The child doesn't get descriptor 9, the VM lock, which
 # would outlive this process for a moment.
@@ -199,7 +202,7 @@ if [[ -f "$dest/prog" ]]; then cp "$FAKE_DIR/fake-prog" "$dest/prog"; chmod 755 
 EOF
 cat > "$tmp/fake-prog" <<'EOF'
 #!/bin/bash
-# FAKE_PROG: args, exit:<n>, streams, bytes, sleep, cwd
+# FAKE_PROG: args, exit:<n>, streams, bytes, sleep, cwd, lines
 case "${FAKE_PROG:-exit:0}" in
   args) for a in "$@"; do printf '[%s]\n' "$a"; done ;;
   exit:*) exit "${FAKE_PROG#exit:}" ;;
@@ -208,6 +211,7 @@ case "${FAKE_PROG:-exit:0}" in
   sleep) echo "$$" > "$FAKE_DIR/fake-prog-pid"; echo waiting; sleep 120 ;;
   cwd) pwd ;;
   libpath) printf '%s\n%s\n' "$PWD" "$LD_LIBRARY_PATH" ;;
+  lines) for ((i = 1; i <= 400; i++)); do echo "line $i"; done ;;
 esac
 EOF
 chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog"
@@ -217,6 +221,25 @@ echo target > "$tmp/sysroot/libc.so"
 export PATH="$tmp/bin:$PATH" FAKE_DIR="$tmp" FAKE_QEMU=die
 home="$tmp/home"
 qm() { QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot" "$qnx_mac" "$@" > "$tmp/out" 2>/dev/null; }
+
+# interrupted <signal> <name> <file|pgrep:<pattern>> <qnx-mac arguments...>: runs qnx-mac in the
+# background, sends it the signal once the file exists or a process matches, and writes its result. SIGINT
+# needs perl to undo the SIG_IGN that bash gives a background command.
+interrupted() {
+  local signal="$1" name="$2" ready="$3"
+  shift 3
+  QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot" perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' \
+    "$qnx_mac" "$@" > "$tmp/out" 2>/dev/null &
+  local pid=$!
+  for _ in $(seq 1 100); do
+    if [[ "$ready" == pgrep:* ]]; then pgrep -f "${ready#pgrep:}" >/dev/null && break; else [[ -e "$ready" ]] && break; fi
+    sleep 0.1
+  done
+  sleep 0.5
+  kill -"$signal" "$pid"
+  wait "$pid"
+  write "$name" "$tmp/out"
+}
 
 FAKE_QEMU=exit:0 qm run --json "$tmp/prog" one "two words"
 write run-one-shot-exit "$tmp/out"
@@ -228,11 +251,19 @@ FAKE_QEMU=hang qm run --json --timeout 1 "$tmp/prog"
 write run-one-shot-timeout "$tmp/out"
 qm run --json --bogus "$tmp/prog"
 write run-refused "$tmp/out"
+# --max-output: short output whole, then 200 lines cut to 512 bytes.
+FAKE_QEMU=exit:0 qm run --json --max-output 256 "$tmp/prog"
+write run-one-shot-max-output-whole "$tmp/out"
+FAKE_QEMU=exit:0 FAKE_QEMU_LINES=200 qm run --json --max-output 512 "$tmp/prog"
+write run-one-shot-max-output-cut "$tmp/out"
+FAKE_QEMU=hang interrupted TERM run-one-shot-interrupted "pgrep:watch-console.pl $home/" run --json "$tmp/prog"
 
 qm vm status --json
 write vm-status-stopped "$tmp/out"
 qm vm stop --json
 write vm-stop-not-running "$tmp/out"
+FAKE_QEMU=hang FAKE_SSH=down interrupted TERM vm-start-interrupted "$home/vm/persistent/state" vm start --json
+rm -rf "$home/vm/persistent"    # so that the next start builds the image again
 FAKE_QEMU=hang qm vm start --json
 write vm-start "$tmp/out"
 FAKE_QEMU=hang qm vm start --json
@@ -245,6 +276,12 @@ FAKE_PROG=streams qm run --json "$tmp/prog"
 write run-persistent-exit "$tmp/out"
 FAKE_PROG="sleep" qm run --json --timeout 1 "$tmp/prog"
 write run-persistent-timeout "$tmp/out"
+FAKE_PROG=lines qm run --json --max-output 1024 "$tmp/prog"
+write run-persistent-max-output "$tmp/out"
+rm -f "$tmp/fake-prog-pid"
+FAKE_PROG="sleep" interrupted INT run-persistent-interrupted "$tmp/fake-prog-pid" run --json "$tmp/prog"
+rm -f "$tmp/fake-prog-pid"
+FAKE_PROG="sleep" interrupted HUP run-persistent-hangup "$tmp/fake-prog-pid" run --json "$tmp/prog"
 FAKE_SHUTDOWN_HANGS=0 qm vm stop --json
 write vm-stop "$tmp/out"
 PATH="/usr/bin:/bin" qm vm start --json

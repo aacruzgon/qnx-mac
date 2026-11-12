@@ -1,0 +1,13 @@
+{
+   "boot_seconds" : null,
+   "console_tail" : "",
+   "error" : "interrupted by SIGTERM",
+   "exit_code" : 143,
+   "ok" : false,
+   "output" : "",
+   "run_seconds" : null,
+   "signal" : null,
+   "stderr" : "",
+   "stdout" : "",
+   "vm" : "one-shot"
+}

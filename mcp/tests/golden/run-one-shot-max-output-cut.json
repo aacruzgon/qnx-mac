@@ -1,0 +1,14 @@
+{
+   "boot_seconds" : 0,
+   "exit_code" : 0,
+   "ok" : true,
+   "output" : "a\rb\n��\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\nline 14\n[… 1265 bytes left out by qnx-mac run --max-output …]\nline 165\nline 166\nline 167\nline 168\nline 169\nline 170\nline 171\nline 172\nline 173\nline 174\nline 175\nline 176\nline 177\nline 178\nline 179\nline 180\nline 181\nline 182\nline 183\nline 184\nline 185\nline 186\nline 187\nline 188\nline 189\nline 190\nline 191\nline 192\nline 193\nline 194\nline 195\nline 196\nline 197\nline 198\nline 199\nline 200\nfrom stderr",
+   "output_omitted_bytes" : 1265,
+   "run_seconds" : 0,
+   "signal" : null,
+   "stderr" : "from stderr",
+   "stderr_omitted_bytes" : 0,
+   "stdout" : "a\rb\n��\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\nline 14\n[… 1256 bytes left out by qnx-mac run --max-output …]\nline 164\nline 165\nline 166\nline 167\nline 168\nline 169\nline 170\nline 171\nline 172\nline 173\nline 174\nline 175\nline 176\nline 177\nline 178\nline 179\nline 180\nline 181\nline 182\nline 183\nline 184\nline 185\nline 186\nline 187\nline 188\nline 189\nline 190\nline 191\nline 192\nline 193\nline 194\nline 195\nline 196\nline 197\nline 198\nline 199\nline 200",
+   "stdout_omitted_bytes" : 1256,
+   "vm" : "one-shot"
+}
