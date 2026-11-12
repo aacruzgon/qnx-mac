@@ -206,6 +206,20 @@ for case in "build --target x86_64-apple-darwin|builds for aarch64-unknown-qnx o
   cat "$tmp/out" "$tmp/err" > "$tmp/both"
   contains "'qnx-mac cargo ${case%%|*}': says so" "${case#*|}" "$tmp/both"
 done
+# --help and -h: the cargo part of the usage, and cargo isn't run. After the command it is cargo's.
+for flag in --help -h "--json --help"; do
+  # shellcheck disable=SC2086  # split on purpose
+  fcargo $flag
+  check "'qnx-mac cargo $flag': 0" 0 "$status"
+  check "'qnx-mac cargo $flag': the cargo usage" "Usage:|  qnx-mac cargo [options] <cargo command> [cargo arguments...]" \
+    "$(head -2 "$tmp/out" | paste -sd '|' -)"
+  contains "'qnx-mac cargo $flag': its options" "--print-config" "$tmp/out"
+  check "'qnx-mac cargo $flag': only the cargo part" "" "$(grep -E '^  qnx-mac (run|editor) ' "$tmp/out")"
+  check "'qnx-mac cargo $flag': nothing on stderr" "" "$(cat "$tmp/err")"
+  check "'qnx-mac cargo $flag': cargo isn't run" no "$([[ -f "$tmp/cargo-args" ]] && echo yes || echo no)"
+done
+fcargo build --help
+check "'qnx-mac cargo build --help' is cargo's" yes "$(args_have --help)"
 fcargo build --target aarch64-unknown-qnx
 check "--target aarch64-unknown-qnx is accepted" 0 "$status"
 fcargo run -- --target x86_64-apple-darwin

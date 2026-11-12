@@ -82,6 +82,8 @@ Usage:
                                    Passed to qnx-mac run for each program cargo runs on QNX
       --max-output <bytes>         With --json, as for qnx-mac run, for each run's output
       --print-config               Print the same settings as a .cargo/config.toml, for plain cargo
+      -h, --help                   Print this part of the usage; cargo's own help comes after the
+                                   cargo command, as in: qnx-mac cargo build --help
   qnx-mac editor [options] [<project directory>]
                                    Write a .clangd file in the project (default: the current
                                    directory), so that clangd-based editors read QNX code as
@@ -2745,6 +2747,13 @@ cargo_signal() {
   [[ -z "${CARGO_PID:-}" ]] || kill -"$1" "$CARGO_PID" 2>/dev/null || true
 }
 
+# Prints the qnx-mac cargo part of the usage. Usage: cargo_usage
+cargo_usage() {
+  echo "Usage:"
+  # Reads to the end rather than stopping early, so that usage's writes never meet a closed pipe.
+  usage | awk '/^  qnx-mac / { show = /^  qnx-mac cargo / } show'
+}
+
 cargo_command() {
   CARGO_JSON=false
   local print_config=false runner_args=() max_output="" problem
@@ -2752,6 +2761,7 @@ cargo_command() {
     case "$1" in
       --json) CARGO_JSON=true ;;
       --print-config) print_config=true ;;
+      -h | --help) cargo_usage; exit 0 ;;
       --timeout)
         [[ $# -ge 2 && "$2" =~ ^[1-9][0-9]*$ ]] || cargo_fail "--timeout needs a whole number of seconds above 0"
         runner_args+=(--timeout "$2"); shift ;;
