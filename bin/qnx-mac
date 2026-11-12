@@ -88,7 +88,9 @@ Usage:
       --max                        As fast as QNX reads
       --step                       Only when asked, with vm serial step
       --from <s>, --to <s>         Only this part, in seconds from the recording's start
-      --loop                       Play the part again and again, until detached
+      --loop                       Play the part again and again, until detached; at --speed,
+                                   each pass ends at --to, or one average packet interval after
+                                   its last packet (a part with one packet needs --to or --max)
       --capture <file>             Record what the program writes back, and what was played
       --json                       Print one JSON result
   qnx-mac vm serial step <port> [--packets <n> | --seconds <s>] [--json]

@@ -679,7 +679,8 @@ apart), and writes to the device that come within 1 ms are merged into one (`--m
 plugging back in and resets are events in the file. A replay plays only what the device sent, never
 drops bytes (a program that doesn't read holds it back, and the result says how long), keeps the
 recorded timing to within a few milliseconds, and can take a part (`--from`, `--to`), repeat it
-(`--loop`), play several devices into several ports on one clock (`--map 0=3 --map 1=4`), and record
+(`--loop`: each pass ends at `--to`, or one average packet interval after its last packet, so a
+part of one packet needs `--to` or `--max`), play several devices into several ports on one clock (`--map 0=3 --map 1=4`), and record
 what the program writes back (`--capture`). `detach` stops a replay as it stops a bridge.
 `serial info` says when a file was cut off (`truncated`: read up to its last whole block) and how
 many blocks were too short for what they say they hold (`corrupt_blocks`), which it skips.

@@ -559,6 +559,31 @@ check "replay --map: each port gets its device's packets" "$expected_p q0q1q2q3q
 check "replay --map: their relative timing is kept" yes \
   "$(near "$(perl -e 'open(my $a, "<", $ARGV[0]); open(my $b, "<", $ARGV[1]); my ($x) = split " ", <$a>; my ($y) = split " ", <$b>; printf "%.3f", $y - $x' "$FAKE_DIR/guest/3.times" "$FAKE_DIR/guest/4.times")" 0.5 0.05)"
 
+# --loop: the part again and again, each pass starting one average packet interval (here 125 ms,
+# 12.5 ms at 10x) after the previous pass's last packet, not with it.
+fresh_guest 3
+replay "$tmp/synthetic.pcapng" --interface 0 --port 3 --speed 10 --loop
+check "replay --loop: starts" "0 true" "$status $(json "$result" loop)"
+sleep 1.4
+"$qnx_mac" vm serial detach 3 --json >"$result"
+check "replay --loop: two passes or more, each whole and in order" "$expected_p$expected_p" "$(head -c $((2 * 41 * 3)) "$FAKE_DIR/guest/3.in")"
+check "replay --loop: detach counts the passes" yes \
+  "$(perl -MJSON::PP -e 'local $/; my $l = decode_json(<STDIN>)->{detached}[0]{loops}; print $l >= 2 ? "yes" : "no: $l"' < "$result")"
+# When the guest read the last packet of the first pass (bytes 120 to 122) and the first of the
+# second (123 to 125).
+check "replay --loop: the next pass starts a packet interval after the last packet" yes \
+  "$(perl -e 'my ($at, %when); while (<>) { my ($t, $n) = split; for my $b ($at .. $at + $n - 1) { $when{$b} = $t } $at += $n }
+    my $gap = $when{123} - $when{120}; print $gap > 0.006 && $gap < 0.03 ? "yes" : "no: ${gap}s"' "$FAKE_DIR/guest/3.times")"
+perl -I"$root/libexec/qnx-mac" -MPcapng -e 'my $w = Pcapng->create($ARGV[0]); $w->add_interface(name => "/dev/cu.one");
+  $w->packet(0, "in", "only", 1_000_000_000); $w->close' "$tmp/one.pcapng"
+replay "$tmp/one.pcapng" --port 3 --loop
+check "replay --loop of a part with no length: refused" \
+  "1 --loop needs a part that lasts, and $tmp/one.pcapng has one packet from the device there: give --to to say when each pass ends, or --max to repeat it as fast as QNX reads" \
+  "$status $(json "$result" error)"
+replay "$tmp/synthetic.pcapng" --interface 0 --port 3 --from 5 --loop
+check "replay --loop from the last packet: refused" yes "$([[ $status == 1 && "$(json "$result" error)" == "--loop needs a part that lasts"* ]] && echo yes || echo "no: $status $(json "$result" error)")"
+check "a refused replay leaves the port free" false "$(port_field 3 attached)"
+
 # --step: nothing until asked, then exactly what was asked for.
 fresh_guest 3
 replay "$tmp/synthetic.pcapng" --interface 0 --port 3 --step

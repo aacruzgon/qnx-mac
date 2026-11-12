@@ -1040,6 +1040,17 @@ sub cmd_replay {
     fail("$file has no packets from the device" . ((defined $to || $from) ? " in that part" : '') . " to replay") unless $count;
     my $last = $packets->seconds($count - 1);
     my $span = defined $to ? $to - $from : $last - $from;
+    # A loop's pass lasts to --to, or one average packet interval past the last packet, so that the
+    # next pass's first packet doesn't go out with the last one. A part with no length can't loop in
+    # time: it would send the same packets as fast as QNX reads them, which is --max.
+    my $period = $span;
+    if ($loop && $how eq 'speed' && !defined $to) {
+        my $first = $packets->seconds(0);
+        fail("--loop needs a part that lasts, and $file has " . ($count == 1 ? 'one packet' : "$count packets all at one time")
+            . " from the device there: give --to to say when each pass ends, or --max to repeat it as fast as QNX reads")
+            unless $count > 1 && $last > $first;
+        $period = $span + ($last - $first) / ($count - 1);
+    }
 
     chdir $serial_dir or fail("can't use $serial_dir: $!");
     my @locks;
@@ -1090,7 +1101,7 @@ sub cmd_replay {
     my @ports = map { $_->[1] } @pairs;
     my $attached_at = iso_time();
     my $replay = { packets => $packets, port_of => { map { $_->[0] => $_->[1] } @pairs }, sock => \%sock,
-        how => $how, speed => $speed, from => $from, span => $span, loop => $loop, ports => \@ports,
+        how => $how, speed => $speed, from => $from, span => $span, period => $period, loop => $loop, ports => \@ports,
         capture => \%capture_if, writer => $writer, file => $file };
     my $pid = start_helper(\@ports,
         [mode => 'replay', ports => join(',', @ports), file => $file,
@@ -1214,7 +1225,7 @@ sub replay_loop {
         if ($next >= $total && $r->{loop} && !grep { @{$queue{$_}} } @ports) {
             $loops++;
             $next = 0;
-            $base += $span / $speed if $how eq 'speed';
+            $base += $r->{period} / $speed if $how eq 'speed';
             $base = $now if $how eq 'speed' && $base < $now - 1;
             $released_until = -1 if $how eq 'step';
             $position = $from;

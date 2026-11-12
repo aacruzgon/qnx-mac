@@ -156,7 +156,9 @@ pub struct ReplayParams {
     pub from_seconds: Option<f64>,
     /// Stop this many seconds into it.
     pub to_seconds: Option<f64>,
-    /// Play the part again and again, until `qnx_serial_detach`.
+    /// Play the part again and again, until `qnx_serial_detach`. In real time, each pass ends at
+    /// `to_seconds`, or one average packet interval after its last packet; a part of one packet
+    /// needs `to_seconds` or `max`.
     #[serde(default, rename = "loop")]
     pub repeat: bool,
     /// Record what the program writes back (and what was played) to this new `.pcapng` path inside

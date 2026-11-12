@@ -189,6 +189,10 @@ writes into the port's socket.
   `--packets N`, or `--seconds S` of recorded time. The replay process listens on `serial/N.ctl` (a
   Unix socket, relative path for the 104-byte limit) for those requests.
 - `--from S` and `--to S` (seconds from the recording's start) choose a part; `--loop` repeats it.
+  At `--speed`, a pass ends at `--to`, or one average packet interval after the part's last packet,
+  so that the next pass's first packet doesn't go out with the last one; a part with no length (one
+  packet, or all at one time) without `--to` is refused, since it would repeat as fast as QNX reads,
+  which is what `--max` is for.
 - Backpressure: unlike the live bridge, replay **never drops** bytes. If the guest stops reading,
   replay waits, and reports how late it fell (`late_ms_max`, `stalled_seconds`).
 
