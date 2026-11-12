@@ -1,12 +1,14 @@
 {
    "boot_seconds" : null,
    "console_tail" : "",
+   "core" : null,
    "error" : "interrupted by SIGTERM",
    "exit_code" : 143,
    "ok" : false,
    "output" : "",
    "run_seconds" : null,
    "signal" : null,
+   "signal_source" : null,
    "stderr" : "",
    "stdout" : "",
    "vm" : "one-shot"

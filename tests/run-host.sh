@@ -51,19 +51,32 @@ exit "$status"
 EOF
 # FAKE_QEMU: die (the default) stops at once; hang never prints; exit:<n> prints the run's markers around some
 # output, as QNX would, with the program exiting n; unterminated prints what QNX's console showed for a
-# program whose standard output had no newline before its standard error and before its end.
+# program whose standard output had no newline before its standard error and before its end; script
+# runs the payload's real run script on the Mac, with fake-prog as the program and $FAKE_DIR/dumper
+# as dumper's directory, as post_start.custom would, and with FAKE_CONSOLE_CUT=<n> keeps only the
+# console's first n bytes and stops, as a QEMU that dies in the middle of the output.
 cat > "$tmp/bin/qemu-system-aarch64" <<'EOF'
 #!/bin/bash
 echo $$ > "$FAKE_DIR/qemu-pid"
 printf '%s\n' "$@" > "$FAKE_DIR/qemu-args"
 [[ "$FAKE_QEMU" == die ]] && exit 1
 trap 'trap - TERM; kill -TERM $$' TERM
-if [[ "$FAKE_QEMU" == exit:* || "$FAKE_QEMU" == unterminated ]]; then
+if [[ "$FAKE_QEMU" == exit:* || "$FAKE_QEMU" == unterminated || "$FAKE_QEMU" == script ]]; then
   for arg in "$@"; do [[ "$arg" == file:* ]] && console="${arg#file:}"; done
   token="$(sed -n 's/^echo "\(qnx-mac-[0-9a-f]*\) start"$/\1/p' \
     "$QNX_MAC_HOME/vm/image/local/snippets/post_start.custom")"
   if [[ "$FAKE_QEMU" == unterminated ]]; then
     printf 'booting\r\n%s start\r\nabc%s err E\r\ndef%s exit 0\r\n' "$token" "$token" "$token" > "$console"
+  elif [[ "$FAKE_QEMU" == script ]]; then
+    sed -e "s#'/system/qnx-mac/prog'#'$FAKE_DIR/fake-prog'#" -e "s#/tmp/.qnx-mac-#$FAKE_DIR/oneshot-#g" \
+      -e "s#/data/var/dumper#$FAKE_DIR/dumper#g" "$QNX_MAC_HOME/vm/payload/.qnx-mac-run" > "$FAKE_DIR/oneshot-run"
+    { printf 'booting\r\n%s start\r\n' "$token"; /bin/sh "$FAKE_DIR/oneshot-run" 2>&1; printf '%s exit %s\n' "$token" "$?"; } |
+      sed 's/$/\r/' > "$FAKE_DIR/oneshot-console"
+    if [[ -n "${FAKE_CONSOLE_CUT:-}" ]]; then
+      head -c "$FAKE_CONSOLE_CUT" "$FAKE_DIR/oneshot-console" > "$console"
+      exit 1
+    fi
+    cp "$FAKE_DIR/oneshot-console" "$console"
   else
     printf 'booting\r\n%s start\r\na\rb\r\n\xff\xfe\r\nc\r\r\n%s err from stderr\r\n%s exit %s\r\n' \
       "$token" "$token" "$token" "${FAKE_QEMU#exit:}" > "$console"
@@ -116,6 +129,7 @@ case "$remote" in
     exit 255 ;;
 esac
 remote="${remote//\/tmp\/qnx-mac-/$FAKE_DIR/remote/qnx-mac-}"
+remote="${remote//\/data\/var\/dumper/$FAKE_DIR/dumper}"
 # The remote command runs in a session of its own, as under sshd. Like ssh, the fake can be killed
 # without that stopping the remote command, and when the VM (QEMU) stops, the session goes with it
 # and the connection closes.
@@ -177,6 +191,10 @@ case "${FAKE_PROG:-exit:0}" in
   vars) printf '[%s]\n' "${E1-unset}" "${E2-unset}" "${E3-unset}" "${E4-unset}" "$LD_LIBRARY_PATH" ;;
   orphan) sleep 60 & echo "$!" > "$FAKE_DIR/fake-orphan-pid"; echo left ;;
   big) head -c "${FAKE_BIG_BYTES:-3000000}" /dev/zero | tr '\0' x; echo; echo done >&2 ;;
+  # As dumper would after a SIGSEGV: a core named after the program and its process id. The fake's
+  # status is the one QNX's shell gives a program killed by SIGSEGV.
+  crash) mkdir -p "$FAKE_DIR/dumper"; { echo "core of $$"; head -c "${FAKE_CORE_BYTES:-2000}" /dev/urandom; } > "$FAKE_DIR/dumper/prog-$$.core"
+    cp "$FAKE_DIR/dumper/prog-$$.core" "$FAKE_DIR/last-core"; echo "crashing"; exit 139 ;;
 esac
 EOF
 chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog"
@@ -223,6 +241,21 @@ json_field() {
     my $v = $r->{$ARGV[0]}; print defined $v ? (JSON::PP::is_bool($v) ? ($v ? "true" : "false") : $v) : "null"' \
     "$1" < "$tmp/out" 2>/dev/null
 }
+# A field of the run's core object, or of a kept core's info.json. Usage: core_field <name>;
+# info_field <id> <name> (an array's elements are joined by commas, in brackets).
+core_field() {
+  perl -MJSON::PP -e 'local $/; my $r = JSON::PP->new->utf8->decode(<STDIN>)->{core};
+    my $v = ref $r ? $r->{$ARGV[0]} : undef; print defined $v ? $v : "null"' "$1" < "$tmp/out" 2>/dev/null
+}
+info_field() {
+  perl -MJSON::PP -e 'local $/; my $v = JSON::PP->new->utf8->decode(<STDIN>)->{$ARGV[0]};
+    print ref $v eq "ARRAY" ? "[" . join(",", @$v) . "]" : defined $v ? $v : "null"' "$2" < "$home/cores/$1/info.json" 2>/dev/null
+}
+# The ids of the kept cores, sorted, each followed by a space. Usage: core_ids; sorted_ids <id>...
+core_ids() { (cd "$home/cores" 2>/dev/null && for d in *; do [[ ! -d "$d" ]] || printf '%s\n' "$d"; done) | sort | tr '\n' ' '; }
+sorted_ids() { printf '%s\n' "$@" | sort | tr '\n' ' '; }
+same_file() { cmp -s "$1" "$2" && echo same || echo different; }
+
 # How a field of $tmp/out was cut by --max-output: "ok" if it is at most <max> bytes, has one marker
 # line whose count is <field>_omitted_bytes, and keeps the rest of the original's <total> bytes,
 # else what is wrong. Usage: cut_check <field> <max> <total>
@@ -281,6 +314,57 @@ check "unterminated output: stdout" abcdef "$(json_field stdout)"
 check "unterminated output: stderr" E "$(json_field stderr)"
 check "unterminated output: output in order" "$(printf 'abcE\ndef')" "$(json_field output)"
 
+# A crash in a one-shot run: the run script (run here on the Mac) finds dumper's core of the program by
+# its process id and sends it over the console; the watcher decodes it into the core store, with a
+# copy of the program, and the program's output stays its own.
+rm -rf "$home/cores" "$tmp/dumper"
+FAKE_QEMU=script FAKE_PROG=crash run --json "$tmp/prog" a1 "b 2"
+check "one-shot crash: the program's status" 139 "$status"
+check "one-shot crash: the signal is certain" "SIGSEGV core" "$(json_field signal) $(json_field signal_source)"
+check "one-shot crash: the output is the program's" crashing "$(json_field stdout)"
+id="$(core_field id)"
+check "one-shot crash: the core's id" yes "$([[ "$id" =~ ^prog-[0-9]{8}-[0-9]{6}-[0-9]+$ ]] && echo yes || echo "no: $id")"
+check "one-shot crash: the core arrives intact" same "$(same_file "$tmp/last-core" "$home/cores/$id/core")"
+check "one-shot crash: the path in the result" "$home/cores/$id/core" "$(core_field path)"
+check "one-shot crash: the bytes in the result" "$(wc -c < "$tmp/last-core" | tr -d ' ')" "$(core_field bytes)"
+check "one-shot crash: the pid in the result" "$(info_field "$id" pid)" "$(core_field pid)"
+check "one-shot crash: the program is kept with it" same "$(same_file "$tmp/prog" "$home/cores/$id/program/prog")"
+check "one-shot crash: its build ID" "$("${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/llvm-readelf" -n "$tmp/prog" | sed -n 's/.*Build ID: //p')" "$(core_field build_id)"
+check "one-shot crash: info.json" "one-shot SIGSEGV 139 [a1,b 2] $tmp/prog /data/var/dumper/prog-$(core_field pid).core" \
+  "$(for f in vm signal exit_code args program qnx_path; do printf '%s ' "$(info_field "$id" "$f")"; done | sed 's/ $//')"
+check "one-shot crash: the store and the entry are private" "700 700 600 600" \
+  "$(stat -f %Lp "$home/cores" "$home/cores/$id" "$home/cores/$id/core" "$home/cores/$id/info.json" | tr '\n' ' ' | sed 's/ $//')"
+check "one-shot crash: the core is gone from QNX's disk" "" "$(ls "$tmp/dumper")"
+FAKE_QEMU=script FAKE_PROG=crash run "$tmp/prog"
+check "one-shot crash, plain: the status line" 1 "$(grep -c '^qnx-mac: exit status 139 (SIGSEGV) after' "$tmp/err")"
+check "one-shot crash, plain: says where the core is" 1 "$(grep -cE '^qnx-mac: core file kept as prog-[0-9-]+ \([0-9]+ KB\): qnx-mac core show prog-[0-9-]+$' "$tmp/err")"
+check "one-shot crash, plain: the output is the program's" crashing "$(cat "$tmp/out")"
+# A status of 139 with no core is only probably a signal.
+FAKE_QEMU=script FAKE_PROG=exit:139 run --json "$tmp/prog"
+check "one-shot 139 without a core: core null" "139 null status" "$status $(json_field core) $(json_field signal_source)"
+FAKE_QEMU=script FAKE_PROG=exit:0 run --json "$tmp/prog"
+check "one-shot success: no core, no signal" "0 null null" "$status $(json_field core) $(json_field signal_source)"
+# --no-core, a core too large for the console, and a transfer cut short: the program's status, and why.
+before="$(core_ids)"
+FAKE_QEMU=script FAKE_PROG=crash run --json --no-core "$tmp/prog"
+check "one-shot --no-core: skipped" "139 null --no-core core" "$status $(core_field id) $(core_field skipped) $(json_field signal_source)"
+check "one-shot --no-core: nothing kept" "$before" "$(core_ids)"
+FAKE_QEMU=script FAKE_PROG=crash run --no-core "$tmp/prog"
+check "one-shot --no-core, plain: nothing said about a core" "" "$(grep core "$tmp/err")"
+QNX_MAC_CORE_CONSOLE_MAX=0 FAKE_QEMU=script FAKE_PROG=crash run --json "$tmp/prog"
+check "one-shot core too large: the status" 139 "$status"
+check "one-shot core too large: says why" "larger than 0 MB gzipped" "$(core_field skipped | cut -c1-24)"
+check "one-shot core too large: nothing kept" "$before" "$(core_ids)"
+FAKE_QEMU=script FAKE_PROG=crash run --json "$tmp/prog"
+cut="$(perl -e 'local $/; my $c = <STDIN>; my $i = index($c, "core-end"); print $i - 200' < "$tmp/oneshot-console")"
+before="$(core_ids)"
+FAKE_QEMU=script FAKE_CONSOLE_CUT="$cut" FAKE_PROG=crash run --json "$tmp/prog"
+check "one-shot transfer cut short: the program's status" "139 false null" "$status $(json_field ok) $(json_field error)"
+check "one-shot transfer cut short: says why" "its transfer over the console was cut short: QEMU stopped" "$(core_field skipped)"
+check "one-shot transfer cut short: valid JSON" valid "$(valid_json "$tmp/out")"
+check "one-shot transfer cut short: nothing kept" "$before" "$(core_ids)"
+check "one-shot transfer cut short: no files left" "" "$(ls -d "$home"/vm/core.* 2>/dev/null)"
+
 # A program that succeeds, with no reader left for the result: 141, as SIGPIPE gives, with nothing
 # on standard error but what the run printed, and nothing left behind.
 for mode in --json ""; do
@@ -319,7 +403,7 @@ snippets="$home/vm/image/local/snippets"
 check "the program goes in /system/qnx-mac" 1 "$(grep -c "^\[perms=755\] qnx-mac/prog=/tmp/qnx-mac-vm/payload/prog$" "$snippets/system_files.custom")"
 check "no arguments in the preprocessed snippet" "" "$(grep -e BIN_PATH -e define "$snippets/post_start.custom")"
 check "arguments reach the command line verbatim" "$(printf '[%s]\n' /system/qnx-mac/prog "${args[@]}")" \
-  "$(sed -e '1,6d' -e '$d' -e "s/^exec /printf '[%s]\\\\n' /" "$home/vm/payload/.qnx-mac-run" | /bin/sh)"
+  "$(sed -n '/^exec <\/dev\/null/,/^)$/p' "$home/vm/payload/.qnx-mac-run" | sed -e '1d' -e '$d' -e "s|^exec /bin/sh -c '[^']*' sh |printf '[%s]\\\\n' |" | /bin/sh)"
 # A library installed with --file is next to the program, where QNX's loader doesn't look.
 check "the install directory goes on the library path" /system/qnx-mac:/other \
   "$(LD_LIBRARY_PATH=/other /bin/sh -c "$(sed -n '2,3p' "$home/vm/payload/.qnx-mac-run"); printf %s \"\$LD_LIBRARY_PATH\"")"
@@ -383,9 +467,10 @@ expected_env="$(printf '[%s]\n' 1 'two words' 'it'"'"'s $HOME `x` "q" a=b' $'lin
 # Runs the program's script from the payload with the stand-in for the program and the status file in
 # $tmp, and prints what the stand-in printed.
 payload_env() {
-  sed -e "s#'/system/qnx-mac/prog'#'$tmp/show-env'#" -e "s#/tmp/.qnx-mac-status#$tmp/oneshot-status#g" \
+  sed -e "s#'/system/qnx-mac/prog'#'$tmp/show-env'#" -e "s#/tmp/.qnx-mac-#$tmp/oneshot-#g" \
     "$home/vm/payload/.qnx-mac-run" > "$tmp/payload-run"
-  env -u LD_LIBRARY_PATH -u E1 /bin/sh "$tmp/payload-run" 2>&1
+  # Without the line that says the program ended, which watch-console.pl reads.
+  env -u LD_LIBRARY_PATH -u E1 /bin/sh "$tmp/payload-run" 2>&1 | grep -v '^qnx-mac-[0-9a-f]* ended '
 }
 for mode in "" --json; do
   FAKE_QEMU=exit:0 run $mode --env "${envs[0]}" --env "${envs[1]}" --env "${envs[2]}" --env "${envs[3]}" "$tmp/prog"
@@ -721,6 +806,44 @@ check "run: status 3" 3 "$status"
 check "run: separate stdout" "to stdout" "$(json_field stdout)"
 check "run: separate stderr" "to stderr" "$(json_field stderr)"
 check "run: output has both" "$(printf 'to stdout\nto stderr')" "$(json_field output)"
+# A crash in the persistent VM: the core is copied over SSH into the store with the program, and
+# removed from QNX.
+rm -rf "$home/cores" "$tmp/dumper"
+FAKE_PROG=crash run --json "$tmp/prog" x
+check "persistent crash: the program's status" "139 SIGSEGV core" "$status $(json_field signal) $(json_field signal_source)"
+id="$(core_field id)"
+check "persistent crash: the core is kept intact" same "$(same_file "$tmp/last-core" "$home/cores/$id/core")"
+check "persistent crash: the program is kept with it" same "$(same_file "$tmp/prog" "$home/cores/$id/program/prog")"
+check "persistent crash: info.json" "persistent SIGSEGV [x] /data/var/dumper/prog-$(core_field pid).core" \
+  "$(for f in vm signal args qnx_path; do printf '%s ' "$(info_field "$id" "$f")"; done | sed 's/ $//')"
+check "persistent crash: the core is gone from QNX" "" "$(ls "$tmp/dumper")"
+check "persistent crash: the output is the program's" crashing "$(json_field stdout)"
+FAKE_PROG=crash run "$tmp/prog"
+check "persistent crash, plain: says where the core is" 1 "$(grep -cE '^qnx-mac: core file kept as prog-[0-9-]+ \([0-9]+ KB\): qnx-mac core show prog-[0-9-]+$' "$tmp/err")"
+check "persistent crash, plain: the status line" 1 "$(grep -c '^qnx-mac: exit status 139 (SIGSEGV) after' "$tmp/err")"
+FAKE_PROG=exit:139 run --json "$tmp/prog"
+check "persistent 139 without a core: core null" "139 null status" "$status $(json_field core) $(json_field signal_source)"
+FAKE_PROG=exit:0 run --json "$tmp/prog"
+check "persistent success: no core" "0 null null" "$status $(json_field core) $(json_field signal_source)"
+before="$(core_ids)"
+FAKE_PROG=crash run --json --no-core "$tmp/prog"
+check "persistent --no-core: skipped" "139 --no-core core" "$status $(core_field skipped) $(json_field signal_source)"
+check "persistent --no-core: nothing kept, the core gone from QNX" "$before|" "$(core_ids)|$(ls "$tmp/dumper")"
+# Retention: the newest cores within the count and the size, the oldest removed first.
+rm -rf "$home/cores"
+for i in 1 2 3; do QNX_MAC_CORE_KEEP=2 FAKE_PROG=crash run --json "$tmp/prog"; ids[i]="$(core_field id)"; done
+check "retention: QNX_MAC_CORE_KEEP=2 keeps the two newest" "$(sorted_ids "${ids[2]}" "${ids[3]}")" "$(core_ids)"
+QNX_MAC_CORE_MAX_MB=0.01 FAKE_PROG=crash run --json "$tmp/prog"
+check "retention: QNX_MAC_CORE_MAX_MB keeps the newest, even alone over it" "$(core_field id) " "$(core_ids)"
+# A store that can't be written: the run still gives the program's status, says why, and leaves the
+# core on QNX for core pull.
+rm -rf "$home/cores"
+echo blocked > "$home/cores"
+FAKE_PROG=crash run --json "$tmp/prog"
+check "an unwritable store: the program's status" "139 null" "$status $(core_field id)"
+check "an unwritable store: says why" "the core store couldn't take it" "$(core_field skipped | cut -c1-31)"
+check "an unwritable store: the core is left on QNX" 1 "$(find "$tmp/dumper" -type f | grep -c .)"
+rm -rf "$home/cores" "$tmp/dumper"
 FAKE_PROG=bytes run --json "$tmp/prog"
 check "run: bad UTF-8 and control characters: valid JSON" valid "$(valid_json "$tmp/out")"
 printf 'data\n' > "$tmp/data.txt"

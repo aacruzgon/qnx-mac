@@ -23,6 +23,7 @@
       {
          "args" : [],
          "boot_seconds" : 0,
+         "core" : null,
          "deploy_seconds" : 0.25,
          "exit_code" : 101,
          "ok" : false,
@@ -31,6 +32,7 @@
          "program" : "/tmp/qnx-mac-golden/prog",
          "run_seconds" : 0.5,
          "signal" : null,
+         "signal_source" : null,
          "stderr" : "",
          "stderr_omitted_bytes" : 0,
          "stdout" : "\nrunning 2 tests\ntest adds ... ok\ntest fails ... FAILED\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out",

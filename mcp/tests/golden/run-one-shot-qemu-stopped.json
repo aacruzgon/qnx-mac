@@ -1,12 +1,14 @@
 {
    "boot_seconds" : null,
    "console_tail" : "",
+   "core" : null,
    "error" : "QEMU stopped before QNX finished booting",
    "exit_code" : 125,
    "ok" : false,
    "output" : "",
    "run_seconds" : null,
    "signal" : null,
+   "signal_source" : null,
    "stderr" : "",
    "stdout" : "",
    "vm" : "one-shot"

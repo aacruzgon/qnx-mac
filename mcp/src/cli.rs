@@ -155,6 +155,31 @@ pub enum RunVm {
     Persistent,
 }
 
+/// What a crash's core file became, as `qnx-mac run --json` reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RunCore {
+    /// The kept core's id, for `qnx_core_show` and `qnx_debug_start`'s `core_id`; null when it
+    /// wasn't kept.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// The kept core file on the Mac.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Its size.
+    #[serde(default)]
+    pub bytes: Option<u64>,
+    /// The crashed process's id on QNX.
+    #[serde(default)]
+    pub pid: Option<u32>,
+    /// The GNU build ID of the binary that crashed, kept with the core.
+    #[serde(default)]
+    pub build_id: Option<String>,
+    /// Why a core that QNX wrote wasn't kept: `--no-core`, too large for a one-shot run's console,
+    /// or the store couldn't take it.
+    #[serde(default)]
+    pub skipped: Option<String>,
+}
+
 /// `qnx-mac run --json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RunReport {
@@ -166,6 +191,12 @@ pub struct RunReport {
     /// The signal the status probably means, for a status above 128.
     #[serde(default)]
     pub signal: Option<String>,
+    /// `core` when a core file confirms the signal, `status` when it is inferred from 128 + N.
+    #[serde(default)]
+    pub signal_source: Option<String>,
+    /// The core file the crash left, or null.
+    #[serde(default)]
+    pub core: Option<RunCore>,
     /// `one-shot` or `persistent`; absent when qnx-mac stopped before choosing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vm: Option<RunVm>,

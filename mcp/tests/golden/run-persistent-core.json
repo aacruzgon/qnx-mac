@@ -1,0 +1,21 @@
+{
+   "boot_seconds" : 0,
+   "core" : {
+      "build_id" : "0123456789abcdef0123456789abcdef",
+      "bytes" : 9999,
+      "id" : "prog-20260101-000000-4242",
+      "path" : "/tmp/qnx-mac-golden/home/cores/prog-20260101-000000-4242/core",
+      "pid" : 4242,
+      "skipped" : null
+   },
+   "deploy_seconds" : 0.25,
+   "exit_code" : 139,
+   "ok" : false,
+   "output" : "",
+   "run_seconds" : 0.5,
+   "signal" : "SIGSEGV",
+   "signal_source" : "core",
+   "stderr" : "",
+   "stdout" : "",
+   "vm" : "persistent"
+}

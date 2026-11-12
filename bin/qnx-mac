@@ -42,6 +42,10 @@ Usage:
       --max-output <bytes>         With --json, keep at most this much of each output field: its
                                    first quarter and last three quarters, with a line where the
                                    rest was left out, and *_omitted_bytes fields (at least 256)
+      --no-core                    Don't keep the core file of a crash. Without it, a program
+                                   killed by SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL and the like
+                                   leaves its core with a copy of the program in qnx-mac's core
+                                   store (qnx-mac core list), and --json's core field names it
   qnx-mac vm start [--json] [--timeout <seconds>]
                                    Boot a persistent QNX VM (rebuilding its image if needed); later
                                    qnx-mac runs deploy into it over SSH instead of booting. The
@@ -187,7 +191,9 @@ Usage:
 The compiler drivers bin/qnx-clang and bin/qnx-clang++ work like gcc and g++.
 Settings (environment): QNX_MAC_HOME, QNX_MAC_SYSROOT, QNX_MAC_LLVM, QNX_MAC_LLD,
 QNX_MAC_IMAGE, QNX_MAC_VOLUME, QNX_MAC_VERBOSE, QNX_MAC_DEBUG_HOST, QNX_MAC_MCP_TARGET,
-QNX_MAC_MCP_LOG, QNX_MAC_RUST_TOOLCHAIN.
+QNX_MAC_MCP_LOG, QNX_MAC_RUST_TOOLCHAIN, QNX_MAC_CORE_KEEP (cores kept, default 20),
+QNX_MAC_CORE_MAX_MB (their megabytes in all, default 1024), QNX_MAC_CORE_CONSOLE_MAX (the largest
+core a one-shot run carries back, in gzipped megabytes, default 16).
 EOF
 }
 
@@ -715,6 +721,82 @@ stop_orphan_qemu() {
   rm -f "$file" || true
 }
 
+# The core store, where a run keeps the core file of a crashed program (see libexec/qnx-mac/CoreStore.pm).
+CORE_STORE="$QNX_MAC_HOME/cores"
+
+# An absolute path for a file, its directory resolved. Usage: absolute_path <file>
+absolute_path() {
+  printf '%s/%s' "$(cd "$(dirname "$1")" && pwd)" "$(basename "$1")"
+}
+
+# Writes what a kept core records about the run, for the helpers that keep it: the program's path,
+# the number of --file files, their paths, then the program's arguments, each followed by a NUL.
+# Reads program and files from run_program. Usage: core_run_file <file> [args...]
+core_run_file() {
+  local out="$1" file
+  shift
+  {
+    printf '%s\0' "$(absolute_path "$program")" "${#files[@]}"
+    for file in ${files[@]+"${files[@]}"}; do printf '%s\0' "$(absolute_path "$file")"; done
+    for file in "$@"; do printf '%s\0' "$file"; done
+  } > "$out"
+}
+
+# The environment a run's helper gets for keeping a core: the store (empty with --no-core), the
+# run's description from core_run_file, the directory with the program and its files as they ran,
+# and LLVM, for the binary's build ID. Reads core from run_program. Usage: core_env <file> <directory>
+core_env() {
+  CORE_ENV=("QNX_MAC_CORE_RUN=$1" "QNX_MAC_LLVM=$QNX_MAC_LLVM" "QNX_MAC_CORE_STORE=" "QNX_MAC_CORE_COPIES=$2")
+  [[ "$core" == 0 ]] || CORE_ENV[2]="QNX_MAC_CORE_STORE=$CORE_STORE"
+}
+
+# The largest core, gzipped, that a one-shot run carries back over QNX's console, in bytes:
+# QNX_MAC_CORE_CONSOLE_MAX megabytes (16 by default, about 90 seconds at the console's 190 KB/s).
+core_console_max() {
+  local mb="${QNX_MAC_CORE_CONSOLE_MAX:-16}"
+  [[ "$mb" =~ ^[0-9]+$ ]] || mb=16
+  printf '%d' $((mb * 1048576))
+}
+
+# The end of a one-shot run's script, for the QNX shell, once the program's status is in $s: it says
+# the program has ended, then, if a signal for which dumper writes a core ended it, waits up to 2
+# seconds for dumper's <program>-<pid>.core and writes it to the console, gzipped and in base64,
+# between markers that watch-console.pl decodes into the core store. A core too large for the
+# console, or one not wanted (--no-core), is reported as skipped. The core goes from QNX's disk
+# either way: the VM is thrown away. Usage: oneshot_core_script <token> <program name> <send 0|1>
+oneshot_core_script() {
+  local token="$1" name="$2" send="$3" max pattern
+  max="$(core_console_max)"
+  pattern="$(perl -I"$root/libexec/qnx-mac" -MCoreStore -e 'print CoreStore::dumper_case_pattern()')"
+  cat <<EOS
+echo "$token ended \$s"
+case \$s in ($pattern)
+  p=\$(cat /tmp/.qnx-mac-pid 2>/dev/null)
+  f="$VM_CORE_DIR/$name-\$p.core"
+  i=0
+  while [ -n "\$p" ] && [ ! -f "\$f" ] && [ \$i -lt 20 ]; do sleep 0.1; i=\$((i + 1)); done
+  if [ -n "\$p" ] && [ -f "\$f" ]; then
+    if [ $send = 0 ]; then
+      echo "$token core-skipped \$p 0 no-core"
+    elif gzip -1 -c "\$f" >/tmp/.qnx-mac-core.gz; then
+      n=\$((\$(wc -c </tmp/.qnx-mac-core.gz)))
+      if [ \$n -gt $max ]; then
+        echo "$token core-skipped \$p \$n too-large"
+      else
+        echo "$token core \$p \$n"
+        base64 </tmp/.qnx-mac-core.gz
+        echo "$token core-end"
+      fi
+    else
+      echo "$token core-skipped \$p 0 gzip-failed"
+    fi
+    rm -f "\$f" /tmp/.qnx-mac-core.gz
+  fi ;;
+esac
+exit "\$s"
+EOS
+}
+
 # The EXIT trap of a run: stops QEMU, then exits with the run's status. It must print a JSON result
 # for --json if nothing else has. Nothing in it may fail, because under set -e a failing command would
 # end the trap early, with the wrong status. A run that ends without a result (RUN_RESULT stays 0)
@@ -813,7 +895,7 @@ run_wait() {
 }
 
 run_program() {
-  local timeout=300 console=0 json=0 max_output="" files=() envs=() unknown=""
+  local timeout=300 console=0 json=0 max_output="" files=() envs=() unknown="" core=1
   say() {
     [[ "$json" == 1 ]] || printf 'qnx-mac: %s\n' "$*" >&2
   }
@@ -831,6 +913,7 @@ run_program() {
     case "$1" in
       --timeout) [[ $# -ge 2 ]] || run_fail "--timeout needs a number of seconds"; timeout="$2"; shift ;;
       --console) console=1 ;;
+      --no-core) core=0 ;;
       --json) json=1; RUN_JSON=1 ;;
       --max-output) [[ $# -ge 2 ]] || run_fail "--max-output needs a number of bytes"; max_output="$2"; shift ;;
       # A name that starts with a dash would read as an option to cp, basename and llvm-readelf.
@@ -932,6 +1015,11 @@ run_program() {
   fi
   local token
   token="qnx-mac-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+  # The program is started through a shell that records its process id, which names its core file,
+  # and then becomes the program: exec keeps the process id. By its full path, since an --env PATH
+  # is already in place.
+  # shellcheck disable=SC2016  # expanded by QNX's shell
+  local pid_wrapper='/bin/sh -c '"'"'echo $$ >/tmp/.qnx-mac-pid && exec "$@"'"'"' sh'
   if [[ "$json" == 1 ]]; then
     # With --json, standard error goes through a filter that marks each line, so that it can be told
     # from standard output on the single console. The program runs in a subshell of its own (exec),
@@ -943,18 +1031,19 @@ cd /tmp 2>/dev/null || cd /
 $library_path
 export LD_LIBRARY_PATH
 exec 3>&1
-( ( ${exports}exec $command_line </dev/null 2>&4 4>&- ); echo \$? >/tmp/.qnx-mac-status ) 4>&1 1>&3 2>/dev/null 3>&- |
+( ( ${exports}exec $pid_wrapper $command_line </dev/null 2>&4 4>&- ); echo \$? >/tmp/.qnx-mac-status ) 4>&1 1>&3 2>/dev/null 3>&- |
   while IFS= read -r line || [ -n "\$line" ]; do printf '%s\n' "$token err \$line"; done
 status=\$(cat /tmp/.qnx-mac-status 2>/dev/null)
 rm -f /tmp/.qnx-mac-status
-exit "\${status:-255}"
+s=\${status:-255}
+$(oneshot_core_script "$token" "$name" "$core")
 EOF
   else
     # The same without the filter: the shell's message goes to /dev/null, and the program gets the
     # console as its standard error. The command is on lines of its own (an argument may hold a
     # newline), between "exec" and the closing parenthesis.
-    printf 'cd /tmp 2>/dev/null || cd /\n%s\nexport LD_LIBRARY_PATH\nexec 3>&2 2>/dev/null\n(\nexec </dev/null 2>&3 3>&-\n%sexec %s\n)\n' \
-      "$library_path" "$exports" "$command_line" > "$vm/payload/.qnx-mac-run"
+    printf 'cd /tmp 2>/dev/null || cd /\n%s\nexport LD_LIBRARY_PATH\nexec 3>&2 2>/dev/null\n(\nexec </dev/null 2>&3 3>&-\n%sexec %s %s\n)\ns=$?\n%s\n' \
+      "$library_path" "$exports" "$pid_wrapper" "$command_line" "$(oneshot_core_script "$token" "$name" "$core")" > "$vm/payload/.qnx-mac-run"
   fi
 
   local entry
@@ -1023,7 +1112,9 @@ EOF
   rm -rf "$vm/watch-result" "$vm/output"
   mkdir "$vm/output"
   RUN_STAGE="$vm/output"
-  run_wait env "QNX_MAC_RUN_MAX_OUTPUT=$max_output" perl "$root/libexec/qnx-mac/watch-console.pl" \
+  core_run_file "$vm/core-run" "$@"
+  core_env "$vm/core-run" "$vm/payload"
+  run_wait env "QNX_MAC_RUN_MAX_OUTPUT=$max_output" "${CORE_ENV[@]}" perl "$root/libexec/qnx-mac/watch-console.pl" \
     "$vm/console.log" "$token" "$QEMU_PID" "$timeout" "$console" "$json" "$started" "$vm/watch-result" \
     "$vm/output" || status=$?
   [[ -e "$vm/watch-result" ]] ||
@@ -1252,7 +1343,7 @@ run_in_vm() {
   # The --env variables are assignments before the command, so they are the program's alone.
   # shellcheck disable=SC2016  # $d is expanded by the QNX shell
   remote+="$(env_assignments '"$d"' ${envs[@]+"${envs[@]}"})$command_line </dev/null 2>&3 3>&- & p=\$!; echo \$p > .qnx-mac-pid; wait \$p; s=\$?; "
-  remote+="kill -KILL -- -\$p 2>/dev/null; cd /; rm -rf \"\$d\"; echo \"$token exit \$s\" >&3"
+  remote+="kill -KILL -- -\$p 2>/dev/null; cd /; rm -rf \"\$d\"; echo \"$token exit \$s \$p\" >&3"
   vm_ssh_options
   port="$(state_get ssh_port)"
   [[ "$console" != 1 ]] || say "--console has no effect: the persistent VM's console is in $VM_P/console.log"
@@ -1261,7 +1352,9 @@ run_in_vm() {
   RUN_RESULT=1
   local helper_args=("$json" "$timeout" "$started" "$(state_get pid)" "$run_dir" "$remote_dir" "$token"
     "$remote" "$port" "${VM_SSH_OPTIONS[@]}")
-  run_wait env "QNX_MAC_RUN_MAX_OUTPUT=$max_output" perl "$root/libexec/qnx-mac/vm-run.pl" run "${helper_args[@]}" || status=$?
+  core_run_file "$run_dir/core-run" "$@"
+  core_env "$run_dir/core-run" "$run_dir/files"
+  run_wait env "QNX_MAC_RUN_MAX_OUTPUT=$max_output" "${CORE_ENV[@]}" perl "$root/libexec/qnx-mac/vm-run.pl" run "${helper_args[@]}" || status=$?
   if [[ ! -e "$run_dir/result" ]]; then
     # vm-run.pl was killed before it gave a result: stop what it left, here and on QNX.
     pkill -KILL -f -- "$token" 2>/dev/null || true

@@ -1,11 +1,13 @@
 {
    "boot_seconds" : 0,
+   "core" : null,
    "deploy_seconds" : 0.25,
    "exit_code" : 3,
    "ok" : false,
    "output" : "to stdout\nto stderr",
    "run_seconds" : 0.5,
    "signal" : null,
+   "signal_source" : null,
    "stderr" : "to stderr",
    "stdout" : "to stdout",
    "vm" : "persistent"

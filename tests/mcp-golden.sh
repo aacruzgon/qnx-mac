@@ -34,7 +34,8 @@ write() {
     my %fixed = (seconds => 1.5, boot_seconds => 1.5, run_seconds => 0.5, deploy_seconds => 0.25,
                  pid => 4242, ssh_port => 2222, bytes => 9999);
     # Values that depend on timing even when they are 0, and times of day.
-    my %always = (late_ms_max => 1.25, stalled_seconds => 0.5, attached_at => "2026-01-01T00:00:00Z",
+    my %always = (build_id => "0123456789abcdef0123456789abcdef", created_epoch => 1767225600,
+                  created => "2026-01-01T00:00:00+0000", late_ms_max => 1.25, stalled_seconds => 0.5, attached_at => "2026-01-01T00:00:00Z",
                   finished_at => "2026-01-01T00:00:05Z");
     sub walk {
         my ($v) = @_;
@@ -55,6 +56,8 @@ write() {
         return [map { walk($_) } @$v] if ref $v eq "ARRAY";
         $v =~ s/\Q$tmp\E/\/tmp\/qnx-mac-golden/g if defined $v && !ref $v;
         $v =~ s/\(process \d+\)/(process 4242)/g if defined $v && !ref $v;
+        # A kept core'"'"'s id: the program, the time and the process id.
+        $v =~ s/\b(prog|threads)-\d{8}-\d{6}-\d+/$1-20260101-000000-4242/g if defined $v && !ref $v;
         return $v;
     }
     print $json->encode(walk($value));
@@ -184,6 +187,7 @@ case "$remote" in
     exit 255 ;;
 esac
 remote="${remote//\/tmp\/qnx-mac-/$FAKE_DIR/remote/qnx-mac-}"
+remote="${remote//\/data\/var\/dumper/$FAKE_DIR/dumper}"
 exec perl -MPOSIX -e 'POSIX::setsid(); exec "/bin/sh", "-c", $ARGV[0]' "$remote"
 EOF
 cat > "$tmp/bin/scp" <<'EOF'
@@ -213,7 +217,7 @@ if [[ -f "$dest/prog" ]]; then cp "$FAKE_DIR/fake-prog" "$dest/prog"; chmod 755 
 EOF
 cat > "$tmp/fake-prog" <<'EOF'
 #!/bin/bash
-# FAKE_PROG: args, exit:<n>, streams, bytes, sleep, cwd, lines
+# FAKE_PROG: args, exit:<n>, streams, bytes, sleep, cwd, lines, crash, harness
 case "${FAKE_PROG:-exit:0}" in
   args) for a in "$@"; do printf '[%s]\n' "$a"; done ;;
   exit:*) exit "${FAKE_PROG#exit:}" ;;
@@ -223,6 +227,8 @@ case "${FAKE_PROG:-exit:0}" in
   cwd) pwd ;;
   libpath) printf '%s\n%s\n' "$PWD" "$LD_LIBRARY_PATH" ;;
   lines) for ((i = 1; i <= 400; i++)); do echo "line $i"; done ;;
+  # A core named as dumper names it, and the status of a program killed by SIGSEGV.
+  crash) mkdir -p "$FAKE_DIR/dumper"; echo "core of $$" > "$FAKE_DIR/dumper/prog-$$.core"; exit 139 ;;
   harness) printf '\nrunning 2 tests\ntest adds ... ok\ntest fails ... FAILED\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n'; exit 101 ;;
 esac
 EOF
@@ -290,6 +296,8 @@ FAKE_PROG="sleep" qm run --json --timeout 1 "$tmp/prog"
 write run-persistent-timeout "$tmp/out"
 FAKE_PROG=lines qm run --json --max-output 1024 "$tmp/prog"
 write run-persistent-max-output "$tmp/out"
+FAKE_PROG=crash qm run --json "$tmp/prog" crash
+write run-persistent-core "$tmp/out"
 rm -f "$tmp/fake-prog-pid"
 FAKE_PROG="sleep" interrupted INT run-persistent-interrupted "$tmp/fake-prog-pid" run --json "$tmp/prog"
 rm -f "$tmp/fake-prog-pid"
