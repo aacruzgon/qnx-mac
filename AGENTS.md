@@ -31,6 +31,8 @@ runs QNX.
 | `libexec/qnx-mac/cargo-runner` | The runner `qnx-mac cargo` gives cargo: runs each program with `qnx-mac run`, one boot at a time without a persistent VM, and records results for `--json` |
 | `libexec/qnx-mac/cargo-summary.pl` | Builds `qnx-mac cargo --json`'s result from cargo's messages and the runner's results |
 | `tests/rust/` | The Rust project `tests/cargo.sh`, `target-tests.sh` and `debug-tests.sh` build with `qnx-mac cargo` |
+| `libexec/qnx-mac/serial-bridge.pl` | `qnx-mac vm serial` and `qnx-mac serial`: the commands, and the helper that bridges a Mac serial device to a VM port, records, or replays; `SerialDevice.pm` opens a device (TIOCEXCL, termios, IOSSIOSPEED, the reset sequence), `Pcapng.pm` writes and reads recordings |
+| `tests/fake-serial-qemu`, `tests/fake-serial-device` | For the serial tests: a QEMU that serves the ports' sockets and plays the guest, and a board made of a pseudo-terminal that can be unplugged |
 | `libexec/qnx-mac/RunResult.pm` | Code shared by the two `run` back ends: JSON escaping, signal names, and the files that hold a program's output until the result is printed |
 | `tests/mcp-golden.sh`, `tests/mcp-cli.sh` | Write `mcp/tests/golden/` from the real `bin/qnx-mac` with fakes; test `qnx-mac mcp` with a fake cargo |
 | `tests/` | Test scripts, the programs that run on QNX (`gonogo.c`, `gonogo.cpp`, `gonogo-shared.*`, `gonogo-atomic.c`, `sockets.c`, `vm-probe.c`, `debug/`), and `fake-docker` |
@@ -80,6 +82,9 @@ perl -c libexec/qnx-mac/vm-run.pl
 perl -c libexec/qnx-mac/debug-sources.pl
 perl -c libexec/qnx-mac/debug-input.pl
 perl -c libexec/qnx-mac/cargo-summary.pl
+perl -Ilibexec/qnx-mac -c libexec/qnx-mac/serial-bridge.pl
+perl -c tests/fake-serial-qemu
+perl -c tests/fake-serial-device
 perl -c mcp/tests/fake-qnx-mac
 perl -c mcp/tests/mi/record-qnx-mac
 /bin/bash tests/driver-args.sh   # driver argument handling; needs LLVM and the target files
@@ -91,6 +96,7 @@ perl -c mcp/tests/mi/record-qnx-mac
 /bin/bash tests/cargo.sh         # qnx-mac cargo, with fakes, then real std builds (a minute or two); skips those without rustup and rust-src
 /bin/bash tests/mcp-cli.sh       # qnx-mac mcp build, serve and install, with a fake cargo
 /bin/bash tests/mcp-golden.sh    # qnx-mac's JSON for the MCP server: fails if mcp/tests/golden changed; needs LLVM and the target files
+/bin/bash tests/serial-host.sh   # vm serial, recording and replay with a fake QEMU and fake boards; a few minutes
 ```
 
 These need the installed SDP (`bin/qnx-mac doctor` shows all `ok`). Run them when you change the
@@ -99,9 +105,16 @@ drivers, `qnx-mac run`, the container or the image:
 ```sh
 /bin/bash tests/abi-check.sh     # every ABI macro matches qcc's, for C and C++
 /bin/bash tests/target-tests.sh  # the gonogo programs and sockets pass on QNX in QEMU, with or without a persistent VM
-/bin/bash tests/vm-tests.sh      # the persistent VM on real QNX: deploys, timeouts, vm shell; a minute or two
+/bin/bash tests/vm-tests.sh      # the persistent VM on real QNX: deploys, timeouts, vm shell, serial ports; a few minutes
 /bin/bash tests/debug-tests.sh   # qnx-mac debug on real QNX: GDB, attach, core, MI and DAP, cleanup; a few minutes
 make -C examples/hello && bin/qnx-mac run examples/hello/hello
+```
+
+With an ESP32-style board plugged in, and only when the person says which device is theirs, the
+serial bridge's opt-in hardware test (no VM needed; never open any other `/dev/cu.*` device):
+
+```sh
+QNX_MAC_TEST_SERIAL_BOARD=/dev/cu.<their board> /bin/bash tests/serial-board.sh
 ```
 
 For the Rust code in `mcp/`, run these in `mcp/` whenever you change it; the
@@ -160,6 +173,12 @@ bug gets a case in the matching test script. Check that the case fails without t
   rather than rename or remove, and update [docs/mcp.md](docs/mcp.md) in the same change. The server
   reads `bin/qnx-mac`'s `--json` output, so a change to that output updates the golden files in
   `mcp/tests/golden/` too.
+- `qnx-mac vm serial`'s ports are fixed: port N is `/dev/serN` on QNX, its QEMU socket
+  `serial/N.sock` relative to `$QNX_MAC_HOME/vm/persistent` (macOS limits socket paths to 104 bytes),
+  and the virtio devices come after the disk, network and RNG, whose slots the image's driver lines
+  name. A port's helper holds `N.lock` (flock) for its life; that lock, not the state file, says
+  whether the port is taken. A bridge never touches DTR or RTS unless `--reset` or `vm serial reset`
+  asks. Recordings are the user's data: never overwrite one, never commit one (`*.pcapng` is ignored).
 - `qnx-mac cargo` exits with cargo's status (for `cargo run`, the program's, with `run`'s meanings),
   or 126 when it refused before cargo ran. It never installs a toolchain or component, and sets
   `RUSTUP_AUTO_INSTALL=0` so that rustup doesn't either. Its `--json` result is an interface like

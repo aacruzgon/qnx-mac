@@ -63,9 +63,9 @@ bundled code (Claude Desktop 5.1231.2's, on 2026-11-11), and **[unverified]** me
 - The server calls `bin/qnx-mac` for everything, reading its `--json` output, and reimplements
   nothing. The debugger is `qnx-mac debug --interpreter mi2`, one child process per session, driven
   by a GDB/MI parser and a sans-I/O state machine.
-- 21 tools by default, 23 with the two opt-in ones: a root command on QNX (`qnx_vm_shell`) and raw
-  GDB commands (`qnx_debug_console`) are listed only when the user turns them on in the server's
-  command line.
+- 21 tools by default, 31 with the opt-in ones: a root command on QNX (`qnx_vm_shell`), raw GDB
+  commands (`qnx_debug_console`) and the eight serial tools, which reach the user's hardware
+  (`--allow-serial`), are listed only when the user turns them on in the server's command line.
 - `qnx-mac mcp build` builds it with cargo; `qnx-mac mcp serve` is what clients run;
   `qnx-mac mcp install --client <name>` writes a client's configuration.
 - Supported now: Claude Desktop, Claude Code, Codex, VS Code with Copilot and Zed. Cursor and others
@@ -412,9 +412,11 @@ mcp/
                      the one shutdown path; how results become tool results
     schema.rs        the tools' JSON schemas, with every nested type written in place
     tools/           one module per tool family: setup.rs (doctor, status), vm.rs (with the shell),
-                     build.rs, run.rs, jobs.rs, debug.rs; parameter and output types with schemas;
+                     build.rs, run.rs, jobs.rs, debug.rs, serial.rs (opt-in); parameter and output
+                     types with schemas;
                      advice.rs, where an error gets the sentence that names the next tool
     cli.rs           runs bin/qnx-mac and parses its JSON into typed results (the goldens' reader)
+    serial.rs        the typed results of vm serial and serial, and the {ok, error?, ...} reply
     jobs.rs          the job table (sans-I/O) and the tokio task that owns each job's qnx-mac
     ids.rs           session and job ids
     debug/
@@ -430,7 +432,8 @@ mcp/
     limits.rs        every limit, as named constants
     install.rs       qnx-mac mcp install: client configuration files
   tests/
-    fake-qnx-mac     a Perl stand-in for bin/qnx-mac (run, vm, build, doctor, debug with a scripted GDB/MI)
+    fake-qnx-mac     a Perl stand-in for bin/qnx-mac (run, vm, build, doctor, debug with a scripted GDB/MI;
+                     vm serial and serial answer from the serial goldens)
     golden/          JSON from the real bin/qnx-mac, written by tests/mcp-golden.sh
     golden.rs        the server's types parse every golden and keep every field
     support/         starting the built server as clients do, with rmcp's client
@@ -485,17 +488,19 @@ rebuilds and works without `PATH`.
 
 ```
 qnx-mac-mcp serve --qnx-mac <path> [--root <dir>]... [--allow-vm-shell] [--allow-gdb-console]
-                  [--max-sessions <n>] [--max-runs <n>] [--session-idle-timeout <duration>]
+                  [--allow-serial] [--max-sessions <n>] [--max-runs <n>]
+                  [--session-idle-timeout <duration>]
 qnx-mac-mcp install --client <client> [--scope user|project] [--root <dir>]...
-                    [--allow-vm-shell] [--allow-gdb-console] [--max-sessions <n>] [--max-runs <n>]
-                    [--session-idle-timeout <duration>] [--print] [--force]
+                    [--allow-vm-shell] [--allow-gdb-console] [--allow-serial] [--max-sessions <n>]
+                    [--max-runs <n>] [--session-idle-timeout <duration>] [--print] [--force]
 ```
 
 - `--root <dir>`: a directory the server may read programs, files and sources from and write build
   output to (see [Paths](#paths)). Repeatable. Without one, the server's working directory is the
   root, unless it is `/` or the home directory, in which case there is none and path-taking tools
   say how to add one.
-- `--allow-vm-shell`, `--allow-gdb-console`: list the opt-in tools. Off by default.
+- `--allow-vm-shell`, `--allow-gdb-console`, `--allow-serial`: list the opt-in tools (the last, all
+  eight `qnx_serial_` tools). Off by default.
 - `--max-sessions` (default 2, at most 4), `--max-runs` (default 4, at most 8),
   `--session-idle-timeout` (default `30m`, humantime-style `30s`, `10m`, `1h`). `install` takes
   them too, checks them as `serve` does, and writes those given into the entry's `args`.
@@ -558,7 +563,7 @@ in two to five sentences. Every parameter and output field has a description.
 
 ### Jobs: waiting within 45 seconds
 
-`qnx_run`, `qnx_build`, `qnx_vm_start`, `qnx_cargo_build` and `qnx_cargo_test` start a **job** and
+`qnx_run`, `qnx_build`, `qnx_vm_start`, `qnx_cargo_build`, `qnx_cargo_test` and `qnx_serial_record` start a **job** and
 wait for it up to `wait_seconds`
 (default 40, 0 to 45). If it finishes in time, the result is in the reply. If not, the reply says
 `"state": "running"` with the job id, and the model calls `qnx_job_wait` (up to 45 seconds a call)
@@ -613,6 +618,10 @@ errors is the same (`ok: false`, `diagnostics`).
 | `qnx_cargo_test` | false | false | false |
 | `qnx_run`, `qnx_debug_start`, `qnx_debug_resume`, `qnx_debug_interrupt`, `qnx_debug_breakpoint`, `qnx_debug_evaluate` | false | false | false |
 | `qnx_vm_shell`, `qnx_debug_console` (opt-in) | false | true | false |
+| `qnx_serial_list`, `qnx_serial_info` (opt-in) | true | false | true |
+| `qnx_serial_attach`, `qnx_serial_record`, `qnx_serial_replay`, `qnx_serial_step` (opt-in) | false | false | false |
+| `qnx_serial_detach` (opt-in) | false | true | true |
+| `qnx_serial_reset` (opt-in) | false | true | false |
 
 `openWorldHint` is false for all: nothing reaches outside the Mac and its VM.
 
@@ -642,10 +651,13 @@ What is running: the persistent VM, this server's jobs and debug sessions. Calls
 - **Input**: none.
 - **Output**:
   `{vm: {state: stopped|starting|running|unhealthy, healthy, pid?, console?, image_stale},
-  jobs: [{job, kind: run|build|vm_start|cargo_build|cargo_test, state, elapsed_seconds, program?}],
+  jobs: [{job, kind: run|build|vm_start|cargo_build|cargo_test|serial_record, state, elapsed_seconds, program?}],
   sessions: [{session, state, mode: launch|attach|core, program, pid?, idle_seconds}],
-  server: {version, roots: [path], vm_shell: enabled|disabled, gdb_console: enabled|disabled},
-  vm_error?}`, where `vm` is null and `vm_error` says why when the VM's state couldn't be read.
+  serial: [{port, guest_device, mode: bridge|replay|null, device?, device_state?}]?,
+  server: {version, roots: [path], vm_shell: enabled|disabled, gdb_console: enabled|disabled,
+  serial: enabled|disabled}, vm_error?}`, where `vm` is null and `vm_error` says why when the VM's
+  state couldn't be read, and `serial` is null unless `--allow-serial` is on and the VM runs (it
+  comes from `qnx-mac vm serial list --json`).
   The VM's SSH port, user, key and known-hosts paths are left out: the tools are the way in.
 
 ### qnx_vm_start
@@ -666,8 +678,9 @@ Shuts the persistent VM down. First stops this server's debug sessions and cance
 VM (they would fail anyway), then calls `qnx-mac vm stop --json`.
 
 - **Input**: none.
-- **Output**: `{was_running: bool, active_sessions: int, stopped_sessions: [session], cancelled_jobs:
-  [job], error?}`; `active_sessions` is qnx-mac's count of the runs and `qnx-mac debug` sessions
+- **Output**: `{was_running: bool, active_sessions: int, serial_detached: int, stopped_sessions:
+  [session], cancelled_jobs: [job], error?}`; `serial_detached` is how many serial bridges and
+  replays stopping the VM ended; `active_sessions` is qnx-mac's count of the runs and `qnx-mac debug` sessions
   that stopping the VM ended (other clients' and terminals', since this server's own end first);
   `error` is qnx-mac's message (a failed operation) if it couldn't stop the VM.
 
@@ -807,6 +820,37 @@ started with `--allow-vm-shell`, which the user puts in the client configuration
   prints gigabytes costs no more memory.
 - On timeout the local `ssh` is stopped; a command that ignores the hang-up may keep running on
   QNX. The description says so.
+
+### Serial tools (opt-in: `--allow-serial`)
+
+Eight tools over `qnx-mac vm serial` and `qnx-mac serial` (docs/design/serial-bridge.md and
+docs/design/replay.md): a Mac serial device bridged to a port in the persistent VM (`/dev/ser2`, a
+UART, or `/dev/ser3` to `/dev/ser8`, virtio), recordings of its traffic as pcapng, and replays of
+them. They reach the user's real hardware, which no other tool does, so they are listed only when
+the user starts the server with `--allow-serial` (`install --allow-serial` writes it); the owner
+chose that over listing them by default. `openWorldHint` stays false: nothing leaves the Mac.
+
+Every output but `qnx_serial_record`'s is `{ok, error?, ...}`: qnx-mac's JSON fields when `ok` is
+true; when it is false, qnx-mac couldn't do it (a port or device in use, naming the holder; a device
+another program has open, "Resource busy"; a rate the device refuses), which is a failed operation
+with `error`. Refusals, as text: a device that isn't a `/dev/cu.*` name (letters, digits and `. _ -`),
+a recording path outside the roots, not ending in `.pcapng`, or one that already exists, numbers out
+of range, and the VM not running for attach, reset, replay and step ("start the VM with
+qnx_vm_start"). The types are in `mcp/src/serial.rs`; the goldens are `serial-*.json`.
+
+| Tool | Calls | Input |
+| --- | --- | --- |
+| `qnx_serial_list` | `vm serial list --json` | none. Output: `vm` (`running`/`stopped`), `ports` (port, guest_device, driver_device, kind, attached, and for a bridge mode, device, baud, device_state, the byte counters, last_error, record; for a replay file, interface, how, speed, state, position_seconds, sent_packets, remaining_packets, late_ms_max, stalled_seconds, capture; on a free port, `last_replay`), `devices` (path, port, stable_name) |
+| `qnx_serial_attach` | `vm serial attach --json` | `device` (`^/dev/cu\.[A-Za-z0-9._-]+$`), `port?` (2 to 8), `baud?` (50 to 4,000,000), `record_path?` (a new `.pcapng` in a root), `reset?` (default false) |
+| `qnx_serial_detach` | `vm serial detach --json` | exactly one of `port`, `device`, `all: true`. Output: `detached` with each port's counters or replay result |
+| `qnx_serial_reset` | `vm serial reset --json` | exactly one of `port`, `device` |
+| `qnx_serial_record` | `serial record --json --duration` as a [job](#jobs-waiting-within-45-seconds) | `devices` (1 to 8 `/dev/cu.*`), `output` (a new `.pcapng` in a root), `baud?`, `duration_seconds` (1 to 3,600), `labels?`, `wait_seconds`. `qnx_job_cancel` sends SIGTERM, which ends the recording normally: the result has `stopped_by: "signal"` and what was recorded |
+| `qnx_serial_info` | `serial info --json` | `file` (a `.pcapng` in a root) |
+| `qnx_serial_replay` | `vm serial replay --json` | `file`, `port?` or `map?` (`[{interface, port}]`), `interface?`, at most one of `speed?` (0.01 to 1000), `max?`, `step?`, `from_seconds?`, `to_seconds?`, `loop?`, `capture_path?` (a new `.pcapng` in a root) |
+| `qnx_serial_step` | `vm serial step --json` | `port`, `packets?` (1 to 100,000) or `seconds?`; returns once the packets are in the port, within the 40 s a quick command gets |
+
+A typical agent loop for a test: `qnx_serial_replay` with `step: true`, `qnx_run` the program in the
+background (a job), then `qnx_serial_step` and read the program's output after each step.
 
 ### Debug tools
 
@@ -1268,7 +1312,9 @@ pointed at with `--qnx-mac`. Behaviour is chosen per test through environment va
 a temporary directory: `vm status` in each state; `run --json` with a given delay, status and output
 size, writing a marker file when it gets `SIGTERM` and printing an interrupted result; `build --json`;
 `doctor --json`; `cargo --json` (a build, compiler errors, qnx-mac's refusal, failing tests, a
-test that prints 100,000 bytes); and `debug --interpreter mi2` with a scripted GDB/MI responder: prompt after a delay,
+test that prints 100,000 bytes); `vm serial` and `serial`, answering from the `serial-*.json`
+goldens (a device named `/dev/cu.busy` is refused as taken, and `serial record` lasts
+`FAKE_RECORD_SECONDS` and ends on `SIGTERM` with `stopped_by: "signal"`); and `debug --interpreter mi2` with a scripted GDB/MI responder: prompt after a delay,
 `-break-insert`, `-exec-run` with a stop later, `-exec-continue` with or without a stop,
 `-exec-interrupt` with a `SIGINT` stop, an exit, dying mid-command, never answering, and reporting
 how it ended (end of input, `SIGTERM`) in a marker file. These tests start the real binary and talk

@@ -1,6 +1,18 @@
 # Recording and replay of serial traffic
 
-Status: design, not implemented. Builds on [serial-bridge.md](serial-bridge.md).
+Status: implemented (2026-11-12) as `vm serial attach --record`, `serial record`, `serial info`,
+`vm serial replay` and `vm serial step`; the README's "Recording and replay" is the user's
+reference. Builds on [serial-bridge.md](serial-bridge.md). Where the implementation settles an open
+question or adds to the design:
+
+- Merging only towards the device, within 1 ms (question 1, as the owner decided).
+- Replay into a live bridge's port isn't supported (question 2): the port is taken.
+- No `serial record --reset` (question 3): `vm serial attach --reset --record` captures a board's
+  start-up; adding the option later changes nothing else.
+- With `--capture`, the replay records what was played as well as what the program wrote back, and
+  keeps the port after its last packet until `detach`, so that the program's last answer is kept.
+- A replay that ends on its own leaves its result in `N.last`, which `list` shows on the free port
+  as `last_replay`; `detach` of a replay into several ports (`--map`) stops all of them.
 
 Record a serial device's byte stream on the Mac with timestamps, and play it back later into a port
 in the VM, through the same bridge, in real time, faster, or a step at a time. The recording knows

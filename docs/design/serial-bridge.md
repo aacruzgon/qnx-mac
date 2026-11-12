@@ -1,6 +1,21 @@
 # Serial bridge: a Mac serial device as a serial port in the VM
 
-Status: design, not implemented. Working name `qnx-mac vm serial`.
+Status: implemented as `qnx-mac vm serial` (2026-11-12); the README's "Serial devices" section is
+the user's reference. This document keeps the design and its findings. Where the implementation
+differs or settles an open question:
+
+- `/dev/ser3` to `/dev/ser8` link to the virtio ports (`ln -sP`, tested in the VM): `guest_device` is
+  `/dev/serN`, and `driver_device` the driver's `/dev/vconN` (open question 1).
+- `attach` also takes a path to any other terminal device (a pseudo-terminal, as the host tests
+  use); a `/dev/tty.*` name is refused with the `/dev/cu.*` one to use. The MCP tools take only
+  `/dev/cu.*` names.
+- With nobody reading a virtio port, QEMU took 8 KB before holding the writer back (vm-tests.sh),
+  not the 272 KB measured in the spike; nothing is lost either way.
+- The helper's control socket `N.ctl` serves `reset` (and `step` for replays); `list` reports a
+  port's `last_error`, and the Mac's devices with `stable_name` (from the I/O Registry, opening
+  nothing). `attach` returns `warnings` for a name that depends on the USB port.
+- Still not measured: the real helper's CPU with six boards (question 2); `tcflush` on a virtio
+  port (question 3); the Mac sleeping or a hub resetting (question 4).
 
 A QNX program in qnx-mac's persistent VM should be able to read and write a serial device that is
 plugged into the Mac (`/dev/cu.*`, for example a USB-serial board), by opening a serial port in QNX,

@@ -76,6 +76,8 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac build [--json] <args>` | Compiles and links with `qnx-clang`, or `qnx-clang++` when there is a C++ source file or `-x c++`, then reports the binary's architecture, size and libraries. `--json` gives a machine-readable result, with the compiler's output, for scripts and coding agents. To link C++ object files with no C++ source on the command line, run `qnx-clang++` directly. |
 | `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--env <NAME>=<value>` sets an environment variable for the program (see [The program's environment](#the-programs-environment)), `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, and `--json` prints one result object for scripts and coding agents. With `--json`, `--max-output <bytes>` (at least 256) keeps at most that many bytes of each of `output`, `stdout` and `stderr`: the first quarter and the last three quarters, with a line where the rest was left out, and `output_omitted_bytes`, `stdout_omitted_bytes` and `stderr_omitted_bytes` say how much. |
 | `qnx-mac vm start\|stop\|status\|shell` | Runs a persistent QNX VM, so that `qnx-mac run` deploys into it in under a second instead of booting. See [The persistent VM](#the-persistent-vm). |
+| `qnx-mac vm serial list\|attach\|detach\|reset\|replay\|step` | Bridges a serial device plugged into the Mac (`/dev/cu.*`) to a serial port in the persistent VM (`/dev/ser2` to `/dev/ser8`), records its traffic, reboots an ESP32-style board, and plays recordings back into a port, in real time, faster or a step at a time. See [Serial devices](#serial-devices). |
+| `qnx-mac serial record\|info` | Records what serial devices send, without the VM, as pcapng, and says what a recording holds. See [Recording and replay](#recording-and-replay). |
 | `qnx-mac debug [options] <program> [args...]` | Debugs a program running on QNX in the persistent VM with the SDP's GDB, stopped at `main`; `--file` and `--env` as for `run`; also `--attach <pid>`, `--core <file>` and `--interpreter mi2\|dap` for editors. Exits with GDB's status, or 126 if the session couldn't start, which includes arguments GDB can't pass as given. See [Debugging](#debugging). |
 | `qnx-mac cargo [options] <cargo command> [args...]` | Runs cargo for Rust's `aarch64-unknown-qnx`: std built from the toolchain's `rust-src`, linked by `qnx-clang`, C code from the `cc` crate compiled by `qnx-clang`, and `cargo run`, `test` and `bench` running each program on QNX with `qnx-mac run`. `--json` prints one result, `--timeout`, `--env` and `--file` go to `qnx-mac run`, `--print-config` prints the same settings for plain cargo, and `--help` prints this command's usage. See [Rust](#rust). |
 | `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces an existing `.clangd`, `--headers c\|c++` says how to read `.h` files, `--print` prints the configuration and writes nothing, `--vscode` also writes VS Code's settings for it (see [VS Code](#vs-code)), and `--zed` writes a Zed debug configuration (see [Debugging](#debugging)). |
@@ -480,7 +482,10 @@ shell commands, `qnx-mac mcp` serves qnx-mac's commands as MCP tools: `qnx_docto
 `qnx_debug_resume`, `qnx_debug_interrupt`, `qnx_debug_breakpoint`, `qnx_debug_stack`,
 `qnx_debug_variables`, `qnx_debug_evaluate`, `qnx_debug_memory` and `qnx_debug_stop`. Two more are
 listed only if you turn them on: `qnx_vm_shell` (`--allow-vm-shell`) runs commands as root on QNX,
-and `qnx_debug_console` (`--allow-gdb-console`) runs any GDB command.
+`qnx_debug_console` (`--allow-gdb-console`) runs any GDB command, and the eight serial tools
+(`--allow-serial`), which reach the boards plugged into your Mac: `qnx_serial_list`,
+`qnx_serial_attach`, `qnx_serial_detach`, `qnx_serial_reset`, `qnx_serial_record`,
+`qnx_serial_info`, `qnx_serial_replay` and `qnx_serial_step` (see [Serial devices](#serial-devices)).
 
 ```sh
 bin/qnx-mac mcp install --client claude-code     # or codex, claude-desktop, vscode, zed
@@ -605,6 +610,75 @@ adds before each `\n` is removed, so a program's own `\r` stays in both. What st
 - `--console` has no effect.
 - Files the program writes outside its run directory stay on the VM's disk, also across `vm stop`
   and `vm start` (`/tmp` is on the persistent `/data` partition), until the image is rebuilt.
+
+### Serial devices
+
+A QNX program in the persistent VM can read and write a serial device plugged into the Mac, such as
+a sensor board on USB, by opening a serial port on QNX as it would on hardware:
+
+```sh
+qnx-mac vm start
+qnx-mac vm serial list                               # the VM's ports and the Mac's /dev/cu.* devices
+qnx-mac vm serial attach /dev/cu.usbserial-0001 --baud 460800
+qnx-mac run ./reader /dev/ser3                       # the board's bytes, on QNX
+qnx-mac vm serial detach /dev/cu.usbserial-0001      # or the port: detach 3; or detach --all
+```
+
+The VM has seven ports, whatever is attached: `/dev/ser2`, QEMU's second PL011 UART driven by
+`devc-serpl011`, and `/dev/ser3` to `/dev/ser8`, virtio consoles driven by `devc-virtio` (the driver
+names them `/dev/vcon3` to `/dev/vcon8`, and `/dev/serN` links to them). `attach` takes the first
+free virtio port unless `--port` says otherwise. The virtio ports are lossless at several megabytes a
+second; the UART is there for a program that needs a real UART driver, and drops bytes above about
+100 KB/s, as a real one would. One-shot runs don't have the ports.
+
+- **The Mac side owns the line.** `attach` opens the device raw, 8N1, at `--baud` (default 115200;
+  any rate from 50 to 4,000,000, those termios lacks through `IOSSIOSPEED`). The program must still
+  put its port in raw mode (`cfmakeraw`), since the line discipline is QNX's, but the baud rate,
+  parity and flow control it sets don't reach the device. A program can't toggle DTR or RTS.
+- **One user.** The device is opened with `TIOCEXCL`, so other programs (a terminal, a flashing tool)
+  get "Resource busy" while it is attached, and `lsof <device>` names the bridge. A second attach of a
+  port or of a device fails at once, naming who has it. Another project's own board lock isn't known
+  to qnx-mac: take it before `attach` and release it after `detach`.
+- **Unplugging is fine.** The port stays in QNX and goes quiet; what the program writes meanwhile is
+  dropped and counted, and the bridge opens the device again when it comes back under the same name
+  (USB serial devices are named after their chip's serial number, or after the USB port if they have
+  none, which `attach` warns about). A board powered by USB reboots when plugged back in.
+- **DTR and RTS are left alone**: opening and closing the port doesn't reset the board. For boards
+  whose DTR and RTS drive reset and boot mode (ESP32 DevKits and the like), `attach --reset` and
+  `qnx-mac vm serial reset <port>` reboot it on purpose: DTR off for 100 ms, then RTS off, then both on.
+- **A program that doesn't read** gets 256 KiB kept for it, then bytes are dropped and counted
+  (`dropped_to_vm`), as a UART overruns. Bytes sent while no program has the port open are kept for
+  the next one, up to what QEMU and the driver hold (8 KB, measured on a virtio port); a program
+  that wants only fresh data flushes its input when it opens the port.
+- `list --json` gives each port's state and byte counts, `vm status` how many ports are attached, and
+  `vm stop` detaches everything first (`serial_detached`). The ports' sockets and the bridges' files
+  are in `~/.qnx-mac/vm/persistent/serial/` (mode 700).
+
+The first `vm start` after updating qnx-mac rebuilds the VM's image once, since its driver lines
+changed.
+
+#### Recording and replay
+
+A device's traffic can be recorded as [pcapng](https://www.ietf.org/archive/id/draft-ietf-opsawg-pcapng-03.html),
+which tcpdump and Wireshark read, and played back into a port later, to test a program without the
+board, the same way every time:
+
+```sh
+qnx-mac vm serial attach /dev/cu.usbserial-0001 --baud 460800 --record run1.pcapng --reset
+qnx-mac serial record /dev/cu.usbserial-0001 --baud 460800 --output bench.pcapng --duration 60   # no VM
+qnx-mac serial info run1.pcapng --json                # devices, bytes each way, span, events
+qnx-mac vm serial replay run1.pcapng --port 3         # in real time; --speed 4, --max or --step
+qnx-mac vm serial step 3 --packets 10                 # with --step: send the next 10 packets
+```
+
+A bare file name goes in `~/.qnx-mac/recordings/`, and an existing file is never overwritten. Each
+read from the device is one packet with its time (a USB packet of up to 64 bytes, about 1 ms
+apart), and writes to the device that come within 1 ms are merged into one (`--merge-us`); unplugging,
+plugging back in and resets are events in the file. A replay plays only what the device sent, never
+drops bytes (a program that doesn't read holds it back, and the result says how long), keeps the
+recorded timing to within a few milliseconds, and can take a part (`--from`, `--to`), repeat it
+(`--loop`), play several devices into several ports on one clock (`--map 0=3 --map 1=4`), and record
+what the program writes back (`--capture`). `detach` stops a replay as it stops a bridge.
 
 ### The program's environment
 
@@ -832,6 +906,15 @@ so that `list` in a std frame shows its lines.
   scp, including the lock, stale state and Ctrl-C. `tests/vm-tests.sh` tests the persistent VM on
   real QNX: deploy, statuses, timeouts, concurrent runs, shared libraries, `vm shell` and recovery
   after `kill -9`.
+- `tests/serial-host.sh` tests the serial ports, the bridge, recording and replay on the Mac with a
+  fake QEMU that plays the guest and fake boards made of pseudo-terminals: the QEMU command line,
+  locks, unplugging, overruns, stale files, a socket path over macOS's 104 bytes, the pcapng files
+  (read back, by tcpdump, cut off, with unknown blocks), merging, and replay's timing, steps, stalls
+  and captures. `tests/vm-tests.sh` reads and writes every port from QNX, through the bridge, and
+  replays a recording into a QNX program. `tests/serial-board.sh` is opt-in, for a real ESP32-style
+  board (`QNX_MAC_TEST_SERIAL_BOARD=/dev/cu.<board>`): `TIOCEXCL`, no reboot on attach and detach,
+  exactly one normal boot for each reset, rates through `IOSSIOSPEED`, and, with
+  `QNX_MAC_TEST_SERIAL_UNPLUG=1`, unplugging it by hand.
 - `mcp/` has the MCP server's own tests (`cargo test`): its GDB/MI parser with property tests, its
   debug-session state machine without processes, its path and build-argument checks, and the built
   server driven with rmcp's client against a fake `qnx-mac`, in both protocol versions, including
@@ -857,8 +940,8 @@ so that `list` in a std frame shows its lines.
 Working: setup, doctor, native compiling and linking of C and C++ executables and shared libraries
 for QNX 8.0 aarch64le, running them on QNX in QEMU (one-shot or in a persistent VM with fast deploys
 over SSH), source-level debugging with GDB, from a terminal and from VS Code or Zed, CMake projects
-with the toolchain file, Rust programs with `qnx-mac cargo`, editor support through clangd, and an
-MCP server for coding agents.
+with the toolchain file, Rust programs with `qnx-mac cargo`, editor support through clangd, serial
+devices on the Mac bridged into the VM, recorded and replayed, and an MCP server for coding agents.
 
 Not yet:
 
@@ -869,6 +952,8 @@ Not yet:
 - Seeing a program's output, and pausing it, when debugging from Zed (see
   [Debugging from an editor](#debugging-from-an-editor)).
 - QEMU with Apple's hardware virtualization (HVF); QEMU currently emulates the CPU.
+- Finding a serial device by its USB serial number instead of its path, and knowing whether the Mac
+  sleeping or a USB hub resetting looks like an unplug to the bridge (not tried).
 
 ## License
 
