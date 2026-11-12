@@ -8,6 +8,7 @@ devices plugged into the Mac, and be written in Rust. None is implemented yet.
 | [serial-bridge.md](serial-bridge.md) | `qnx-mac vm serial`: a Mac serial device (`/dev/cu.*`) as a serial port (`/dev/ser2`, `/dev/vcon3` to `/dev/vcon8`) in the persistent VM, through QEMU socket chardevs and a Mac-side helper that survives unplugging | large |
 | [replay.md](replay.md) | Recording a device's traffic as pcapng, and playing it back into a VM port in real time, faster, or a step at a time | medium |
 | [rust.md](rust.md) | `qnx-mac cargo`: Rust's `aarch64-unknown-qnx` target built with `-Zbuild-std`, linked by `qnx-clang`, run and tested on QNX | medium |
+| [rust-upstream.md](rust-upstream.md) | The draft upstream pull request and issue for Rust backtraces on QNX 8.0, not posted | one line, upstream |
 
 Each claim in them is labelled **[tested]** (run on 2026-11-11, with the command), **[docs]**,
 **[board]** (run against one real ESP32 board with a CP2104, lent by the owner), **[VM]** (run in a
@@ -39,7 +40,9 @@ which reuse the bridge's helper; Rust is independent of both.
 7. **`qnx-mac run --env`**: add it (Rust programs want `RUST_BACKTRACE`), on `run` and `debug`?
    ([rust.md](rust.md#running-testing-and-debugging))
 8. **Rust backtraces**: std doesn't symbolise backtraces on QNX 8.0 (`target_os = "qnx"` is missing
-   from one list in backtrace-rs). Report it upstream with the one-line fix? ([rust.md](rust.md#running-testing-and-debugging))
+   from one list in backtrace-rs). The one-line fix is proven in the VM, and the upstream pull
+   request is drafted, not posted. Post it? Note rust-lang/rust's LLM policy first.
+   ([rust.md](rust.md#backtraces-on-qnx-80), [rust-upstream.md](rust-upstream.md))
 
 ## Open questions
 
@@ -54,7 +57,7 @@ Answered in the VM ([serial-bridge.md](serial-bridge.md#guest-side-the-serial-po
   six paced boards at once arrived complete, with QEMU at about 160 % of a core.
 - Rust on QNX: threads, panics (101), `panic = "abort"` (134), `cargo test` and doctests through the
   runner, `qnx-mac debug` with pretty-printers once their scripts are mounted. Backtraces aren't
-  symbolised.
+  symbolised; with `target_os = "qnx"` added to backtrace-rs's `dl_iterate_phdr` list they are.
 - End to end with the real board: bridged into QNX, recorded, replayed at 1×, 4× and full speed,
   with the same 515 frames each time.
 

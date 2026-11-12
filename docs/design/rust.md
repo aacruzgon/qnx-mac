@@ -20,6 +20,7 @@ persistent VM on 2026-11-12, with `qnx-mac run` and `qnx-mac debug`).
 - [Toolchain: nightly or a stable release](#toolchain-nightly-or-a-stable-release)
 - [qnx-mac cargo](#qnx-mac-cargo)
 - [Running, testing and debugging](#running-testing-and-debugging)
+- [Backtraces on QNX 8.0](#backtraces-on-qnx-80)
 - [What works and what doesn't](#what-works-and-what-doesnt)
 - [MCP tools](#mcp-tools)
 - [Tests](#tests)
@@ -36,8 +37,9 @@ persistent VM on 2026-11-12, with `qnx-mac run` and `qnx-mac debug`).
   **[tested]**. The binary is a QNX aarch64le PIE that needs `libgcc_s.so.1` and `libc.so.6`.
 - On QNX **[VM]**: threads, `Mutex`, `catch_unwind`, panics with exit status 101, `panic = "abort"`
   (SIGABRT), `cargo test` through the runner (doctests too) and `qnx-mac debug` all work. Backtraces
-  unwind but aren't symbolised: std's backtrace code lacks `target_os = "qnx"`, a one-line gap
-  upstream.
+  unwind but aren't symbolised, because std's copy of backtrace-rs lacks `target_os = "qnx"` in one
+  list. Adding it fixes them **[VM]**; the upstream report is drafted in
+  [rust-upstream.md](rust-upstream.md), not posted.
 - Two crates written for `no_std` boards build as dependencies of a `std` program for QNX, and that
   program's checks pass on the Mac **[tested]** and on QNX **[VM]**. Their own unit tests pass on QNX too.
 - `qnx-mac cargo` wraps cargo: target, `-Zbuild-std`, linker, C compiler and runner set, so that
@@ -53,6 +55,7 @@ persistent VM on 2026-11-12, with `qnx-mac run` and `qnx-mac debug`).
 | The target's definition, `compiler/rustc_target/src/spec/targets/aarch64_unknown_qnx.rs` and `spec/base/qnx_sdp.rs` | same commit |
 | Toolchains used | `nightly-2026-11-06` (rustc 1.101.0-nightly, commit date 2026-11-05, with `rust-src`), `1.99.1` (2026-10-13, with `rust-src`) |
 | `cc` crate | 1.x as resolved from crates.io on 2026-11-11 |
+| backtrace-rs | `main` at `148c9de` (2026-10-28); rust-lang/rust `main` pins `d902726` (2026-06-11) as `library/backtrace` |
 | GDB in the SDP | `ntoaarch64-gdb` 14.2 (qnx800-gdb-14.2-release-55), built with Python |
 
 Nothing was installed for the spike: the owner's Mac already had `nightly-2026-11-06` and `1.99.1`
@@ -222,14 +225,10 @@ Runs cargo with:
 - **Environment**: `qnx-mac run` passes no environment variables from the Mac, so `RUST_BACKTRACE=1`
   can't be set from outside today. `qnx-mac run --env NAME=VALUE` (repeatable, also on `debug`) is a
   small addition that Rust programs want for backtraces and `RUST_LOG`; until then a program can call
-  `Backtrace::force_capture()`.
-- **Backtraces aren't symbolised on QNX 8.0.** A captured backtrace on QNX listed 18 frames, every
-  one `<unknown>` **[VM]**: unwinding works, symbol lookup doesn't. The cause is in std's copy of
-  backtrace-rs (`library/backtrace/src/symbolize/gimli.rs` in `rust-src`): it finds the program's
-  loaded objects through `dl_iterate_phdr` for `target_os = "nto"` (QNX 7.x) but not `"qnx"` (8.0), so
-  8.0 falls through to "no libraries" **[tested: read in nightly-2026-11-06's `rust-src`]**. The fix
-  is one line upstream, in rust-lang/backtrace-rs; until it reaches a toolchain, `qnx-mac debug` gives
-  symbolised stacks. qnx-mac can't work around it without patching std.
+  `Backtrace::force_capture()`. In the persistent VM, `qnx-mac vm shell -- env RUST_BACKTRACE=1
+  <path on QNX>` sets it, for a program already copied there **[VM]**.
+- **Backtraces** unwind but aren't symbolised on QNX 8.0. A one-line fix to std's copy of backtrace-rs
+  makes them symbolised **[VM]**; see [Backtraces on QNX 8.0](#backtraces-on-qnx-80).
 - **Debug**: `qnx-mac debug target/.../hello` works with the SDP's GDB 14.2, which has Rust support
   built in **[VM]**: GDB said "currently rust"; a breakpoint by `file:line` inside a thread's closure
   stopped "Thread 3 "worker-1" hit Breakpoint 2, hello::main::{closure#0}::{closure#0}"; `info
@@ -246,6 +245,72 @@ Runs cargo with:
   the design adds a read-only mount of `$(rustc --print sysroot)/lib/rustlib/etc` and sources the
   script when the program's DWARF says it is Rust (`DW_LANG_Rust`), or always (it does nothing for C).
 
+## Backtraces on QNX 8.0
+
+**The cause.** In std's copy of backtrace-rs, `library/backtrace/src/symbolize/gimli.rs` (line 232, in
+`nightly-2026-11-06`'s `rust-src` and in backtrace-rs `main`) chooses how to find the program's
+loaded objects. `target_os = "nto"` (QNX 7.x) is in the `dl_iterate_phdr` list, but
+`"qnx"` (8.0) isn't, so 8.0 gets the fallback that returns no objects. With nothing to look symbols
+up in, every frame is `<unknown>`.
+
+**The fix, proven [VM].** `target_os = "qnx"` added to that list, in an APFS clone of the
+`nightly-2026-11-06` toolchain in a scratch directory. The installed toolchain was left unchanged.
+`-Zbuild-std` takes std's source from the sysroot of the `rustc` it runs, so the clone's `cargo` and
+`rustc` build std from the patched source. Each program was built twice, with an unpatched clone
+and with the patched one, and run on QNX 8.0.0 in the persistent VM. The two panic rows are a
+minimal program (`main` calls `fail`, which panics), run with `vm shell -- env RUST_BACKTRACE=...`.
+The other rows are a test program run with `qnx-mac run`, which sets `RUST_BACKTRACE` from its
+argument because `run` passes no environment.
+
+| Case | Before | After |
+| --- | --- | --- |
+| Panic, `RUST_BACKTRACE=1` | `stack backtrace:` and no frames | 5 frames: `rust_begin_unwind`, `panic_fmt`, `repro::fail` at `src/main.rs:3:5`, `repro::main` at `src/main.rs:7:5`, `call_once` |
+| Panic, `RUST_BACKTRACE=full` | 34 frames, all `<unknown>` | 35 frames, all named, from `backtrace_rs::backtrace::libunwind::trace` to `main` and `_start` (`crt1.S:80`) |
+| `Backtrace::force_capture()` on the main thread, and on a spawned thread | 20 frames (main thread) and 15 (spawned), all `<unknown>` | named, with file:line; the thread's stack ends at `Thread::new::thread_start`, then one `<unknown>` frame in libc |
+| A spawned thread panics | no frames | named, with file:line |
+| Release build (no debug info), panic | no frames | names, no file:line |
+| A frame in a C shared library loaded with `dlopen` (installed with `--file`) | `<unknown>` | `cb_call` at `libcb.c:5:5` |
+| A frame in `libc.so.6` (a `qsort` callback) | `<unknown>` | still `<unknown>` (below) |
+
+Abridged outputs are in the [upstream draft](rust-upstream.md). In a debug build, symbolising
+made a run take 1.3 to 1.8 s under emulation, against 0.3 to 0.4 s without it; the release build
+took 0.3 s.
+
+**What QNX 8.0 provides [VM].** A C probe calling `dl_iterate_phdr` listed the program,
+`ldqnx-64.so.2`, `/proc/boot/libc.so.6` and `/proc/boot/libgcc_s.so.1`, each with a full path and
+its load address. There is no `/proc/self/maps`, which backtrace-rs reads first, so the program's
+own name comes from `std::env::current_exe()` (`/proc/self/exefile`). That works.
+
+**Why libc frames stay `<unknown>` [VM].** The libraries in the QNX image (`/proc/boot`,
+`/usr/lib/ldqnx-64.so.2`) keep only 4 or 5 section headers (types NULL, STRTAB, NOTE and
+PROGBITS), against 28 in the SDP's own `libc.so.6`: the image build strips them. backtrace-rs finds
+symbols through the `.symtab` or `.dynsym` section header, so it finds none in those files, with or
+without the fix. A board image built the same way would presumably behave the same (unverified).
+A library installed as an ordinary file keeps its sections, and was symbolised.
+
+**Every `"nto"` without `"qnx"` in std** (a script that reads each `cfg(...)`, `cfg!`,
+`cfg_attr` and `cfg_select!` arm, run over `nightly-2026-11-06`'s `rust-src` and rust-lang/rust
+`main` at `ee8268e`, vendored crates aside):
+
+| Where | What | Verdict |
+| --- | --- | --- |
+| `backtrace/src/symbolize/gimli.rs:232` | objects found with `dl_iterate_phdr` | **a real gap**: the fix above. Not reported upstream; backtrace-rs `main` (`148c9de`, 2026-10-28) has it too |
+| `std/src/sys/backtrace.rs:124` | stop at `__my_thread_exit`, for `nto70` and `nto71` only | **intentional**: rust-lang/rust#144354 limited it to 7.x, because QNX 8.0's libraries don't have `__my_thread_exit` (a link error, #142726). On 8.0 a thread's backtrace ends by itself, with no loop and no OOM **[VM]**. Side note, not 8.0: it leaves out 7.1's `nto71_iosock` too (untested) |
+| `std/src/sys/env_consts.rs:216` | `std::env::consts` for `"nto"` | **handled**: a separate `target_os = "qnx"` module (`OS = "qnx"`) |
+| `std/src/sys/io/error/unix.rs:37` | errno's link name `__get_errno_ptr` | **handled**: its own `cfg_attr(target_os = "qnx", ...)` line |
+| `std/src/env.rs:1156` | the documented `OS` values | **handled**: lists `"qnx"` too |
+| `compiler-builtins/crates/symcheck/src/main.rs:210` | a CI host tool that maps `target_os` to an enum | a gap in that tool only: it would panic with "unrecognized OS" for `aarch64-unknown-qnx`. It doesn't affect programs. Read, not run; the same in rust-lang/compiler-builtins |
+
+Every other condition in std that names `"nto"` names `"qnx"` too. Two lists in `gimli.rs` name
+neither: the platforms that `mmap` the file (the others read it into memory, which works) and
+those that look in `/usr/lib/debug` (Linux, FreeBSD, Hurd). Neither is a QNX 8.0 gap of this kind.
+The vendored libc has its own `"nto"`-only conditions; rust-lang/libc#5241 (in 0.2.187) added
+`"qnx"` where it applies. They belong to rust-lang/libc and weren't audited here.
+
+**Until the fix reaches a nightly**, `qnx-mac debug` gives symbolised stacks. `qnx-mac cargo`
+could build std from a patched clone of the toolchain, as this test did, but that would mean
+carrying a patch to std. **Not recommended**; the owner decides (open question 3).
+
 ## What works and what doesn't
 
 | Area | Status |
@@ -254,7 +319,7 @@ Runs cargo with:
 | Threads, `Mutex`, named threads | work on QNX: four named threads, joined, results summed **[VM]** |
 | Panics: unwinding, `catch_unwind`, an uncaught panic's exit status | work: `catch_unwind` caught a panic, an uncaught one printed its message and exited 101, in debug and in release built with 1.99.1 **[VM]** |
 | `panic = "abort"` | works: the panic message, then SIGABRT, `run`'s exit status 134 **[VM]** |
-| Backtraces | unwind (18 frames) but print `<unknown>` for every frame: std's backtrace code doesn't look up symbols on `target_os = "qnx"` yet **[VM]**; GDB gives symbolised stacks |
+| Backtraces | unwind, but every frame is `<unknown>`: std's backtrace-rs lacks `target_os = "qnx"` in one list **[VM]**. With that line added, names and file:line appear, also for spawned threads and `dlopen`ed libraries; frames in the image's stripped `libc.so.6` stay `<unknown>` **[VM]**. Upstream draft in [rust-upstream.md](rust-upstream.md); GDB gives symbolised stacks meanwhile |
 | Thread-locals | the target says `has-thread-local: false`, so `thread_local!` uses the slower pthread-key path; works, slower **[docs]** |
 | `no_std` crates as dependencies | build and pass, on the Mac **[tested]** and on QNX **[VM]** |
 | `cargo test` on QNX | runs through the `qnx-mac run --` runner, unit tests and doctests **[VM]**; tests that read files by `CARGO_MANIFEST_DIR` fail |
@@ -297,5 +362,8 @@ do for any cargo build: the tool descriptions say so. The resulting binaries go 
 1. Nightly or `RUSTC_BOOTSTRAP=1` on the project's release (above)?
 2. Should `qnx-mac doctor` check for a Rust toolchain with `rust-src`, as a `warn` rather than a
    `fail`?
-3. Backtrace symbols on QNX 8.0: report the missing `target_os = "qnx"` to rust-lang/backtrace-rs (a
-   one-line change), or wait for it? Until then `qnx-mac debug` is the way to a symbolised stack.
+3. Backtrace symbols on QNX 8.0: the one-line fix is proven in the VM, and the pull request for
+   rust-lang/backtrace-rs is drafted in [rust-upstream.md](rust-upstream.md). Post it, after rewriting
+   it or disclosing that an LLM wrote it ([Before posting](rust-upstream.md#before-posting))? And
+   until a nightly has it, rely on `qnx-mac debug`, or have `qnx-mac cargo` build std from a
+   patched toolchain clone? Not recommended.
