@@ -13,6 +13,8 @@ int library_add(int a, int b);
 int library_constructed(void);
 const char* library_text(void);
 int library_tls_next(void);
+int library_interposed(void);
+int library_calls_interposed(void);
 extern int library_data;
 
 #if defined(GONOGO_LIBRARY)
@@ -45,6 +47,16 @@ int library_tls_next(void) {
     return ++tls_value;
 }
 
+// The program defines library_interposed() too, and its definition wins, also for this call from
+// inside the library, as with GCC: the compiler mustn't inline the library's own.
+int library_interposed(void) {
+    return 1;
+}
+
+int library_calls_interposed(void) {
+    return library_interposed();
+}
+
 #elif defined(GONOGO_PLUGIN)
 
 // The plugin needs the library, so dlopen must load the plugin's dependency if it isn't loaded yet.
@@ -69,6 +81,10 @@ static void report(const char* name, int ok) {
     }
 }
 
+int library_interposed(void) {
+    return 2;
+}
+
 static int check_plugin(void) {
     void* plugin = dlopen("libgonogo-plugin-c.so", RTLD_NOW);
     if (plugin == NULL) {
@@ -91,6 +107,7 @@ int main(int argc, char** argv) {
     report("library-calls-libc", strcmp(library_text(), "library 42") == 0);
     report("library-tls", library_tls_next() == 101 && library_tls_next() == 102);
     report("dlopen-plugin", check_plugin());
+    report("program-interposes-library-function", library_calls_interposed() == 2);
 
     printf("gonogo: %s %s\n", failures == 0 ? "PASS" : "FAILED", argv[0]);
     return failures == 0 ? 0 : 1;

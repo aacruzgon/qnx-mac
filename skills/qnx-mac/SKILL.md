@@ -70,8 +70,11 @@ make
 cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$QNX_MAC_CMAKE_TOOLCHAIN" && cmake --build build
 ```
 
-With the toolchain file, `find_library`, `find_path` and `find_package` search the target files and
-never the Mac, `-lsocket` is linked only where used, and `$<LINK_LIBRARY:WHOLE_ARCHIVE,lib>` works.
+With the toolchain file, `find_library`, `find_path`, `find_package` and `pkg-config` search the
+target files and never the Mac, `-lsocket` is linked only where used, and
+`$<LINK_LIBRARY:WHOLE_ARCHIVE,lib>` works. `try_run` and `check_c_source_runs` stop configuration
+unless you add `-DCMAKE_CROSSCOMPILING_EMULATOR="$(command -v qnx-mac);run"`, which runs them, and
+`ctest`, on QNX (start `qnx-mac vm start` first to make that fast).
 
 `qnx-clang` and `qnx-clang++` behave like `gcc` and `g++` (`-c`, `-o`, `-I`, `-D`, `-L`, `-l`,
 `-Wl,`, `-MD`, `@file` and so on). Things to know:
@@ -83,11 +86,15 @@ never the Mac, `-lsocket` is linked only where used, and `$<LINK_LIBRARY:WHOLE_A
   QNX's libc, and test without sanitizers. Don't try to get around these refusals.
 - `-shared` builds a shared library (`qnx-clang -shared foo.c -Wl,-soname,libfoo.so.1 -o libfoo.so.1`).
   Objects you link into one need `-fPIC` or `-shared` when you compile them. Install it with the
-  program using `qnx-mac run --file libfoo.so.1 prog`.
+  program using `qnx-mac run --file libfoo.so.1 prog`. A program can replace a C library's function,
+  as with qcc; in a C++ library, calls within one source file may be inlined and not see it.
 - `-lpthread`, `-lrt` and `-ldl` are accepted and dropped, because QNX's libc has those functions.
 - `<atomic.h>` works, in C and C++: `atomic_add()`, `atomic_add_value()` and the rest are QNX's libc
   functions. qnx-mac provides its own `<aarch64/atomic.h>`, because the SDP's doesn't compile with Clang.
   Sockets need `-lsocket`.
+- `<csetjmp>` and `<setjmp.h>` work in C++: qnx-mac's `<setjmp.h>` adds a declaration ahead of the SDP's.
+- `esb()`, `psb_csync()`, `tsb_csync()` and `sb()` from `<aarch64/inline.h>` don't compile at the
+  default `-march`; README's "Known limitation" gives replacements. Don't add `-march` extensions.
 - Strict standards (`-std=c11`, `-std=c++17`) hide POSIX and QNX declarations such as
   `CLOCK_MONOTONIC` and `getpid`, with qcc too. Use `-std=gnu11` or `-std=gnu++17`, or define
   `_POSIX_C_SOURCE=200809L` before the first include.

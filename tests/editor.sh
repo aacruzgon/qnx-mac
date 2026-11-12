@@ -8,7 +8,9 @@
 # clangd and the target files from `qnx-mac setup`. Exits 0 when every check passes.
 set -euo pipefail
 
-root="$(cd "$(dirname "$0")/.." && pwd)"
+# The physical path: qnx-mac names its own files with readlink -f, so a checkout reached through a
+# symlink must compare as the same directory.
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
 # shellcheck source=../libexec/qnx-mac/config.sh
 source "$root/libexec/qnx-mac/config.sh"
 clangd="$QNX_MAC_LLVM/bin/clangd"
@@ -473,14 +475,17 @@ make_project() {
 check "Make project with compile_flags.txt" make_project
 
 # A CMake project: clangd takes the project's flags from build/compile_commands.json and QNX's from
-# .clangd.
+# .clangd. A vendored zlib.h in a SYSTEM include directory (-isystem) replaces the SDP's, in the build
+# and in clangd alike, as with qcc.
 cmake_project() {
-  mkdir -p cmake/include cmake/src &&
+  mkdir -p cmake/include cmake/src cmake/vendor &&
+    echo '#define VENDORED_ZLIB 1' > cmake/vendor/zlib.h &&
     cat > cmake/CMakeLists.txt <<'EOF' &&
 cmake_minimum_required(VERSION 3.20)
 project(editor_cmake C CXX)
 add_executable(app src/main.cpp src/pulse.c)
 target_include_directories(app PRIVATE include)
+target_include_directories(app SYSTEM PRIVATE vendor)
 target_compile_definitions(app PRIVATE FROM_CMAKE=1)
 EOF
     cat > cmake/include/app.h <<'EOF' &&
@@ -495,7 +500,11 @@ int send_pulse(int value);
 EOF
     cat > cmake/src/pulse.c <<'EOF' &&
 #include <sys/neutrino.h>
+#include <zlib.h>
 #include "app.h"
+#ifndef VENDORED_ZLIB
+#error the SDP's zlib.h came before the vendored one
+#endif
 int send_pulse(int value) {
     int chid = ChannelCreate(0);
     int coid = ConnectAttach(0, 0, chid, _NTO_SIDE_CHANNEL, 0);

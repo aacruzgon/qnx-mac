@@ -4,8 +4,11 @@
 # QNX target. Exits 0 when every check passes.
 set -euo pipefail
 
-root="$(cd "$(dirname "$0")/.." && pwd)"
+# The physical path: the drivers and `qnx-mac env` name their own files with readlink -f, so a
+# checkout reached through a symlink must compare as the same directory.
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
 bin="$root/bin"
+sysroot="${QNX_MAC_SYSROOT:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/qnx800}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -198,13 +201,62 @@ dependency_paths() {
 }
 check "-MD names Clang's headers through \$QNX_MAC_LLVM" dependency_paths
 
-# A user's -isystem comes after Clang's own headers, as before, and a user's -nostdinc is harmless.
-user_isystem() {
-  mkdir -p user-sys && echo '#define USER_FLOAT_H 1' > user-sys/float.h &&
-    printf '#include <float.h>\n#ifdef USER_FLOAT_H\n#error the user float.h won\n#endif\n' > user-sys.c &&
-    "$bin/qnx-clang" -isystem user-sys -c user-sys.c -o user-sys.o
+# fails <arguments>: qnx-clang fails with these arguments.
+fails() {
+  ! "$bin/qnx-clang" "$@"
 }
-check "a user's -isystem comes after Clang's headers" user_isystem
+
+# refused_value <option>: the option at the end of the command line, without its value, is refused.
+refused_value() {
+  ! "$bin/qnx-clang" -c b.c -o t.o "$1" > refused.log 2>&1 && grep -q -e "$1 needs" refused.log
+}
+
+# The user's include directories go where qcc puts them, wherever they are on the command line:
+# -I first, then -isystem in order, then libc++'s and the SDP's headers, the compiler's own, and
+# -idirafter last; -iquote only for "...". qnx-mac's override directory comes just before the SDP's.
+mkdir -p "$work/order/inc" "$work/order/sys1" "$work/order/sys2" "$work/order/quote" "$work/order/after"
+user_search_order() {
+  local driver="$1" lang="$2" list expected
+  shift 2
+  list="$("$bin/$driver" -isystem order/sys1 -I order/inc -iquote order/quote -idirafter order/after \
+    -isystemorder/sys2 "$@" -E -v -x "$lang" /dev/null -o /dev/null 2>&1 |
+    sed -n '/^#include "..." search starts here:$/,/^End of search list\.$/p' | sed 's/^ //')"
+  printf '%s\n' "$list"
+  expected="$(printf '%s\n' '#include "..." search starts here:' order/quote '#include <...> search starts here:' \
+    order/inc order/sys1 order/sys2)"
+  [[ "$lang" == c++ ]] && expected="$expected"$'\n'"$sysroot/target/qnx/usr/include/c++/v1"
+  expected="$expected"$'\n'"$root/share/qnx-mac/include"$'\n'"$sysroot/target/qnx/usr/include"
+  expected="$expected"$'\n'"$(sed -n '/lib\/clang\/[^/]*\/include$/p' <<< "$list")"$'\n'order/after$'\n''End of search list.'
+  diff <(echo "$expected") <(echo "$list")
+}
+check "the user's -I, -iquote, -isystem and -idirafter are where qcc puts them (C)" user_search_order qnx-clang c
+check "the user's -I, -iquote, -isystem and -idirafter are where qcc puts them (C++)" user_search_order qnx-clang++ c++
+check "the user's include directories are where qcc puts them, with -c" user_search_order qnx-clang c -c
+# A one-step build compiles with the same order.
+user_isystem_link() {
+  local line
+  line="$(QNX_MAC_VERBOSE=1 "$bin/qnx-clang" -isystem order/sys1 c-main.c -o isystem-link 2>&1)" || return 1
+  line="$(grep -- ' -c ' <<< "$line")"
+  printf '%s\n' "$line"
+  [[ "$line" == *"-isystem order/sys1 -isystem $root/share/qnx-mac/include -isystem "* ]]
+}
+check "a one-step build puts the user's -isystem before the driver's" user_isystem_link
+check "-isystem without a directory is refused" refused_value -isystem
+# As with qcc, a header in the user's -isystem replaces the SDP's and the compiler's of that name,
+# such as a vendored zlib.h from a CMake imported target, and a user's -I or -isystem
+# <aarch64/atomic.h> replaces qnx-mac's.
+mkdir -p "$work/vendor/aarch64"
+echo '#define VENDORED_ZLIB 1' > "$work/vendor/zlib.h"
+echo '#define USER_FLOAT_H 1' > "$work/vendor/float.h"
+printf '#define USER_ATOMIC 1\n' > "$work/vendor/aarch64/atomic.h"
+printf '#include <zlib.h>\n#include <float.h>\n#ifndef VENDORED_ZLIB\n#error the SDP zlib.h won\n#endif\n#ifndef USER_FLOAT_H\n#error the compiler float.h won\n#endif\n' \
+  > "$work/vendor.c"
+check "a user's -isystem header replaces the SDP's and the compiler's" "$bin/qnx-clang" -isystem vendor -c vendor.c -o vendor.o
+printf '#include <atomic.h>\n#ifndef USER_ATOMIC\n#error qnx-mac aarch64/atomic.h won\n#endif\n' > "$work/user-atomic.c"
+check "a user's -isystem <aarch64/atomic.h> replaces qnx-mac's" "$bin/qnx-clang" -isystem vendor -c user-atomic.c -o user-atomic.o
+check "a user's -I <aarch64/atomic.h> replaces qnx-mac's" "$bin/qnx-clang" -I vendor -c user-atomic.c -o user-atomic.o
+check "a user's -isystem <aarch64/atomic.h> replaces qnx-mac's (C++)" \
+  "$bin/qnx-clang++" -isystem vendor -x c++ -c user-atomic.c -o user-atomic.o
 check "a user's -nostdinc doesn't warn" "$bin/qnx-clang" -nostdinc -Werror -c deps.c -o nostdinc.o
 
 # Printing the flags needs the headers, not the libraries.
@@ -273,11 +325,12 @@ shared_macros() {
 }
 check "-shared predefines qcc's PIC macros, without -c" shared_macros
 shared_compile_only() {
-  "$bin/qnx-clang" -shared -Werror -c b.c -o shared-pic.o
+  local relocations
+  # -Werror: Clang warns that -shared is unused when compiling, so the driver mustn't pass it on.
+  "$bin/qnx-clang" -shared -Werror -c b.c -o shared-pic.o || return 1
   # A definition reached through the GOT rather than directly is what PIC changes for a global.
   printf 'int g; int f(void) { return g; }\n' > got.c
-  "$bin/qnx-clang" -shared -c got.c -o got.o || return 1
-  local relocations
+  "$bin/qnx-clang" -shared -Werror -c got.c -o got.o || return 1
   relocations="$("$bin/qnx-readelf" -r got.o)" && grep -q GOT <<< "$relocations"
 }
 check "-shared -c compiles as PIC and doesn't warn" shared_compile_only
@@ -286,6 +339,24 @@ user_pic_wins() {
   macros="$("$bin/qnx-clang" -shared -fPIC -E -dM -x c /dev/null)" && grep -qx '#define __PIC__ 2' <<< "$macros"
 }
 check "-shared with the user's -fPIC: the user's wins" user_pic_wins
+# __AARCH64_CMODEL_SMALL__, as qcc defines it: not when the last of the PIC options is -fpic or -fpie
+# (-shared counts as -fpic before the user's), and not for another code model. tests/abi-check.sh
+# compares these with qcc's.
+cmodel_small() {
+  local expected="$1" macros
+  shift
+  macros="$("$bin/qnx-clang" "$@" -E -dM -x c /dev/null)" || return 1
+  if [[ "$expected" == yes ]]; then
+    grep -qx '#define __AARCH64_CMODEL_SMALL__ 1' <<< "$macros"
+  elif grep -q '__AARCH64_CMODEL_SMALL__' <<< "$macros"; then
+    return 1
+  fi
+}
+check "__AARCH64_CMODEL_SMALL__ with -shared -fPIC, as qcc" cmodel_small yes -shared -fPIC
+check "__AARCH64_CMODEL_SMALL__ with -shared -fno-pic, as qcc" cmodel_small yes -shared -fno-pic
+check "no __AARCH64_CMODEL_SMALL__ with -fpic, as qcc" cmodel_small no -fpic
+check "no __AARCH64_CMODEL_SMALL__ with -fPIC -fpie, as qcc" cmodel_small no -fPIC -fpie
+check "no __AARCH64_CMODEL_SMALL__ with -mcmodel=tiny -fPIC" cmodel_small no -mcmodel=tiny -fPIC
 linker_value_is_not_shared() {
   local macros
   macros="$("$bin/qnx-clang" -Xlinker -shared -E -dM -x c /dev/null)" && grep -q '__PIE__' <<< "$macros"
@@ -308,6 +379,56 @@ program_uses_library() {
     [[ "$(dynamic_names NEEDED needs-so)" == libb.so.1,libc.so.6,libgcc_s.so.1 ]]
 }
 check "a program linked against a -shared library names it by soname" program_uses_library
+# A C library's call to its own function with default visibility stays a call, as with GCC, so that
+# a program's definition can replace it: -fsemantic-interposition. CMake compiles a library's objects
+# with -fPIC alone, so it must hold without -shared.
+printf 'int iop_value(void) { return 1; }\nint iop_call(void) { return iop_value(); }\n' > "$work/iop.c"
+interposable_call() {
+  local code
+  "$bin/qnx-clang" -O2 "$@" iop.c -o iop.out && code="$("$bin/qnx-objdump" -dr iop.out)" || return 1
+  code="$(sed -n '/<iop_call>:/,/^$/p' <<< "$code")"
+  printf '%s\n' "$code"
+  grep -qE 'R_AARCH64_(JUMP|CALL)26[[:space:]]+iop_value|<iop_value@plt>' <<< "$code"
+}
+check "-O2 -fPIC -c: a library's call to its own C function isn't inlined" interposable_call -fPIC -c
+check "-O2 -shared: a library's call to its own C function goes through the PLT" \
+  interposable_call -shared -Wl,-soname,libiop.so
+# C++ keeps Clang's inlining: -fsemantic-interposition would stop it for inline functions too.
+printf 'inline int cxx_inline() { return 1; }\nint cxx_call() { return cxx_inline(); }\n' > "$work/iop.cpp"
+cxx_inlines() {
+  local code
+  "$bin/qnx-clang++" -O2 -fPIC -c iop.cpp -o iop-cpp.o && code="$("$bin/qnx-objdump" -dr iop-cpp.o)" &&
+    printf '%s\n' "$code" && ! grep -q 'cxx_inline' <<< "$code"
+}
+check "-O2 -fPIC (C++): inline functions are still inlined" cxx_inlines
+# The flag changes code generation only, no predefined macro.
+interposition_macros() {
+  local flags=() flag
+  while IFS= read -r flag; do
+    [[ "$flag" == -fsemantic-interposition ]] || flags+=("$flag")
+  done < <("$bin/qnx-clang" --print-compile-flags)
+  "${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/clang" "${flags[@]}" -E -dM -x c /dev/null > no-interposition.txt &&
+    "$bin/qnx-clang" -E -dM -x c /dev/null > interposition.txt &&
+    "$bin/qnx-clang" -fPIC -E -dM -x c /dev/null > interposition-pic.txt &&
+    "${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/clang" "${flags[@]}" -fPIC -E -dM -x c /dev/null > no-interposition-pic.txt &&
+    diff no-interposition.txt interposition.txt && diff no-interposition-pic.txt interposition-pic.txt
+}
+check "-fsemantic-interposition changes no predefined macro" interposition_macros
+
+# A version script that names a symbol the library doesn't define links, as with GNU ld, and the
+# defined symbols get the version. -Wl,--no-undefined-version still turns the check on.
+printf 'V1 { global: present_one; missing_one; local: *; };\n' > "$work/v.map"
+printf 'int present_one(void) { return 1; }\nint hidden_one(void) { return 2; }\n' > "$work/v.c"
+version_script() {
+  local symbols
+  "$bin/qnx-clang" -shared v.c -Wl,--version-script=v.map -o v.so &&
+    symbols="$("$bin/qnx-readelf" --dyn-syms -W v.so)" && printf '%s\n' "$symbols" &&
+    grep -q 'present_one@@V1' <<< "$symbols" && ! grep -q hidden_one <<< "$symbols"
+}
+check "a version script naming a missing symbol links, as with GNU ld" version_script
+check "-Wl,--no-undefined-version still refuses it" \
+  fails -shared v.c -Wl,--version-script=v.map -Wl,--no-undefined-version -o v-strict.so
+
 # qcc also compiles an object for -shared with no source: a .o needs -fPIC.
 shared_objects() {
   "$bin/qnx-clang" -fPIC -c b.c -o pic.o && "$bin/qnx-clang" -shared pic.o -o from-objects.so &&
@@ -319,14 +440,54 @@ shared_response_file() {
 }
 check "-shared in a response file" shared_response_file
 
-# qnx-mac's <aarch64/atomic.h>: the only file in its directory, ahead of the SDP's headers. The
-# whole API: the libc functions and the two inline families, with their exact types.
-atomic_header() {
+# qnx-mac's override directory, ahead of the SDP's headers, holds only its <aarch64/atomic.h> and
+# <setjmp.h>. Below: the whole <atomic.h> API, the libc functions and the two inline families, with
+# their exact types.
+override_files() {
   local files
-  files="$(cd "$root/share/qnx-mac/include" && find . -type f)" || return 1
-  [[ "$files" == ./aarch64/atomic.h ]] || { echo "unexpected files: $files"; return 1; }
+  files="$(cd "$root/share/qnx-mac/include" && find . -type f | LC_ALL=C sort | paste -sd' ' -)" || return 1
+  [[ "$files" == "./aarch64/atomic.h ./setjmp.h" ]] || { echo "unexpected files: $files"; return 1; }
 }
-check "the override directory holds only <aarch64/atomic.h>" atomic_header
+check "the override directory holds only <aarch64/atomic.h> and <setjmp.h>" override_files
+
+# <csetjmp>: QNX's libc++ defines longjmp() with [[noreturn]] after <setjmp.h> declared it with the
+# GNU attribute, which Clang rejects without qnx-mac's <setjmp.h>. In every C++ standard, and with
+# <setjmp.h> before, after and both.
+printf '#include <csetjmp>\nint main() { std::jmp_buf b; if (setjmp(b) == 0) std::longjmp(b, 1); return 0; }\n' \
+  > "$work/csetjmp.cpp"
+printf '#include <setjmp.h>\n#include <csetjmp>\n#include <setjmp.h>\nint f(jmp_buf b) { if (setjmp(b)) return 1; longjmp(b, 2); }\n' \
+  > "$work/setjmp-order.cpp"
+csetjmp_compiles() {
+  local std
+  for std in c++98 c++11 c++14 gnu++17 c++20 c++23; do
+    "$bin/qnx-clang++" -std="$std" -Wall -Wextra -pedantic -Werror -c csetjmp.cpp -o csetjmp.o ||
+      { echo "fails with -std=$std"; return 1; }
+  done
+  "$bin/qnx-clang++" -Wall -Wextra -Werror -c setjmp-order.cpp -o setjmp-order.o &&
+    "$bin/qnx-clang++" -Wall -Wextra -Werror -x c++ -c setjmp-order.cpp -o setjmp-order.o
+}
+check "<csetjmp> compiles in every C++ standard, with <setjmp.h> before and after" csetjmp_compiles
+# std::longjmp is still libc++'s inline longjmp(), which calls siglongjmp(): the same symbols as q++.
+csetjmp_symbols() {
+  local symbols
+  symbols="$("$bin/qnx-nm" csetjmp.o)" || return 1
+  printf '%s\n' "$symbols"
+  grep -q ' W longjmp$' <<< "$symbols" && grep -q ' U siglongjmp$' <<< "$symbols" &&
+    grep -q ' U __sigjmp_prolog$' <<< "$symbols"
+}
+check "<csetjmp>: longjmp() is libc++'s, calling siglongjmp()" csetjmp_symbols
+printf '#include <setjmp.h>\nint f(jmp_buf b) { if (setjmp(b)) return 1; longjmp(b, 2); }\n' > "$work/setjmp.c"
+check "<setjmp.h> compiles as C" "$bin/qnx-clang" -std=c99 -pedantic -Wall -Wextra -Werror -c setjmp.c -o setjmp-c.o
+setjmp_macros() {
+  local driver="$1" lang="$2"
+  printf '#include <setjmp.h>\n' > "setjmp-include.$lang" &&
+    "$bin/$driver" -E -dM -x "$lang" /dev/null | LC_ALL=C sort > "setjmp-before-$lang.txt" &&
+    "$bin/$driver" -E -dM -x "$lang" "setjmp-include.$lang" | LC_ALL=C sort > "setjmp-after-$lang.txt" &&
+    [[ -z "$(LC_ALL=C comm -23 "setjmp-before-$lang.txt" "setjmp-after-$lang.txt")" ]] &&
+    ! grep -i 'qnx_mac' "setjmp-after-$lang.txt"
+}
+check "including <setjmp.h> changes no predefined macro (C)" setjmp_macros qnx-clang c
+check "including <setjmp.h> changes no predefined macro (C++)" setjmp_macros qnx-clang++ c++
 {
   echo '#include <atomic.h>'
   echo 'typedef void plain(volatile unsigned *, unsigned);'
@@ -373,6 +534,26 @@ atomic_macros() {
     [[ -z "$(LC_ALL=C comm -23 before.txt after.txt)" ]]
 }
 check "including <atomic.h> changes no predefined macro" atomic_macros
+
+# <aarch64/inline.h>: README's known limitation. The header and its base helpers compile; the
+# hint forms README gives for esb, psb csync and tsb csync assemble to those instructions, and sb
+# works in a function with the target feature.
+printf '#include <aarch64/inline.h>\nvoid f(void) { isb(); dmb(); dmb_ishst(); csdb(); ssbb(); pssbb(); }\n' \
+  > "$work/inline-base.c"
+check "<aarch64/inline.h>: the base barrier helpers compile" "$bin/qnx-clang" -Werror -c inline-base.c -o inline-base.o
+inline_workarounds() {
+  local code
+  printf '%s\n' 'void hints(void) { __asm__ __volatile__("hint #16" ::: "memory"); __asm__ __volatile__("hint #17" ::: "memory"); __asm__ __volatile__("hint #18" ::: "memory"); }' \
+    '__attribute__((target("sb"))) void barrier(void) { __asm__ __volatile__("sb" ::: "memory"); }' > inline-hints.c &&
+    "$bin/qnx-clang" -Werror -c inline-hints.c -o inline-hints.o &&
+    code="$("$bin/qnx-objdump" -d inline-hints.o)" && printf '%s\n' "$code" || return 1
+  grep -qE '[[:space:]]esb$' <<< "$code" && grep -qE 'psb[[:space:]]+csync' <<< "$code" &&
+    grep -qE 'tsb[[:space:]]+csync' <<< "$code" && grep -qE '[[:space:]]sb$' <<< "$code"
+}
+check "<aarch64/inline.h>: README's replacements for esb, psb csync, tsb csync and sb" inline_workarounds
+# If the drivers ever accept esb() at -march=armv8-a, README's limitation is out of date.
+printf '#include <aarch64/inline.h>\nvoid f(void) { esb(); }\n' > "$work/inline-esb.c"
+check "<aarch64/inline.h>: esb() is still refused, as README says" fails -c inline-esb.c -o inline-esb.o
 
 # Options that change the target are refused in every mode.
 refused() {

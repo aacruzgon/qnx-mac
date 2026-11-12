@@ -56,45 +56,75 @@ for lang in c c++; do
   fi
 done
 
-# qcc -shared compiles position-independent code instead of position-independent executables.
-shared_macros() {
-  grep -E '^#define (__PIC__|__pic__|__PIE__|__pie__|__AARCH64_CMODEL_SMALL__|PIC) ' | LC_ALL=C sort
-}
+# The position-independence and code-model macros, which depend on -shared and on the last of
+# -fpic, -fPIC, -fpie, -fPIE and their -fno- forms: GCC leaves out __AARCH64_CMODEL_SMALL__ with
+# -fpic or -fpie. CMake compiles a shared library's objects with -fPIC and links with -shared.
+pic_options=("-shared" "-shared -fPIC" "-shared -fpic" "-shared -fPIE" "-shared -fno-pic" "-shared -fno-pie"
+  "-fpic" "-fPIC" "-fpie" "-fPIC -fpic" "-fpic -fPIE" "-fpic -fno-pie" "-fno-pic" "-mcmodel=small -fpic"
+  "-mcmodel=tiny" "-mcmodel=tiny -fpic")
+printf '%s\n' "${pic_options[@]}" > "$workdir/pic-options.txt"
+# The macros for each line of pic-options.txt, one line each, for qcc in the container and for
+# qnx-clang here. The options are split into words on purpose.
+cat > "$workdir/pic-macros.sh" <<'EOF'
+while IFS= read -r options; do
+  printf '%s|' "$options"
+  "$@" $options -E -dM empty.c 2>&1 | grep -E '^#define (__AARCH64_CMODEL_[A-Z_]*__|__PIC__|__pic__|__PIE__|__pie__|PIC) ' |
+    LC_ALL=C sort | tr '\n' ' '
+  echo
+done < pic-options.txt
+EOF
 (
   cd "$workdir"
-  "$root/bin/qnx-mac" container qcc -Vgcc_ntoaarch64le -shared -E -dM empty.c </dev/null > qcc-shared.txt
+  "$root/bin/qnx-mac" container sh pic-macros.sh qcc -Vgcc_ntoaarch64le </dev/null > qcc-pic.txt
+  sh pic-macros.sh "$root/bin/qnx-clang" > clang-pic.txt
 )
-"$root/bin/qnx-clang" -shared -E -dM -x c "$workdir/empty.c" > "$workdir/clang-shared.txt"
-shared_macros < "$workdir/qcc-shared.txt" > "$workdir/q"
-shared_macros < "$workdir/clang-shared.txt" > "$workdir/k"
-count="$(wc -l < "$workdir/q" | tr -d ' ')"
-if [[ "$count" -ge 3 ]] && diff -q "$workdir/q" "$workdir/k" >/dev/null; then
-  echo "abi-check: ok -shared ($count position-independence macros match qcc)"
+count="$(grep -c 'CMODEL' "$workdir/qcc-pic.txt" || true)"
+if [[ "$(wc -l < "$workdir/qcc-pic.txt" | tr -d ' ')" == "${#pic_options[@]}" && "$count" -ge 3 ]] &&
+  diff -q "$workdir/qcc-pic.txt" "$workdir/clang-pic.txt" >/dev/null; then
+  echo "abi-check: ok position-independence and code-model macros match qcc for ${#pic_options[@]} option sets"
 else
-  echo "abi-check: FAIL -shared (< qcc, > qnx-clang, $count macros)"
-  diff "$workdir/q" "$workdir/k" | grep '^[<>]' || true
+  echo "abi-check: FAIL position-independence and code-model macros (< qcc, > qnx-clang)"
+  diff "$workdir/qcc-pic.txt" "$workdir/clang-pic.txt" | grep '^[<>]' || true
   status=1
 fi
 
-# Including <atomic.h>, qnx-mac's replacement of the SDP's <aarch64/atomic.h> adds the same macros as
-# qcc's: it mustn't leave helper macros behind or change a predefined one.
-atomic_added() {
+# The headers qnx-mac replaces or wraps add the same macros as qcc's: qnx-mac's must not leave helper
+# macros behind or change a predefined one. <atomic.h> includes qnx-mac's <aarch64/atomic.h>; every
+# <setjmp.h> goes through qnx-mac's, and in C++ <csetjmp> also #undefs longjmp. <csetjmp> is compared
+# after <cstddef>, so that libc++'s configuration macros, which differ between GCC and Clang, are in
+# both sides' baseline.
+added_macros() {
   LC_ALL=C comm -13 <(LC_ALL=C sort "$1") <(LC_ALL=C sort "$2") | awk '{print $2}' | sed 's/(.*//' | LC_ALL=C sort
 }
-printf '#include <atomic.h>\n' > "$workdir/atomic.c"
-(
-  cd "$workdir"
-  "$root/bin/qnx-mac" container qcc -Vgcc_ntoaarch64le -E -dM atomic.c </dev/null > qcc-atomic.txt
-)
-"$root/bin/qnx-clang" -E -dM "$workdir/atomic.c" > "$workdir/clang-atomic.txt"
-atomic_added "$workdir/qcc-c.txt" "$workdir/qcc-atomic.txt" > "$workdir/q"
-atomic_added "$workdir/clang-c.txt" "$workdir/clang-atomic.txt" > "$workdir/k"
-count="$(wc -l < "$workdir/q" | tr -d ' ')"
-if [[ "$count" -ge 2 ]] && diff -q "$workdir/q" "$workdir/k" >/dev/null; then
-  echo "abi-check: ok <atomic.h> adds the same $count macros as qcc"
-else
-  echo "abi-check: FAIL <atomic.h> macro names (< qcc, > qnx-clang, $count added)"
-  diff "$workdir/q" "$workdir/k" | grep '^[<>]' || true
-  status=1
-fi
+# header_macros <file name> <label> <c or cpp> <minimum> <baseline lines> <lines>: one case.
+header_macros() {
+  local name="$1" label="$2" ext="$3" minimum="$4" qcc_driver=(qcc -Vgcc_ntoaarch64le) driver=qnx-clang
+  printf '%b' "$5" > "$workdir/$name-base.$ext"
+  printf '%b' "$5$6" > "$workdir/$name.$ext"
+  if [[ "$ext" == cpp ]]; then
+    qcc_driver=(q++ -Vgcc_ntoaarch64le_cxx)
+    driver=qnx-clang++
+  fi
+  (
+    cd "$workdir"
+    "$root/bin/qnx-mac" container "${qcc_driver[@]}" -E -dM "$name-base.$ext" </dev/null > "qcc-$name-base.txt"
+    "$root/bin/qnx-mac" container "${qcc_driver[@]}" -E -dM "$name.$ext" </dev/null > "qcc-$name.txt"
+  )
+  "$root/bin/$driver" -E -dM "$workdir/$name-base.$ext" > "$workdir/clang-$name-base.txt"
+  "$root/bin/$driver" -E -dM "$workdir/$name.$ext" > "$workdir/clang-$name.txt"
+  added_macros "$workdir/qcc-$name-base.txt" "$workdir/qcc-$name.txt" > "$workdir/q"
+  added_macros "$workdir/clang-$name-base.txt" "$workdir/clang-$name.txt" > "$workdir/k"
+  count="$(wc -l < "$workdir/q" | tr -d ' ')"
+  if [[ "$count" -ge "$minimum" ]] && diff -q "$workdir/q" "$workdir/k" >/dev/null; then
+    echo "abi-check: ok $label adds the same $count macros as qcc"
+  else
+    echo "abi-check: FAIL $label macro names (< qcc, > qnx-clang, $count added)"
+    diff "$workdir/q" "$workdir/k" | grep '^[<>]' || true
+    status=1
+  fi
+}
+header_macros atomic "<atomic.h>" c 2 '' '#include <atomic.h>\n'
+header_macros setjmp-c "<setjmp.h>" c 5 '' '#include <setjmp.h>\n'
+header_macros setjmp-cpp "<setjmp.h> (C++)" cpp 5 '' '#include <setjmp.h>\n'
+header_macros csetjmp "<csetjmp>" cpp 3 '#include <cstddef>\n' '#include <csetjmp>\n'
 exit $status

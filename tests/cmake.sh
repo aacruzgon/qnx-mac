@@ -6,7 +6,9 @@
 # installed.
 set -euo pipefail
 
-root="$(cd "$(dirname "$0")/.." && pwd)"
+# The physical path: the drivers and `qnx-mac env` name their own files with readlink -f, so a
+# checkout reached through a symlink must compare as the same directory.
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
 bin="$root/bin"
 toolchain="$root/share/qnx-mac/qnx-mac.toolchain.cmake"
 run_on_qnx=false
@@ -50,6 +52,11 @@ if command -v ninja >/dev/null; then
   tools_path="$(dirname "$(command -v ninja)"):$tools_path"
 fi
 clean_env=(env -i HOME="$HOME" PATH="$tools_path" TMPDIR="${TMPDIR:-/tmp}")
+# qnx-mac's own settings pass through: the toolchain file and the drivers must find the same target
+# files as $sysroot.
+for setting in QNX_MAC_HOME QNX_MAC_SYSROOT QNX_MAC_LLVM QNX_MAC_LLD; do
+  [[ -z "${!setting:-}" ]] || clean_env+=("$setting=${!setting}")
+done
 
 # qnx-mac env is how a user finds the file without knowing where qnx-mac is.
 toolchain_from_env() {
@@ -86,8 +93,23 @@ mkdir -p "$work/mac-prefix/lib/cmake/MacOnly" "$work/mac-prefix/include"
 : > "$work/mac-prefix/include/maconly.h"
 : > "$work/mac-prefix/lib/cmake/MacOnly/MacOnlyConfig.cmake"
 
+# pkg-config packages on the Mac, one for each way pkg-config could be pointed at them: the
+# environment's PKG_CONFIG_PATH and PKG_CONFIG_LIBDIR, and the prefix in CMAKE_PREFIX_PATH. The
+# toolchain file must keep all three out.
+# write_pc <file> <name>: a pkg-config file for a package whose headers are on the Mac.
+write_pc() {
+  mkdir -p "$(dirname "$1")"
+  # shellcheck disable=SC2016 # ${prefix} is pkg-config's, not the shell's
+  printf 'prefix=%s\nincludedir=${prefix}/include\n\nName: %s\nDescription: test\nVersion: 1.0\nCflags: -I${includedir}\n' \
+    "$work/mac-prefix" "$2" > "$1"
+}
+write_pc "$work/mac-pc-path/qnxmac-mac-path.pc" qnxmac-mac-path
+write_pc "$work/mac-pc-libdir/qnxmac-mac-libdir.pc" qnxmac-mac-libdir
+write_pc "$work/mac-prefix/lib/pkgconfig/qnxmac-mac-prefix.pc" qnxmac-mac-prefix
+
 configure_and_build() {
-  "${clean_env[@]}" cmake -G "$generator" -S "$root/tests/cmake" -B "$build" \
+  "${clean_env[@]}" PKG_CONFIG_PATH="$work/mac-pc-path" PKG_CONFIG_LIBDIR="$work/mac-pc-libdir" \
+    cmake -G "$generator" -S "$root/tests/cmake" -B "$build" \
     -DCMAKE_TOOLCHAIN_FILE="$toolchain" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$work/mac-prefix"
   "${clean_env[@]}" cmake --build "$build"
 }
@@ -116,6 +138,13 @@ not_found_on_the_mac() {
 
 socket_detected() {
   [[ "$(result HAVE_SOCKET_FUNCTION)" == 1 && "$(result HAVE_SOCKET_SYMBOL)" == 1 ]]
+}
+
+# Each Mac package is unfound. pkg-config must have been found, or this would prove nothing.
+no_mac_pkg_config() {
+  [[ "$(result PKG_CONFIG_FOUND)" == TRUE || "$(result PKG_CONFIG_FOUND)" == 1 ]] ||
+    { echo "pkg-config wasn't found: brew install pkgconf"; return 1; }
+  not_found_on_the_mac "MAC_PC_$1_FOUND"
 }
 
 drivers_from_toolchain() {
@@ -174,6 +203,9 @@ check_generator() {
   check "$generator: find_path in a Mac prefix finds nothing" not_found_on_the_mac MAC_PREFIX_HEADER
   check "$generator: find_package in a Mac prefix finds nothing" not_found_on_the_mac MacOnly_FOUND
   check "$generator: find_path(mach-o/dyld.h) finds nothing" not_found_on_the_mac MAC_ONLY_HEADER
+  check "$generator: pkg-config finds no package in PKG_CONFIG_PATH" no_mac_pkg_config PATH
+  check "$generator: pkg-config finds no package in PKG_CONFIG_LIBDIR" no_mac_pkg_config LIBDIR
+  check "$generator: pkg-config finds no package in a CMAKE_PREFIX_PATH prefix" no_mac_pkg_config PREFIX
   check "$generator: check_function_exists(socket) links libsocket" socket_detected
   check "$generator: the compiler and tools are qnx-mac's" drivers_from_toolchain
   check "$generator: a program without sockets has no DT_NEEDED for libsocket" no_dt_needed_socket
@@ -191,15 +223,22 @@ else
   echo "skip Ninja (ninja isn't installed)"
 fi
 
-# configure_with <setting> <build dir>: configure the project with a setting of qnx-mac's.
+# configure_with <build dir> <setting>...: configure the project with settings of qnx-mac's.
+# Settings that start with -D go to cmake, the others to its environment.
 configure_with() {
-  "${clean_env[@]}" "$1" cmake -G "Unix Makefiles" -S "$root/tests/cmake" -B "$2" \
-    -DCMAKE_TOOLCHAIN_FILE="$toolchain"
+  local dir="$1" setting settings=() options=()
+  shift
+  for setting in "$@"; do
+    if [[ "$setting" == -D* ]]; then options+=("$setting"); else settings+=("$setting"); fi
+  done
+  "${clean_env[@]}" ${settings[@]+"${settings[@]}"} cmake -G "Unix Makefiles" -S "$root/tests/cmake" -B "$dir" \
+    -DCMAKE_TOOLCHAIN_FILE="$toolchain" ${options[@]+"${options[@]}"}
 }
 
-# QNX_MAC_SYSROOT and QNX_MAC_HOME set the target files as in libexec/qnx-mac/config.sh.
+# QNX_MAC_SYSROOT and QNX_MAC_HOME set the target files as in libexec/qnx-mac/config.sh; an empty
+# QNX_MAC_SYSROOT counts as unset.
 moved_sysroot() {
-  ln -s "$sysroot" moved-sysroot && configure_with "QNX_MAC_SYSROOT=$work/moved-sysroot" moved
+  ln -s "$sysroot" moved-sysroot && configure_with moved "QNX_MAC_SYSROOT=$work/moved-sysroot"
   build="$work/moved"
   [[ "$(result SOCKET_LIBRARY)" == "$work/moved-sysroot/target/qnx/"* ]]
 }
@@ -207,15 +246,36 @@ check "QNX_MAC_SYSROOT moves the target files" moved_sysroot
 
 moved_home() {
   mkdir -p fake-home && ln -s "$sysroot" fake-home/qnx800 &&
-    configure_with "QNX_MAC_HOME=$work/fake-home" moved-home
+    configure_with moved-home "QNX_MAC_HOME=$work/fake-home" QNX_MAC_SYSROOT=
   build="$work/moved-home"
   [[ "$(result SOCKET_LIBRARY)" == "$work/fake-home/qnx800/target/qnx/"* ]]
 }
 check "QNX_MAC_HOME moves the default" moved_home
 
+# A package in the target files is found, with its paths under them. The SDP has no .pc files, so
+# this uses a copy of the sysroot made of links, with one added.
+# shellcheck disable=SC2016 # ${prefix} is pkg-config's, not the shell's
+target_pkg_config() {
+  local dir="$work/pc-sysroot/target/qnx" entry
+  mkdir -p "$dir/aarch64le/usr/lib" || return 1
+  ln -s "$sysroot/gcc" "$work/pc-sysroot/gcc" && ln -s "$sysroot/target/qnx/usr" "$dir/usr" &&
+    ln -s "$sysroot/target/qnx/aarch64le/lib" "$dir/aarch64le/lib" || return 1
+  for entry in "$sysroot/target/qnx/aarch64le/usr/lib"/*; do
+    ln -s "$entry" "$dir/aarch64le/usr/lib/" || return 1
+  done
+  mkdir -p "$dir/aarch64le/usr/lib/pkgconfig" &&
+    printf 'prefix=/usr\nincludedir=${prefix}/include/qnxmac\n\nName: t\nDescription: test\nVersion: 1.0\nCflags: -I${includedir}\n' \
+      > "$dir/aarch64le/usr/lib/pkgconfig/qnxmac-target.pc" &&
+    configure_with pc-target "QNX_MAC_SYSROOT=$work/pc-sysroot" || return 1
+  build="$work/pc-target"
+  echo "TARGET_PC_FOUND=$(result TARGET_PC_FOUND) TARGET_PC_INCLUDE_DIRS=$(result TARGET_PC_INCLUDE_DIRS)"
+  [[ "$(result TARGET_PC_FOUND)" == 1 && "$(result TARGET_PC_INCLUDE_DIRS)" == "$dir/usr/include/qnxmac" ]]
+}
+check "pkg-config finds a package in the target files" target_pkg_config
+
 missing_sysroot() {
   local log
-  log="$(configure_with "QNX_MAC_SYSROOT=$work/no-such-sysroot" bad 2>&1)" && return 1
+  log="$(configure_with bad "QNX_MAC_SYSROOT=$work/no-such-sysroot" 2>&1)" && return 1
   grep -q "QNX target files not found" <<< "$log"
 }
 check "a missing sysroot gives a clear error" missing_sysroot
@@ -229,6 +289,19 @@ if [[ "$run_on_qnx" == true ]]; then
     grep -qx 'cmake-test: cmake 42' <<< "$output"
   }
   check "the CMake program runs on QNX" run_output
+
+  # README's recipe: qnx-mac run as CMAKE_CROSSCOMPILING_EMULATOR runs try_run and
+  # check_c_source_runs on QNX, with the program's exit status and standard output.
+  emulator() {
+    # qnx-mac run needs the Mac's PATH: docker and QEMU, when no persistent VM is running.
+    configure_with emulator "PATH=$PATH" "-DCMAKE_CROSSCOMPILING_EMULATOR=$bin/qnx-mac;run" || return 1
+    build="$work/emulator"
+    grep -E '^(TRY_RUN|RUNS_)' "$build/found.txt"
+    [[ "$(result TRY_RUN_COMPILED)" == TRUE && "$(result TRY_RUN_STATUS)" == 5 &&
+      "$(result TRY_RUN_STDOUT)" == "QNX 2 first second|" && "$(result RUNS_ON_QNX)" == 1 &&
+      -z "$(result RUNS_WITH_FAILURE)" ]]
+  }
+  check "try_run and check_c_source_runs run on QNX with qnx-mac run as the emulator" emulator
 fi
 
 if [[ ${#failed[@]} -gt 0 ]]; then

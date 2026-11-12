@@ -3,6 +3,8 @@
 // exceptions, threads, thread-local storage, floating point, and QNX's own kernel calls.
 #include <cmath>
 #include <condition_variable>
+#include <csetjmp>
+#include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -163,6 +165,30 @@ bool check_clock_cycles() {
     return ClockCycles() > start && SYSPAGE_ENTRY(qtime)->cycles_per_sec > 0;
 }
 
+// <csetjmp>: QNX's setjmp() saves the signal mask and its std::longjmp() is siglongjmp(), which
+// restores it. A signal blocked after setjmp() is unblocked again after the jump.
+std::jmp_buf jump_buffer;
+volatile int jumps = 0;
+
+[[gnu::noinline]] void jump_back() {
+    std::longjmp(jump_buffer, 5);
+}
+
+bool check_setjmp() {
+    sigset_t block, current;
+    sigemptyset(&block);
+    sigaddset(&block, SIGUSR1);
+    sigprocmask(SIG_UNBLOCK, &block, nullptr);
+    int value = setjmp(jump_buffer);
+    if (value == 0) {
+        sigprocmask(SIG_BLOCK, &block, nullptr);
+        jumps = jumps + 1;
+        jump_back();
+    }
+    sigprocmask(SIG_SETMASK, nullptr, &current);
+    return value == 5 && jumps == 1 && !sigismember(&current, SIGUSR1);
+}
+
 }  // namespace
 
 int main(int, char** argv) {
@@ -179,6 +205,7 @@ int main(int, char** argv) {
     report("message-passing", check_message_passing());
     report("fifo-scheduling", check_scheduling());
     report("clock-cycles", check_clock_cycles());
+    report("setjmp-longjmp", check_setjmp());
 
     std::printf("gonogo: %s %s\n", failures == 0 ? "PASS" : "FAILED", argv[0]);
     return failures == 0 ? 0 : 1;

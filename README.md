@@ -107,10 +107,41 @@ qnx-clang main.c libfoo.so.1 -o main
 qnx-mac run --file libfoo.so.1 main
 ```
 
+As with qcc, a program can replace a C library's function with its own definition, and the
+library's own calls to it use the program's: `qnx-clang` compiles with `-fsemantic-interposition`,
+GCC's default. `qnx-clang++` doesn't, because in Clang that flag also stops the inlining of every
+`inline` and template function in a library, which GCC still inlines; it made a test library's code
+four times larger. In a C++ library compiled with `qnx-clang++`, a call to a function defined in the
+same source file may be inlined, so a program's replacement of that function isn't seen by that
+call (`__attribute__((noinline))` isn't enough: Clang still uses the return value it sees). If a C++
+library relies on such replacement, define the function in a source file of its own, or compile the
+file that calls it with `-fsemantic-interposition`.
+
 `<atomic.h>` works as it does with qcc. Its header for this CPU, `<aarch64/atomic.h>`, has inline
 assembly that GCC accepts and Clang rejects, so the drivers use their own copy,
 `share/qnx-mac/include/aarch64/atomic.h`, written with compiler builtins and at least as strong in
 memory ordering. `atomic_add()` and the other public functions are still the ones in QNX's libc.
+In the same way, `share/qnx-mac/include/setjmp.h` adds one declaration ahead of the SDP's
+`<setjmp.h>`, so that libc++'s `<csetjmp>` compiles: Clang requires the `[[noreturn]]` that
+`<csetjmp>` gives `longjmp()` on its first declaration, and GCC doesn't. `setjmp()` and `longjmp()`
+are unchanged. The other SDP headers compile with Clang as with qcc.
+
+Known limitation: four barrier helpers in the SDP's `<aarch64/inline.h>` don't compile when a
+program calls them, because their instructions belong to architecture extensions that
+`-march=armv8-a` leaves out: `esb()` (RAS), `psb_csync()` (SPE), `tsb_csync()` (trace) and `sb()`
+(speculation barrier). Including the header, and calling `isb()`, `dmb()`, `dmb_ishst()`, `csdb()`,
+`ssbb()` and `pssbb()`, work. qcc accepts the first three, and refuses `sb()` too. qnx-mac doesn't
+add those extensions, because that would change the architecture macros that must match qcc's. In
+your own code, write the first three as the hint instructions they are, which GNU as also emits and
+which do nothing on a CPU without the extension: `__asm__ __volatile__("hint #16" ::: "memory")` for
+`esb`, `"hint #17"` for `psb csync` and `"hint #18"` for `tsb csync`. `sb` runs only on CPUs that
+have it: put `__attribute__((target("sb")))` on the function that uses `__asm__ __volatile__("sb"
+::: "memory")`.
+
+Include directories are searched in qcc's order, wherever they are on the command line: `-I`, then
+`-isystem` in the order given, then libc++'s headers (C++), qnx-mac's two headers and the SDP's, then
+Clang's own, then `-idirafter`. So a header in your `-isystem` directory, such as a vendored `zlib.h`
+in a CMake `SYSTEM` include directory, replaces the SDP's of the same name, as it would with qcc.
 
 `-lpthread`, `-lrt` and `-ldl` are accepted and dropped, because QNX's libc provides those
 functions and the libraries don't exist. Set `QNX_MAC_VERBOSE=1` to see the commands that run.
@@ -420,23 +451,52 @@ The toolchain file does what a Linux-style project expects on QNX:
 
 - It uses `QNX_MAC_SYSROOT`, with the same default as the drivers. `find_library`, `find_path`,
   `find_package` and `pkg-config` find the target files and never anything on the Mac, even with
-  `CMAKE_PREFIX_PATH` pointing at a Mac directory. Programs such as `ninja` are the Mac's own.
-  To add your own target dependencies, also pass `-DCMAKE_FIND_ROOT_PATH=<dir>`.
+  `CMAKE_PREFIX_PATH`, `PKG_CONFIG_PATH` or `PKG_CONFIG_LIBDIR` pointing at a Mac directory.
+  Programs such as `ninja` are the Mac's own. To add your own target dependencies, also pass
+  `-DCMAKE_FIND_ROOT_PATH=<dir>`.
 - `-lsocket` is linked with `--as-needed` for every target, because QNX keeps the socket API in a
   library Linux projects never link. Programs that don't use sockets get no `DT_NEEDED` for it,
   and `check_function_exists(socket)` works.
 - `$<LINK_LIBRARY:WHOLE_ARCHIVE,lib>` works.
+
+`try_run`, `check_c_source_runs` and `check_cxx_source_runs` have to run a QNX program while CMake
+configures, so by default they stop configuration with `try_run() invoked in cross-compiling mode`,
+as with any cross-compiler. The usual fix is to give the results yourself: the variable a check
+sets (`-DHAVE_WORKING_THING=1`), or for `try_run` the cache variables CMake's error names. To have
+them run on QNX instead, make `qnx-mac run` CMake's emulator, after `eval "$(bin/qnx-mac env)"`:
+
+```sh
+qnx-mac vm start    # optional: each run then takes under a second instead of booting QNX
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$QNX_MAC_CMAKE_TOOLCHAIN" \
+  -DCMAKE_CROSSCOMPILING_EMULATOR="$(command -v qnx-mac);run"
+```
+
+A test program that uses the project's own shared library needs it installed next to it on QNX:
+add it to the emulator's command, as in `"$(command -v qnx-mac);run;--file;$PWD/build/libyaml.so"`.
+
+The checks then see the program's exit status and its standard output (`RUN_OUTPUT_STDOUT_VARIABLE`)
+exactly. Its standard error ends with qnx-mac's own `qnx-mac: exit status ...` line, and so does
+`RUN_OUTPUT_VARIABLE`, which holds both. A run that qnx-mac itself couldn't do (status 126, for
+example Docker not running) counts as a failing program, so check CMake's log when a check fails
+unexpectedly. Without a persistent VM, each run boots QNX, about 15 seconds. The setting also makes
+`ctest` run tests on QNX; for `ctest -j`, start the persistent VM, because one-shot runs can't share
+the VM and a second one at the same time fails as busy. It is off unless you set it.
 
 ## Verification
 
 - `tests/abi-check.sh` compares every predefined macro that decides the ABI (type sizes, alignments,
   `char` and `wchar_t` signedness, `long double` format, atomics, PIE, enum size, architecture
   features, the default language standard, QNX and language macros) with qcc's, for C and C++. All
-  137 C and 142 C++ macros match. With `-shared` it compares the position-independence macros too.
+  137 C and 142 C++ macros match. It also compares the position-independence and code-model macros
+  for 16 combinations of `-shared`, `-fpic`, `-fPIC`, `-fpie`, `-fno-pic` and `-mcmodel`, and the
+  macros that `<atomic.h>`, `<setjmp.h>` and `<csetjmp>` add.
 - `tests/driver-args.sh` and `tests/cli.sh` check argument handling, `setup`, `build` and
   `container` on the Mac, without QNX; `tests/cli.sh` uses a fake `docker`.
 - `tests/cmake.sh` builds a project with an executable, a static library, a shared library and
-  `find_library(socket)` with Makefiles and Ninja, and checks what it found and linked.
+  `find_library(socket)` with Makefiles and Ninja, and checks what it found and linked, including
+  that `pkg-config` finds a target package and none of the Mac's With `--target` (from
+  `tests/target-tests.sh`), it also runs the program on QNX, and `try_run` and
+  `check_c_source_runs` with `qnx-mac run` as the emulator.
 - `tests/editor.sh` runs `qnx-mac editor` in temporary projects and checks with `clangd --check`
   that `tests/gonogo.c`, `tests/gonogo.cpp`, `examples/hello/hello.cpp`, a resource manager, a
   pulse program, static assertions on QNX's macros and type sizes, C and C++ headers, a file of
