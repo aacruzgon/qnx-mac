@@ -1,0 +1,15 @@
+{
+   "attached_at" : "2026-01-01T00:00:00Z",
+   "baud" : 460800,
+   "device" : "/tmp/qnx-mac-golden/serial/a0",
+   "device_state" : "open",
+   "driver_device" : "/dev/vcon3",
+   "guest_device" : "/dev/ser3",
+   "kind" : "virtio",
+   "ok" : true,
+   "pid" : 4242,
+   "port" : 3,
+   "record" : "/tmp/qnx-mac-golden/serial/bridge.pcapng",
+   "reset" : false,
+   "warnings" : []
+}

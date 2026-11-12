@@ -34,6 +34,8 @@ pub enum JobResult {
     VmStart(VmStartResult),
     /// A cargo build's or test's result (`kind` is `cargo_build` or `cargo_test`).
     Cargo(CargoResult),
+    /// A serial recording's result (`kind` is `serial_record`).
+    SerialRecord(crate::serial::SerialReply<crate::serial::SerialRecorded>),
 }
 
 /// A job's result for the model, and whether qnx-mac failed to carry it out.
@@ -89,6 +91,15 @@ pub fn present(view: &JobView) -> (Option<JobResult>, Option<String>, Outcome) {
                 },
             )
         }
+        Ok(JobReport::SerialRecord(reply)) => (
+            Some(JobResult::SerialRecord(reply.clone())),
+            None,
+            if reply.ok {
+                Outcome::Done
+            } else {
+                Outcome::Failed
+            },
+        ),
         // A job cancelled before qnx-mac reported anything did what was asked.
         Err(error @ (JobError::CancelledBeforeStart | JobError::CancelledWithoutResult { .. })) => {
             (None, Some(advice::job(error)), Outcome::Done)
@@ -157,7 +168,7 @@ async fn wait_with_progress(
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JobWaitParams {
-    /// The job id that `qnx_run`, `qnx_build`, `qnx_vm_start`, `qnx_cargo_build` or `qnx_cargo_test`
+    /// The job id that `qnx_run`, `qnx_build`, `qnx_vm_start`, `qnx_cargo_build`, `qnx_cargo_test` or `qnx_serial_record`
     /// returned.
     pub job: JobId,
     /// How long to wait for it to finish before returning it still running (1 to 45).
@@ -170,7 +181,7 @@ pub struct JobWaitParams {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JobCancelParams {
-    /// The job id that `qnx_run`, `qnx_build`, `qnx_vm_start`, `qnx_cargo_build` or `qnx_cargo_test`
+    /// The job id that `qnx_run`, `qnx_build`, `qnx_vm_start`, `qnx_cargo_build`, `qnx_cargo_test` or `qnx_serial_record`
     /// returned.
     pub job: JobId,
 }

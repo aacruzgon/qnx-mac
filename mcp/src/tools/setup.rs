@@ -62,6 +62,23 @@ pub struct ServerSummary {
     pub vm_shell: Listed,
     /// Whether `qnx_debug_console` (raw GDB commands) is listed.
     pub gdb_console: Listed,
+    /// Whether the `qnx_serial_` tools (the Mac's serial devices) are listed.
+    pub serial: Listed,
+}
+
+/// A serial port in the VM, as `qnx_status` shows it; `qnx_serial_list` has the details.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct SerialSummary {
+    /// The port, 2 to 8.
+    pub port: u8,
+    /// The device a program opens on QNX.
+    pub guest_device: String,
+    /// What holds it: `bridge`, `replay`, or null if it is free.
+    pub mode: Option<crate::serial::PortMode>,
+    /// A bridge's Mac device.
+    pub device: Option<String>,
+    /// A bridge's device state: `open`, or `waiting` while it is unplugged.
+    pub device_state: Option<crate::serial::DeviceState>,
 }
 
 /// `qnx_status`'s result.
@@ -75,6 +92,8 @@ pub struct StatusOutput {
     pub jobs: Vec<JobSummary>,
     /// This server's debug sessions: open ones, and ended ones for 15 minutes.
     pub sessions: Vec<super::debug::SessionSummary>,
+    /// The persistent VM's serial ports, with `--allow-serial` and the VM running; else null.
+    pub serial: Option<Vec<SerialSummary>>,
     /// The server.
     pub server: ServerSummary,
 }
@@ -272,11 +291,17 @@ impl Server {
                 program: view.program,
             })
             .collect();
+        let serial = if context.serial == OptIn::Enabled && self.vm_running() {
+            self.serial_summary().await
+        } else {
+            None
+        };
         let output = StatusOutput {
             vm,
             vm_error,
             jobs,
             sessions: self.session_summaries(),
+            serial,
             server: ServerSummary {
                 version: VERSION.to_owned(),
                 roots: context
@@ -287,8 +312,38 @@ impl Server {
                     .collect(),
                 vm_shell: context.vm_shell.into(),
                 gdb_console: context.gdb_console.into(),
+                serial: context.serial.into(),
             },
         };
         structured(&output, Outcome::Done)
+    }
+}
+
+impl Server {
+    /// The VM's serial ports from `vm serial list`, or None if it couldn't be read.
+    async fn serial_summary(&self) -> Option<Vec<SerialSummary>> {
+        let reply = self
+            .context()
+            .qnx_mac
+            .serial::<crate::serial::SerialList>(
+                "vm serial list",
+                vec!["vm".into(), "serial".into(), "list".into(), "--json".into()],
+                crate::limits::QUICK_COMMAND_TIMEOUT,
+            )
+            .await
+            .ok()?;
+        let list = reply.result?;
+        Some(
+            list.ports
+                .into_iter()
+                .map(|port| SerialSummary {
+                    port: port.port,
+                    guest_device: port.guest_device,
+                    mode: port.mode,
+                    device: port.device,
+                    device_state: port.device_state,
+                })
+                .collect(),
+        )
     }
 }

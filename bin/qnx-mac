@@ -158,6 +158,8 @@ Usage:
                                    working directory, unless it is / or the home directory)
       --allow-vm-shell             List qnx_vm_shell, which runs commands as root on QNX
       --allow-gdb-console          List qnx_debug_console, which runs any GDB command
+      --allow-serial               List the qnx_serial_ tools, which open the Mac's serial
+                                   devices, bridge them into the VM, record and replay them
       --max-sessions <n>           Debug sessions at once (default 2, at most 4)
       --max-runs <n>               Runs in the persistent VM at once (default 4, at most 8)
       --session-idle-timeout <t>   Stop a debug session unused this long (default 30m)
@@ -167,7 +169,7 @@ Usage:
                                    claude-desktop, vscode, zed
       --scope user|project         The user's configuration (default) or the current project's
       --root <dir>                 As for serve; Claude Desktop needs one
-      --allow-vm-shell, --allow-gdb-console, --max-sessions <n>, --max-runs <n>,
+      --allow-vm-shell, --allow-gdb-console, --allow-serial, --max-sessions <n>, --max-runs <n>,
       --session-idle-timeout <t>   As for serve, written into the entry
       --print                      Print what would be written, and write nothing
       --force                      Replace a qnx-mac entry that something else wrote

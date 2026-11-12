@@ -60,6 +60,8 @@ pub struct Context {
     pub vm_shell: OptIn,
     /// Whether `qnx_debug_console` is listed.
     pub gdb_console: OptIn,
+    /// Whether the `qnx_serial_` tools are listed.
+    pub serial: OptIn,
     /// `$QNX_MAC_HOME`.
     pub qnx_mac_home: Option<PathBuf>,
 }
@@ -71,10 +73,30 @@ pub struct Server {
     router: ToolRouter<Self>,
 }
 
+/// The serial tools, which reach the user's hardware: listed only with `--allow-serial`.
+pub const SERIAL_TOOLS: [&str; 8] = [
+    "qnx_serial_list",
+    "qnx_serial_attach",
+    "qnx_serial_detach",
+    "qnx_serial_reset",
+    "qnx_serial_record",
+    "qnx_serial_info",
+    "qnx_serial_replay",
+    "qnx_serial_step",
+];
+
 /// The opt-in tools and the flags that list them.
-pub const OPT_IN_TOOLS: [(&str, &str); 2] = [
+pub const OPT_IN_TOOLS: [(&str, &str); 10] = [
     ("qnx_vm_shell", "--allow-vm-shell"),
     ("qnx_debug_console", "--allow-gdb-console"),
+    ("qnx_serial_list", "--allow-serial"),
+    ("qnx_serial_attach", "--allow-serial"),
+    ("qnx_serial_detach", "--allow-serial"),
+    ("qnx_serial_reset", "--allow-serial"),
+    ("qnx_serial_record", "--allow-serial"),
+    ("qnx_serial_info", "--allow-serial"),
+    ("qnx_serial_replay", "--allow-serial"),
+    ("qnx_serial_step", "--allow-serial"),
 ];
 
 impl Server {
@@ -86,7 +108,13 @@ impl Server {
             + Self::run_tools()
             + Self::cargo_tools()
             + Self::job_tools()
-            + Self::debug_tools();
+            + Self::debug_tools()
+            + Self::serial_tools();
+        if context.serial == OptIn::Disabled {
+            for tool in SERIAL_TOOLS {
+                router.remove_route(tool);
+            }
+        }
         if context.vm_shell == OptIn::Disabled {
             router.remove_route("qnx_vm_shell");
         }
@@ -260,6 +288,7 @@ pub fn context(options: &ServeOptions) -> Result<Context, ServeError> {
     tracing::info!(
         vm_shell = options.vm_shell.as_str(),
         gdb_console = options.gdb_console.as_str(),
+        serial = options.serial.as_str(),
         "opt-in tools"
     );
     if environment.added().is_empty() {
@@ -286,6 +315,7 @@ pub fn context(options: &ServeOptions) -> Result<Context, ServeError> {
         roots,
         vm_shell: options.vm_shell,
         gdb_console: options.gdb_console,
+        serial: options.serial,
         qnx_mac_home,
     })
 }
@@ -384,9 +414,17 @@ mod tests {
         ("qnx_debug_breakpoint", false, false, false),
         ("qnx_debug_evaluate", false, false, false),
         ("qnx_debug_console", false, true, false),
+        ("qnx_serial_list", true, false, true),
+        ("qnx_serial_attach", false, false, false),
+        ("qnx_serial_detach", false, true, true),
+        ("qnx_serial_reset", false, true, false),
+        ("qnx_serial_record", false, false, false),
+        ("qnx_serial_info", true, false, true),
+        ("qnx_serial_replay", false, false, false),
+        ("qnx_serial_step", false, false, false),
     ];
 
-    pub(crate) fn context(vm_shell: OptIn, gdb_console: OptIn) -> Arc<Context> {
+    pub(crate) fn context(vm_shell: OptIn, gdb_console: OptIn, serial: OptIn) -> Arc<Context> {
         let environment = Arc::new(Environment::from_process());
         let qnx_mac = QnxMac::new(PathBuf::from("/nonexistent/bin/qnx-mac"), environment);
         Arc::new(Context {
@@ -401,13 +439,14 @@ mod tests {
             roots: Roots::default(),
             vm_shell,
             gdb_console,
+            serial,
             qnx_mac_home: None,
         })
     }
 
     #[test]
     fn the_tools_match_the_design() {
-        let server = Server::new(context(OptIn::Enabled, OptIn::Enabled));
+        let server = Server::new(context(OptIn::Enabled, OptIn::Enabled, OptIn::Enabled));
         let tools = server.tools();
         let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
         for (name, read_only, destructive, idempotent) in ANNOTATIONS {
@@ -477,27 +516,41 @@ mod tests {
 
     #[test]
     fn opt_in_tools_are_listed_only_with_their_flags() {
-        let all: Vec<String> = Server::new(context(OptIn::Enabled, OptIn::Enabled))
+        let all: Vec<String> = Server::new(context(OptIn::Enabled, OptIn::Enabled, OptIn::Enabled))
             .tools()
             .into_iter()
             .map(|t| t.name.into_owned())
             .collect();
-        let default: Vec<String> = Server::new(context(OptIn::Disabled, OptIn::Disabled))
-            .tools()
-            .into_iter()
-            .map(|t| t.name.into_owned())
-            .collect();
+        let default: Vec<String> =
+            Server::new(context(OptIn::Disabled, OptIn::Disabled, OptIn::Disabled))
+                .tools()
+                .into_iter()
+                .map(|t| t.name.into_owned())
+                .collect();
         for (tool, _) in OPT_IN_TOOLS {
             assert!(all.contains(&tool.to_owned()));
             assert!(!default.contains(&tool.to_owned()));
         }
-        // The design's counts: 21 by default, 23 with the two opt-in tools.
-        assert_eq!((default.len(), all.len()), (21, 23));
-        let shell_only: Vec<String> = Server::new(context(OptIn::Enabled, OptIn::Disabled))
-            .tools()
-            .into_iter()
-            .map(|t| t.name.into_owned())
-            .collect();
+        // The design's counts: 21 by default, 31 with the opt-in tools (two, and eight serial ones).
+        assert_eq!((default.len(), all.len()), (21, 31));
+        let serial_only: Vec<String> =
+            Server::new(context(OptIn::Disabled, OptIn::Disabled, OptIn::Enabled))
+                .tools()
+                .into_iter()
+                .map(|t| t.name.into_owned())
+                .collect();
+        assert_eq!(serial_only.len(), 29);
+        assert!(
+            SERIAL_TOOLS
+                .iter()
+                .all(|tool| serial_only.contains(&(*tool).to_owned()))
+        );
+        let shell_only: Vec<String> =
+            Server::new(context(OptIn::Enabled, OptIn::Disabled, OptIn::Disabled))
+                .tools()
+                .into_iter()
+                .map(|t| t.name.into_owned())
+                .collect();
         assert!(
             shell_only.contains(&"qnx_vm_shell".to_owned())
                 && !shell_only.contains(&"qnx_debug_console".to_owned())

@@ -1,0 +1,9 @@
+{
+   "done" : false,
+   "ok" : true,
+   "port" : 5,
+   "position_seconds" : 0.1,
+   "remaining_packets" : 8,
+   "sent_bytes" : 16,
+   "sent_packets" : 2
+}

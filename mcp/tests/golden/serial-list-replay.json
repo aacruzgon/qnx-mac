@@ -1,0 +1,83 @@
+{
+   "devices" : [
+      {
+         "path" : "/dev/cu.usbserial-0001",
+         "port" : null,
+         "stable_name" : true
+      },
+      {
+         "path" : "/dev/cu.debug-console",
+         "port" : null,
+         "stable_name" : null
+      }
+   ],
+   "ok" : true,
+   "ports" : [
+      {
+         "attached" : false,
+         "driver_device" : "/dev/ser2",
+         "guest_device" : "/dev/ser2",
+         "kind" : "uart",
+         "port" : 2
+      },
+      {
+         "attached" : false,
+         "driver_device" : "/dev/vcon3",
+         "guest_device" : "/dev/ser3",
+         "kind" : "virtio",
+         "port" : 3
+      },
+      {
+         "attached" : false,
+         "driver_device" : "/dev/vcon4",
+         "guest_device" : "/dev/ser4",
+         "kind" : "virtio",
+         "port" : 4
+      },
+      {
+         "attached" : true,
+         "attached_at" : "2026-01-01T00:00:00Z",
+         "capture" : null,
+         "driver_device" : "/dev/vcon5",
+         "file" : "/tmp/qnx-mac-golden/serial/a0.pcapng",
+         "guest_device" : "/dev/ser5",
+         "how" : "step",
+         "interface" : 0,
+         "kind" : "virtio",
+         "late_ms_max" : 1.25,
+         "loops" : 0,
+         "mode" : "replay",
+         "pid" : 4242,
+         "port" : 5,
+         "position_seconds" : 0.1,
+         "remaining_packets" : 8,
+         "sent_bytes" : 16,
+         "sent_packets" : 2,
+         "speed" : null,
+         "stalled_seconds" : 0.5,
+         "state" : "waiting_for_step"
+      },
+      {
+         "attached" : false,
+         "driver_device" : "/dev/vcon6",
+         "guest_device" : "/dev/ser6",
+         "kind" : "virtio",
+         "port" : 6
+      },
+      {
+         "attached" : false,
+         "driver_device" : "/dev/vcon7",
+         "guest_device" : "/dev/ser7",
+         "kind" : "virtio",
+         "port" : 7
+      },
+      {
+         "attached" : false,
+         "driver_device" : "/dev/vcon8",
+         "guest_device" : "/dev/ser8",
+         "kind" : "virtio",
+         "port" : 8
+      }
+   ],
+   "vm" : "running"
+}

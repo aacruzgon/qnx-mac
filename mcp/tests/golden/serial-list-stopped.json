@@ -1,0 +1,17 @@
+{
+   "devices" : [
+      {
+         "path" : "/dev/cu.usbserial-0001",
+         "port" : null,
+         "stable_name" : true
+      },
+      {
+         "path" : "/dev/cu.debug-console",
+         "port" : null,
+         "stable_name" : null
+      }
+   ],
+   "ok" : true,
+   "ports" : [],
+   "vm" : "stopped"
+}

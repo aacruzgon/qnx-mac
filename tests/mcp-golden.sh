@@ -33,11 +33,20 @@ write() {
     my $value = $json->decode(<STDIN>);
     my %fixed = (seconds => 1.5, boot_seconds => 1.5, run_seconds => 0.5, deploy_seconds => 0.25,
                  pid => 4242, ssh_port => 2222, bytes => 9999);
+    # Values that depend on timing even when they are 0, and times of day.
+    my %always = (late_ms_max => 1.25, stalled_seconds => 0.5, attached_at => "2026-01-01T00:00:00Z",
+                  finished_at => "2026-01-01T00:00:05Z");
     sub walk {
         my ($v) = @_;
         if (ref $v eq "HASH") {
             for my $k (keys %$v) {
-                if (exists $fixed{$k} && defined $v->{$k} && !ref $v->{$k} && $v->{$k} != 0) { $v->{$k} = $fixed{$k} }
+                if (exists $always{$k} && defined $v->{$k} && !ref $v->{$k}) { $v->{$k} = $always{$k} }
+                # The Mac'"'"'s own serial devices, which differ from Mac to Mac.
+                elsif ($k eq "devices" && ref $v->{$k} eq "ARRAY") {
+                    $v->{$k} = [{ path => "/dev/cu.usbserial-0001", port => undef, stable_name => JSON::PP::true },
+                                { path => "/dev/cu.debug-console", port => undef, stable_name => undef }];
+                }
+                elsif (exists $fixed{$k} && defined $v->{$k} && !ref $v->{$k} && $v->{$k} != 0) { $v->{$k} = $fixed{$k} }
                 elsif ($k eq "diagnostics" && $v->{$k} ne "") { $v->{$k} = "(the compiler\x27s messages)" }
                 else { $v->{$k} = walk($v->{$k}) }
             }
@@ -45,6 +54,7 @@ write() {
         }
         return [map { walk($_) } @$v] if ref $v eq "ARRAY";
         $v =~ s/\Q$tmp\E/\/tmp\/qnx-mac-golden/g if defined $v && !ref $v;
+        $v =~ s/\(process \d+\)/(process 4242)/g if defined $v && !ref $v;
         return $v;
     }
     print $json->encode(walk($value));
@@ -341,6 +351,75 @@ FAKE_SHUTDOWN_HANGS=0 qm vm stop --json
 write vm-stop "$tmp/out"
 PATH="/usr/bin:/bin" qm vm start --json
 write vm-start-failed "$tmp/out"
+
+# ------------------------------------------------------------------------------------------- serial
+# vm serial and serial, with the fake QEMU of tests/serial-host.sh serving the ports and a fake board
+# (a pseudo-terminal) on the Mac.
+sd="$tmp/serial"
+mkdir -p "$sd/bin" "$sd/fake" "$sd/home" "$sd/a0.d"
+cat > "$sd/bin/docker" <<'EOF'
+#!/bin/bash
+case "$1" in
+  info) exit 0 ;;
+  image) [[ "$*" != *--format* ]] || echo sha256:fake; exit 0 ;;
+esac
+[[ "$*" == *mkqnximage* ]] || exit 0
+while [[ $# -gt 0 && "$1" != -w ]]; do shift; done
+mkdir -p "$2/output"
+echo image > "$2/output/ifs.bin"; echo disk > "$2/output/disk-qemu"; echo descriptor > "$2/output/disk-qemu.vmdk"
+EOF
+cat > "$sd/bin/ssh" <<'EOF'
+#!/bin/bash
+case "$*" in
+  *"shutdown -S reboot"*) kill "$(cat "$FAKE_DIR/qemu-pid")" 2>/dev/null; exit 255 ;;
+  *"ls -d /tmp/qnx-mac-"*) echo 0 ;;
+esac
+exit 0
+EOF
+ln -s "$root/tests/fake-serial-qemu" "$sd/bin/qemu-system-aarch64"
+chmod +x "$sd/bin/docker" "$sd/bin/ssh"
+sq() {
+  env PATH="$sd/bin:$PATH" QNX_MAC_HOME="$sd/home" FAKE_DIR="$sd/fake" FAKE_QEMU=serve FAKE_TEST_PID=$$ "$qnx_mac" "$@" > "$tmp/out" 2>/dev/null
+}
+FAKE_TEST_PID=$$ "$root/tests/fake-serial-device" "$sd/a0" "$sd/a0.d" &
+for _ in $(seq 50); do [[ -e "$sd/a0" ]] && break; sleep 0.1; done
+sq vm serial list --json
+write serial-list-stopped "$tmp/out"
+sq vm start --json
+sq vm serial attach --json "$sd/a0" --baud 460800 --record "$sd/bridge.pcapng"
+write serial-attach "$tmp/out"
+sq vm serial attach --json "$sd/a0" --port 4
+write serial-attach-refused "$tmp/out"
+sleep 1.2
+sq vm serial list --json
+write serial-list "$tmp/out"
+sq vm serial reset 3 --json
+write serial-reset-failed "$tmp/out"
+sq vm serial detach 3 --json
+write serial-detach "$tmp/out"
+perl -I"$root/libexec/qnx-mac" -MPcapng -e 'my $w = Pcapng->create($ARGV[0], merge_us => 0);
+  $w->add_interface(name => "/dev/cu.usbserial-0001", description => "A0", speed => 460800);
+  for my $i (0 .. 9) { $w->packet(0, "in", "frame $i\n", 1_700_000_000_000_000_000 + $i * 100_000_000) }
+  $w->packet(0, "out", "ping", 1_700_000_000_050_000_000);
+  $w->event(0, "recording stopped", 0, 1_700_000_001_000_000_000); $w->close' "$sd/a0.pcapng"
+sq serial info --json "$sd/a0.pcapng"
+write serial-info "$tmp/out"
+sq vm serial replay --json "$sd/a0.pcapng" --port 5 --step
+write serial-replay "$tmp/out"
+sq vm serial step 5 --packets 2 --json
+write serial-step "$tmp/out"
+sleep 1.2
+sq vm serial list --json
+write serial-list-replay "$tmp/out"
+sq vm serial detach 5 --json
+write serial-detach-replay "$tmp/out"
+sq vm serial replay --json "$sd/a0.pcapng" --port 6 --max
+for _ in $(seq 50); do [[ -e "$sd/home/vm/persistent/serial/6.last" ]] && ! [[ -e "$sd/home/vm/persistent/serial/6.state" ]] && break; sleep 0.1; done
+sq vm serial list --json
+write serial-list-last-replay "$tmp/out"
+sq vm stop --json
+sq serial record --json "$sd/a0" --output "$sd/record.pcapng" --baud 460800 --label A0 --duration 1
+write serial-record "$tmp/out"
 
 # Every file here is one this script writes: a golden left from an old case is a mistake.
 for file in "$golden"/*.json; do

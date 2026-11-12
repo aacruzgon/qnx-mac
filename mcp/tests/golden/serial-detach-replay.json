@@ -1,0 +1,17 @@
+{
+   "detached" : [
+      {
+         "capture" : null,
+         "file" : "/tmp/qnx-mac-golden/serial/a0.pcapng",
+         "late_ms_max" : 1.25,
+         "loops" : 0,
+         "mode" : "replay",
+         "port" : 5,
+         "remaining_packets" : 8,
+         "sent_bytes" : 16,
+         "sent_packets" : 2,
+         "stalled_seconds" : 0.5
+      }
+   ],
+   "ok" : true
+}

@@ -22,6 +22,8 @@ Usage:
                                    it is / or the home directory)
       --allow-vm-shell             List qnx_vm_shell, which runs commands as root on QNX
       --allow-gdb-console          List qnx_debug_console, which runs any GDB command
+      --allow-serial               List the qnx_serial_ tools, which open the Mac's serial devices
+                                   (boards on USB), bridge them into the VM, record and replay them
       --max-sessions <n>           Debug sessions at once (default 2, at most 4)
       --max-runs <n>               Runs in the persistent VM at once (default 4, at most 8)
       --session-idle-timeout <t>   Stop a debug session nobody has used for this long, such as
@@ -34,6 +36,7 @@ Usage:
       --root <dir>                 As for serve; written into a user-scope entry (repeatable)
       --allow-vm-shell             As for serve
       --allow-gdb-console          As for serve
+      --allow-serial               As for serve
       --max-sessions <n>           As for serve, written into the entry
       --max-runs <n>               As for serve, written into the entry
       --session-idle-timeout <t>   As for serve, written into the entry
@@ -88,6 +91,8 @@ pub struct ServeOptions {
     pub vm_shell: OptIn,
     /// Whether `qnx_debug_console` is listed.
     pub gdb_console: OptIn,
+    /// Whether the `qnx_serial_` tools are listed.
+    pub serial: OptIn,
     /// Debug sessions at once.
     pub max_sessions: usize,
     /// Runs in the persistent VM at once.
@@ -178,6 +183,8 @@ pub struct InstallOptions {
     pub vm_shell: OptIn,
     /// Whether the entry lists `qnx_debug_console`.
     pub gdb_console: OptIn,
+    /// Whether the entry lists the `qnx_serial_` tools.
+    pub serial: OptIn,
     /// Write or print.
     pub output: Output,
     /// Which entries to replace.
@@ -315,6 +322,7 @@ fn parse_serve(mut args: impl Iterator<Item = String>) -> Result<ServeOptions, O
         roots: Vec::new(),
         vm_shell: OptIn::Disabled,
         gdb_console: OptIn::Disabled,
+        serial: OptIn::Disabled,
         max_sessions: limits::SESSIONS_DEFAULT,
         max_runs: limits::RUNS_DEFAULT,
         session_idle_timeout: limits::SESSION_IDLE_DEFAULT,
@@ -327,6 +335,7 @@ fn parse_serve(mut args: impl Iterator<Item = String>) -> Result<ServeOptions, O
                 .push(PathBuf::from(value(&mut args, "--root")?)),
             "--allow-vm-shell" => options.vm_shell = OptIn::Enabled,
             "--allow-gdb-console" => options.gdb_console = OptIn::Enabled,
+            "--allow-serial" => options.serial = OptIn::Enabled,
             "--max-sessions" => {
                 options.max_sessions = count(
                     &value(&mut args, "--max-sessions")?,
@@ -373,6 +382,7 @@ fn parse_install(mut args: impl Iterator<Item = String>) -> Result<InstallOption
         roots: Vec::new(),
         vm_shell: OptIn::Disabled,
         gdb_console: OptIn::Disabled,
+        serial: OptIn::Disabled,
         output: Output::Write,
         replace: Replace::OwnOnly,
         limits: Vec::new(),
@@ -401,6 +411,7 @@ fn parse_install(mut args: impl Iterator<Item = String>) -> Result<InstallOption
                 .push(PathBuf::from(value(&mut args, "--root")?)),
             "--allow-vm-shell" => options.vm_shell = OptIn::Enabled,
             "--allow-gdb-console" => options.gdb_console = OptIn::Enabled,
+            "--allow-serial" => options.serial = OptIn::Enabled,
             "--print" => options.output = Output::Print,
             "--force" => options.replace = Replace::Any,
             "--max-sessions" => {
@@ -450,6 +461,7 @@ mod tests {
         assert_eq!(options.max_runs, 4);
         assert_eq!(options.session_idle_timeout, Duration::from_mins(30));
         assert_eq!(options.vm_shell, OptIn::Disabled);
+        assert_eq!(options.serial, OptIn::Disabled);
 
         let Command::Serve(options) = parse(args(&[
             "serve",
@@ -461,6 +473,7 @@ mod tests {
             "/b",
             "--allow-vm-shell",
             "--allow-gdb-console",
+            "--allow-serial",
             "--max-sessions",
             "4",
             "--max-runs",
@@ -473,8 +486,8 @@ mod tests {
         };
         assert_eq!(options.roots, [PathBuf::from("/a"), PathBuf::from("/b")]);
         assert_eq!(
-            (options.vm_shell, options.gdb_console),
-            (OptIn::Enabled, OptIn::Enabled)
+            (options.vm_shell, options.gdb_console, options.serial),
+            (OptIn::Enabled, OptIn::Enabled, OptIn::Enabled)
         );
         assert_eq!((options.max_sessions, options.max_runs), (4, 8));
         assert_eq!(options.session_idle_timeout, Duration::from_secs(90));

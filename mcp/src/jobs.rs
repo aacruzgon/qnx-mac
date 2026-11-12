@@ -40,6 +40,8 @@ pub enum JobKind {
     CargoBuild,
     /// `qnx-mac cargo test`.
     CargoTest,
+    /// `qnx-mac serial record`.
+    SerialRecord,
 }
 
 /// Where a job is in its life.
@@ -65,6 +67,8 @@ pub enum JobReport {
     VmStart(VmOutcome<VmStatus>),
     /// A cargo build's or test's result.
     Cargo(CargoReport),
+    /// A serial recording's result.
+    SerialRecord(crate::serial::SerialReply<crate::serial::SerialRecorded>),
 }
 
 /// Why a job has no report.
@@ -697,6 +701,9 @@ async fn run(
         JobKind::Build => cli::parse("build", line).map(JobReport::Build),
         JobKind::VmStart => cli::parse_vm("vm start", line).map(JobReport::VmStart),
         JobKind::CargoBuild | JobKind::CargoTest => cli::parse("cargo", line).map(JobReport::Cargo),
+        JobKind::SerialRecord => {
+            crate::serial::parse("serial record", line).map(JobReport::SerialRecord)
+        }
     };
     let report = parsed.map_err(|error| match error {
         CliError::BadResult { source, .. } => JobError::BadResult(source.to_string()),

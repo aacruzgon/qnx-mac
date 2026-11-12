@@ -178,11 +178,11 @@ sub flush {
     $self->flush_all if grep { $now - $_->{t} >= $self->{merge_ns} } values %{$self->{pending}};
 }
 
-# An event on an interface, with the bytes dropped so far.
+# An event on an interface, with the bytes dropped so far, now or at a time in nanoseconds.
 sub event {
-    my ($self, $if, $comment, $dropped) = @_;
+    my ($self, $if, $comment, $dropped, $t) = @_;
     $self->flush_all;
-    my $t = $self->now_ns;
+    $t //= $self->now_ns;
     $self->write(block(ISB, pack('VVV', $if, int($t / 2**32), $t % 2**32)
         . options(1, utf8_bytes($comment), 5, pack('Q<', $dropped // 0))));
 }
