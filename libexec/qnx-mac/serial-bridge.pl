@@ -976,7 +976,7 @@ sub cmd_replay {
     $from //= 0;
     $file = absolute($file);
     require_vm();
-    my $rec = read_recording($file);
+    my $rec = read_recording($file, index => 1);
     my @interfaces = @{$rec->{interfaces}};
     fail("$file has no interfaces: nothing to replay") unless @interfaces;
 
@@ -1001,13 +1001,19 @@ sub cmd_replay {
         push @pairs, [$i, $port];
     }
 
-    # The packets: those from the devices, of the chosen interfaces, in the chosen part, in time order.
+    # The packets: those from the devices, of the chosen interfaces, in the chosen part, in file order.
     my %port_of = map { $_->[0] => $_ } @pairs;
-    my @packets = grep {
-        $port_of{$_->{if}} && ($_->{direction} // 'in') eq 'in' && $_->{seconds} >= $from && (!defined $to || $_->{seconds} < $to)
-    } @{$rec->{packets}};
-    fail("$file has no packets from the device" . ((defined $to || $from) ? " in that part" : '') . " to replay") unless @packets;
-    my $last = $packets[-1]{seconds};
+    my (%bytes_of, %count_of);
+    my $packets = delete($rec->{packets})->filter(sub {
+        my ($seconds, $length, $if) = @_;
+        return 0 unless $port_of{$if} && $seconds >= $from && (!defined $to || $seconds < $to);
+        $bytes_of{$if} += $length;
+        $count_of{$if}++;
+        return 1;
+    });
+    my $count = $packets->count;
+    fail("$file has no packets from the device" . ((defined $to || $from) ? " in that part" : '') . " to replay") unless $count;
+    my $last = $packets->seconds($count - 1);
     my $span = defined $to ? $to - $from : $last - $from;
 
     chdir $serial_dir or fail("can't use $serial_dir: $!");
@@ -1035,6 +1041,7 @@ sub cmd_replay {
         unlink "$p->[1].state", "$p->[1].stats", "$p->[1].last";
     }
     my (%sock, @keep);
+    push @keep, eval { $packets->open_file($file) } // fail($@);
     for my $p (@pairs) {
         my $s = IO::Socket::UNIX->new(Type => SOCK_STREAM, Peer => "$p->[1].sock")
             or fail("can't connect to port $p->[1]'s socket ($serial_dir/$p->[1].sock): $!");
@@ -1052,12 +1059,8 @@ sub cmd_replay {
         push @keep, fileno $writer->{fh};
     }
     my @ports = map { $_->[1] } @pairs;
-    my %bytes_of;
-    $bytes_of{$_->{if}} += length $_->{data} for @packets;
-    my %count_of;
-    $count_of{$_->{if}}++ for @packets;
     my $attached_at = iso_time();
-    my $replay = { packets => \@packets, port_of => { map { $_->[0] => $_->[1] } @pairs }, sock => \%sock,
+    my $replay = { packets => $packets, port_of => { map { $_->[0] => $_->[1] } @pairs }, sock => \%sock,
         how => $how, speed => $speed, from => $from, span => $span, loop => $loop, ports => \@ports,
         capture => \%capture_if, writer => $writer, file => $file };
     my $pid = start_helper(\@ports,
@@ -1072,19 +1075,20 @@ sub cmd_replay {
             label => $i->{description}, packets => $count_of{$_->[0]} // 0, bytes => $bytes_of{$_->[0]} // 0)
     } @pairs;
     my $text = "replaying $file into " . join(', ', map { "port $_->[1] (" . guest_device($_->[1]) . ") from interface $_->[0]" } @pairs)
-        . ": " . scalar(@packets) . " packets over " . sprintf('%.3f', $span) . "s, "
+        . ": $count packets over " . sprintf('%.3f', $span) . "s, "
         . ($how eq 'speed' ? "at ${speed}x" : $how eq 'max' ? 'as fast as QNX reads them' : 'a step at a time (qnx-mac vm serial step ' . $ports[0] . ')')
         . ($loop ? ', in a loop' : '') . "\n";
     done(obj(ok => JSON::PP::true, ports => \@entries, mode => $how, speed => $speed,
         duration_seconds => 0 + sprintf('%.6f', $span), from_seconds => $from, to_seconds => $to, loop => bool($loop),
-        packets => scalar @packets, pid => $pid, capture => $capture, file => $file, attached_at => $attached_at), $text);
+        packets => $count, pid => $pid, capture => $capture, file => $file, attached_at => $attached_at), $text);
 }
 
 # The replay's loop: writes each packet into its port's socket when it is due, never dropping any:
 # a port whose guest doesn't read holds the replay back, which is counted as lateness and stalls.
 sub replay_loop {
     my ($r) = @_;
-    my @packets = @{$r->{packets}};
+    my $packets = $r->{packets};
+    my $total = $packets->count;
     my @ports = @{$r->{ports}};
     my %sock = %{$r->{sock}};
     my ($how, $speed, $from, $span) = @$r{qw(how speed from span)};
@@ -1105,15 +1109,16 @@ sub replay_loop {
     my $why = 'finished';
     my $next_stats = 0;
     my $finished;
+    # When packet <i> is due, at --speed.
     my $due = sub {
-        my ($p) = @_;
-        return $base + ($p->{seconds} - $from) / $speed;
+        my ($i) = @_;
+        return $base + ($packets->seconds($i) - $from) / $speed;
     };
     my $write_stats = sub {
         my %extra = @_;
         for my $port (@ports) {
             write_kv("$port.stats", state => $state, position_seconds => sprintf('%.6f', $position),
-                sent_packets => $sent_packets, sent_bytes => $sent_bytes, remaining_packets => @packets - $next,
+                sent_packets => $sent_packets, sent_bytes => $sent_bytes, remaining_packets => $total - $next,
                 late_ms_max => sprintf('%.3f', $late_max * 1000), stalled_seconds => sprintf('%.3f', $stalled),
                 loops => $loops, updated => iso_time(), %extra);
         }
@@ -1123,7 +1128,7 @@ sub replay_loop {
             my $s = shift @steps;
             ctl_reply($s->{client}, obj(ok => JSON::PP::true, port => $s->{port}, sent_packets => $sent_packets - $s->{packets0},
                 sent_bytes => $sent_bytes - $s->{bytes0}, position_seconds => 0 + sprintf('%.6f', $position),
-                remaining_packets => @packets - $next, done => bool($next >= @packets && !$r->{loop})));
+                remaining_packets => $total - $next, done => bool($next >= $total && !$r->{loop})));
         }
     };
     my $read_guests = sub {
@@ -1144,9 +1149,8 @@ sub replay_loop {
     until ($quit) {
         my $now = time;
         # Release what is due into the ports' queues; a full queue (a guest not reading) holds it back.
-        while ($next < @packets) {
-            my $p = $packets[$next];
-            my $port = $r->{port_of}{$p->{if}};
+        while ($next < $total) {
+            my $port = $r->{port_of}{$packets->interface($next)};
             my $queued = 0;
             $queued += length $_->{data} for @{$queue{$port}};
             last if $queued >= 65536;
@@ -1157,14 +1161,20 @@ sub replay_loop {
             } elsif ($how eq 'max') {
                 $when = $now;
             } else {
-                $when = $due->($p);
+                $when = $due->($next);
                 last if $when > $now;
             }
-            push @{$queue{$port}}, { data => $p->{data}, due => $when, started => 0, seconds => $p->{seconds} };
+            my $data = eval { $packets->data($next) };
+            unless (defined $data) {
+                $why = "$@" =~ s/\n$//r;
+                $quit = 'gone';
+                last;
+            }
+            push @{$queue{$port}}, { data => $data, due => $when, started => 0, seconds => $packets->seconds($next) };
             $next++;
         }
         # A loop starts the part again once the last packet has gone.
-        if ($next >= @packets && $r->{loop} && !grep { @{$queue{$_}} } @ports) {
+        if ($next >= $total && $r->{loop} && !grep { @{$queue{$_}} } @ports) {
             $loops++;
             $next = 0;
             $base += $span / $speed if $how eq 'speed';
@@ -1173,7 +1183,7 @@ sub replay_loop {
             $position = $from;
             next;
         }
-        if ($next >= @packets && !$r->{loop} && !grep { @{$queue{$_}} } @ports) {
+        if ($next >= $total && !$r->{loop} && !grep { @{$queue{$_}} } @ports) {
             $answer_steps->();
             unless ($finished) {
                 $finished = 1;
@@ -1192,11 +1202,11 @@ sub replay_loop {
         }
         vec($rin, fileno $_->[0], 1) = 1 for values %clients;
         my $timeout = 0.2;
-        if ($how eq 'speed' && $next < @packets) {
+        if ($how eq 'speed' && $next < $total) {
             # Sleep until 2 ms before the next packet is due, then wait actively.
-            my $wait = $due->($packets[$next]) - $now - 0.002;
+            my $wait = $due->($next) - $now - 0.002;
             $timeout = $wait < $timeout ? ($wait > 0 ? $wait : 0) : $timeout;
-        } elsif ($how ne 'step' && $next < @packets) {
+        } elsif ($how ne 'step' && $next < $total) {
             $timeout = 0;
         }
         if ($r->{writer}) {
@@ -1294,11 +1304,11 @@ sub replay_loop {
             my $until;
             if ($unit eq 'packets') {
                 $until = $start + int($amount) - 1;
-                $until = $#packets if $until > $#packets;
+                $until = $total - 1 if $until > $total - 1;
             } else {
-                my $target = ($start <= $#packets ? $position : $position) + $amount;
+                my $target = $position + $amount;
                 $until = $start - 1;
-                $until++ while $until + 1 <= $#packets && $packets[$until + 1]{seconds} <= $target;
+                $until++ while $until + 1 < $total && $packets->seconds($until + 1) <= $target;
                 $position = $target;
             }
             $released_until = $until if $until > $released_until;
@@ -1322,7 +1332,7 @@ sub replay_loop {
     }
     $write_stats->(ended => $why);
     my $result = encode(obj(file => $r->{file}, ports => [map { 0 + $_ } @ports], ended => $why,
-        sent_packets => $sent_packets, sent_bytes => $sent_bytes, remaining_packets => @packets - $next,
+        sent_packets => $sent_packets, sent_bytes => $sent_bytes, remaining_packets => $total - $next,
         late_ms_max => 0 + sprintf('%.3f', $late_max * 1000), stalled_seconds => 0 + sprintf('%.3f', $stalled),
         loops => $loops, finished_at => iso_time()));
     for my $port (@ports) {
@@ -1468,28 +1478,49 @@ sub cmd_record {
         error => $writer->error, interfaces => \@interfaces), $text);
 }
 
-# Reads a whole recording: its interfaces, packets and events, with times in seconds from its start
-# (the first timestamped block). Usage: read_recording(<path>) -> hash
+# Reads a recording's sections, interfaces and events, and adds up its packets without keeping them,
+# since a recording can last hours. With index => 1 it also keeps an index of the packets from the
+# devices (SerialBridge::Packets: 22 bytes each), for a replay that reads their bytes from the file as
+# it plays them. Times are in seconds from the recording's start, its first timestamped block.
+# Usage: read_recording(<path>, [index => 1]) -> hash
 sub read_recording {
-    my ($path) = @_;
-    my $r = eval { Pcapng::Reader->open($path) } or fail($@);
-    my (%rec, @blocks);
-    $rec{sections} = [];
+    my ($path, %o) = @_;
+    my $r = eval { Pcapng::Reader->open($path, offsets => 1) } or fail($@);
+    my (@sections, @events, %count, $start, $end);
+    my $packets = SerialBridge::Packets->new;
     while (my $b = $r->next_block) {
-        if ($b->{type} eq 'section') { push @{$rec{sections}}, $b }
-        elsif ($b->{type} eq 'packet' || $b->{type} eq 'event') { push @blocks, $b }
+        my $type = $b->{type};
+        if ($type eq 'section') {
+            push @sections, $b;
+            next;
+        }
+        next unless $type eq 'packet' || $type eq 'event';
+        my $t = $b->{t};
+        $start = $t if !defined $start || $t < $start;
+        $end = $t if !defined $end || $t > $end;
+        if ($type eq 'event') {
+            push @events, $b;
+            next;
+        }
+        my $direction = $b->{direction} // 'in';
+        my $c = $count{$b->{if}} //= { in_packets => 0, in_bytes => 0, out_packets => 0, out_bytes => 0 };
+        $c->{"${direction}_packets"}++;
+        $c->{"${direction}_bytes"} += $b->{length};
+        $c->{first} //= $t;
+        $c->{last} = $t;
+        $packets->add($t, $b->{offset}, $b->{length}, $b->{if}) if $o{index} && $direction eq 'in';
     }
     $r->close;
-    my ($start) = sort { $a <=> $b } map { $_->{t} } @blocks;
-    $rec{start_ns} = $start;
-    $_->{seconds} = ($_->{t} - $start) / 1e9 for @blocks;
-    $rec{packets} = [grep { $_->{type} eq 'packet' } @blocks];
-    $rec{events} = [grep { $_->{type} eq 'event' } @blocks];
-    $rec{interfaces} = $r->interfaces;
-    $rec{unknown_blocks} = $r->unknown_blocks;
-    $rec{corrupt_blocks} = $r->corrupt_blocks;
-    $rec{truncated} = $r->truncated;
-    return \%rec;
+    my $seconds = sub { return defined $_[0] ? ($_[0] - $start) / 1e9 : undef };
+    $_->{seconds} = $seconds->($_->{t}) for @events;
+    for my $c (values %count) {
+        $c->{first_seconds} = $seconds->($c->{first});
+        $c->{last_seconds} = $seconds->($c->{last});
+    }
+    $packets->{start} = $start;
+    return { sections => \@sections, interfaces => $r->interfaces, events => \@events, count => \%count,
+        start_ns => $start, duration_seconds => (defined $start ? $seconds->($end) : 0), packets => $packets,
+        unknown_blocks => $r->unknown_blocks, corrupt_blocks => $r->corrupt_blocks, truncated => $r->truncated };
 }
 
 sub cmd_info {
@@ -1507,19 +1538,15 @@ sub cmd_info {
     my $rec = read_recording($file);
     my @interfaces;
     for my $i (@{$rec->{interfaces}}) {
-        my @p = grep { $_->{if} == $i->{index} } @{$rec->{packets}};
-        my @in = grep { ($_->{direction} // 'in') eq 'in' } @p;
-        my @out = grep { ($_->{direction} // '') eq 'out' } @p;
-        my $bytes = sub { my $n = 0; $n += length $_->{data} for @_; $n };
+        my $c = $rec->{count}{$i->{index}} // {};
         push @interfaces, obj(index => $i->{index}, device => $i->{name}, label => $i->{description},
             baud => num($i->{speed}), link_type => $i->{linktype},
-            packets_from_device => scalar @in, bytes_from_device => $bytes->(@in),
-            packets_to_device => scalar @out, bytes_to_device => $bytes->(@out),
-            first_seconds => (@p ? 0 + sprintf('%.6f', $p[0]{seconds}) : undef),
-            last_seconds => (@p ? 0 + sprintf('%.6f', $p[-1]{seconds}) : undef));
+            packets_from_device => $c->{in_packets} // 0, bytes_from_device => $c->{in_bytes} // 0,
+            packets_to_device => $c->{out_packets} // 0, bytes_to_device => $c->{out_bytes} // 0,
+            first_seconds => (defined $c->{first_seconds} ? 0 + sprintf('%.6f', $c->{first_seconds}) : undef),
+            last_seconds => (defined $c->{last_seconds} ? 0 + sprintf('%.6f', $c->{last_seconds}) : undef));
     }
-    my @all = (@{$rec->{packets}}, @{$rec->{events}});
-    my ($last) = sort { $b <=> $a } map { $_->{seconds} } @all;
+    my $last = $rec->{duration_seconds};
     my @events = map { obj(interface => $_->{if}, seconds => 0 + sprintf('%.6f', $_->{seconds}),
         event => $_->{comment}, dropped => num($_->{dropped})) } @{$rec->{events}};
     my $section = $rec->{sections}[0] // {};
@@ -1542,6 +1569,62 @@ sub cmd_info {
         interfaces => \@interfaces, events => \@events, unknown_blocks => $rec->{unknown_blocks},
         truncated => bool($rec->{truncated}), corrupt_blocks => $rec->{corrupt_blocks}), $text);
 }
+
+# The packets a replay plays, in file order: for each, its time, where its bytes are in the file, how
+# many there are and its interface, packed in 22 bytes. data() reads a packet's bytes from the file.
+package SerialBridge::Packets;
+
+use constant { ENTRY => 'q<Q<Vv', SIZE => 22 };
+
+sub new { return bless { index => '', count => 0, start => 0 }, $_[0] }
+sub add {
+    my ($self, $t, $offset, $length, $if) = @_;
+    $self->{index} .= pack(ENTRY, $t, $offset, $length, $if);
+    $self->{count}++;
+}
+sub count { return $_[0]{count} }
+# A packet's time (nanoseconds since the epoch), offset, length and interface.
+sub entry { my ($self, $i) = @_; return unpack(ENTRY, substr($self->{index}, $i * SIZE, SIZE)) }
+sub seconds { my ($self, $i) = @_; return (($self->entry($i))[0] - $self->{start}) / 1e9 }
+sub interface { my ($self, $i) = @_; return ($self->entry($i))[3] }
+# Opens the recording for data(); its descriptor is kept by the helper.
+sub open_file {
+    my ($self, $path) = @_;
+    sysopen($self->{fh}, $path, Fcntl::O_RDONLY()) or die "can't read $path: $!\n";
+    $self->{path} = $path;
+    return fileno $self->{fh};
+}
+# A packet's bytes, read from the file. Dies with a message if they can't be.
+sub data {
+    my ($self, $i) = @_;
+    my (undef, $offset, $length) = $self->entry($i);
+    my $data = '';
+    sysseek($self->{fh}, $offset, 0) or die "can't read $self->{path}: $!\n";
+    while (length $data < $length) {
+        my $got = sysread($self->{fh}, $data, $length - length $data, length $data);
+        die "can't read $self->{path}: " . (defined $got ? "it is shorter than it was" : "$!") . "\n" unless $got;
+    }
+    return $data;
+}
+# The packets for which a test is true, as a new index. The test gets a packet's seconds from the
+# start, length and interface. Usage: $p->filter(sub { my ($seconds, $length, $if) = @_; ... })
+sub filter {
+    my ($self, $keep) = @_;
+    my $out = (ref $self)->new;
+    $out->{start} = $self->{start};
+    my $start = $self->{start};
+    my $index = \$self->{index};
+    for (my $at = 0; $at < length $$index; $at += SIZE) {
+        my $entry = substr($$index, $at, SIZE);
+        my ($t, undef, $length, $if) = unpack(ENTRY, $entry);
+        next unless $keep->(($t - $start) / 1e9, $length, $if);
+        $out->{index} .= $entry;
+        $out->{count}++;
+    }
+    return $out;
+}
+
+package main;
 
 my %commands = (list => \&cmd_list, attach => \&cmd_attach, detach => \&cmd_detach, reset => \&cmd_reset,
     'stop-all' => \&cmd_stop_all, count => \&cmd_count, record => \&cmd_record, info => \&cmd_info,

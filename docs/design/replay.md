@@ -126,6 +126,12 @@ bytes (above), so a board sending continuously at 460800 baud (46 KB/s) records 
 250 MB an hour; real sensor traffic is far less. Towards the device, QEMU hands the guest's writes to
 the socket a byte at a time: the spike's echo guest wrote 351 bytes in 332 chunks **[tested]**.
 
+Neither `serial info` nor a replay holds a recording in memory: `info` adds it up as it reads, and a
+replay keeps a 22-byte index entry per packet (time, file offset, length, interface) and reads each
+packet's bytes from the file as it plays it. Ten minutes at that rate (432,000 packets, 47 MB):
+`serial info` peaks at 16 MB in 1.5 s, and the replay at 36 MB while it loads (2 s), its helper then
+at 7 MB; reading the packets whole took 330 to 380 MB and 164 MB **[tested]**.
+
 So the two directions are treated differently:
 
 - **From the device**: every read is its own packet. Each one is a USB packet, the finest timing

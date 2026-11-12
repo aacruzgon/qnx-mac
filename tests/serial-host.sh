@@ -577,6 +577,21 @@ check "a stalled replay drops nothing" 614400 "$(wc -c < "$FAKE_DIR/guest/5.in" 
 check "a stalled replay says how long it was held back" yes \
   "$("$qnx_mac" vm serial list --json | perl -MJSON::PP -e 'local $/; my ($p) = grep { $_->{port} == 5 } @{decode_json(<STDIN>)->{ports}}; print $p->{last_replay}{stalled_seconds} > 0.5 ? "yes" : "no: $p->{last_replay}{stalled_seconds}"')"
 
+# A long recording isn't held in memory: serial info adds it up as it reads, and a replay keeps an
+# index and reads each packet from the file as it plays it. 150,000 packets (16 MB, about 3.5 minutes
+# at 460800 baud) took 140 MB when they were read whole.
+perl -I"$root/libexec/qnx-mac" -MPcapng -e 'my $w = Pcapng->create($ARGV[0], merge_us => 0); $w->add_interface(name => "/dev/cu.long");
+  my $chunk = "x" x 64; for my $i (0 .. 149_999) { $w->packet(0, "in", $chunk, 1_000_000_000 + $i * 1_388_889) } $w->close' "$tmp/long.pcapng"
+under() {  # Usage: under <megabytes> <bytes>
+  perl -e 'print $ARGV[1] =~ /^[0-9]+$/ && $ARGV[1] < $ARGV[0] * 1048576 ? "yes" : "no: $ARGV[1] bytes"' "$1" "$2"
+}
+check "serial info of a long recording: under 30 MB" yes \
+  "$(under 30 "$(/usr/bin/time -l "$qnx_mac" serial info --json "$tmp/long.pcapng" 2>&1 >/dev/null | awk '/maximum resident/ { print $1 }')")"
+/usr/bin/time -l "$qnx_mac" vm serial replay --json "$tmp/long.pcapng" --port 7 >"$result" 2>"$tmp/time"
+check "replay of a long recording: under 60 MB while it loads" yes "$(under 60 "$(awk '/maximum resident/ { print $1 }' "$tmp/time")")"
+check "replay of a long recording: its helper under 30 MB" yes "$(under 30 "$(($(ps -o rss= -p "$(json "$result" pid)") * 1024))")"
+"$qnx_mac" vm serial detach 7 --json >/dev/null
+
 # --capture: what the program writes back is recorded, with what was played, until detach.
 touch "$FAKE_DIR/guest/6.echo"
 replay "$tmp/synthetic.pcapng" --interface 0 --port 6 --max --capture "$tmp/capture.pcapng"

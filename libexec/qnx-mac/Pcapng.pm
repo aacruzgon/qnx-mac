@@ -233,17 +233,21 @@ sub close {
 
 package Pcapng::Reader;
 
-# Opens a recording for reading. Dies with a message if it isn't one.
+# Opens a recording for reading. Dies with a message if it isn't one. With offsets => 1, packets
+# come with the file offset and length of their bytes instead of the bytes, for a reader that keeps
+# only an index. Usage: Pcapng::Reader->open(<path>, [offsets => 1])
 sub open {
-    my ($class, $path) = @_;
+    my ($class, $path, %o) = @_;
     CORE::open(my $fh, "<", $path) or die "can't read $path: $!\n";
     binmode $fh;
     my $self = bless { fh => $fh, path => $path, interfaces => [], base => 0, sections => 0,
-        unknown_blocks => 0, corrupt_blocks => 0, truncated => 0, le => 1 }, $class;
+        unknown_blocks => 0, corrupt_blocks => 0, truncated => 0, le => 1, offsets => $o{offsets},
+        buf => '', base_at => 0, pos => 0 }, $class;
     my $head = '';
     read($fh, $head, 12);
     die "$path isn't a pcapng recording\n" unless length $head == 12 && substr($head, 0, 4) eq pack('V', Pcapng::SHB);
     seek($fh, 0, 0);
+    binmode $fh;
     return $self;
 }
 
@@ -287,39 +291,63 @@ sub to_ns {
 }
 
 # The next block of interest, as a hash: {type => 'packet', if, t, direction ('in', 'out' or
-# undef), data}, {type => 'event', if, t, comment, dropped}, {type => 'interface', ...} or
+# undef), data, or offset and length with offsets => 1}, {type => 'event', if, t, comment, dropped}, {type => 'interface', ...} or
 # {type => 'section', ...}; undef at the end. A block cut off at the end of the file ends the
 # reading and sets truncated. A block too short for what it says it holds (a packet longer than its
 # block, an option running past it, lengths that disagree) is skipped and counted in corrupt_blocks.
 sub next_block {
     my ($self) = @_;
-    my $fh = $self->{fh};
     while (1) {
-        my $head = '';
-        my $got = read($fh, $head, 8);
-        return undef if !$got;
-        if ($got < 8) { $self->{truncated} = 1; return undef }
-        my $type_le = unpack('V', substr($head, 0, 4));
+        # The file is read a mebibyte at a time: $self->{buf} holds it from file offset $self->{base_at},
+        # and the next block starts at $self->{pos} in it.
+        my $pos = $self->{pos};
+        my $head = $pos + 8 <= length $self->{buf} ? substr($self->{buf}, $pos, 8) : $self->take(8);
+        return undef unless length $head;
+        if (length $head < 8) { $self->{truncated} = 1; return undef }
+        my $at = $self->{base_at} + $self->{pos};
+        my $type_le = unpack('V', $head);
         if ($type_le == Pcapng::SHB) {
             # The byte order is the section's, from its magic.
-            my $magic = '';
-            if (read($fh, $magic, 4) != 4) { $self->{truncated} = 1; return undef }
+            my $magic = $self->take(4, 8);
+            if (length $magic != 4) { $self->{truncated} = 1; return undef }
             $self->{le} = unpack('V', $magic) == Pcapng::BYTE_ORDER_MAGIC ? 1 : 0;
-            seek($fh, -4, 1);
         }
-        my $type = $self->u32(substr($head, 0, 4));
-        my $length = $self->u32(substr($head, 4, 4));
+        my ($type, $length) = unpack($self->{le} ? 'VV' : 'NN', $head);
         if ($length < 12 || $length % 4) { $self->{truncated} = 1; return undef }
-        my $body = '';
-        my $want = $length - 8;
-        if (read($fh, $body, $want) != $want) { $self->{truncated} = 1; return undef }
-        my $block = $self->block($type, substr($body, 0, $want - 4));
-        if (!defined $block || $self->u32(substr($body, $want - 4, 4)) != $length) {
+        $pos = $self->{pos};
+        my $block = $pos + $length <= length $self->{buf} ? substr($self->{buf}, $pos, $length) : $self->take($length);
+        if (length $block != $length) { $self->{truncated} = 1; return undef }
+        $self->{pos} += $length;
+        $self->{at} = $at;
+        my $parsed = $self->block($type, substr($block, 8, $length - 12));
+        if (!defined $parsed || unpack($self->{le} ? 'V' : 'N', substr($block, $length - 4, 4)) != $length) {
             $self->{corrupt_blocks}++;
             next;
         }
-        return $block if ref $block;
+        return $parsed if ref $parsed;
     }
+}
+
+# The next <n> bytes, <skip> bytes past where the next block starts, without moving past them;
+# fewer at the end of the file.
+sub take {
+    my ($self, $n, $skip) = @_;
+    $skip //= 0;
+    my $need = $self->{pos} + $skip + $n;
+    while (length $self->{buf} < $need && !$self->{eof}) {
+        # Drop what has been read, then add a mebibyte (or what the block needs).
+        if ($self->{pos}) {
+            $self->{buf} = substr($self->{buf}, $self->{pos});
+            $self->{base_at} += $self->{pos};
+            $need -= $self->{pos};
+            $self->{pos} = 0;
+        }
+        my $want = $need - length $self->{buf};
+        $want = 1 << 20 if $want < 1 << 20;
+        my $got = read($self->{fh}, $self->{buf}, $want, length $self->{buf});
+        $self->{eof} = 1 unless $got;
+    }
+    return substr($self->{buf}, $self->{pos} + $skip, $n) // '';
 }
 
 # A block's contents: a hash for the kinds next_block returns, 0 for a block to skip, undef for one
@@ -357,23 +385,31 @@ sub block {
     }
     if ($type == Pcapng::EPB || $type == Pcapng::ISB) {
         return undef if $size < ($type == Pcapng::EPB ? 20 : 12);
-        my $if = $self->{base} + $self->u32(substr($body, 0, 4));
+        my $if = $self->{base} + unpack($self->{le} ? 'V' : 'N', $body);
         my $interface = $self->{interfaces}[$if];
         unless ($interface) { $self->{unknown_blocks}++; return 0 }
-        my $ts = ($self->u32(substr($body, 4, 4)) << 32) | $self->u32(substr($body, 8, 4));
-        my $t = to_ns($ts, $interface->{tsresol});
+        my $le = $self->{le};
+        my (undef, $hi, $lo, $caplen) = unpack($le ? 'VVVV' : 'NNNN', $body);
+        my $resol = $interface->{tsresol};
+        my $t = $resol == 9 ? ($hi << 32) | $lo : to_ns(($hi << 32) | $lo, $resol);
         if ($type == Pcapng::EPB) {
-            my $caplen = $self->u32(substr($body, 12, 4));
             my $padded = $caplen + (4 - $caplen % 4) % 4;
             return undef if 20 + $padded > $size;
-            my $options = $self->parse_options(substr($body, 20 + $padded)) or return undef;
+            # The options, inline: a packet block's are read hundreds of thousands of times.
             my $direction;
-            for my $o (@$options) {
-                next unless $o->[0] == 2 && length $o->[1] == 4;
-                my $flags = $self->u32($o->[1]) & 3;
-                $direction = $flags == 1 ? 'in' : $flags == 2 ? 'out' : undef;
+            my $at = 20 + $padded;
+            while ($at + 4 <= $size) {
+                my ($code, $len) = unpack($le ? 'vv' : 'nn', substr($body, $at, 4));
+                last if $code == 0;
+                return undef if $at + 4 + $len > $size;
+                if ($code == 2 && $len == 4) {
+                    my $flags = unpack($le ? 'V' : 'N', substr($body, $at + 4, 4)) & 3;
+                    $direction = $flags == 1 ? 'in' : $flags == 2 ? 'out' : undef;
+                }
+                $at += 4 + $len + (4 - $len % 4) % 4;
             }
-            return { type => 'packet', if => $if, t => $t, direction => $direction, data => substr($body, 20, $caplen) };
+            return { type => 'packet', if => $if, t => $t, direction => $direction, length => $caplen,
+                $self->{offsets} ? (offset => $self->{at} + 28) : (data => substr($body, 20, $caplen)) };
         }
         my $options = $self->parse_options(substr($body, 12)) or return undef;
         my %e = (type => 'event', if => $if, t => $t, dropped => 0);
