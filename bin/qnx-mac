@@ -792,9 +792,11 @@ core_console_max() {
 # The end of a one-shot run's script, for the QNX shell, once the program's status is in $s: it says
 # the program has ended, then, if a signal for which dumper writes a core ended it, waits up to 2
 # seconds for dumper's <program>-<pid>.core and writes it to the console, gzipped and in base64,
-# between markers that watch-console.pl decodes into the core store. A core too large for the
-# console, or one not wanted (--no-core), is reported as skipped. The core goes from QNX's disk
-# either way: the VM is thrown away. Usage: oneshot_core_script <token> <program name> <send 0|1>
+# between markers that watch-console.pl decodes into the core store. Each line of base64 starts with
+# a colon, so that the watcher can tell it from anything else that reaches the console meanwhile (a
+# child of the program still writing, a kernel message), which stays program output. A core too
+# large for the console, or one not wanted (--no-core), is reported as skipped. The core goes from
+# QNX's disk either way: the VM is thrown away. Usage: oneshot_core_script <token> <program name> <send 0|1>
 oneshot_core_script() {
   local token="$1" name="$2" send="$3" max pattern
   max="$(core_console_max)"
@@ -815,7 +817,7 @@ case \$s in ($pattern)
         echo "$token core-skipped \$p \$n too-large"
       else
         echo "$token core \$p \$n"
-        base64 </tmp/.qnx-mac-core.gz
+        base64 </tmp/.qnx-mac-core.gz | sed 's/^/:/'
         echo "$token core-end"
       fi
     else
@@ -1121,7 +1123,10 @@ EOF
   # as raw: QEMU rewrites the .vmdk descriptor that points at it on every boot, adding a line each
   # time, until after about twenty boots the descriptor no longer fits in its 512 bytes.
   say "booting QNX 8.0 in QEMU"
+  # The console log holds the program's output and, for a moment, its core: only its owner reads it.
+  # QEMU keeps the mode of a file that exists.
   rm -f "$vm/console.log"
+  (umask 077 && : > "$vm/console.log")
   # In a session of its own, so that Ctrl-C at the terminal reaches qnx-mac and the watcher, which
   # report it, rather than QEMU, which would just stop. The trap stops it.
   perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV or exit 127' qemu-system-aarch64 -machine virt-8.2 -cpu cortex-a710 -accel tcg -smp 2 -m 1G \
@@ -1828,7 +1833,10 @@ vm_start() {
 # SIGINT and SIGHUP even when they are ignored. vm stop, and vm start's own cleanup, stop it by pid.
 vm_start_qemu() {
   local port="$1"
+  # Programs' output reaches the console log: only its owner reads it. QEMU keeps the mode of a file
+  # that exists.
   rm -f "$VM_P/console.log"
+  (umask 077 && : > "$VM_P/console.log")
   # The serial ports' directory starts empty: a QEMU that was killed leaves its sockets, and a
   # bridge's files there belong to a VM that is gone. Mode 700, since connecting to a socket needs
   # only write permission on it.

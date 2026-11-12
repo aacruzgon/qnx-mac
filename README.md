@@ -511,7 +511,18 @@ the run's `--timeout`, and removed from QNX, whose `/data` is only 257 MB. **In 
 VM is thrown away, QNX sends the core over its console, gzipped and in base64: about 5 seconds for a
 1 MB core, with 120 seconds of its own after the program ends, so that a program that crashes just
 before its timeout still gets it. A core over 16 MB gzipped (`QNX_MAC_CORE_CONSOLE_MAX`, in
-megabytes) is left behind, and the result says so: run in the persistent VM to keep it.
+megabytes) is left behind, and the result says so: run in the persistent VM to keep it. Each line of
+the core starts with a colon, so anything else printed meanwhile, such as a child of the program
+still writing, stays the program's output and doesn't damage the core. The core's lines are taken
+out of `~/.qnx-mac/vm/console.log` once the run is over, and that log, like the persistent VM's, can
+be read only by you.
+
+The markers around the program's status and its core are plain lines on QNX's console, with a
+random token from the run's script, which the program can read (it runs as root). So a program that
+prints them on purpose can make a run report a status or a crash of its choosing, or send a file as
+its core. qnx-mac only checks what arrives: it keeps a file only if it is an ELF core file no
+larger than the size announced and the console's limit, and only as a new entry in the store; it
+never writes anywhere else, nor over another core.
 
 **The image's dumper.** Both images restart QNX's `dumper` at boot with `-I`, which puts the process
 id in a core's name (`app-2330641.core`), so that a run finds its own program's core and two crashes

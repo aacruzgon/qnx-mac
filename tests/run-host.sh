@@ -77,6 +77,11 @@ if [[ "$FAKE_QEMU" == exit:* || "$FAKE_QEMU" == unterminated || "$FAKE_QEMU" == 
       -e "s#/data/var/dumper#$FAKE_DIR/dumper#g" "$QNX_MAC_HOME/vm/payload/.qnx-mac-run" > "$FAKE_DIR/oneshot-run"
     { printf 'booting\r\n%s start\r\n' "$token"; /bin/sh "$FAKE_DIR/oneshot-run" 2>&1; printf '%s exit %s\n' "$token" "$?"; } |
       sed 's/$/\r/' > "$FAKE_DIR/oneshot-console"
+    # FAKE_CONSOLE_NOISE: other lines reach the console during the core's transfer, as from a child
+    # of the program still writing, or the kernel.
+    if [[ -n "${FAKE_CONSOLE_NOISE:-}" ]]; then
+      perl -pi -e 'if (/^:/ && $n++ % 3 == 1) { $_ .= "noise $n\r\nhello\r\nAAAA\r\n" }' "$FAKE_DIR/oneshot-console"
+    fi
     if [[ -n "${FAKE_CONSOLE_CUT:-}" ]]; then
       head -c "$FAKE_CONSOLE_CUT" "$FAKE_DIR/oneshot-console" > "$console"
       exit 1
@@ -198,11 +203,28 @@ case "${FAKE_PROG:-exit:0}" in
   big) head -c "${FAKE_BIG_BYTES:-3000000}" /dev/zero | tr '\0' x; echo; echo done >&2 ;;
   # As dumper would after a SIGSEGV: a core named after the program and its process id. The fake's
   # status is the one QNX's shell gives a program killed by SIGSEGV.
-  crash) mkdir -p "$FAKE_DIR/dumper"; { echo "core of $$"; head -c "${FAKE_CORE_BYTES:-2000}" /dev/urandom; } > "$FAKE_DIR/dumper/prog-$$.core"
+  # An ELF core's first 18 bytes (ET_CORE), then noise.
+  crash) mkdir -p "$FAKE_DIR/dumper"
+    { printf '\177ELF\002\001\001'; head -c 9 /dev/zero; printf '\004\000'; echo "core of $$"; head -c "${FAKE_CORE_BYTES:-2000}" /dev/urandom; } \
+      > "$FAKE_DIR/dumper/prog-$$.core"
     cp "$FAKE_DIR/dumper/prog-$$.core" "$FAKE_DIR/last-core"; echo "crashing"; exit 139 ;;
+  # A program that prints the run's core markers itself (it can read the run's script, which holds the
+  # token), then exits 0: with a file that isn't a core, or with more bytes than the console brings.
+  spoof:*) token="$(sed -n 's/^echo "\(qnx-mac-[0-9a-f]*\) ended .*/\1/p' "$FAKE_DIR/oneshot-run" | head -1)"
+    if [[ "${FAKE_PROG#spoof:}" == notcore ]]; then
+      printf 'not a core\n' | gzip -c > "$FAKE_DIR/spoof.gz"
+      echo "$token core 4242 $(wc -c < "$FAKE_DIR/spoof.gz" | tr -d ' ')"
+      base64 < "$FAKE_DIR/spoof.gz" | sed 's/^/:/'
+    else
+      echo "$token core 4242 99999999999"
+      echo ":AAAABBBB"
+    fi
+    echo "$token core-end"; echo "spoofed"; exit 0 ;;
 esac
 EOF
-chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog"
+# QNX's base64 writes lines of 76 characters; macOS's writes one line unless told.
+printf '#!/bin/sh\nexec /usr/bin/base64 -b 76 "$@"\n' > "$tmp/bin/base64"
+chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog" "$tmp/bin/base64"
 # Runs a command with its standard output a pipe whose reader has gone, as when a client that ran
 # qnx-mac exits. Usage: $tmp/closed-stdout <command> [args...]
 cat > "$tmp/closed-stdout" <<'EOF'
@@ -340,6 +362,30 @@ check "one-shot crash: info.json" "one-shot SIGSEGV 139 [a1,b 2] $tmp/prog /data
 check "one-shot crash: the store and the entry are private" "700 700 600 600" \
   "$(stat -f %Lp "$home/cores" "$home/cores/$id" "$home/cores/$id/core" "$home/cores/$id/info.json" | tr '\n' ' ' | sed 's/ $//')"
 check "one-shot crash: the core is gone from QNX's disk" "" "$(ls "$tmp/dumper")"
+# The core went through the console log, but stays only in the store: its lines are taken out of the
+# log, which only its owner can read.
+check "one-shot crash: the core's lines went over the console" yes "$([[ "$(grep -c '^:' "$tmp/oneshot-console")" -gt 5 ]] && echo yes || echo no)"
+check "one-shot crash: none of them stay in the console log" 0 "$(grep -c '^:' "$home/vm/console.log")"
+check "one-shot crash: the log says they were taken out" 1 "$(grep -c 'lines of a core file were taken out of this log' "$home/vm/console.log")"
+check "one-shot crash: the rest of the log stays" 1 "$(grep -c "^crashing" "$home/vm/console.log")"
+check "one-shot crash: the console log is private" 600 "$(stat -f %Lp "$home/vm/console.log")"
+# Other lines on the console during the transfer (a child of the program still writing, a kernel
+# message, even a word that is valid base64) are program output; the core arrives whole.
+FAKE_QEMU=script FAKE_PROG=crash FAKE_CONSOLE_NOISE=1 run --json "$tmp/prog"
+check "console noise during a core's transfer: the core is kept" yes "$([[ "$(core_field id)" != null ]] && echo yes || echo "no: $(core_field skipped)")"
+check "console noise during a core's transfer: it arrives intact" same "$(same_file "$tmp/last-core" "$home/cores/$(core_field id)/core")"
+check "console noise during a core's transfer: the noise is output" "$(printf 'crashing\nnoise 2\nhello\nAAAA')" "$(json_field stdout | head -4)"
+# A program can print the markers itself: what it sends is kept only if it is a core file, and a
+# size beyond the console's limit isn't even read.
+before="$(core_ids)"
+FAKE_QEMU=script FAKE_PROG=spoof:notcore run --json "$tmp/prog"
+check "a program that fakes a core: its own status" "0 null" "$status $(json_field signal)"
+check "a program that fakes a core: not kept" "null what arrived isn't a core file" "$(core_field id) $(core_field skipped)"
+check "a program that fakes a core: nothing in the store" "$before" "$(core_ids)"
+FAKE_QEMU=script FAKE_PROG=spoof:huge run --json "$tmp/prog"
+check "a program that fakes a huge core: refused" "null it was larger than the console may bring (95367.4 MB)" "$(core_field id) $(core_field skipped)"
+check "a program that fakes a huge core: its lines aren't output" spoofed "$(json_field stdout)"
+check "a program that fakes a huge core: nothing in the store" "$before" "$(core_ids)"
 # QNX_MAC_CORE_STORE puts the store elsewhere (the tests' own store, say): the core goes there, and
 # qnx-mac core reads it.
 before="$(core_ids)"
@@ -771,6 +817,7 @@ rm -rf "$home"
 FAKE_QEMU=hang vm_cmd start --json
 check "vm start succeeds" 0 "$status"
 check "vm start: valid JSON" valid "$(valid_json "$tmp/out")"
+check "vm start: the console log, with programs' output, is private" 600 "$(stat -f %Lp "$home/vm/persistent/console.log")"
 check "vm start: running" running "$(vm_field state)"
 check "vm start: built the image" true "$(json_field image_built)"
 port="$(vm_field ssh_port)"
