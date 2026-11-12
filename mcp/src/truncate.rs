@@ -17,8 +17,8 @@ pub struct Cut {
     pub omitted_bytes: usize,
 }
 
-/// Cuts `text` to about `max` bytes (the marker line comes on top): the first quarter and the last
-/// three quarters. Text within the limit is returned as it is.
+/// Cuts `text` to at most `max` bytes, the marker line included (when `max` can hold it): the first
+/// quarter and the last three quarters of what is left. Text within the limit is returned as it is.
 pub fn head_and_tail(text: &str, max: usize) -> Cut {
     if text.len() <= max {
         return Cut {
@@ -26,9 +26,10 @@ pub fn head_and_tail(text: &str, max: usize) -> Cut {
             omitted_bytes: 0,
         };
     }
-    let head_budget = max / 4;
+    let budget = max.saturating_sub(marker_room(text.len()));
+    let head_budget = budget / 4;
     let head_end = head_end(text, head_budget);
-    let tail_start = tail_start(text, max - head_budget).max(head_end);
+    let tail_start = tail_start(text, budget - head_budget).max(head_end);
     join(
         text.get(..head_end).unwrap_or_default(),
         tail_start - head_end,
@@ -56,15 +57,24 @@ fn tail_start(text: &str, budget: usize) -> usize {
     }
 }
 
+/// The most the marker line takes for at most `omitted` bytes left out, with the line end that may
+/// close the head before it.
+fn marker_room(omitted: usize) -> usize {
+    MARKER_START.len() + omitted.to_string().len() + MARKER_END.len() + 1
+}
+
+const MARKER_START: &str = "[… ";
+const MARKER_END: &str = " bytes left out by qnx-mac's MCP server …]\n";
+
 fn join(head: &str, omitted_bytes: usize, tail: &str) -> Cut {
     let mut text = String::with_capacity(head.len() + tail.len() + 64);
     text.push_str(head);
     if !head.is_empty() && !head.ends_with('\n') {
         text.push('\n');
     }
-    text.push_str("[… ");
+    text.push_str(MARKER_START);
     text.push_str(&omitted_bytes.to_string());
-    text.push_str(" bytes left out by qnx-mac's MCP server …]\n");
+    text.push_str(MARKER_END);
     text.push_str(tail);
     Cut {
         text,
@@ -132,12 +142,18 @@ impl HeadTail {
             whole.extend_from_slice(&tail);
             return head_and_tail(&String::from_utf8_lossy(&whole), self.max);
         }
-        // The middle is gone: the head's first quarter and the tail's last three quarters.
+        // The middle is gone: the head's first quarter and the tail's last three quarters. Invalid
+        // UTF-8 grows as it is replaced, so the budget is measured on the text as replaced.
         let head = String::from_utf8_lossy(&self.head);
         let tail = String::from_utf8_lossy(&tail);
-        let head_budget = self.max / 4;
+        let most_omitted = head
+            .len()
+            .saturating_add(dropped)
+            .saturating_add(tail.len());
+        let budget = self.max.saturating_sub(marker_room(most_omitted));
+        let head_budget = budget / 4;
         let head_end = head_end(&head, head_budget);
-        let tail_start = tail_start(&tail, self.max - head_budget);
+        let tail_start = tail_start(&tail, budget - head_budget);
         let omitted = (head.len() - head_end) + dropped + tail_start;
         join(
             head.get(..head_end).unwrap_or_default(),
@@ -151,6 +167,43 @@ impl HeadTail {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    proptest! {
+        /// The limit holds with the marker in it, also for invalid UTF-8, which grows as it is
+        /// replaced (the audit saw 1,078 bytes for a limit of 1,024).
+        #[test]
+        fn a_cut_stays_within_its_limit(
+            bytes in proptest::collection::vec(any::<u8>(), 0..6000),
+            max in 128_usize..2048,
+            chunk in 1_usize..700,
+        ) {
+            let text = String::from_utf8_lossy(&bytes);
+            let cut = head_and_tail(&text, max);
+            prop_assert!(cut.text.len() <= max, "{} > {max}", cut.text.len());
+            let mut streamed = HeadTail::new(max);
+            for piece in bytes.chunks(chunk) {
+                streamed.push(piece);
+            }
+            let cut = streamed.finish();
+            prop_assert!(cut.text.len() <= max, "{} > {max}", cut.text.len());
+        }
+    }
+
+    #[test]
+    fn invalid_utf8_cut_twice_stays_within_the_limit() {
+        // qnx-mac's own cut of 1,024 bytes, invalid UTF-8 that the server's read triples.
+        let mut streamed = HeadTail::new(1024);
+        streamed.push(&[0xff; 1024]);
+        streamed.push(&[b'x'; 4096]);
+        let cut = streamed.finish();
+        assert!(cut.text.len() <= 1024, "{}", cut.text.len());
+        assert!(
+            head_and_tail(&String::from_utf8_lossy(&[0xfe; 1024]), 1024)
+                .text
+                .len()
+                <= 1024
+        );
+    }
 
     #[test]
     fn short_text_is_kept() {
@@ -214,15 +267,21 @@ mod tests {
 
     #[test]
     fn a_stream_keeps_its_ends_and_counts_the_middle() {
-        let mut stream = HeadTail::new(100);
+        // A limit whose head, after the marker's room, still holds a whole line.
+        let mut stream = HeadTail::new(120);
         let line = "0123456789\n";
         for _ in 0..10_000 {
             stream.push(line.as_bytes());
         }
         let cut = stream.finish();
         let kept: usize = cut.text.lines().filter(|l| *l == "0123456789").count() * line.len();
-        assert_eq!(kept + cut.omitted_bytes, 10_000 * line.len());
-        assert!(kept <= 100, "{kept}");
+        assert_eq!(
+            kept + cut.omitted_bytes,
+            10_000 * line.len(),
+            "{:?}",
+            cut.text
+        );
+        assert!(kept <= 120, "{kept}");
         assert!(
             cut.text.starts_with(line) && cut.text.ends_with(line),
             "{}",
