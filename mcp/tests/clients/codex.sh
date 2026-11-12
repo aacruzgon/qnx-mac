@@ -27,10 +27,16 @@ out="$(cd "$root" && CODEX_HOME="$work/codex" "$root/bin/qnx-mac" mcp install --
 check "a second install replaces its own entry" "Added global MCP server 'qnx-mac'" "$out"
 
 if [[ "${QNX_MAC_MCP_CLIENT_TESTS:-0}" == 1 ]]; then
-  answer="$(cd "$root" && CODEX_HOME="$work/codex" codex exec -s read-only --skip-git-repo-check \
+  # The person's own Codex home, which has their sign-in, with the server given by -c overrides
+  # only: nothing is written there.
+  version="$(grep -m1 '^version' "$root/mcp/Cargo.toml" | sed 's/.*"\(.*\)"/\1/')"
+  answer="$(cd "$root" && codex exec -s read-only --skip-git-repo-check \
+    -c "mcp_servers.qnx-mac.command=\"$root/bin/qnx-mac\"" \
+    -c "mcp_servers.qnx-mac.args=[\"mcp\", \"serve\", \"--root\", \"$root\"]" \
     -c 'mcp_servers.qnx-mac.default_tools_approval_mode="approve"' \
-    "Call the qnx_status tool of the qnx-mac MCP server and answer with one line: the VM's state as it reports it, like 'VM=stopped'." 2>&1)"
-  check "codex called qnx_status" "VM=" "$answer"
+    "Call the qnx_status tool of the qnx-mac MCP server and answer with one line: SERVER= followed by the server version it reports." </dev/null 2>&1)"
+  echo "codex said: $(tail -3 <<< "$answer")"
+  check "codex called qnx_status and read its result" "SERVER=$version" "$answer"
 else
   echo "skipped codex exec: set QNX_MAC_MCP_CLIENT_TESTS=1 (uses the account's tokens)"
 fi
