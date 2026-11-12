@@ -370,7 +370,8 @@ print(c["type"], c["request"], c["MIMode"], c["miDebuggerPath"], "custom-steps-"
 }
 check "--vscode writes launch.json: cppdbg, the wrapper, the program prompted for" vscode_launch_file
 # The second configuration opens a core: its id (latest by default) goes to the wrapper as --core,
-# and nothing is run once GDB is ready.
+# and nothing is run once GDB is ready. coreDumpPath makes the C/C++ extension report the core's
+# program stopped, so that VS Code shows its stack (tests/vscode-core.sh drives the extension).
 vscode_core_launch() {
   # shellcheck disable=SC2016  # VS Code's own variables
   local program='${workspaceFolder}/${input:qnxProgram}' cfg
@@ -379,8 +380,8 @@ import json, sys
 d = json.load(sys.stdin)
 c = d["configurations"][1]
 core = [i for i in d["inputs"] if i["id"] == "qnxCore"][0]
-print(c["name"], "|", c["type"], c["request"], c["miDebuggerPath"], c["miDebuggerArgs"], c["launchCompleteCommand"], c.get("targetArchitecture"), "miDebuggerServerAddress" in c, core["type"], core["default"])')"
-  [[ "$cfg" == "QNX: open a core file | cppdbg launch $root/bin/qnx-gdb --core \"\${input:qnxCore}\" \"$program\" None arm64 False promptString latest" ]] ||
+print(c["name"], "|", c["type"], c["request"], c["miDebuggerPath"], c["miDebuggerArgs"], c.get("coreDumpPath"), c["launchCompleteCommand"], c.get("targetArchitecture"), "miDebuggerServerAddress" in c, core["type"], core["default"])')"
+  [[ "$cfg" == "QNX: open a core file | cppdbg launch $root/bin/qnx-gdb --core \"\${input:qnxCore}\" \"$program\" $program None arm64 False promptString latest" ]] ||
     { echo "configuration: $cfg"; return 1; }
 }
 check "--vscode's launch.json opens a core file by its id" vscode_core_launch

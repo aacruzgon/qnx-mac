@@ -3028,8 +3028,12 @@ vscode_extensions() {
 # without one it gives up at once ("Specified argument was out of the range of valid values.
 # (Parameter 'arch')"). arm64 is the program's architecture, QNX's aarch64le, not the Mac's.
 # The second configuration opens a core file: bin/qnx-gdb takes a kept core's id (or latest) for
-# --core and opens it with the binary kept with it, and nothing is run afterwards (no
-# launchCompleteCommand); the extension still wants an existing "program", which it reads locally.
+# --core and opens it with the binary kept with it. coreDumpPath is what makes the extension treat the
+# session as a core's: it runs nothing, and once its setup commands are done it reports the program
+# stopped (as GDB has no *stopped record to give for a core) and asks for the threads and the stack.
+# Without it, VS Code shows the program running, with no stack. With custom setup commands the
+# extension never loads coreDumpPath itself (no -target-select core); it only checks that the file
+# exists, so it names the program, which must exist anyway, while qnx-gdb opens the core asked for.
 vscode_launch() {
   # shellcheck disable=SC2016  # VS Code's own variables
   local wrapper program='${workspaceFolder}/${input:qnxProgram}'
@@ -3069,6 +3073,7 @@ vscode_launch() {
       "MIMode": "gdb",
       "miDebuggerPath": $wrapper,
       "miDebuggerArgs": "--core \"\${input:qnxCore}\" \"$program\"",
+      "coreDumpPath": "$program",
       "targetArchitecture": "arm64",
       "customLaunchSetupCommands": [{"text": "-gdb-set confirm off"}],
       "launchCompleteCommand": "None",

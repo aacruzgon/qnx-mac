@@ -267,8 +267,13 @@ Besides the `.clangd`, it writes two files in `.vscode`:
 - `launch.json` has a "QNX: debug a program" configuration (see [Debugging](#debugging)), and "QNX:
   open a core file", which asks for a core's id from `qnx-mac core list` (default `latest`) and
   opens it at the crash with the binary that crashed, kept with it, with no VM; the program it also
-  asks for is used only for a core pulled from QNX, which has none. Continue and Step are refused
-  for a core, as GDB refuses them.
+  asks for is used only for a core pulled from QNX, which has none. The session starts stopped at
+  the crash, with the Call Stack, the variables and the source line shown. Continue and Step are
+  refused for a core, as GDB refuses them, and Stop ends the session (the Debug Console then says the
+  program "exited with code 42", the extension's own placeholder for a core). The configuration's
+  `coreDumpPath` is what makes the extension treat the session as a core's: without it, VS Code
+  shows the program running and never asks for its stack. It names the program, since the extension
+  only checks that the file exists, and `qnx-gdb` opens the core you asked for.
 
 VS Code has to trust the folder. In Restricted Mode, it runs neither the clangd extension nor the
 workspace settings, and a status bar showing no errors means nothing has been checked.
@@ -427,9 +432,10 @@ On macOS the extension checks that the GDB it starts is code-signed (`codesign -
 `qnx-gdb` is a shell script, so the Debug Console starts with "WARNING: Debugger executable
 '…/bin/qnx-gdb' is not signed. As a result, debugging may not work properly." It is only a message:
 no dialog, and nothing is blocked. It is meant for a GDB that debugs Mac programs, which macOS
-allows only when signed; this GDB runs in a container and debugs a program on QNX. If the launch
-fails for another reason, the extension shows the warning with that error, so read past it to the
-error.
+allows only when signed; this GDB runs in a container and debugs a program on QNX. No launch setting
+turns it off: the extension checks every GDB it starts itself, and skips the check only for LLDB
+(`"MIMode": "lldb"`) or a `pipeTransport`, neither of which fits. If the launch fails for another
+reason, the extension shows the warning with that error, so read past it to the error.
 
 The Call Stack lists the program's threads by their QNX thread ids, as `[1]`, `[2]` and so on:
 GDB calls a QNX thread `pid P tid T`, a form the extension doesn't read and for which it would make
@@ -1042,6 +1048,10 @@ so that `list` in a std frame shows its lines.
   crashes at once, a binary whose build ID differs), a path with a space, MI and DAP spoken as an editor speaks them, VS Code's own launch sequence
   replayed from its debugger's source, two sessions at once, that `pdebug` can't be reached from the
   Mac, `--env`, a Rust program's threads and pretty-printed `Vec`, and cleanup however a session ends.
+  `tests/vscode-core.sh` drives the Microsoft C/C++ extension's own debug adapter (`OpenDebugAD7`) with
+  the "QNX: open a core file" configuration, as VS Code does, on a real crash: the session must stop,
+  show `main` at the crash's line with its source and variables, and leave nothing behind. It is
+  skipped when the extension isn't installed.
 
 ## Status
 
