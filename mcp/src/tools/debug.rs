@@ -11,6 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{in_range, round_seconds};
+use crate::core::{CoreEntry, CoreList};
 use crate::debug::machine::{
     BreakpointAction, BreakpointSpec, Cleanup, EndReason, Ended, Generation, Inspect, Lifetime,
     Mode, Outcome as SessionOutcome, Phase, ProgramFate, Refusal, Request, ResumeAction, Snapshot,
@@ -199,11 +200,12 @@ const fn default_memory_bytes() -> u64 {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StartParams {
-    /// `launch` (default), `attach` (needs `pid`) or `core` (needs `core`).
+    /// `launch` (default), `attach` (needs `pid`) or `core` (needs `core_id` or `core`).
     #[serde(default)]
     pub mode: ModeParam,
-    /// The program, inside a root: built with -g (and -O0) for sources and variables.
-    pub program: String,
+    /// The program, inside a root: built with -g (and -O0) for sources and variables. Not needed
+    /// with `core_id`, which opens the kept copy of the binary that crashed.
+    pub program: Option<String>,
     /// Arguments for a launched program. qnx-mac refuses an empty one, one starting with <, > or 2>,
     /// and control characters.
     #[serde(default)]
@@ -217,8 +219,11 @@ pub struct StartParams {
     /// For attach: the process on QNX, from `qnx_vm_processes`.
     pub pid: Option<u32>,
     /// For core: a core file inside a root, or an absolute path on QNX such as
-    /// /data/var/dumper/app.core.
+    /// /data/var/dumper/app.core. `core_id` is simpler for a crash from `qnx_run`.
     pub core: Option<String>,
+    /// For core: a kept core's id, from `qnx_run`'s `core` or `qnx_core_list`, or `latest`. Opens
+    /// it with the binary that crashed, kept with it, and needs no VM.
+    pub core_id: Option<String>,
     /// For launch: locations to break at before the program starts (`function`, `file:line`,
     /// `*address`), at most 32; ones in shared libraries not loaded yet are kept pending.
     #[serde(default)]
@@ -809,7 +814,14 @@ impl Server {
             Ok(wait) => wait,
             Err(error) => return refusal(format!("{error}.")),
         };
-        let spec = match self.start_spec(&params) {
+        let kept = match &params.core_id {
+            Some(id) => match self.kept_core(id).await {
+                Ok(entry) => Some(entry),
+                Err(message) => return refusal(message),
+            },
+            None => None,
+        };
+        let spec = match self.start_spec(&params, kept.as_ref()) {
             Ok(spec) => spec,
             Err(message) => return refusal(message),
         };
@@ -1337,8 +1349,36 @@ fn breakpoint_action(params: &BreakpointParams) -> Result<BreakpointAction, Stri
 }
 
 impl Server {
-    /// The session to start for `qnx_debug_start`'s parameters, or why not.
-    fn start_spec(&self, params: &StartParams) -> Result<StartSpec, String> {
+    /// The kept core an id names: an id from `qnx_core_list`, a unique start of one, or `latest`.
+    async fn kept_core(&self, id: &str) -> Result<CoreEntry, String> {
+        if id.is_empty() || id.chars().any(char::is_control) {
+            return Err("core_id must be an id from qnx_core_list.".to_owned());
+        }
+        let reply = self
+            .context()
+            .qnx_mac
+            .core::<CoreList>(
+                "core list",
+                vec!["core".into(), "list".into(), "--json".into()],
+                super::core::QUICK_TIMEOUT,
+            )
+            .await
+            .map_err(|error| super::advice::cli(&error))?;
+        let (true, Some(list)) = (reply.ok, reply.result) else {
+            return Err(reply
+                .error
+                .unwrap_or_else(|| "qnx-mac core list failed.".to_owned()));
+        };
+        super::core::find(&list.cores, id).cloned()
+    }
+
+    /// The session to start for `qnx_debug_start`'s parameters, with the kept core `core_id`
+    /// names, or why not.
+    fn start_spec(
+        &self,
+        params: &StartParams,
+        kept: Option<&CoreEntry>,
+    ) -> Result<StartSpec, String> {
         let context = self.context();
         let roots = &context.roots;
         let path = |what, path: &str| {
@@ -1346,7 +1386,23 @@ impl Server {
                 .check(what, path, None, Use::ExistingFile)
                 .map_err(|error| super::advice::path(&error, roots))
         };
-        let program = path("the program", &params.program)?;
+        if params.core_id.is_some() && !matches!(params.mode, ModeParam::Core) {
+            return Err("core_id is for mode core.".to_owned());
+        }
+        // A kept core's binary comes from qnx-mac's core store, outside the roots, and only by id.
+        let program = match (&params.program, kept) {
+            (Some(program), _) => path("the program", program)?,
+            (None, Some(entry)) => match &entry.binary {
+                Some(binary) => std::path::PathBuf::from(binary),
+                None => {
+                    return Err(format!(
+                        "The core {} was pulled from QNX without its binary: give program, the binary that crashed (its build ID is checked against the core's).",
+                        entry.id
+                    ));
+                }
+            },
+            (None, None) => return Err("program is needed, except with core_id.".to_owned()),
+        };
         if params.files.len() > limits::FILES_MAX {
             return Err(format!(
                 "{} files were given; at most {} are installed.",
@@ -1436,13 +1492,39 @@ impl Server {
                 Mode::Attach
             }
             ModeParam::Core => {
-                let Some(core) = &params.core else {
-                    return Err("Mode core needs core, the core file.".to_owned());
-                };
                 if !params.args.is_empty() || !params.breakpoints.is_empty() || params.pid.is_some()
                 {
                     return Err("A core file takes no args, breakpoints or pid.".to_owned());
                 }
+                if let Some(entry) = kept {
+                    if params.core.is_some() {
+                        return Err("Give core_id or core, not both.".to_owned());
+                    }
+                    if params.program.is_none() {
+                        for file in &entry.files {
+                            args.push("--file".to_owned());
+                            args.push(file.clone());
+                        }
+                    }
+                    args.push("--core".to_owned());
+                    args.push(entry.core.clone());
+                    args.push(program.display().to_string());
+                    return Ok(StartSpec {
+                        mode: Mode::Core,
+                        info: SessionInfo {
+                            mode: ModeName::Core,
+                            program: program.display().to_string(),
+                            pid: None,
+                        },
+                        args,
+                    });
+                }
+                let Some(core) = &params.core else {
+                    return Err(
+                        "Mode core needs core_id (from qnx_run or qnx_core_list) or core, the core file."
+                            .to_owned(),
+                    );
+                };
                 if core.chars().any(char::is_control) {
                     return Err("The core path contains a control character.".to_owned());
                 }

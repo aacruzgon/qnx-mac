@@ -1,0 +1,20 @@
+{
+   "bytes_total" : 19999,
+   "cores" : [
+      {
+         "binary" : "/tmp/qnx-mac-golden/home/cores/prog-20260101-000000-4242/program/prog",
+         "bytes" : 9999,
+         "core" : "/tmp/qnx-mac-golden/home/cores/prog-20260101-000000-4242/core",
+         "created" : "2026-01-01T00:00:00+0000",
+         "files" : [],
+         "has_binary" : true,
+         "id" : "prog-20260101-000000-4242",
+         "pid" : 4242,
+         "program" : "/tmp/qnx-mac-golden/prog",
+         "signal" : "SIGSEGV",
+         "vm" : "persistent"
+      }
+   ],
+   "ok" : true,
+   "store" : "/tmp/qnx-mac-golden/home/cores"
+}

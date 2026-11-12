@@ -11,6 +11,7 @@
 pub mod build_args;
 pub mod cli;
 pub mod convert;
+pub mod core;
 pub mod deadline;
 pub mod debug;
 pub mod ids;

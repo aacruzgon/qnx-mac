@@ -42,6 +42,8 @@ call qnx_job_wait (jobs) or qnx_debug_wait (debug sessions) again.
 qnx_debug_start and the other qnx_debug_ tools, and end every debug session with qnx_debug_stop.
 - Rust: build a cargo project with qnx_cargo_build and run its tests on QNX with qnx_cargo_test; \
 its programs then go to qnx_run and qnx_debug_start like any other.
+- A crash in qnx_run keeps its core file: when the result's core has an id, qnx_core_show with it \
+gives every thread's stack, and qnx_debug_start with mode core and core_id opens it in GDB.
 - Paths must be inside the server's root directories (qnx_status lists them).
 - qnx-mac setup installs the QNX SDP with the user's myQNX login: only the user runs it, never you.";
 
@@ -109,6 +111,7 @@ impl Server {
             + Self::cargo_tools()
             + Self::job_tools()
             + Self::debug_tools()
+            + Self::core_tools()
             + Self::serial_tools();
         if context.serial == OptIn::Disabled {
             for tool in SERIAL_TOOLS {
@@ -414,6 +417,9 @@ mod tests {
         ("qnx_debug_breakpoint", false, false, false),
         ("qnx_debug_evaluate", false, false, false),
         ("qnx_debug_console", false, true, false),
+        ("qnx_core_list", true, false, true),
+        ("qnx_core_show", true, false, true),
+        ("qnx_core_delete", false, true, true),
         ("qnx_serial_list", true, false, true),
         ("qnx_serial_attach", false, false, false),
         ("qnx_serial_detach", false, true, true),
@@ -531,15 +537,15 @@ mod tests {
             assert!(all.contains(&tool.to_owned()));
             assert!(!default.contains(&tool.to_owned()));
         }
-        // The design's counts: 21 by default, 31 with the opt-in tools (two, and eight serial ones).
-        assert_eq!((default.len(), all.len()), (21, 31));
+        // The design's counts: 24 by default, 34 with the opt-in tools (two, and eight serial ones).
+        assert_eq!((default.len(), all.len()), (24, 34));
         let serial_only: Vec<String> =
             Server::new(context(OptIn::Disabled, OptIn::Disabled, OptIn::Enabled))
                 .tools()
                 .into_iter()
                 .map(|t| t.name.into_owned())
                 .collect();
-        assert_eq!(serial_only.len(), 29);
+        assert_eq!(serial_only.len(), 32);
         assert!(
             SERIAL_TOOLS
                 .iter()
