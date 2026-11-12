@@ -495,6 +495,16 @@ contains "core, another binary: says which" "$program (build ID $(build_id "$pro
 contains "core, another binary: says how to go on" "add --force" "$tmp/err"
 check "core, another binary: GDB doesn't run" "" "$(cat "$tmp/session.gdb" 2>/dev/null)"
 check "core, another binary: recorded as a mismatch" mismatch "$(cat "$tmp/check")"
+# A core that dumper -H wrote without the process's memory: writable segments with nothing in the
+# file (here an ELF core with 2 MB of them, and one page written).
+perl -e 'print pack("a4 C5 x7 v v V Q Q Q V v6", "\x7fELF", 2, 1, 1, 0, 0, 4, 183, 1, 0, 64, 0, 0, 64, 56, 2, 0, 0, 0),
+  pack("V V Q6", 1, 6, 0x1000, 0x10000, 0, 0, 0x200000, 0x1000), pack("V V Q6", 1, 6, 0x1000, 0x400000, 0, 0x1000, 0x1000, 0x1000),
+  "\0" x (0x2000 - 176)' > "$tmp/no-memory.core"
+coreinfo_says "$(build_id "$program")"
+FAKE_GDB=exit:0 debug --core "$tmp/no-memory.core" "$program"
+check "core without its memory: GDB runs" 0 "$status"
+contains "core without its memory: a warning" "warning: the core leaves out 2.0 MB of the process's memory: dumper writes only the stacks of a process using more than 128M (-H)" "$tmp/err"
+coreinfo_says 5b3306fe0000000000000000000000ff
 FAKE_GDB=exit:0 debug --force --core "$tmp/checked.core" "$program"
 check "core, another binary, --force: GDB runs" 0 "$status"
 contains "core, another binary, --force: a warning" "warning: $program (build ID" "$tmp/err"

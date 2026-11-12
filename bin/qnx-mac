@@ -2425,7 +2425,23 @@ debug_check_core() {
     fi
     debug_check_libraries "$(printf '%s\n' "$ids" | tail -n +2)"
   fi
+  debug_check_core_memory
   [[ -z "${QNX_MAC_DEBUG_CORE_CHECK_FILE:-}" ]] || echo "$result" > "$QNX_MAC_DEBUG_CORE_CHECK_FILE"
+}
+
+# Warns when the core leaves out memory the process had: dumper -H writes only the stacks of a process
+# using more than its limit, and the rest shows as writable segments with nothing in the file (a core
+# written whole has none). GDB still gives every thread's backtrace, but values on the heap, and in
+# the program's data, can't be read.
+debug_check_core_memory() {
+  local missing
+  missing="$("$QNX_MAC_LLVM/bin/llvm-readelf" -l "$DEBUG_CORE" 2>/dev/null | perl -ne '
+    my ($file, $memory, $flags) = /^\s*LOAD\s+\S+\s+\S+\s+\S+\s+(0x[0-9a-f]+)\s+(0x[0-9a-f]+)\s+(.*?)\s+0x/ or next;
+    $m += hex $memory if hex($file) == 0 && $flags =~ /W/;
+    END { printf "%d", $m // 0 }')" || missing=0
+  [[ "$missing" =~ ^[0-9]+$ && "$missing" -ge 1048576 ]] || return 0
+  printf "qnx-mac: warning: the core leaves out %s MB of the process's memory: dumper writes only the stacks of a process using more than %s (-H), so the backtrace reads, but values on the heap don't\n" \
+    "$(perl -e 'printf "%.1f", $ARGV[0] / 1048576' "$missing")" "$VM_CORE_MAX_MEMORY" >&2
 }
 
 # Warns about QNX's libraries whose build ID in the core isn't that of the Mac's copy: a --file of

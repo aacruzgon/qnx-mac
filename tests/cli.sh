@@ -290,6 +290,8 @@ print qq(~"Program terminated with signal SIGSEGV, Segmentation fault.\\n"\n~"wa
 while (my $line = <STDIN>) {
     if ($line =~ /^-thread-info/) {
         print qq(^done,threads=[{id="1",target-id="Thread 1",frame={level="0",func="SignalKill"},state="stopped"},{id="2",target-id="Thread 2",name="worker \\"w\\"",state="stopped"}],current-thread-id="1"\n(gdb) \n);
+    } elsif ($line =~ /^-stack-list-frames --thread 1 / && $ENV{FAKE_SHOW_STRIPPED}) {
+        print qq(^done,stack=[frame={level="0",addr="0x0000004989edc288",func="??"},frame={level="1",addr="0x0000002e428ce8a0",func="??"}]\n(gdb) \n);
     } elsif ($line =~ /^-stack-list-frames --thread 1 /) {
         print qq(^done,stack=[frame={level="0",addr="0x0000004989edc288",func="SignalKill",file="/builds/lib/c/SignalKill.S",fullname="/builds/lib/c/SignalKill.S",line="7",arch="aarch64"},frame={level="1",addr="0x0000002e428ce8a0",func="main",file="tests/debug/threads.cpp",fullname="/w/tests/debug/threads.cpp",line="49",arch="aarch64"}]\n(gdb) \n);
     } elsif ($line =~ /^-stack-list-frames --thread 2 0 (\d+)/) {
@@ -333,6 +335,13 @@ chmod +x "$work/broken-qnx-mac"
 show 1 50 "$work/broken-qnx-mac" latest >"$out" 2>&1
 [[ $? == 126 ]] && is_json && grep -q "container runtime isn't running" "$out"
 verdict "core show: qnx-mac debug's failure is the result, with 126"
+# A backtrace that can't help is said to be one: a stripped binary has no function names or lines.
+FAKE_SHOW_STRIPPED=1 show 1 3 "$work/fake-qnx-mac" latest >"$out" 2>"$work/core.err" &&
+  grep -q "no frame has a source file and line: build the program with -g" "$out" &&
+  grep -q "the frames of the thread that crashed have no function names: the binary is stripped" "$out"
+verdict "core show: a stripped binary's backtrace is said to be unreadable"
+show 1 3 "$work/fake-qnx-mac" latest >"$out" 2>"$work/core.err" && ! grep -q 'no frame has a source file\|no function names' "$out"
+verdict "core show: a backtrace with lines gets no such warning"
 # A word without a slash is an id, even when a file of that name is in the current directory (the
 # program's own binary, say); a core file's path has a slash.
 (cd "$work" && echo binary > prog-20261112-100004 && show 1 50 "$work/fake-qnx-mac" prog-20261112-100004) >"$out" 2>&1 &&
