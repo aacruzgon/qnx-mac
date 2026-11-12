@@ -12,7 +12,8 @@ Every claim is labelled:
 - **[tested]**: run on this Mac on 2026-11-11, with the command or spike named;
 - **[docs]**: from the documentation cited, not run;
 - **[VM pending]**: needs the persistent VM, not run yet;
-- **[hardware]**: needs a real USB-serial device, which the spikes never opened.
+- **[board]**: run on 2026-11-11 against one real board (see [The board](#the-board));
+- **[hardware]**: needs a real device and still untested (only the unplug test is left).
 
 ## Contents
 
@@ -44,6 +45,10 @@ Every claim is labelled:
   quiet, and carries data again when the device comes back.
 - The same helper records the traffic ([replay.md](replay.md)) and plays recordings back into a port.
 - Seven ports: enough for six boards at once, plus one.
+- On the real board: opening and closing the port never reset it (30 cycles), so the helper leaves
+  DTR and RTS as macOS sets them; `--reset` reboots the board on purpose with a sequence that was
+  tested. `TIOCEXCL` keeps every other program out ("Resource busy"). The firmware's stream runs at
+  460800 baud and reaches the Mac in 64-byte USB packets 1 to 2 ms apart.
 - Fallback if `devc-virtio` doesn't work with QEMU's virtio console: a pseudo-terminal in QNX
   carried over SSH, with no change to QEMU or the image.
 
@@ -56,6 +61,23 @@ Every claim is labelled:
 | macOS | 27.2.1 (26B131) | `tty(4)`, `connect(2)`, pseudo-terminals, Perl 5.34 (`/usr/bin/perl`) |
 | Apple tcpdump | 4.99.1 (Apple version 161), libpcap 1.10.1 | reading the spike's recordings |
 | QEMU documentation | qemu.org "Invocation", chardev backends, as of 2026-11 | `server=on,wait=off` semantics |
+| The board | see [The board](#the-board) | open, close, modem lines, `TIOCEXCL`, speeds, timing |
+
+### The board
+
+One ESP32 sensor board with an automatic-reset circuit on DTR and RTS, the kind ESP32 DevKits use,
+lent by the owner for these tests:
+
+- USB: Silicon Labs "CP2104 USB to UART Bridge Controller", macOS driver `AppleUSBSLCOM`, device
+  `/dev/cu.usbserial-030AE01D`, where `030AE01D` is the chip's USB serial number (`ioreg`).
+- ESP32 chip revision v3.1, 16 MB flash; the ROM prints its boot messages at 115200 baud, then an
+  ESP-IDF v6.1 second-stage bootloader, then the owner's firmware, which frames its messages with
+  COBS and a CRC-32 at **460800 baud**. That rate isn't written in the parts of the firmware's
+  project that could be read, so it was measured: after a reset, a capture at each standard rate from
+  230400 to 921600, decoded, gave CRC-valid frames only at 460800 **[board]**.
+- The firmware answers a link-test command (an echo, or a burst of numbered replies) without touching
+  its radio. The tests below used it to see whether the board was running, had rebooted, or answered.
+  qnx-mac's design depends on none of this: its bridge only moves bytes.
 
 ## How it fits together
 
@@ -201,14 +223,21 @@ port that has it.
 1. `sysopen(..., O_RDWR | O_NOCTTY | O_NONBLOCK)`: non-blocking so that a device that waits for
    carrier doesn't hang the open, and no controlling terminal.
 2. `ioctl(TIOCEXCL)`: "No further opens are permitted except by root" (`tty(4)` on macOS 27.2)
-   **[docs]**. Another program opening the same `/dev/cu.*` then fails with `EBUSY` while the bridge
-   holds it **[hardware]**: macOS pseudo-terminals accept the ioctl but don't enforce it (a second open
-   succeeded in Perl and in Python) **[tested]**, so the tests can't check this and a real device must.
+   **[docs]**. On the board, with it set, every other open failed with `EBUSY` ("Resource busy"): in
+   the same process, from another process, a blocking open, a read-only open. After the holder
+   closed, an open succeeded. Without it, a second open succeeded, so two programs could read the
+   same stream and each get part of it **[board]**. macOS pseudo-terminals accept the ioctl but don't
+   enforce it (a second open succeeded in Perl and in Python) **[tested]**, so the host tests can't
+   check it.
 3. termios, with `POSIX::Termios`: input, output and local flags cleared (raw), `CS8 | CREAD |
-   CLOCAL`, speed set with `setispeed`/`setospeed` to `--baud` (default 115200). On a pseudo-terminal
-   115200, 921600 and 3000000 all read back as set **[tested]**; a real CP2104 at speeds macOS doesn't
-   list as standard may need the `IOSSIOSPEED` ioctl instead **[hardware]**.
-4. `HUPCL`: kept or cleared per `--hangup`; see [termios and the control lines](#termios-and-the-control-lines).
+   CLOCAL`, `setispeed`/`setospeed` to `--baud` (default 115200). On the CP2104, `tcsetattr` takes the
+   standard rates up to 921600, and refuses any other rate (250000, 500000, 1000000 to 3000000) with
+   `EINVAL`. The `IOSSIOSPEED` ioctl (`_IOW('T', 2, speed_t)`, `0x80085402`) takes all of those, and
+   the speed then reads back as set **[board]**. So the helper uses `tcsetattr` with the standard rate
+   nearest below, then `IOSSIOSPEED` with the exact rate. Accepting a rate doesn't prove the chip runs
+   at it: `IOSSIOSPEED` took 3000000, above the CP2104's 2 Mbaud.
+4. DTR and RTS: left as macOS sets them on open (both on), and `HUPCL` left on (macOS's default), unless
+   `--reset` asks for a reset; see [termios and the control lines](#termios-and-the-control-lines).
 
 ### Copying
 
@@ -252,12 +281,16 @@ running: with it stopped, `ports` is empty and `vm` says so.
 helper has died (killed outright) is shown as not attached, and its stale files are removed, using
 the same process-id-and-start-time check as `qemu_is_alive`.
 
-### `qnx-mac vm serial attach <device> [--port N] [--baud B] [--record FILE] [--hangup on|off] [--json]`
+### `qnx-mac vm serial attach <device> [--port N] [--baud B] [--record FILE] [--reset] [--json]`
 
 ```json
 {"ok": true, "port": 3, "guest_device": "/dev/ser3", "kind": "virtio", "device": "/dev/cu.usbserial-0001",
- "baud": 921600, "pid": 41235, "record": null, "device_state": "open"}
+ "baud": 460800, "pid": 41235, "record": null, "reset": false, "device_state": "open"}
 ```
+
+- `--reset` reboots the board once after opening it, with the sequence in
+  [termios and the control lines](#termios-and-the-control-lines), so that a program in QNX (and a
+  recording) sees the board's start-up from the beginning. Without it the lines aren't touched.
 
 - `<device>` must be `/dev/cu.*`; a `/dev/tty.*` name gets an error saying to use the `cu` name,
   since opening `tty.*` waits for carrier on macOS.
@@ -276,6 +309,17 @@ the same process-id-and-start-time check as `qemu_is_alive`.
 
 Detaching a port with nothing attached succeeds with an empty list.
 
+### `qnx-mac vm serial reset <port|device> [--json]`
+
+Reboots the board attached to a port, without detaching it: the same sequence as `attach --reset`.
+
+```json
+{"ok": true, "port": 3, "device": "/dev/cu.usbserial-0001", "reset": true}
+```
+
+The helper does it (it holds the device), on a request through `serial/N.ctl`, the control socket
+that [replay](replay.md#how) uses for steps.
+
 ### Changes to existing commands
 
 - `vm status --json` adds `serial_ports` (the number of ports, 7) and `serial_attached` (how many
@@ -288,8 +332,9 @@ Detaching a port with nothing attached succeeds with an empty list.
 ### Several boards
 
 Each board is its own `attach`, its own helper and its own port: six boards fill ports 3 to 8 and
-leave `/dev/ser2`. At 921600 baud a board can send about 92 KB/s, six about 550 KB/s. Whether the
-emulated VM keeps up with that, and how much CPU the helpers take, is **[VM pending]**.
+leave `/dev/ser2`. At 460800 baud the board sent a 500-reply burst at the line's full rate, 46,139
+bytes/s for 107,513 bytes, with no reply missing **[board]**; six such boards would be about 280 KB/s.
+Whether the emulated VM keeps up with that, and how much CPU the helpers take, is **[VM pending]**.
 
 ### Hot-plugging
 
@@ -301,28 +346,73 @@ through 40 frames, the helper reopened it, and all 40 frames came back through Q
 `reopens=1`.]** A pseudo-terminal whose other end closes reads as end of file; a real USB device that
 is pulled out gives `ENXIO` or `EIO` **[hardware]**.
 
-Reopening by path works when the path is stable across replugs. For CP2104 boards the path is
-`/dev/cu.usbserial-<USB serial number>`, so it should be: macOS's built-in driver names the port
-after the chip's serial number, as the owner's board inventory records it **[not verified here;
-hardware]**. A device whose name includes a location instead could come back
-under another name; `attach` takes the path the user gives, and the [open questions](#open-questions)
-include matching by USB serial number instead.
+Reopening by path works when the path is stable across replugs. macOS names a USB serial port in
+one of two ways **[tested: `ioreg -r -c IOSerialBSDClient` and the USB tree above each one]**:
+
+- after the chip's **USB serial number**, when it has one: the CP2104 (`AppleUSBSLCOM`) with serial
+  `030AE01D` is `/dev/cu.usbserial-030AE01D`. That name follows the board to any USB port.
+- after its **USB location**, when it has none: a CH340 adapter (`1a86:7523`, `AppleUSBCHCOM`, no
+  serial number) at location `0x01121200` was `/dev/cu.usbserial-112120`. Moved to another port or
+  hub, it would come back under another name.
+
+So for a chip without a serial number, `attach` warns that the name depends on the USB port, and the
+helper's reopen-by-path only works if the device comes back where it was. Matching by USB serial
+number or by vendor, product and location (from `ioreg`) instead of by path is an
+[open question](#open-questions).
+
+What a real unplug looks like (the error `read()` gives, whether the node disappears, how long until it
+is back, whether the name is the same, whether the board reboots) is the one board test left: it needs
+someone to pull the cable **[hardware]**. A monitor for it is ready (see
+[Spikes](#spikes-and-how-to-repeat-them)).
 
 ### termios and the control lines
 
 - The Mac side owns the line settings: baud, 8N1, raw, no flow control. A guest `tcsetattr` changes
   only QNX's line discipline (above). `--baud` sets the rate; changing it means detach and attach.
-- Boards with an automatic reset circuit (an ESP32 DevKit's DTR and RTS lines driving EN and IO0) can
-  reset when the port is opened or closed. macOS raises DTR and RTS on open and, with `HUPCL` set,
-  lowers them on the last close. Whether that resets a board depends on its circuit, so the defaults
-  (`--hangup on`: leave `HUPCL` as macOS sets it) need a real-board check, and `--dtr`/`--rts` options
-  may be needed **[hardware]**.
+- A guest can't change DTR or RTS: a socket chardev carries no modem lines. So a QNX program can't
+  reset the board or put it into its bootloader by accident; only the Mac side can.
+
+#### What the board's DTR and RTS do
+
+On ESP32 boards like this one, DTR and RTS drive the chip's EN (reset) and IO0 (boot mode) pins
+through two transistors. With "on" meaning asserted (`TIOCMBIS`), measured on the board by changing
+one line at a time on an open port, then checking whether the firmware answered and whether it had
+rebooted **[board]**:
+
+| DTR | RTS | The board |
+| --- | --- | --- |
+| on | on | runs. This is what macOS sets on open (`TIOCMGET` right after `open()`: DTR and RTS on) |
+| off | on | **held in reset** (EN low): no answer until a line changes; it boots when released |
+| on | off | runs; IO0 is low, so the *next* reset starts the ROM bootloader instead of the firmware |
+| off | off | runs |
+
+- **Open and close are safe.** 30 cycles of open, check, close: with `HUPCL` on (macOS's default,
+  which drops both lines together on close) and off, with 10 ms or 1.5 s between close and the next
+  open. The firmware answered in every cycle and never rebooted **[board]**. A plain open, with the
+  port at 115200 so that the ROM's boot message would show, received nothing **[board]**.
+- **The danger is DTR off while RTS is on.** A program that drops DTR alone (some serial libraries'
+  "DTR off" setting) holds the board in reset. Dropping both, one after the other, rebooted it when
+  DTR went first, and not when RTS went first. Restoring them RTS first held it in reset again
+  **[board]**. So the helper never changes one line on its own, except in the sequence below.
+- **Reset sequence** (`attach --reset`, `vm serial reset`): DTR off (the board is held in reset), wait
+  100 ms, RTS off (both off: the board boots normally, since IO0 is high at that moment), then DTR on,
+  then RTS on, back to what open set. Tested twice in a row: exactly one boot each time, and the
+  firmware answered afterwards **[board]**.
+- **Bootloader** (what flashing tools do, not offered by qnx-mac): DTR off and RTS on for 100 ms, then
+  DTR on and RTS off for 50 ms, then DTR off. The ROM printed `boot:0x7 (DOWNLOAD_BOOT ...)` and
+  `waiting for download`, and the firmware stopped answering. One reset brought it back **[board]**.
+- The boot messages of the ROM and second-stage bootloader are at 115200, the firmware at 460800, so
+  after a reset a port at 460800 first receives about 1.8 KB that isn't valid at that rate. A frame
+  decoder in the program skips it.
+- Other boards may wire the lines differently. The defaults (lines untouched) are safe for any board
+  that doesn't reset on a plain open; `--reset` is for this circuit, and the usage text says so.
 
 ### Who owns the device
 
 While attached, the helper is the device's only user on the Mac: `TIOCEXCL` keeps other programs
 (a terminal program, a flashing tool, another project's tools) from opening it, and they get "Resource
-busy" **[docs; hardware]**. root can still open it (`tty(4)`). qnx-mac's own device lock stops a second
+busy" **[board]**. root can still open it (`tty(4)`). `lsof <device>` names the helper as the holder
+**[board]**, which `attach`'s error message suggests running when the device is busy. qnx-mac's own device lock stops a second
 attach. qnx-mac doesn't know other tools' lock conventions: a project with its own board lock should
 take that lock before calling `vm serial attach` and release it after `detach` (see the
 [open questions](#open-questions)).
@@ -346,8 +436,9 @@ refusals as text, failed operations with qnx-mac's JSON.
 | Tool | Calls | Input | readOnly / destructive / idempotent |
 | --- | --- | --- | --- |
 | `qnx_serial_list` | `vm serial list --json` | none | true / false / true |
-| `qnx_serial_attach` | `vm serial attach --json` | `device` (string matching `^/dev/cu\.[A-Za-z0-9._-]+$`), `port?` (2 to 8), `baud?` (50 to 4,000,000), `record_path?` (a path in a root, `.pcapng`) | false / false / false |
+| `qnx_serial_attach` | `vm serial attach --json` | `device` (string matching `^/dev/cu\.[A-Za-z0-9._-]+$`), `port?` (2 to 8), `baud?` (50 to 4,000,000), `record_path?` (a path in a root, `.pcapng`), `reset?` (bool, default false) | false / false / false |
 | `qnx_serial_detach` | `vm serial detach --json` | `port` (2 to 8) or `device`, or `all: true` | false / true / true |
+| `qnx_serial_reset` | `vm serial reset --json` | `port` (2 to 8) or `device` | false / true / false |
 
 The output is qnx-mac's JSON. A refusal if the VM isn't running ("start the VM with qnx_vm_start").
 `qnx_status` adds `serial: [{port, guest_device, device?, device_state?}]`. `qnx_vm_stop`'s output adds
@@ -412,8 +503,12 @@ In a new `tests/serial-host.sh` (fake QEMU, no QNX) and in `tests/vm-tests.sh` (
 - **Real QNX** (`tests/vm-tests.sh`): `/dev/ser2` to `/dev/ser8` exist; a program reads frames sent
   from a fake device on each kind of port and writes back; with nothing attached a program's write
   returns; `vm stop` leaves no helper and no `serial/`.
-- `TIOCEXCL` and real unplugging can't be tested without a device; they go in a manual checklist for
-  one real board.
+- **With a real board, opt-in** (`QNX_MAC_TEST_SERIAL_BOARD=/dev/cu.X /bin/bash tests/serial-board.sh`,
+  skipped otherwise; never run in CI): `TIOCEXCL` refuses a second open; attach without `--reset`
+  doesn't reboot an ESP32-style board (its ROM's `rst:` line at 115200 doesn't appear); `--reset`
+  reboots it once; detach and attach again ten times without a reboot; `IOSSIOSPEED` rates read back.
+  It needs only the ESP32 ROM's boot line, not any firmware's protocol. Unplugging stays a manual step
+  in it ("unplug the board now"), with a time limit.
 
 ## Size and order of work
 
@@ -431,13 +526,17 @@ with JSON and usage text (medium), the tests (medium), MCP tools (small).
    If not: one UART plus the SSH fallback.
 2. Does a program's write to an unattached port return at once? **[VM pending]**
 3. Throughput and CPU with six ports busy under TCG emulation. **[VM pending]**
-4. DTR and RTS on open and close with the boards' reset circuit, and whether `--dtr`/`--rts` are
-   needed. **[hardware]**
-5. `TIOCEXCL` on a real `/dev/cu.usbserial-*`, and the error another program gets. **[hardware]**
-6. Baud rates above 230400 on the CP2104 through `tcsetattr`, or whether `IOSSIOSPEED` is needed.
-   **[hardware]**
-7. Seven fixed ports, or a `vm start --serial-ports N` option (which changes the image fingerprint)?
-8. Should `attach` accept a USB serial number instead of a path?
+4. What a real unplug and replug look like: `read()`'s error, the node, the delay, the name, a reboot.
+   **[hardware: needs someone to pull the cable]**
+5. Do the other five boards behave like this one? Same model, so probably; the opt-in board test
+   checks each.
+6. Seven fixed ports, or a `vm start --serial-ports N` option (which changes the image fingerprint)?
+7. Should `attach` accept a USB serial number (or vendor, product and location for chips without one)
+   instead of a path?
+
+Answered by the board tests: open and close don't reset the board, and which line changes do;
+`TIOCEXCL` works and gives "Resource busy"; rates above 921600 and non-standard rates need
+`IOSSIOSPEED`; the firmware's rate is 460800; how USB groups the bytes ([replay.md](replay.md#what-the-timestamps-mean)).
 
 ## Spikes and how to repeat them
 
@@ -460,3 +559,23 @@ commands below are enough to repeat them.
 - **Bridge**: a fake board on a pseudo-terminal sending 40 lines 50 ms apart, unplugging for a second
   halfway; the prototype helper at 921600 baud. Result: "sent 40, got 40 echoes back", `reopens=1`,
   351 bytes each way.
+- **The board** (`/dev/cu.usbserial-030AE01D`; `lsof` first showed nobody had it open). Perl
+  scripts with the modem-line ioctls (`TIOCMGET` `0x4004746a`, `TIOCMBIS` `0x8004746c`, `TIOCMBIC`
+  `0x8004746b`), a frame codec checked against the framing crate's own decoder (10 of 10 frames), and the
+  firmware's link test:
+  - open, `TIOCMGET`, listen at 115200 for 3 s: DTR and RTS on, `HUPCL` on, nothing received;
+  - DTR off, RTS on 100 ms, RTS off, listen at 115200: `rst:0x1 (POWERON_RESET),boot:0x17
+    (SPI_FAST_FLASH_BOOT)` and the bootloader's log, then noise: the firmware's rate is another;
+  - the same reset, listening at 230400, 460800 and 921600, decoding frames: CRC-valid frames only at
+    460800 (one start-up message and 13 log messages);
+  - 30 cycles of open, wait 0.9 s for a start-up message, send an echo, close, in three variants: no
+    start-up message, an answer every time;
+  - one line at a time, and the reset and bootloader sequences, as in the table above;
+  - `TIOCEXCL`, then opens of every kind from this and another process;
+  - every rate from 9600 to 3000000 with `tcsetattr`, then `IOSSIOSPEED`;
+  - timing: see [replay.md](replay.md#what-the-timestamps-mean).
+  - An unplug monitor, ready for when someone can pull the cable: it holds the device, pings the
+    firmware every 200 ms, and logs the error, the node, the delay, the name and any reboot.
+
+The board was left running its firmware (it answered an echo after the last test), with no process
+holding the port.

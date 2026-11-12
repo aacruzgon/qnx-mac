@@ -7,6 +7,7 @@ in the VM, through the same bridge, in real time, faster, or a step at a time. T
 nothing about what the bytes mean: raw bytes, which direction they went, and when.
 
 Labels as in [serial-bridge.md](serial-bridge.md): **[tested]** (run on 2026-11-11), **[docs]**,
+**[board]** (run against the real board described in [serial-bridge.md](serial-bridge.md#the-board)),
 **[VM pending]**, **[hardware]**.
 
 ## Contents
@@ -84,21 +85,41 @@ Considered and rejected:
 
 ### What the timestamps mean
 
-- The time the Mac's `read()` returned the bytes, not when the board sent them: it includes the USB
-  adapter's buffering and the bus's packet timing. A CP2104 hands the Mac bytes in USB packets, so
-  bytes that the board sent a little apart can share a timestamp **[hardware]**.
+- The time the Mac's `read()` returned the bytes, not when the board sent them. The USB adapter
+  collects bytes into packets, and the Mac receives them a packet at a time. Measured on the board's
+  CP2104 at 460800 baud **[board]**:
+  - In a continuous stream (500 replies of 200 bytes, 107,513 bytes at the line's full rate), every
+    one of 1,680 reads returned exactly **64 bytes**, the CP2104's USB packet size (one was 57 bytes).
+    Reads came 0.8 to 2.2 ms apart: median 1.02 ms, 90th percentile 2.04 ms. Those are whole 1 ms USB
+    frames, while 64 bytes take 1.39 ms on the line.
+  - Short messages: an exchange under 64 bytes (the firmware's acknowledgement and its reply, sent
+    back to back) arrived in **one** read 20 times out of 20. 75 bytes arrived in two reads 19 times
+    out of 20, 135 bytes in two, 335 bytes in six, the reads 64 bytes each but the last.
+  - Round trip, from writing a 4-byte echo request to its reply: median 2.1 to 2.7 ms over several
+    runs, worst 3.8 ms; for 1,000 bytes each way, 47 ms, close to the 43 ms of line time.
+- So a timestamp says when a USB packet of up to 64 bytes reached the Mac. Bytes in one packet
+  share a time, back-to-back messages can share one, and the clock's real resolution is about 1 ms.
+  A replay reproduces the packets' timing, not the line's byte timing. That is enough for messages
+  tens of milliseconds apart; it can't measure gaps inside a packet.
 - Wall-clock time at the start of the recording plus a monotonic clock's offset since then, so that
   a clock change during a recording doesn't make time jump **[tested: `CLOCK_MONOTONIC` through
   `Time::HiRes`]**.
 
 ### File size
 
-One block per chunk costs 32 bytes plus padding. A board sending 64-byte chunks continuously at
-921600 baud (92 KB/s) records at about 140 KB/s, 500 MB an hour; slower sensors much less. QEMU hands
-the guest's writes to the socket a byte at a time: the spike's echo guest wrote 351 bytes in 332
-chunks **[tested]**. So the recorder merges consecutive chunks in the same direction that arrive
-within 1 ms (`--merge-us`, default 1000, 0 to keep every chunk), stamping the merged chunk with its
-first byte's time.
+One block per chunk costs 32 bytes plus padding. From the device, chunks are USB packets of up to 64
+bytes (above), so a board sending continuously at 460800 baud (46 KB/s) records at about 69 KB/s,
+250 MB an hour; real sensor traffic is far less. Towards the device, QEMU hands the guest's writes to
+the socket a byte at a time: the spike's echo guest wrote 351 bytes in 332 chunks **[tested]**.
+
+So the two directions are treated differently:
+
+- **From the device**: every read is its own packet. Each one is a USB packet, the finest timing
+  there is; merging would only blur it.
+- **To the device**: consecutive chunks that arrive within 1 ms are merged into one packet stamped
+  with its first byte's time (`--merge-us`, default 1000; 0 keeps every chunk). This costs at most
+  1 ms of timing that the board couldn't see anyway, since its own USB adapter groups what it
+  receives.
 
 ## Recording
 
@@ -117,7 +138,7 @@ the way to capture data from boards for replay later.
 
 ```json
 {"ok": true, "output": "/Users/me/recordings/bench.pcapng", "seconds": 61.2,
- "interfaces": [{"index": 0, "device": "/dev/cu.usbserial-0001", "label": "A0", "baud": 921600,
+ "interfaces": [{"index": 0, "device": "/dev/cu.usbserial-0001", "label": "A0", "baud": 460800,
    "packets": 9120, "bytes": 551040, "reopens": 0}]}
 ```
 
@@ -228,7 +249,8 @@ In `tests/serial-host.sh`, with the fake device and the echo guest or a Perl soc
 - `--step` sends nothing until a step, then exactly the packets asked for;
 - `--map` plays two interfaces into two ports with their relative timing;
 - the guest not reading: replay stalls and reports it, drops nothing;
-- merging: a burst of one-byte writes becomes one packet; `--merge-us 0` keeps them apart;
+- merging: a burst of one-byte writes towards the device becomes one packet; `--merge-us 0` keeps them
+  apart; reads from the device are never merged;
 - `serial info` on a file from another tool (a pcapng with an unknown block) skips what it doesn't
   know.
 
@@ -243,11 +265,11 @@ for byte, and `--capture` holds what the program wrote back.
 
 ## Open questions
 
-1. Is a 1 ms merge window right for the boards' traffic, or should merging be off by default?
+1. Merging only towards the device, within 1 ms (above), or no merging at all?
 2. Replay into a live bridge's port (mixing a recording with a live device) is not supported. Is it
    needed?
-3. Should `serial record` also take the control lines (DTR and RTS) into account, for boards that
-   reset when opened? **[hardware]**
+3. `serial record --reset`, to capture a board's start-up from the beginning, with the same reset
+   sequence as `attach --reset` (opening alone doesn't reset the board **[board]**)?
 
 ## Spikes
 
