@@ -488,6 +488,9 @@ pub enum Refusal {
     /// GDB has no process or core to look at after an attach or a core file: GDB's messages.
     #[error("GDB has nothing to examine: {0}")]
     NothingToExamine(String),
+    /// No breakpoint or watchpoint has this number.
+    #[error("there is no breakpoint {0}")]
+    NoSuchBreakpoint(u32),
     /// GDB hadn't answered when the tool call had to return; the request goes on (or waits its
     /// turn behind another), and its answer is dropped.
     #[error("GDB is still working on the request")]
@@ -702,6 +705,9 @@ enum InspectStep {
     // Memory
     Read,
     // Breakpoints
+    /// Listing first, for a delete, enable or disable: GDB on QNX answers ^done for a number that
+    /// isn't there.
+    Check,
     Change,
     Condition,
     After,
@@ -739,6 +745,11 @@ impl InspectOp {
             Inspect::Evaluate { .. } => InspectStep::VarCreate,
             Inspect::Memory { .. } => InspectStep::Read,
             Inspect::Breakpoint(BreakpointAction::List) => InspectStep::List,
+            Inspect::Breakpoint(
+                BreakpointAction::Delete(_)
+                | BreakpointAction::Enable(_)
+                | BreakpointAction::Disable(_),
+            ) => InspectStep::Check,
             Inspect::Breakpoint(_) => InspectStep::Change,
             Inspect::Console { .. } => InspectStep::Console,
         };
@@ -1063,6 +1074,25 @@ impl InspectOp {
                 Some(memory) => Step::Finish(Ok(Outcome::Memory(memory))),
                 None => Step::Finish(Err(Refusal::Unreadable("-data-read-memory-bytes"))),
             },
+            InspectStep::Check => {
+                let wanted = match &self.request {
+                    Inspect::Breakpoint(
+                        BreakpointAction::Delete(number)
+                        | BreakpointAction::Enable(number)
+                        | BreakpointAction::Disable(number),
+                    ) => number.get(),
+                    _ => 0,
+                };
+                if breakpoints_from_mi(results)
+                    .iter()
+                    .any(|breakpoint| breakpoint.number == wanted)
+                {
+                    self.step = InspectStep::Change;
+                    Step::Send(self.command())
+                } else {
+                    Step::Finish(Err(Refusal::NoSuchBreakpoint(wanted)))
+                }
+            }
             InspectStep::Change => {
                 self.inserted = inserted_number(results);
                 self.step = self.after_change();

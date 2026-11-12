@@ -523,6 +523,9 @@ pub fn advice(refusal: &Refusal) -> String {
             "{}. Check the pid with qnx_vm_processes, or the core file's path, and start again.",
             message.trim_end_matches('.')
         ),
+        Refusal::NoSuchBreakpoint(number) => format!(
+            "There is no breakpoint {number}; qnx_debug_breakpoint with action list shows their numbers."
+        ),
         Refusal::StillWorking => format!(
             "GDB hasn't answered within the {} seconds a call lasts. The request goes on in the session (or waits \
              for its turn behind another), and its answer is dropped. Call qnx_debug_wait to see the session's \

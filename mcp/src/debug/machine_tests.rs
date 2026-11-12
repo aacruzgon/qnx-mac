@@ -1539,11 +1539,31 @@ fn breakpoints_are_inserted_with_their_options_then_listed() {
             &mut harness,
             Request::Inspect(Inspect::Breakpoint(action)),
             &[
+                (
+                    "break-list",
+                    r#"^done,BreakpointTable={body=[bkpt={number="2"}]}"#,
+                ),
                 (command, "^done"),
                 ("break-list", "^done,BreakpointTable={body=[]}"),
             ],
         );
         assert_eq!(outcome, Ok(Outcome::Breakpoints(Vec::new())));
+    }
+    // GDB on QNX answered ^done to -break-delete 99, -break-enable 99 and -break-disable 99.
+    for action in [
+        BreakpointAction::Delete(BreakpointNumber::new(99)),
+        BreakpointAction::Enable(BreakpointNumber::new(99)),
+        BreakpointAction::Disable(BreakpointNumber::new(99)),
+    ] {
+        let outcome = run_op(
+            &mut harness,
+            Request::Inspect(Inspect::Breakpoint(action)),
+            &[(
+                "break-list",
+                r#"^done,BreakpointTable={body=[bkpt={number="2"}]}"#,
+            )],
+        );
+        assert_eq!(outcome, Err(Refusal::NoSuchBreakpoint(99)));
     }
 }
 
