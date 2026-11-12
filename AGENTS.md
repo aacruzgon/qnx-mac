@@ -184,7 +184,7 @@ bug gets a case in the matching test script. Check that the case fails without t
   asks. Recordings are the user's data: never overwrite one, never commit one (`*.pcapng` is ignored).
 - A crash's core file is the user's data, and holds the process's memory: it goes only to the store,
   `$QNX_MAC_HOME/cores` (mode 700, outside every project), never into a repository, a log or a test's
-  output, and a test that makes one removes it. Both images restart `dumper` from
+  output. Both images restart `dumper` from
   `/system/etc/qnx-mac/dumper.sh` (`vm_dumper_script`), keeping the running dumper's options and adding
   `-I -H 128M`; the script is part of the persistent image's fingerprint. `run --json`'s `core` and
   `signal_source`, and `core`'s JSON, are interfaces like the rest. `qnx-mac core` exits 0, 1 for an
