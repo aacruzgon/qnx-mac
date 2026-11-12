@@ -878,6 +878,61 @@ async fn a_running_program_is_paused_with_sigint() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_never_stops_is_reported_and_its_session_still_ends_in_time() {
+    let fixture = fixture();
+    fixture.vm_up();
+    let server = fixture
+        .start(
+            &[],
+            &[
+                ("FAKE_DEBUG_CONTINUE", "run"),
+                ("FAKE_DEBUG_INTERRUPT", "ignore"),
+            ],
+        )
+        .await;
+    let id = session(
+        &server
+            .call("qnx_debug_start", json!({"program": "prog"}))
+            .await,
+    );
+    server
+        .call(
+            "qnx_debug_resume",
+            json!({"session": id, "action": "continue", "wait_seconds": 1}),
+        )
+        .await;
+    let interrupted = server
+        .call(
+            "qnx_debug_interrupt",
+            json!({"session": id, "wait_seconds": 1}),
+        )
+        .await;
+    let state = content(&interrupted);
+    assert!(is_error(&interrupted), "a failed operation: {state}");
+    assert_eq!(state["state"], "running", "{state}");
+    let note = state["note"].as_str().unwrap_or_default();
+    assert!(
+        note.contains("didn't stop within 1 seconds") && note.contains("qnx_debug_stop"),
+        "{state}"
+    );
+    let started = Instant::now();
+    let stopped = server.call("qnx_debug_stop", json!({"session": id})).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(25),
+        "the stop budget holds"
+    );
+    assert!(!is_error(&stopped), "{}", text(&stopped));
+    assert_eq!(content(&stopped)["program"], "killed", "{}", text(&stopped));
+    assert!(
+        fixture.debug_log().contains("gdb-exit"),
+        "GDB was asked to exit"
+    );
+    let status = server.call("qnx_status", json!({})).await;
+    assert_eq!(content(&status)["sessions"][0]["state"], "ended");
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn attach_detaches_and_a_core_cannot_be_resumed() {
     let fixture = fixture();
     fixture.vm_up();

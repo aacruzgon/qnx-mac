@@ -48,6 +48,9 @@ pub struct DebugState {
     pub ended: Option<Ended>,
     /// How long since the session started.
     pub elapsed_seconds: f64,
+    /// What went wrong with this call when the state alone doesn't say, such as an interrupt that
+    /// didn't stop the program; null otherwise.
+    pub note: Option<String>,
 }
 
 /// `qnx_debug_breakpoint`'s result.
@@ -640,6 +643,7 @@ async fn state(server: &Server, id: SessionId, handle: &Handle, snapshot: Snapsh
         program_output_omitted_bytes,
         ended: snapshot.ended,
         elapsed_seconds: round_seconds(handle.elapsed().as_secs_f64()),
+        note: None,
     }
 }
 
@@ -950,10 +954,19 @@ impl Server {
             Ok(_) => handle.snapshot(),
             Err(refused) => return refusal(advice(&refused)),
         };
-        structured(
-            &state(self, params.session, &handle, snapshot).await,
-            Outcome::Done,
-        )
+        let still_running = snapshot.phase == Phase::Running;
+        let mut reply = state(self, params.session, &handle, snapshot).await;
+        if still_running {
+            // GDB on QNX has been seen to answer an interrupt and never report a stop.
+            reply.note = Some(format!(
+                "The program didn't stop within {wait} seconds of the interrupt. Call \
+                 qnx_debug_interrupt again, or qnx_debug_stop, which ends the session within {} \
+                 seconds whatever the program does.",
+                limits::SESSION_STOP_BUDGET.as_secs()
+            ));
+            return structured(&reply, Outcome::Failed);
+        }
+        structured(&reply, Outcome::Done)
     }
 
     /// Inserts, deletes, enables, disables or lists breakpoints and watchpoints, and returns the

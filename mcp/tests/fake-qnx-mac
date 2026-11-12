@@ -19,6 +19,8 @@
 #   FAKE_DEBUG_CONTINUE=<list>   what each -exec-continue does, in turn: stop (at compute, the
 #                                default), exit (the program ends) or run (no stop)
 #   FAKE_DEBUG_IGNORE_TERM=1     debug ignores SIGTERM, so the server has to kill it
+#   FAKE_DEBUG_INTERRUPT=ignore  -exec-interrupt is answered but the program never stops, as GDB on
+#                                QNX has been seen to do
 # Markers in $FAKE_DIR: run-got-term, shell-got-term, and debug.log, with one "<pid> <event>" line
 # per debug event: start, guard, detach, gdb-exit, eof, term.
 use strict;
@@ -397,7 +399,7 @@ sub answer {
     }
     if ($operation eq 'exec-interrupt') {
         # What debug-input.pl does: a SIGINT to GDB, a rewritten stop, and ^done under the token.
-        if ($running) {
+        if ($running && ($ENV{FAKE_DEBUG_INTERRUPT} // '') ne 'ignore') {
             @events = ();
             $running = 0;
             say('*stopped,reason="signal-received",signal-name="SIGINT",signal-meaning="Interrupt",' . frame('nanosleep', 0) . ',thread-id="1",stopped-threads="all"');
