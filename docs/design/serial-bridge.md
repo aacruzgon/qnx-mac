@@ -13,7 +13,7 @@ Every claim is labelled:
 - **[docs]**: from the documentation cited, not run;
 - **[VM pending]**: needs the persistent VM, not run yet;
 - **[board]**: run on 2026-11-11 against one real board (see [The board](#the-board));
-- **[hardware]**: needs a real device and still untested (only the unplug test is left).
+- **[hardware]**: needs a real device and still untested (only the Mac sleeping or a hub resetting is left).
 
 ## Contents
 
@@ -343,8 +343,8 @@ records the event, and tries to open the same path every 200 ms with the same se
 `/dev/serN` stays: the program sees silence, then data again. Writes in between are dropped and
 counted. **[tested with a pseudo-terminal behind a symlink: the fake board unplugged itself halfway
 through 40 frames, the helper reopened it, and all 40 frames came back through QEMU's second UART;
-`reopens=1`.]** A pseudo-terminal whose other end closes reads as end of file; a real USB device that
-is pulled out gives `ENXIO` or `EIO` **[hardware]**.
+`reopens=1`.]** A pseudo-terminal whose other end closes reads as end of file; the real board, pulled
+out, gave `ENXIO` ("Device not configured") **[board]**, below.
 
 Reopening by path works when the path is stable across replugs. macOS names a USB serial port in
 one of two ways **[tested: `ioreg -r -c IOSerialBSDClient` and the USB tree above each one]**:
@@ -360,10 +360,21 @@ helper's reopen-by-path only works if the device comes back where it was. Matchi
 number or by vendor, product and location (from `ioreg`) instead of by path is an
 [open question](#open-questions).
 
-What a real unplug looks like (the error `read()` gives, whether the node disappears, how long until it
-is back, whether the name is the same, whether the board reboots) is the one board test left: it needs
-someone to pull the cable **[hardware]**. A monitor for it is ready (see
-[Spikes](#spikes-and-how-to-repeat-them)).
+What a real unplug looks like, with the owner pulling the board's cable while a monitor held the port
+(`TIOCEXCL`, 460800), pinged the firmware every 200 ms, and watched for the device to return
+**[board]**:
+
+- **Unplug**: the pending `read()` failed with `ENXIO` ("Device not configured", errno 6), and the
+  device node `/dev/cu.usbserial-030AE01D` was already gone at that moment. No write had failed before
+  the read did. So the helper treats `ENXIO`, `EIO` and end of file alike as "gone", closes, and polls
+  for the node.
+- **Replug**: the node came back under the **same name** (the chip's serial number), 12.6 s after it
+  went (most of that the owner waiting), and the first open on seeing it succeeded, with `TIOCEXCL` and
+  the termios settings applied again.
+- **The board rebooted**: USB powers it, so a replug is a power cycle. Its start-up message arrived
+  0.1 s after the reopen, and it answered pings 1.1 s after it. A program in QNX therefore sees the
+  board's start-up output after every replug, as after a reset, and must expect it. The helper records
+  `device back` in the recording, and `reopens` counts it.
 
 ### termios and the control lines
 
@@ -526,8 +537,7 @@ with JSON and usage text (medium), the tests (medium), MCP tools (small).
    If not: one UART plus the SSH fallback.
 2. Does a program's write to an unattached port return at once? **[VM pending]**
 3. Throughput and CPU with six ports busy under TCG emulation. **[VM pending]**
-4. What a real unplug and replug look like: `read()`'s error, the node, the delay, the name, a reboot.
-   **[hardware: needs someone to pull the cable]**
+4. Does the Mac sleeping, or a USB hub resetting, look like an unplug? **[hardware]**
 5. Do the other five boards behave like this one? Same model, so probably; the opt-in board test
    checks each.
 6. Seven fixed ports, or a `vm start --serial-ports N` option (which changes the image fingerprint)?
@@ -536,7 +546,8 @@ with JSON and usage text (medium), the tests (medium), MCP tools (small).
 
 Answered by the board tests: open and close don't reset the board, and which line changes do;
 `TIOCEXCL` works and gives "Resource busy"; rates above 921600 and non-standard rates need
-`IOSSIOSPEED`; the firmware's rate is 460800; how USB groups the bytes ([replay.md](replay.md#what-the-timestamps-mean)).
+`IOSSIOSPEED`; the firmware's rate is 460800; an unplug gives `ENXIO` and the board comes back under the
+same name, rebooted; how USB groups the bytes ([replay.md](replay.md#what-the-timestamps-mean)).
 
 ## Spikes and how to repeat them
 
@@ -574,8 +585,10 @@ commands below are enough to repeat them.
   - `TIOCEXCL`, then opens of every kind from this and another process;
   - every rate from 9600 to 3000000 with `tcsetattr`, then `IOSSIOSPEED`;
   - timing: see [replay.md](replay.md#what-the-timestamps-mean).
-  - An unplug monitor, ready for when someone can pull the cable: it holds the device, pings the
-    firmware every 200 ms, and logs the error, the node, the delay, the name and any reboot.
+  - an unplug monitor: it held the device, pinged the firmware every 200 ms, and logged the error,
+    the node, the delay, the name and the reboot while the owner pulled the cable and plugged it back:
+    `17.067 read error: Device not configured (errno 6); node exists: no`, then `29.698 back after
+    12.6s under the same name`, `29.813 READY: the board booted`, `30.810 firmware answering again`.
 
 The board was left running its firmware (it answered an echo after the last test), with no process
 holding the port.

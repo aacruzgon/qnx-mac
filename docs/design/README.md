@@ -49,14 +49,14 @@ Needing the persistent VM (the next spike):
 - Rust on QNX: threads, panics and exit statuses, backtraces, `cargo test` through the runner,
   `qnx-mac debug` with Rust's pretty-printers.
 
-Needing a hand on the board (a monitor is ready):
+Needing a real device, untested:
 
-- What a real unplug and replug look like: `read()`'s error, the device node, the delay, the name,
-  whether the board reboots.
+- Whether the Mac sleeping, or a USB hub resetting, looks like an unplug to the helper.
 
 Answered by the board tests ([serial-bridge.md](serial-bridge.md#the-board)): opening and closing
 don't reset it, and which line changes do; `TIOCEXCL` keeps others out with "Resource busy"; rates
-above 921600 need `IOSSIOSPEED`; the firmware runs at 460800; the Mac receives 64-byte USB packets
+above 921600 need `IOSSIOSPEED`; the firmware runs at 460800; an unplug gives `ENXIO`, and the
+board comes back under the same name, rebooted (USB powers it); the Mac receives 64-byte USB packets
 about 1 ms apart, and short messages in one read; macOS names a port after the USB serial number,
 or after the USB location when the chip has none.
 
