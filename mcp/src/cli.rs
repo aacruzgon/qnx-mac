@@ -204,6 +204,113 @@ pub struct RunReport {
     pub stderr_omitted_bytes: Option<u64>,
 }
 
+// ---------------------------------------------------------------------------------------- cargo
+
+/// A file `qnx-mac cargo --json` reports that cargo built for QNX.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CargoArtifact {
+    /// The file.
+    pub path: String,
+    /// What it is: `bin`, `test` (a test binary), `example`, `bench`, `cdylib` and the other target
+    /// kinds cargo defines.
+    pub kind: String,
+    /// The cargo target's name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// For an ELF file, its machine (`AArch64`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// For a program, its interpreter (`/usr/lib/ldqnx-64.so.2`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interpreter: Option<String>,
+    /// For an ELF file, the shared libraries it needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needed: Option<Vec<String>>,
+    /// Its size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+}
+
+/// One test binary's, or one crate's doctests', results in `qnx-mac cargo test --json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CargoTests {
+    /// The test binary, as run on QNX; absent for doctests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// For doctests: the crate whose doctests these are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doctests: Option<String>,
+    /// The test binary's exit status on QNX (101 when a test failed), or qnx-mac run's own (124,
+    /// 125, 126).
+    pub exit_code: i32,
+    /// Tests passed, from the harness's summary; null if it printed none (it crashed or timed out).
+    pub passed: Option<u64>,
+    /// Tests failed.
+    pub failed: Option<u64>,
+    /// Tests ignored.
+    pub ignored: Option<u64>,
+    /// Benchmarks measured.
+    pub measured: Option<u64>,
+    /// What went wrong, when the binary gave no summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// A program cargo ran on QNX, through qnx-mac cargo's runner.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CargoRun {
+    /// The program on the Mac.
+    pub program: String,
+    /// Its arguments.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// What `qnx-mac run --json` reported for it.
+    #[serde(flatten)]
+    pub run: RunReport,
+}
+
+/// `qnx-mac cargo --json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CargoReport {
+    /// Whether cargo succeeded.
+    pub ok: bool,
+    /// cargo's status (for `cargo run`, the program's), or 126 when qnx-mac refused before cargo ran.
+    pub exit_code: i32,
+    /// How long cargo took.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<f64>,
+    /// The cargo command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// The Rust toolchain used, as rustup names it without the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toolchain: Option<String>,
+    /// Its rustc version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rustc: Option<String>,
+    /// Whether `RUSTC_BOOTSTRAP=1` was set, for a toolchain that isn't a nightly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bootstrap: Option<bool>,
+    /// What cargo built for QNX.
+    #[serde(default)]
+    pub artifacts: Vec<CargoArtifact>,
+    /// `test` and `bench`: each test binary's and crate's doctests' results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<Vec<CargoTests>>,
+    /// `run`, `test` and `bench`: each program cargo ran on QNX.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<Vec<CargoRun>>,
+    /// What else cargo printed on standard output: rustdoc's doctest report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    /// cargo's standard error: progress, warnings and errors.
+    #[serde(default)]
+    pub diagnostics: String,
+    /// Why qnx-mac refused, with exit status 126.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 // ------------------------------------------------------------------------------------------- vm
 
 /// The persistent VM's state.

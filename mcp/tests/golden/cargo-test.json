@@ -1,0 +1,62 @@
+{
+   "artifacts" : [
+      {
+         "bytes" : 9999,
+         "interpreter" : "/usr/lib/ldqnx-64.so.2",
+         "kind" : "test",
+         "machine" : "AArch64",
+         "name" : "prog",
+         "needed" : [
+            "libc.so.6",
+            "libgcc_s.so.1"
+         ],
+         "path" : "/tmp/qnx-mac-golden/prog"
+      }
+   ],
+   "bootstrap" : true,
+   "command" : "test",
+   "diagnostics" : "(the compiler's messages)",
+   "exit_code" : 101,
+   "ok" : false,
+   "output" : "\nrunning 1 test\ntest src/lib.rs - add (line 3) ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s",
+   "runs" : [
+      {
+         "args" : [],
+         "boot_seconds" : 0,
+         "deploy_seconds" : 0.25,
+         "exit_code" : 101,
+         "ok" : false,
+         "output" : "\nrunning 2 tests\ntest adds ... ok\ntest fails ... FAILED\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out",
+         "output_omitted_bytes" : 0,
+         "program" : "/tmp/qnx-mac-golden/prog",
+         "run_seconds" : 0.5,
+         "signal" : null,
+         "stderr" : "",
+         "stderr_omitted_bytes" : 0,
+         "stdout" : "\nrunning 2 tests\ntest adds ... ok\ntest fails ... FAILED\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out",
+         "stdout_omitted_bytes" : 0,
+         "vm" : "persistent"
+      }
+   ],
+   "rustc" : "1.99.1",
+   "seconds" : 1.5,
+   "tests" : [
+      {
+         "exit_code" : 101,
+         "failed" : 1,
+         "ignored" : 0,
+         "measured" : 0,
+         "passed" : 1,
+         "path" : "/tmp/qnx-mac-golden/prog"
+      },
+      {
+         "doctests" : "prog",
+         "exit_code" : 0,
+         "failed" : 0,
+         "ignored" : 0,
+         "measured" : 0,
+         "passed" : 1
+      }
+   ],
+   "toolchain" : "stable"
+}

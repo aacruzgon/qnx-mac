@@ -7,6 +7,7 @@
 
 pub mod advice;
 pub mod build;
+pub mod cargo;
 pub mod debug;
 pub mod jobs;
 pub mod run;
@@ -64,7 +65,7 @@ pub fn in_range(name: &'static str, value: u64, min: u64, max: u64) -> Result<u6
 pub struct JobReply<R> {
     /// The job's id: pass it to `qnx_job_wait` while `state` is `running`, or to `qnx_job_cancel`.
     pub job: JobId,
-    /// What the job does: `run`, `build` or `vm_start`.
+    /// What the job does: `run`, `build`, `vm_start`, `cargo_build` or `cargo_test`.
     pub kind: JobKind,
     /// `running` (call `qnx_job_wait`), `finished` or `cancelled`.
     pub state: JobState,

@@ -211,6 +211,9 @@ pub struct StartParams {
     /// Files to install next to the program, as for `qnx_run` (paths inside a root, at most 32).
     #[serde(default)]
     pub files: Vec<String>,
+    /// For launch: environment variables for the program, as for `qnx_run`.
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
     /// For attach: the process on QNX, from `qnx_vm_processes`.
     pub pid: Option<u32>,
     /// For core: a core file inside a root, or an absolute path on QNX such as
@@ -1363,7 +1366,13 @@ impl Server {
                 limits::ARG_MAX_BYTES
             ));
         }
-        let mut args = Vec::new();
+        let mut args =
+            crate::program_env::args(&params.env).map_err(|error| super::advice::env(&error))?;
+        if !params.env.is_empty() && !matches!(params.mode, ModeParam::Launch) {
+            return Err(
+                "env is for a launched program; an attach or a core file starts none.".to_owned(),
+            );
+        }
         for file in &params.files {
             args.push("--file".to_owned());
             args.push(path("the file", file)?.display().to_string());

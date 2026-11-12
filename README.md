@@ -476,7 +476,7 @@ Claude Code reads it through [CLAUDE.md](CLAUDE.md), which imports it.
 For clients that speak the [Model Context Protocol](https://modelcontextprotocol.io) rather than run
 shell commands, `qnx-mac mcp` serves qnx-mac's commands as MCP tools: `qnx_doctor`, `qnx_status`,
 `qnx_vm_start`, `qnx_vm_stop`, `qnx_vm_processes`, `qnx_build`, `qnx_run`, `qnx_job_wait`,
-`qnx_job_cancel`, and debugging with GDB across tool calls: `qnx_debug_start`, `qnx_debug_wait`,
+`qnx_job_cancel`, Rust with `qnx_cargo_build` and `qnx_cargo_test`, and debugging with GDB across tool calls: `qnx_debug_start`, `qnx_debug_wait`,
 `qnx_debug_resume`, `qnx_debug_interrupt`, `qnx_debug_breakpoint`, `qnx_debug_stack`,
 `qnx_debug_variables`, `qnx_debug_evaluate`, `qnx_debug_memory` and `qnx_debug_stop`. Two more are
 listed only if you turn them on: `qnx_vm_shell` (`--allow-vm-shell`) runs commands as root on QNX,

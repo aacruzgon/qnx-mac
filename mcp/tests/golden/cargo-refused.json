@@ -1,0 +1,5 @@
+{
+   "error" : "Rust's standard library source isn't installed for stable, and qnx-mac cargo builds std from it; install it with: rustup component add rust-src --toolchain stable-aarch64-apple-darwin",
+   "exit_code" : 126,
+   "ok" : false
+}

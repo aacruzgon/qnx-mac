@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use qnx_mac_mcp::cli::{
-    self, BuildReport, DoctorReport, RunReport, VmOutcome, VmStatus, VmStopped,
+    self, BuildReport, CargoReport, DoctorReport, RunReport, VmOutcome, VmStatus, VmStopped,
 };
 use serde_json::Value;
 
@@ -50,6 +50,10 @@ fn reserialized(name: &str, bytes: &[u8]) -> Value {
         to_value(serde_json::to_value(
             cli::parse::<RunReport>("run", bytes).unwrap(),
         ))
+    } else if name.starts_with("cargo-") {
+        to_value(serde_json::to_value(
+            cli::parse::<CargoReport>("cargo", bytes).unwrap(),
+        ))
     } else if name.starts_with("vm-stop") {
         match cli::parse_vm::<VmStopped>("vm stop", bytes).unwrap() {
             VmOutcome::Done(stopped) => to_value(serde_json::to_value(stopped)),
@@ -81,6 +85,7 @@ fn the_types_read_every_golden_and_keep_every_field() {
     for prefix in [
         "doctor-",
         "build-",
+        "cargo-",
         "run-one-shot-",
         "run-persistent-",
         "vm-start",

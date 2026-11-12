@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use super::build::BuildResult;
+use super::cargo::CargoResult;
 use super::run::RunResult;
 use super::vm::VmStartResult;
 use super::{JobReply, advice, default_wait, in_range};
@@ -31,6 +32,8 @@ pub enum JobResult {
     Build(BuildResult),
     /// A VM start's result (`kind` is `vm_start`).
     VmStart(VmStartResult),
+    /// A cargo build's or test's result (`kind` is `cargo_build` or `cargo_test`).
+    Cargo(CargoResult),
 }
 
 /// A job's result for the model, and whether qnx-mac failed to carry it out.
@@ -62,6 +65,22 @@ pub fn present(view: &JobView) -> (Option<JobResult>, Option<String>, Outcome) {
             let failed = !result.ok;
             (
                 Some(JobResult::VmStart(result)),
+                None,
+                if failed {
+                    Outcome::Failed
+                } else {
+                    Outcome::Done
+                },
+            )
+        }
+        Ok(JobReport::Cargo(report)) => {
+            // 126: qnx-mac refused before cargo ran. A failed build or failed tests are results.
+            let failed = report.exit_code == 126;
+            (
+                Some(JobResult::Cargo(CargoResult::new(
+                    report,
+                    view.output_limit,
+                ))),
                 None,
                 if failed {
                     Outcome::Failed
@@ -138,7 +157,8 @@ async fn wait_with_progress(
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JobWaitParams {
-    /// The job id that `qnx_run`, `qnx_build` or `qnx_vm_start` returned.
+    /// The job id that `qnx_run`, `qnx_build`, `qnx_vm_start`, `qnx_cargo_build` or `qnx_cargo_test`
+    /// returned.
     pub job: JobId,
     /// How long to wait for it to finish before returning it still running (1 to 45).
     #[serde(default = "default_wait")]
@@ -150,13 +170,15 @@ pub struct JobWaitParams {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JobCancelParams {
-    /// The job id that `qnx_run`, `qnx_build` or `qnx_vm_start` returned.
+    /// The job id that `qnx_run`, `qnx_build`, `qnx_vm_start`, `qnx_cargo_build` or `qnx_cargo_test`
+    /// returned.
     pub job: JobId,
 }
 
 #[tool_router(router = job_tools, vis = "pub(crate)")]
 impl Server {
-    /// Waits for a job from `qnx_run`, `qnx_build` or `qnx_vm_start`, for up to `wait_seconds`, and returns
+    /// Waits for a job from `qnx_run`, `qnx_build`, `qnx_vm_start`, `qnx_cargo_build` or `qnx_cargo_test`,
+    /// for up to `wait_seconds`, and returns
     /// it: its result once state is finished, or state running, in which case call `qnx_job_wait`
     /// again. Waiting changes nothing about the job; to stop it, use `qnx_job_cancel`.
     #[tool(

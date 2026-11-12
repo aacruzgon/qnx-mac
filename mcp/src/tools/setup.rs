@@ -22,7 +22,7 @@ use crate::server::{Outcome, Server, VERSION, refusal, structured};
 pub struct JobSummary {
     /// Its id, for `qnx_job_wait` and `qnx_job_cancel`.
     pub job: JobId,
-    /// `run`, `build` or `vm_start`.
+    /// `run`, `build`, `vm_start`, `cargo_build` or `cargo_test`.
     pub kind: JobKind,
     /// `running`, `finished` or `cancelled`.
     pub state: JobState,

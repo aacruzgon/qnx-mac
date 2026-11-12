@@ -75,6 +75,14 @@ pub const ARGS_MAX: usize = 256;
 pub const ARG_MAX_BYTES: usize = 4096;
 /// Files installed next to a program.
 pub const FILES_MAX: usize = 32;
+/// Environment variables given to a program (`env`).
+pub const ENV_MAX: usize = 64;
+/// Bytes per environment variable's value.
+pub const ENV_VALUE_MAX_BYTES: usize = 4096;
+/// Cargo features named in one call.
+pub const CARGO_FEATURES_MAX: usize = 64;
+/// Bytes per cargo name: a package, target, profile or feature.
+pub const CARGO_NAME_MAX_BYTES: usize = 128;
 /// How long `qnx-mac doctor`, `vm status`, `vm stop` and similar quick commands may take.
 pub const QUICK_COMMAND_TIMEOUT: Duration = Duration::from_secs(40);
 
