@@ -326,6 +326,49 @@ check "the install directory goes on the library path" /system/qnx-mac:/other \
 check "the library path is set when it was empty" /system/qnx-mac \
   "$(env -u LD_LIBRARY_PATH /bin/sh -c "$(sed -n '2,3p' "$home/vm/payload/.qnx-mac-run"); printf %s \"\$LD_LIBRARY_PATH\"")"
 
+# dumper, which writes core files, is restarted with -I and -H by a script copied into the image as it
+# is, before the program starts.
+check "the dumper script goes in the one-shot image" 1 \
+  "$(grep -c '^\[perms=755\] etc/qnx-mac/dumper.sh=/tmp/qnx-mac-vm/image-files/dumper.sh$' "$snippets/system_files.custom")"
+# shellcheck disable=SC2016  # the script's own text
+check "the dumper script is written" 1 "$(grep -c '^dumper \$options' "$home/vm/image-files/dumper.sh")"
+check "dumper is restarted before the program starts" "sh /system/etc/qnx-mac/dumper.sh" \
+  "$(grep -B1 '^echo "qnx-mac-[0-9a-f]* start"$' "$snippets/post_start.custom" | head -1)"
+# The script itself, on the Mac, with stand-ins for QNX's pidin, dumper and waitfor: it keeps the
+# running dumper's options, adds -I and -H 128M unless they are there, and stops the old dumper
+# first. Usage: dumper_restart <the running dumper's command line, or nothing>
+mkdir -p "$tmp/dumper-bin"
+cat > "$tmp/dumper-bin/pidin" <<'EOF2'
+#!/bin/sh
+echo "     pid Arguments"
+[ -z "$FAKE_DUMPER" ] || echo "  $(cat "$FAKE_DIR/old-dumper-pid") $FAKE_DUMPER "
+echo "  4242 sshd -f x "
+EOF2
+# shellcheck disable=SC2016  # expanded by the stand-in
+printf '#!/bin/sh\necho "$*" > "$FAKE_DIR/new-dumper"\n' > "$tmp/dumper-bin/dumper"
+printf '#!/bin/sh\nexit 0\n' > "$tmp/dumper-bin/waitfor"
+chmod +x "$tmp/dumper-bin/"*
+dumper_restart() {
+  rm -f "$tmp/new-dumper"
+  # Not a job of this shell's, which would report it killed.
+  (sleep 30 >/dev/null 2>&1 & echo $! > "$tmp/old-dumper-pid")
+  FAKE_DUMPER="$1" PATH="$tmp/dumper-bin:$PATH" /bin/sh "$home/vm/image-files/dumper.sh"
+  sleep 0.2
+  local old
+  old="$(cat "$tmp/old-dumper-pid")"
+  if kill -0 "$old" 2>/dev/null; then echo "old dumper still running"; kill "$old"; fi
+  cat "$tmp/new-dumper" 2>/dev/null || echo "no dumper started"
+}
+check "dumper restart: the image's options kept, -I and -H added" \
+  "-U 30:30 -d /data/var/dumper -M 1000 -D cores -I -H 128M" \
+  "$(dumper_restart "dumper -U 30:30 -d /data/var/dumper -M 1000 -D cores")"
+check "dumper restart: -I and -H already there are kept as they are" "-d /data/var/dumper -I -H 64M" \
+  "$(dumper_restart "/proc/boot/dumper -d /data/var/dumper -I -H 64M")"
+check "dumper restart: a missing -d is added" "-U 30:30 -d /data/var/dumper -I -H 128M" \
+  "$(dumper_restart "dumper -U 30:30")"
+check "dumper restart: no dumper running starts one" "-U 30:30 -d /data/var/dumper -M 1000 -D cores -I -H 128M" \
+  "$(dumper_restart "" | grep -v 'old dumper')"
+
 # --env: the variables reach the program as given, whatever the characters, and change nothing for the
 # shell that reports its status. The scripts run here with a stand-in that prints them.
 cat > "$tmp/show-env" <<'EOF2'
@@ -642,6 +685,12 @@ check "the public key is mode 600" 600 "$(stat -f %Lp "$vm/id_ed25519.pub")"
 check "the image build has this VM's key" 1 "$(grep -c -- "_ $home/vm .*--ssh-ident=/tmp/qnx-mac-vm/persistent/id_ed25519.pub" "$tmp/docker-args")"
 check "the image build names sshd-auth" 1 "$(grep -c 'sshd-auth' "$tmp/docker-args" | head -1)"
 check "sshd-auth comes from the SDP" 1 "$(grep -c 'usr/libexec/sshd-auth' "$vm/image/local/snippets/system_files.custom")"
+check "the dumper script goes in the persistent image" 1 \
+  "$(grep -c '^\[perms=755\] etc/qnx-mac/dumper.sh=/tmp/qnx-mac-vm/persistent/image-files/dumper.sh$' "$vm/image/local/snippets/system_files.custom")"
+check "the persistent image's dumper script is the one-shot's" "" \
+  "$(diff "$vm/image-files/dumper.sh" <(helper vm_dumper_script) 2>&1)"
+check "dumper is restarted before sshd" "sh /system/etc/qnx-mac/dumper.sh" \
+  "$(sed -n '/^\/system\/bin\/sshd /q; /^[^#]/p' "$vm/image/local/snippets/post_start.custom")"
 # Only root, with the VM's key: the image also has a qnxuser account with a known password.
 sshd_line="$(grep '^/system/bin/sshd ' "$vm/image/local/snippets/post_start.custom") "
 # mkqnximage runs snippets through the C preprocessor, which mangles lines ending in a backslash.
@@ -976,6 +1025,12 @@ two_fingerprints() {
 }
 fingerprints="$(helper two_fingerprints | sort -u | grep -c .)"
 check "a changed sshd option changes the fingerprint" 2 "$fingerprints"
+# So is the dumper script, with its options.
+two_dumper_fingerprints() {
+  vm_fingerprint sha256:x
+  VM_CORE_MAX_MEMORY=64M vm_fingerprint sha256:x
+}
+check "a changed dumper option changes the fingerprint" 2 "$(helper two_dumper_fingerprints | sort -u | grep -c .)"
 
 # A build error, or no sshd-auth in the SDP, is reported clearly and leaves no VM.
 rm -rf "$vm/image"

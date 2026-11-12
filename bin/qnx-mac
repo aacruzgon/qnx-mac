@@ -575,6 +575,45 @@ shift
 source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null
 exec mkqnximage "$@"'
 
+# Where QNX's dumper writes the core file of a crashed program run as root, in both images.
+VM_CORE_DIR=/data/var/dumper
+# dumper's -H: a process using more memory than this gets a core without its memory, which keeps the
+# registers, threads and stacks' addresses, rather than one that fills the VM's /data (257 MB).
+VM_CORE_MAX_MEMORY=128M
+# The script that restarts dumper, in both images, as a path under /system. It is copied into the
+# image as it is: mkqnximage runs snippets, but not files, through the C preprocessor.
+VM_DUMPER_SCRIPT=etc/qnx-mac/dumper.sh
+
+# Prints the script that restarts dumper with -I and -H, keeping the options the image started it
+# with, read from the running dumper's command line rather than repeated here: a later SDP's own
+# defaults are kept. -I puts the process id in a core's name (<program>-<pid>.core), so that a run
+# finds exactly its own program's core and two crashes never overwrite one another. Without a running
+# dumper, it starts one with the options QNX 8.0's image uses. A case pattern has its opening
+# parenthesis because the case is inside $(...).
+vm_dumper_script() {
+  cat <<EOF
+# Written by qnx-mac: restarts dumper, which writes a core file when a program crashes, with -I (the
+# process id in each core's name) and -H $VM_CORE_MAX_MEMORY (no memory in the core of a process using more),
+# keeping the options the image started it with.
+found=\$(pidin -p dumper -F '%a %A' 2>/dev/null | while read -r pid command options; do
+  case \$command in (dumper | */dumper) echo "\$pid \$options"; break ;; esac
+done)
+pid=\${found%% *}
+options=\${found#* }
+[ -n "\$found" ] || options='-U 30:30 -d $VM_CORE_DIR -M 1000 -D cores'
+case " \$options " in (*" -d"*) ;; (*) options="\$options -d $VM_CORE_DIR" ;; esac
+case " \$options " in (*" -I "*) ;; (*) options="\$options -I" ;; esac
+case " \$options " in (*" -H"*) ;; (*) options="\$options -H $VM_CORE_MAX_MEMORY" ;; esac
+if [ -n "\$found" ]; then
+  kill "\$pid" 2>/dev/null
+  i=0
+  while kill -0 "\$pid" 2>/dev/null && [ \$i -lt 50 ]; do sleep 0.1; i=\$((i + 1)); done
+fi
+dumper \$options </dev/null >/dev/null 2>&1 &
+waitfor /proc/dumper 5 >/dev/null 2>&1
+EOF
+}
+
 # Quote a word for the QNX shell that runs the program at boot.
 shell_quote() {
   # The x keeps $(...) from removing trailing newlines.
@@ -919,12 +958,16 @@ EOF
   fi
 
   local entry
-  : > "$vm/image/local/snippets/system_files.custom"
+  mkdir -p "$vm/image-files"
+  vm_dumper_script > "$vm/image-files/dumper.sh"
+  echo "[perms=755] $VM_DUMPER_SCRIPT=$CONTAINER_VM/image-files/dumper.sh" > "$vm/image/local/snippets/system_files.custom"
   for entry in "$vm/payload"/* "$vm/payload/.qnx-mac-run"; do
     echo "[perms=755] qnx-mac/$(basename "$entry")=$CONTAINER_VM/payload/$(basename "$entry")" >> "$vm/image/local/snippets/system_files.custom"
   done
   cat > "$vm/image/local/snippets/post_start.custom" <<EOF
-# Written by qnx-mac run: runs the program once QNX has started, between markers the Mac watches for.
+# Written by qnx-mac run: restarts dumper for core files, then runs the program once QNX has started,
+# between markers the Mac watches for.
+sh /system/$VM_DUMPER_SCRIPT
 echo "$token start"
 sh /system/qnx-mac/.qnx-mac-run
 echo "$token exit \$?"
@@ -1256,8 +1299,11 @@ vm_snippet() {
   case "$1" in
     system_files.custom)
       printf '[perms=755] bin/sshd-auth=usr/libexec/sshd-auth\n'
-      printf '[perms=755] bin/devc-virtio=sbin/devc-virtio\n' ;;
+      printf '[perms=755] bin/devc-virtio=sbin/devc-virtio\n'
+      printf '[perms=755] %s=%s/persistent/image-files/dumper.sh\n' "$VM_DUMPER_SCRIPT" "$CONTAINER_VM" ;;
     post_start.custom)
+      printf '# Written by qnx-mac: restarts dumper for core files (see %s), before sshd, so that\n' "/system/$VM_DUMPER_SCRIPT"
+      printf '# no run starts before it.\nsh /system/%s\n' "$VM_DUMPER_SCRIPT"
       cat <<'EOF'
 # Written by qnx-mac: the SDP's sshd needs the sshd-auth helper added to the image. Logins are
 # root's, with the VM's key only. Under emulation a connection takes a while to authenticate, so the
@@ -1321,10 +1367,11 @@ vm_tools_image_id() {
   printf '%s\n' "$id"
 }
 
-# A fingerprint of everything the image depends on: mkqnximage's options and the snippets, the SSH
-# key, the tools image (its name and ID, so that a rebuilt one is noticed), the volume name, and the
-# target files (each file's name, size and modification time, so a resync of the SDP is noticed;
-# hidden files are skipped, since qnx-mac editor writes .clangd there).
+# A fingerprint of everything the image depends on: mkqnximage's options, the snippets and the dumper
+# script (a changed dumper option rebuilds the image), the SSH key, the tools image (its name and ID,
+# so that a rebuilt one is noticed), the volume name, and the target files (each file's name, size
+# and modification time, so a resync of the SDP is noticed; hidden files are skipped, since qnx-mac
+# editor writes .clangd there).
 # Usage: vm_fingerprint [<tools image ID>]
 vm_fingerprint() {
   local sysroot="$QNX_MAC_SYSROOT" snippet
@@ -1334,6 +1381,7 @@ vm_fingerprint() {
     for snippet in "${VM_SNIPPETS[@]}"; do
       vm_snippet "$snippet" | sed "s|^|snippet $snippet: |"
     done
+    vm_dumper_script | sed 's|^|file dumper.sh: |'
     cat "$VM_KEY.pub" 2>/dev/null || true
     if [[ -d "$sysroot" ]]; then
       (cd "$sysroot" && find . -mindepth 1 -name '.*' -prune -o -type f -print0 | xargs -0 stat -f '%N %z %m')
@@ -1363,11 +1411,12 @@ vm_build_image() {
   [[ $status != 1 ]] || vm_fail "the SDP in volume $QNX_MAC_VOLUME has no aarch64le/usr/libexec/sshd-auth, which SSH into the VM needs. Add the OpenSSH package to the SDP, then run qnx-mac vm start again."
   [[ $status == 0 ]] || vm_fail "couldn't check the SDP in volume $QNX_MAC_VOLUME for sshd-auth (docker exit status $status)"
 
-  mkdir -p "$VM_P/image/local/snippets"
+  mkdir -p "$VM_P/image/local/snippets" "$VM_P/image-files"
   local snippet
   for snippet in "${VM_SNIPPETS[@]}"; do
     vm_snippet "$snippet" > "$VM_P/image/local/snippets/$snippet"
   done
+  vm_dumper_script > "$VM_P/image-files/dumper.sh"
   local force=()
   [[ -f "$VM_P/image/local/options" ]] || force=(--force)
   # docker waits in the background so that vm start's traps can interrupt it; see run_program.
