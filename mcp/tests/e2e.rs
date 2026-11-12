@@ -347,6 +347,16 @@ async fn on_real_qnx() {
             .await,
     );
     assert_eq!(memory["memory"]["bytes"], 8, "{memory}");
+    // An address starting with "-", which GDB read as an option before the server put "--" first.
+    let minus = content(
+        &server
+            .call(
+                "qnx_debug_memory",
+                json!({"session": id, "address": "-8+8+(char*)&grand_total", "bytes": 8}),
+            )
+            .await,
+    );
+    assert_eq!(minus["memory"]["hex"], memory["memory"]["hex"], "{minus}");
     let next = content(
         &server
             .call("qnx_debug_resume", json!({"session": id, "action": "next"}))

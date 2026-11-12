@@ -322,6 +322,19 @@ sub answer {
     if ($lost && $operation ne 'gdb-exit') {
         return say(qq($token^error,msg="putpkt: write failed: Broken pipe."));
     }
+    # As GDB's mi_getopt for these: options up to "--", so that text starting with "-" without it
+    # is an unknown option, as QNX's GDB said for -data-read-memory-bytes "-8+(char*)&x" 4.
+    if ($operation =~ /^(?:break-insert|break-watch|data-read-memory-bytes)$/) {
+        my @rest = @args;
+        while (@rest && $rest[0] =~ /^-/) {
+            my $option = shift(@rest);
+            last if $option eq '--';
+            if ($option =~ /^-(?:-thread|-frame|c|i|p)$/) { shift(@rest); next }
+            next if $option =~ /^-[ftra]$/;
+            (my $name = $option) =~ s/^-//;
+            return say(qq($token^error,msg=) . c_string("-$operation: Unknown option ``$name''"));
+        }
+    }
     # As GDB: a frame means nothing without its thread.
     if (grep({ $_ eq '--frame' } @args) && !grep({ $_ eq '--thread' } @args)) {
         return say(qq($token^error,msg="Cannot specify --frame without --thread."));

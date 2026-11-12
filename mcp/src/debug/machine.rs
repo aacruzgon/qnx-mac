@@ -642,11 +642,13 @@ impl Setup {
                 };
                 Command::new("break-insert")
                     .flag("-f")
+                    .end_options()
                     .text("the breakpoint location", location)
             }
             SetupStep::Main => Command::new("break-insert")
                 .flag("-t")
                 .flag("-f")
+                .end_options()
                 .text("the location", "main"),
             SetupStep::Run => Command::new("exec-run"),
             SetupStep::Threads => Command::new("thread-info"),
@@ -825,6 +827,7 @@ impl InspectOp {
                 },
                 _,
             ) => Self::in_frame(Command::new("data-read-memory-bytes"), *thread, *frame)
+                .end_options()
                 .text("the address", address.clone())
                 .number(u64::try_from(*bytes).unwrap_or(u64::MAX)),
             (Inspect::Breakpoint(action), InspectStep::Change) => Self::change_command(action),
@@ -879,7 +882,7 @@ impl InspectOp {
                 if let Some(thread) = thread {
                     command = command.flag("-p").number(thread.get());
                 }
-                command.text("the location", location.clone())
+                command.end_options().text("the location", location.clone())
             }
             BreakpointAction::Insert(BreakpointSpec::Watch {
                 expression, access, ..
@@ -890,7 +893,9 @@ impl InspectOp {
                     WatchAccess::Read => command.flag("-r"),
                     WatchAccess::Access => command.flag("-a"),
                 };
-                command.text("the watch expression", expression.clone())
+                command
+                    .end_options()
+                    .text("the watch expression", expression.clone())
             }
             BreakpointAction::Delete(number) => Command::new("break-delete").number(number.get()),
             BreakpointAction::Enable(number) => Command::new("break-enable").number(number.get()),

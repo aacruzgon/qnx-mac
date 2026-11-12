@@ -790,6 +790,12 @@ value    = c-string | "{" [ result { "," result } ] "}" | "[" [ (value | result)
 - The command builder `mi::Command` writes `[token]-command [--thread N] [--frame N] [options]
   [args]`, quoting every free-form argument (an expression, a location, a condition) as a c-string,
   and refuses any control character in them. It is the only way MI text is made (rust-style rule 17).
+- Quoting doesn't stop GDB from reading text that starts with `-` as an option
+  (`-data-read-memory-bytes "-8+(char*)&x" 4` gave "Unknown option"). The commands that read options
+  (`-break-insert`, `-break-watch`, `-data-read-memory-bytes`) get `--` after their options. The others
+  don't, as QNX's GDB showed: `--` was an error for `-data-evaluate-expression` and `-var-create`,
+  which take `"-1"` as it is, and became part of the location for `-exec-until`; `-break-condition`'s
+  text comes after the breakpoint's number, where it isn't read as an option.
 
 ### The state machine
 
@@ -914,7 +920,7 @@ next stop like `qnx_debug_start`. Inspection commands take optional `thread` (GD
 | `qnx_debug_stack` | `threads`: `current` or `all`; `thread`; `max_frames` (1 to 256, default 32) | `-thread-info`, `-stack-list-frames --thread N 0 <max-1>` | `{current_thread, threads: [{id, name?, state, frames: [frame]}], omitted_frames}` |
 | `qnx_debug_variables` | `thread`, `frame`, `max_value_bytes` (64 to 16,384, default 1,024) | `-stack-list-variables --thread N --frame N --simple-values` for the types, then `--all-values` | `{thread, frame, arguments: [{name, type?, value, truncated}], locals: [...], omitted_arguments, omitted_locals}`, values cut with `…`, at most 200 of each |
 | `qnx_debug_evaluate` | `expression` (at most 4,096 bytes), `thread`, `frame`, `format`: `natural`, `hex`, `decimal`, `octal`, `binary` | `-data-evaluate-expression [--thread N --frame N] "expr"` (format via `-var-create` and `-var-set-format` for non-natural, then `-var-delete`) | `{value, truncated}`, at most 16 KiB |
-| `qnx_debug_memory` | `address` (an expression), `bytes` (1 to 4,096, default 256) | `-data-read-memory-bytes "addr" N` | `{memory: {address, hex, ascii, bytes}}` (`.` for non-printable; `bytes` is fewer than asked when the rest isn't readable) |
+| `qnx_debug_memory` | `address` (an expression), `bytes` (1 to 4,096, default 256) | `-data-read-memory-bytes -- "addr" N` | `{memory: {address, hex, ascii, bytes}}` (`.` for non-printable; `bytes` is fewer than asked when the rest isn't readable) |
 | `qnx_debug_stop` | none | see [Stopping](#stopping-a-session) | `{session, program: killed\|detached\|none, cleanup: clean\|forced, exit_status, program_output, program_output_omitted_bytes}` |
 | `qnx_debug_console` (opt-in: `--allow-gdb-console`) | `command` (one line, at most 4,096 bytes) | `-interpreter-exec console "cmd"` | `{output, error?}`: the console stream during the command |
 

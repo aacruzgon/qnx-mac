@@ -749,6 +749,21 @@ async fn a_debug_session_from_main_to_the_end() {
         )
         .await;
     assert_eq!(content(&memory)["memory"]["hex"], "c8000000");
+    // Text starting with "-" reaches GDB after "--", not as an option.
+    let minus = server
+        .call(
+            "qnx_debug_memory",
+            json!({"session": id, "address": "-8+8+(char*)&grand_total", "bytes": 4}),
+        )
+        .await;
+    assert!(!is_error(&minus), "{}", text(&minus));
+    let watch = server
+        .call(
+            "qnx_debug_breakpoint",
+            json!({"session": id, "action": "insert", "kind": "watchpoint", "location": "-grand_total"}),
+        )
+        .await;
+    assert!(!is_error(&watch), "{}", text(&watch));
     let shell = server
         .call(
             "qnx_debug_evaluate",

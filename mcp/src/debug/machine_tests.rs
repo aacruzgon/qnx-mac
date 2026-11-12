@@ -117,7 +117,7 @@ impl Harness {
             "gdb-set print elements",
             "gdb-set print repeats",
             "gdb-set max-value-size",
-            "break-insert -t -f \"main\"",
+            "break-insert -t -f -- \"main\"",
             "exec-run",
         ]);
         assert_eq!(harness.machine.phase(), Phase::Running);
@@ -196,9 +196,9 @@ fn a_launch_inserts_breakpoints_stops_at_main_and_reports_the_stop() {
         "gdb-set print elements 200",
         "gdb-set print repeats 10",
         "gdb-set max-value-size 1048576",
-        "break-insert -f \"threads.cpp:22\"",
-        "break-insert -f \"worker\"",
-        "break-insert -t -f \"main\"",
+        "break-insert -f -- \"threads.cpp:22\"",
+        "break-insert -f -- \"worker\"",
+        "break-insert -t -f -- \"main\"",
         "exec-run",
     ]);
     let snapshot = harness.machine.snapshot();
@@ -226,7 +226,7 @@ fn first_breakpoint_skips_the_main_breakpoint() {
         "gdb-set",
         "gdb-set",
         "gdb-set",
-        "break-insert -f \"compute\"",
+        "break-insert -f -- \"compute\"",
         "exec-run",
     ]);
     assert_eq!(harness.machine.phase(), Phase::Running);
@@ -1508,7 +1508,7 @@ fn breakpoints_are_inserted_with_their_options_then_listed() {
         insert,
         &[
             (
-                "break-insert -t -f -c \"step == 1\" -i 2 -p 3 \"threads.cpp:22\"",
+                "break-insert -t -f -c \"step == 1\" -i 2 -p 3 -- \"threads.cpp:22\"",
                 r#"^done,bkpt={number="2"}"#,
             ),
             (
@@ -1565,7 +1565,7 @@ fn a_watchpoint_whose_condition_is_refused_is_deleted_again() {
         watch(Some("bogus +"), None),
         &[
             (
-                "break-watch -a \"grand_total\"",
+                "break-watch -a -- \"grand_total\"",
                 r#"^done,hw-awpt={number="4",exp="grand_total"}"#,
             ),
             (
@@ -1603,7 +1603,7 @@ fn memory_and_the_console() {
             frame: FrameLevel::INNERMOST,
         }),
         &[(
-            "data-read-memory-bytes --thread 1 --frame 0 \"&grand_total\" 4",
+            "data-read-memory-bytes --thread 1 --frame 0 -- \"&grand_total\" 4",
             r#"^done,memory=[{begin="0x10",offset="0x0",end="0x14",contents="c8000000"}]"#,
         )],
     );

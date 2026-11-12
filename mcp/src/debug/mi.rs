@@ -713,6 +713,15 @@ impl Command {
         self
     }
 
+    /// Ends the options: what follows is taken as it is even if it starts with `-`. Only for the
+    /// commands that read options with GDB's `mi_getopt` (`-break-insert`, `-break-watch`,
+    /// `-data-read-memory-bytes`): on QNX's GDB, `--` was an error for `-data-evaluate-expression`
+    /// and `-var-create`, and part of the location for `-exec-until`, none of which reads options.
+    pub fn end_options(mut self) -> Self {
+        self.words.push(Word::Flag("--"));
+        self
+    }
+
     /// Adds free-form text (an expression, a location, a condition), quoted. `what` names it for an
     /// error.
     pub fn text(mut self, what: &'static str, text: impl Into<String>) -> Self {
