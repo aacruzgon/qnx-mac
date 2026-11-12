@@ -153,7 +153,7 @@ pub enum Output {
 /// Which existing `qnx-mac` entries `install` replaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Replace {
-    /// Only an entry whose command ends in `/bin/qnx-mac`.
+    /// Only an entry install wrote: one that runs a `bin/qnx-mac` as `mcp serve`.
     #[default]
     OwnOnly,
     /// Any entry named `qnx-mac`.

@@ -254,17 +254,95 @@ pub enum MergeError {
         /// What that entry runs.
         command: String,
     },
+    /// A number `serde_json` would write back as a different number (beyond 64 bits, or with more
+    /// digits than a double holds).
+    #[error("it holds the number {0}, which install can't write back exactly")]
+    LossyNumber(String),
     /// The merged file couldn't be written out as JSON.
     #[error("the merged file couldn't be written as JSON")]
     Serialize(#[source] serde_json::Error),
 }
 
-/// Whether an existing entry is one install wrote: its command is a `bin/qnx-mac`.
+/// Whether an existing entry is one install wrote: it runs a `bin/qnx-mac` as `mcp serve`. Only
+/// the entry named `qnx-mac` is ever looked at; entries under other names are never changed,
+/// whatever they run.
 fn is_own(entry: &Value) -> bool {
-    entry
+    let runs_qnx_mac = entry
         .get("command")
         .and_then(Value::as_str)
-        .is_some_and(|command| command.ends_with("/bin/qnx-mac"))
+        .is_some_and(|command| command.ends_with("/bin/qnx-mac"));
+    let serves = entry
+        .get("args")
+        .and_then(Value::as_array)
+        .is_some_and(|args| {
+            args.get(..2)
+                .is_some_and(|first| first == [Value::from("mcp"), Value::from("serve")])
+        });
+    runs_qnx_mac && serves
+}
+
+/// The first number in a JSON text that `serde_json` (without `arbitrary_precision`, which would
+/// change how rmcp reads numbers too) would write back as a different number.
+fn lossy_number(text: &str) -> Option<String> {
+    let mut chars = text.char_indices().peekable();
+    while let Some((start, c)) = chars.next() {
+        if c == '"' {
+            // Skip the string, escapes included.
+            while let Some((_, c)) = chars.next() {
+                match c {
+                    '\\' => {
+                        chars.next();
+                    }
+                    '"' => break,
+                    _ => {}
+                }
+            }
+            continue;
+        }
+        if c != '-' && !c.is_ascii_digit() {
+            continue;
+        }
+        let mut end = start + c.len_utf8();
+        while let Some(&(at, next)) = chars.peek() {
+            if next.is_ascii_digit() || "+-.eE".contains(next) {
+                end = at + next.len_utf8();
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        let token = text.get(start..end).unwrap_or_default();
+        let kept = serde_json::from_str::<serde_json::Number>(token)
+            .ok()
+            .and_then(|number| Some(decimal(&number.to_string())? == decimal(token)?));
+        if kept != Some(true) {
+            return Some(token.to_owned());
+        }
+    }
+    None
+}
+
+/// A decimal number's value as (negative, significant digits, power of ten), the same for `1e3`,
+/// `1000` and `1000.0`; zero is (false, "0", 0) whatever its sign.
+fn decimal(text: &str) -> Option<(bool, String, i64)> {
+    let (negative, text) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i64>().ok()?),
+        None => (text, 0),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = format!("{whole}{fraction}");
+    let mut exponent = exponent.checked_sub(i64::try_from(fraction.len()).ok()?)?;
+    let digits = digits.trim_start_matches('0');
+    let trimmed = digits.trim_end_matches('0');
+    exponent = exponent.checked_add(i64::try_from(digits.len() - trimmed.len()).ok()?)?;
+    if trimmed.is_empty() {
+        return Some((false, "0".to_owned(), 0));
+    }
+    Some((negative, trimmed.to_owned(), exponent))
 }
 
 /// Merges `entry` as `<servers_key>.qnx-mac` into a configuration file's text (or a new file),
@@ -278,7 +356,12 @@ pub fn merge(
     let mut root = match existing.map(str::trim) {
         None | Some("") => Map::new(),
         Some(text) => match serde_json::from_str::<Value>(text).map_err(MergeError::NotJson)? {
-            Value::Object(map) => map,
+            Value::Object(map) => {
+                if let Some(number) = lossy_number(text) {
+                    return Err(MergeError::LossyNumber(number));
+                }
+                map
+            }
             _ => return Err(MergeError::NotAnObject("the file")),
         },
     };
@@ -1074,6 +1157,88 @@ mod tests {
     }
 
     #[test]
+    fn numbers_that_would_change_are_found() {
+        for kept in [
+            "18446744073709551615",
+            "-9223372036854775808",
+            "0",
+            "-0",
+            "0.1",
+            "1e3",
+            "2.50",
+            "1.7976931348623157e308",
+            "5e-324",
+            r#"{"a": "18446744073709551616", "b\\": 1}"#,
+        ] {
+            assert_eq!(lossy_number(kept), None, "{kept}");
+        }
+        for lossy in [
+            "18446744073709551616",
+            "-9223372036854775809",
+            "0.1000000000000000055511151231257827",
+            "1.23456789012345678",
+            "123456789012345678901234567890",
+        ] {
+            assert_eq!(
+                lossy_number(&format!(r#"{{"x": [1, {lossy}]}}"#)).as_deref(),
+                Some(lossy),
+                "{lossy}"
+            );
+        }
+    }
+
+    /// A number beyond 64 bits in the app's own keys: install leaves the file as it is and prints
+    /// the entry to add.
+    #[test]
+    fn a_file_whose_numbers_wouldnt_survive_is_left_alone() {
+        let s = scratch();
+        let file = desktop_file(&s);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let original = "{\"preferences\": {\"seed\": 18446744073709551616}}\n";
+        std::fs::write(&file, original).unwrap();
+        let report = install(&s, &options(&s, Client::ClaudeDesktop)).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+        let text = report.lines.join("\n");
+        assert!(
+            text.contains("18446744073709551616, which install can't write back exactly")
+                && text.contains("\"qnx-mac\""),
+            "{text}"
+        );
+    }
+
+    /// Only the entry named qnx-mac is install's, and only when it runs `bin/qnx-mac mcp serve`:
+    /// another qnx-mac under that name needs --force, and entries under other names are kept.
+    #[test]
+    fn only_install_s_own_entry_is_replaced() {
+        let s = scratch();
+        let file = desktop_file(&s);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let other = serde_json::json!({"command": "/elsewhere/bin/qnx-mac", "args": ["mcp", "serve", "--root", "/x"]});
+        let original = serde_json::json!({"mcpServers": {
+            "qnx": other,
+            "qnx-mac": {"command": "/opt/bin/qnx-mac", "args": ["tool"]},
+        }});
+        std::fs::write(&file, original.to_string()).unwrap();
+        let refused = install(&s, &options(&s, Client::ClaudeDesktop));
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.to_string().contains("--force")),
+            "{refused:?}"
+        );
+        assert_eq!(read_json(&file), original);
+        let mut forced = options(&s, Client::ClaudeDesktop);
+        forced.replace = Replace::Any;
+        install(&s, &forced).unwrap();
+        let config = read_json(&file);
+        assert_eq!(config["mcpServers"]["qnx"], other, "another name is kept");
+        assert_eq!(
+            config["mcpServers"]["qnx-mac"]["command"],
+            s.qnx_mac.display().to_string()
+        );
+    }
+
+    #[test]
     fn a_foreign_entry_is_replaced_only_with_force() {
         let s = scratch();
         let file = desktop_file(&s);
@@ -1288,7 +1453,7 @@ mod tests {
         std::fs::create_dir_all(s.root.join("claude")).unwrap();
         std::fs::write(
             s.root.join("claude/.claude.json"),
-            r#"{"mcpServers":{"qnx-mac":{"command":"/old/bin/qnx-mac"}}}"#,
+            r#"{"mcpServers":{"qnx-mac":{"command":"/old/bin/qnx-mac","args":["mcp","serve"]}}}"#,
         )
         .unwrap();
         install(&s, &options(&s, Client::ClaudeCode)).unwrap();

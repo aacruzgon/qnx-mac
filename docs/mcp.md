@@ -497,8 +497,11 @@ is `["mcp", "serve", ...options]`; `<path>` is the [PATH](#environment) computed
 | `zed` | prints the `context_servers` entry, with `"timeout": 60`, to paste into Zed's settings | the same, for `.zed/settings.json` | Zed's settings are JSON with comments, which can't be rewritten without losing them, so nothing is written |
 
 Rules for every file it writes: parse it as strict JSON (with `serde_json`'s `preserve_order`, so
-keys keep their order); if it doesn't parse, write nothing and print the entry to paste. Replace an
-existing `qnx-mac` entry only if its `command` ends in `/bin/qnx-mac`, or with `--force`. Keep a copy
+keys keep their order); if it doesn't parse, or holds a number `serde_json` would write back as a
+different one (beyond 64 bits, or with more digits than a double keeps), write nothing and print
+the entry to paste. Only the entry named `qnx-mac` is changed, never one under another name
+whatever it runs; it is replaced only if it is one install wrote (its `command` ends in
+`/bin/qnx-mac` and its `args` start with `mcp serve`), or with `--force`. Keep a copy
 of the original as `<file>.qnx-mac-backup` the first time, write to a temporary file in the same
 directory and rename it, and keep the file's mode. A symbolic link (a configuration kept in a
 dotfiles checkout) is followed: the regular file it leads to is written, with the backup and the
