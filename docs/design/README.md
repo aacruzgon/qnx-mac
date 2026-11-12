@@ -25,6 +25,27 @@ The owner chose the recommended option for every decision on 2026-11-12:
   serves the readings as a resource manager, with nothing specific to any one device). Code that
   `qnx-mac new` writes is under 0BSD, so it can be used under any license.
 
+The owner chose the recommended option for each of the forwarding, install and memory-check
+decisions on 2026-11-12 ([below](#decisions-for-the-owner)):
+
+- **Forwarding:**
+  - **Method:** QEMU's `hostfwd` through a QMP socket.
+  - **A QNX service bound to `127.0.0.1`:** explained when the forward is added.
+  - **UDP:** left out. It needs `restrict=off`, which also opens the Mac and the internet to QNX programs.
+  - **QNX reaching the Mac:** documented as closed.
+  - **MCP forward tools:** listed by default, loopback only.
+- **Installing:**
+  - **Tap:** a separate `aacruzgon/homebrew-qnx-mac` tap.
+  - **Updates:** no `qnx-mac update`; `doctor` says what an update needs.
+  - **Builds:** from source first, bottles later.
+  - **Removal:** a `qnx-mac uninstall` command.
+  - **Version:** the first one is `0.1.0`.
+- **Memory checks:**
+  - **`--memcheck`:** reports everything and lets the program continue.
+  - **Exit status:** stays the program's, with an opt-in `--memcheck-status <n>`.
+  - **ASan:** not offered.
+  - **UBSan:** defaults to runtime mode with the SDP's `libubsan`.
+
 ## Build order
 
 1. `run`/`debug --env` and Rust (`qnx-mac cargo`).
