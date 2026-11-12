@@ -46,6 +46,9 @@ fn reply(actions: &[Action]) -> Result<Outcome, Refusal> {
     all.into_iter().next().unwrap().1
 }
 
+/// `-thread-info`'s answer for a process with one thread, after `^`.
+const ONE_THREAD: &str = r#"done,threads=[{id="1",target-id="Thread 1",frame={level="0",addr="0x1",func="__nanosleep"},state="stopped"}],current-thread-id="1""#;
+
 const MAIN_STOP: &str = r#"*stopped,reason="breakpoint-hit",disp="del",bkptno="1",frame={addr="0x401000",func="main",args=[],file="threads.cpp",fullname="/Users/user/threads.cpp",line="40"},thread-id="1",stopped-threads="all""#;
 
 impl Harness {
@@ -94,12 +97,14 @@ impl Harness {
                 command.starts_with(want),
                 "step {i}: sent {line}, wanted {want}"
             );
-            let class = if command.starts_with("exec-run") {
+            let answer = if command.starts_with("exec-run") {
                 "running"
+            } else if command.starts_with("thread-info") {
+                ONE_THREAD
             } else {
                 "done"
             };
-            actions = self.feed(&format!("{token}^{class}"));
+            actions = self.feed(&format!("{token}^{answer}"));
             last.clone_from(&actions);
         }
         last
@@ -241,10 +246,49 @@ fn an_attach_reports_where_the_process_is() {
         "thread-info",
     ]);
     none(&writes(&actions));
-    // answer_setup answered -thread-info with a bare ^done: no threads.
     let snapshot = harness.machine.snapshot();
     assert_eq!(snapshot.phase, Phase::Stopped);
     assert_eq!(snapshot.stop.unwrap().reason, Some(StopReason::Attached));
+}
+
+/// What GDB on QNX said for a pid with no process, and for one another GDB was attached to.
+#[test]
+fn an_attach_that_finds_no_process_is_a_failed_start() {
+    for mode in [Mode::Attach, Mode::Core] {
+        let mut harness = Harness::new(mode.clone());
+        harness.feed(r#"~"Remote target is little-endian\n""#);
+        harness.feed(r#"&"/tmp/tmp.zxdyW9xr7v:9: Error in sourced command file:\n""#);
+        harness.feed(r#"&"Failed to attach\n""#);
+        let mut actions = harness.feed("(gdb) ");
+        for _ in 0..4 {
+            let token = Harness::token_of(&writes(&actions)[0]).to_owned();
+            actions = harness.feed(&format!("{token}^done"));
+        }
+        assert_eq!(writes(&actions), ["5-thread-info"]);
+        harness.feed(r#"&"No inferior.\n""#);
+        let actions = harness.feed("5^done,threads=[]");
+        assert!(
+            writes(&actions)
+                .last()
+                .is_some_and(|line| line.ends_with("-gdb-exit")),
+            "{actions:?}"
+        );
+        harness.machine.on_exit(
+            ChildStatus {
+                code: Some(0),
+                signal: None,
+            },
+            String::new(),
+            harness.now,
+        );
+        let ended = harness.machine.snapshot().ended.unwrap();
+        assert_eq!(ended.reason, EndReason::StartFailed, "{mode:?}");
+        let message = ended.gdb_message.unwrap();
+        assert!(
+            message.ends_with(": Failed to attach") && !message.contains("sourced"),
+            "{message}"
+        );
+    }
 }
 
 #[test]

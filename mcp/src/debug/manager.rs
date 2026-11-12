@@ -56,6 +56,14 @@ pub enum SessionError {
     /// The limit of sessions at once.
     #[error("{0} debug sessions are already open, the most this server allows")]
     Limit(usize),
+    /// Another session of this server is attached to the process.
+    #[error("process {pid} is already being debugged by session {session}")]
+    AlreadyAttached {
+        /// The process.
+        pid: u32,
+        /// The session attached to it.
+        session: SessionId,
+    },
     /// qnx-mac couldn't be started.
     #[error("qnx-mac debug couldn't be started: {0}")]
     Start(String),
@@ -236,6 +244,19 @@ impl Sessions {
             .count();
         if live >= self.max {
             return Err(SessionError::Limit(self.max));
+        }
+        // QNX lets one debugger at a time attach; a second gets only "Failed to attach".
+        if let Some(holder) = entries.iter().find(|entry| {
+            entry.ended_at.is_none()
+                && spec.info.mode == ModeName::Attach
+                && entry.info.mode == ModeName::Attach
+                && entry.info.pid.is_some()
+                && entry.info.pid == spec.info.pid
+        }) {
+            return Err(SessionError::AlreadyAttached {
+                pid: spec.info.pid.unwrap_or_default(),
+                session: holder.id,
+            });
         }
         let id = {
             let mut issued = self.issued.lock().unwrap_or_else(PoisonError::into_inner);

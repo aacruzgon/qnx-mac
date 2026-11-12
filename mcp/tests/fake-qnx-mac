@@ -21,6 +21,7 @@
 #                                wrote on real QNX when the VM's QEMU was killed under the program;
 #                                every command after it fails as it did there)
 #   FAKE_DEBUG_IGNORE_TERM=1     debug ignores SIGTERM, so the server has to kill it
+#   An attach to pid 999999 fails as on QNX: "Failed to attach" before the prompt, no threads.
 #   FAKE_DEBUG_INTERRUPT=ignore  -exec-interrupt is answered but the program never stops, as GDB on
 #                                QNX has been seen to do
 # Markers in $FAKE_DIR: run-got-term, shell-got-term, and debug.log, with one "<pid> <event>" line
@@ -223,11 +224,12 @@ if ($command ne 'debug') {
 # ------------------------------------------------------------------------------------------- debug
 
 my ($mode, @files) = ('launch');
+my ($attach, $no_process) = (0, 0);
 my $interpreter;
 while (@ARGV && $ARGV[0] =~ /^--/) {
     my $option = shift(@ARGV);
     if ($option eq '--interpreter') { $interpreter = shift(@ARGV) }
-    elsif ($option eq '--attach') { $mode = 'attach'; shift(@ARGV) }
+    elsif ($option eq '--attach') { $mode = 'attach'; $attach = shift(@ARGV) }
     elsif ($option eq '--core') { $mode = 'core'; shift(@ARGV) }
     elsif ($option eq '--file') { push @files, shift(@ARGV) }
 }
@@ -426,6 +428,10 @@ sub answer {
         }
         return say("$token^done");
     }
+    if ($operation eq 'thread-info' && $no_process) {
+        say(q(&"No inferior.\n"));
+        return say("$token^done,threads=[]");
+    }
     if ($operation eq 'thread-info') {
         my ($func, $at) = $mode eq 'attach' ? ('nanosleep', 0) : $mode eq 'core' ? ('raise', 0) : ('compute', $line);
         return say(qq($token^done,threads=[{id="1",target-id="Thread 1",) . frame($func, $at)
@@ -484,6 +490,11 @@ sub answer {
 nap($ENV{FAKE_DEBUG_PROMPT_SECONDS} // 0.2);
 say(q(~"Reading symbols from ) . ($program // 'program') . q(...\n"));
 say(q(&"set confirm off\n"));
+$no_process = $mode eq 'attach' && $attach == 999999;
+if ($no_process) {
+    say(q(&"/tmp/tmp.fake:9: Error in sourced command file:\n"));
+    say(q(&"Failed to attach\n"));
+}
 say('(gdb) ');
 
 my $select = IO::Select->new(\*STDIN);

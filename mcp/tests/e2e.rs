@@ -454,8 +454,34 @@ async fn on_real_qnx() {
     );
     assert_eq!(attached["stop"]["reason"], "attached", "{attached}");
     let id = attached["session"].as_str().unwrap().to_owned();
+    let twice = server
+        .call(
+            "qnx_debug_start",
+            json!({"mode": "attach", "program": threads, "pid": pid}),
+        )
+        .await;
+    assert!(
+        is_error(&twice) && text(&twice).contains("already being debugged"),
+        "{}",
+        text(&twice)
+    );
     let stopped = content(&server.call("qnx_debug_stop", json!({"session": id})).await);
     assert_eq!(stopped["program"], "detached", "{stopped}");
+    let missing = server
+        .call(
+            "qnx_debug_start",
+            json!({"mode": "attach", "program": threads, "pid": 999_999}),
+        )
+        .await;
+    let failed = content(&missing);
+    assert!(is_error(&missing), "{failed}");
+    assert_eq!(failed["ended"]["reason"], "start_failed", "{failed}");
+    assert!(
+        failed["ended"]["gdb_message"]
+            .as_str()
+            .is_some_and(|message| message.contains("Failed to attach")),
+        "{failed}"
+    );
     let still = content(
         &server
             .call("qnx_vm_processes", json!({"filter": "threads wait"}))

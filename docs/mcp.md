@@ -819,7 +819,8 @@ queue behind each other, because Claude Code calls read-only tools in parallel.
 - `wait_seconds` (default 40).
 
 Refused before anything starts: no VM running (except a core file on the Mac), the session limit,
-paths outside the roots.
+paths outside the roots, and an attach to a process another session of this server is attached to
+(QNX lets one debugger attach at a time; the refusal names the session).
 
 Sequence, all within one deadline of 180 seconds (`limits::SESSION_START`), which continues across
 `qnx_debug_wait` calls if the first call's `wait_seconds` runs out. The deadline ends when the
@@ -836,6 +837,10 @@ first breakpoint, and is `running` (interruptible) meanwhile.
    `-break-insert -t main` for `stop_at: main`; `-exec-run`; wait for the first stop. Attach: the
    program is stopped already; read `-thread-info` for the stop. Core: read `-stack-list-frames`; the
    state is `stopped` with `reason: core`, and resuming is refused.
+   An attach or a core with no threads is a failed start: the call is an error with `state:
+   ended`, `ended.reason: start_failed`, and GDB's own words in `ended.gdb_message`. On QNX, an
+   attach to a pid with no process, or to one another debugger holds, gives `Failed to attach` while
+   GDB reads the session file, and no threads after it.
 
 ### Output of every debug tool
 

@@ -89,6 +89,9 @@ pub const PROCESS_FILTER_MAX_BYTES: usize = 200;
 pub const SESSIONS_DEFAULT: usize = 2;
 /// The most `--max-sessions` may allow.
 pub const SESSIONS_LIMIT: usize = 4;
+/// GDB's messages kept from before its first prompt, where it reports a failed attach.
+pub const START_LOG_BYTES: usize = 4 * 1024;
+
 /// How often a debug session checks that the persistent VM's QEMU is still there.
 pub const VM_WATCH_INTERVAL: Duration = Duration::from_secs(2);
 

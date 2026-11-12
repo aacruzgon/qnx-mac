@@ -519,6 +519,10 @@ pub fn advice(refusal: &Refusal) -> String {
         Refusal::NoAnswer => {
             "GDB stopped answering, so the session is being stopped; start a new one with qnx_debug_start.".to_owned()
         }
+        Refusal::NothingToExamine(message) => format!(
+            "{}. Check the pid with qnx_vm_processes, or the core file's path, and start again.",
+            message.trim_end_matches('.')
+        ),
         Refusal::VmGone => {
             "The persistent VM went away (its QEMU crashed or was killed), so GDB lost the program and the session is \
              ending. Start the VM again with qnx_vm_start, then a new session with qnx_debug_start."
@@ -585,6 +589,10 @@ fn session_error(error: &SessionError) -> String {
     match error {
         SessionError::Limit(_) => format!(
             "{error}: stop one with qnx_debug_stop (qnx_status lists them), then start again."
+        ),
+        SessionError::AlreadyAttached { .. } => format!(
+            "{}: QNX lets one debugger attach at a time. Use that session, or stop it with qnx_debug_stop first.",
+            capitalized(&error.to_string())
         ),
         SessionError::Unknown(_) => format!(
             "{error}: session ids come from qnx_debug_start, and qnx_status lists the sessions."

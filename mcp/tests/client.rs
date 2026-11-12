@@ -1032,6 +1032,67 @@ async fn a_stopped_session_ends_when_the_vm_s_qemu_goes() {
     server.close().await;
 }
 
+/// An attach to a pid with no process failed on QNX with "Failed to attach" and no threads; so
+/// does one to a process another debugger holds, which the server refuses first for its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attach_that_finds_no_process_fails_and_a_held_one_is_refused() {
+    let fixture = fixture();
+    fixture.vm_up();
+    let server = fixture.start(&[], &[]).await;
+    let missing = server
+        .call(
+            "qnx_debug_start",
+            json!({"mode": "attach", "program": "prog", "pid": 999_999}),
+        )
+        .await;
+    let state = content(&missing);
+    assert!(is_error(&missing), "{state}");
+    assert_eq!(state["state"], "ended", "{state}");
+    assert_eq!(state["ended"]["reason"], "start_failed", "{state}");
+    assert!(
+        state["ended"]["gdb_message"]
+            .as_str()
+            .is_some_and(|message| message.contains("Failed to attach")),
+        "{state}"
+    );
+    assert!(!fixture.debug_log().contains("detach"), "nothing to detach");
+    let held = session(
+        &server
+            .call(
+                "qnx_debug_start",
+                json!({"mode": "attach", "program": "prog", "pid": 245_782}),
+            )
+            .await,
+    );
+    let again = server
+        .call(
+            "qnx_debug_start",
+            json!({"mode": "attach", "program": "prog", "pid": 245_782}),
+        )
+        .await;
+    assert!(is_error(&again));
+    assert!(
+        text(&again).contains(&format!("already being debugged by session {held}")),
+        "{}",
+        text(&again)
+    );
+    server
+        .call("qnx_debug_stop", json!({"session": held}))
+        .await;
+    let after = server
+        .call(
+            "qnx_debug_start",
+            json!({"mode": "attach", "program": "prog", "pid": 245_782}),
+        )
+        .await;
+    assert!(
+        !is_error(&after),
+        "free again once stopped: {}",
+        text(&after)
+    );
+    server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn attach_detaches_and_a_core_cannot_be_resumed() {
     let fixture = fixture();

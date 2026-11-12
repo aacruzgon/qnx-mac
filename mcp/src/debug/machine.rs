@@ -485,6 +485,9 @@ pub enum Refusal {
     /// Text that can't be written as MI.
     #[error(transparent)]
     Command(#[from] CommandError),
+    /// GDB has no process or core to look at after an attach or a core file: GDB's messages.
+    #[error("GDB has nothing to examine: {0}")]
+    NothingToExamine(String),
     /// The VM's QEMU went away, and GDB lost the program: the session is ending.
     #[error(
         "the persistent VM went away (its QEMU crashed or was killed), so GDB lost the program"
@@ -1188,6 +1191,8 @@ pub struct Machine {
     stopping: Option<Stopping>,
     end_message: Option<(EndReason, String)>,
     reach: Reach,
+    /// GDB's own messages before its first prompt, where it reports a failed attach.
+    start_log: String,
 }
 
 /// What the server can still reach through qnx-mac.
@@ -1252,6 +1257,7 @@ impl Machine {
             stopping: None,
             end_message: None,
             reach: Reach::Program,
+            start_log: String::new(),
         }
     }
 
@@ -1511,12 +1517,13 @@ impl Machine {
         match (op, origin) {
             (Op::Setup(_), _) => {
                 if let Err(refusal) = result {
-                    let message = match refusal {
-                        Refusal::Gdb { message, .. } => message,
-                        other => other.to_string(),
+                    let (reason, message) = match refusal {
+                        Refusal::Gdb { message, .. } => (EndReason::SetupFailed, message),
+                        Refusal::NothingToExamine(message) => (EndReason::StartFailed, message),
+                        other => (EndReason::SetupFailed, other.to_string()),
                     };
-                    self.end_message = Some((EndReason::SetupFailed, message));
-                    self.begin_stop(EndReason::SetupFailed, None, now, actions);
+                    self.end_message = Some((reason, message));
+                    self.begin_stop(reason, None, now, actions);
                 }
             }
             (_, Some(id)) => actions.push(Action::Reply(id, result)),
@@ -1550,6 +1557,14 @@ impl Machine {
                 kind: StreamKind::Log,
                 text,
             } if says_target_lost(text) => self.lose_target(now, &mut actions),
+            Record::Stream {
+                kind: StreamKind::Log,
+                text,
+            } if !self.prompt_seen => {
+                if self.start_log.len() < limits::START_LOG_BYTES {
+                    self.start_log.push_str(text);
+                }
+            }
             Record::Stream { kind, text } => {
                 if let Some(in_flight) = &mut self.in_flight {
                     let buffer = match kind {
@@ -1757,6 +1772,31 @@ impl Machine {
                 } else {
                     Step::Finish(Err(Refusal::Unreadable("-exec-run")))
                 }
+            }
+            Some(Started::Examining(list)) if list.threads.is_empty() => {
+                // On QNX a pid with no process, or one another debugger holds, gives "Failed to
+                // attach" before the prompt and no threads after it.
+                let said = self
+                    .start_log
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| {
+                        !line.is_empty() && !line.ends_with("Error in sourced command file:")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let what = match self.mode {
+                    Mode::Core => "GDB couldn't open the core file",
+                    Mode::Attach | Mode::Launch { .. } => "GDB couldn't attach to the process",
+                };
+                let message = if said.is_empty() {
+                    format!("{what}: it reports no threads")
+                } else {
+                    format!("{what}: {said}")
+                };
+                // Nothing to detach from as the session ends.
+                self.lose(Reach::Gdb);
+                Step::Finish(Err(Refusal::NothingToExamine(message)))
             }
             Some(Started::Examining(list)) => {
                 let thread = list
