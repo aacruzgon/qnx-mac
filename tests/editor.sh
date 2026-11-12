@@ -7,6 +7,9 @@
 # VS Code settings that --vscode writes. Runs on the Mac only, without QEMU: it needs Homebrew's
 # clangd and the target files from `qnx-mac setup`. Exits 0 when every check passes.
 set -euo pipefail
+# Ctrl-C, or SIGINT to this script alone, ends the test: bash would otherwise only end the
+# command running and carry on. The EXIT trap still cleans up.
+trap 'exit 130' INT
 
 # The physical path: qnx-mac names its own files with readlink -f, so a checkout reached through a
 # symlink must compare as the same directory.

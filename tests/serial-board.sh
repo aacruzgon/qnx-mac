@@ -13,6 +13,9 @@
 # in, and checks that the bridge opens it again; QNX_MAC_TEST_SERIAL_UNPLUG_SECONDS (default 60) is
 # how long it waits for each. It leaves the board running.
 set -uo pipefail
+# Ctrl-C, or SIGINT to this script alone, ends the test: bash would otherwise only end the
+# command running and carry on. The EXIT trap still cleans up.
+trap 'exit 130' INT
 
 board="${QNX_MAC_TEST_SERIAL_BOARD:-}"
 if [[ -z "$board" ]]; then

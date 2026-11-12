@@ -325,7 +325,7 @@ sub run_core_json {
 
 # The run's settings, from qnx-mac run: the store (empty with --no-core) and the run's description.
 sub run_settings {
-    return ($ENV{QNX_MAC_CORE_STORE} // '', $ENV{QNX_MAC_CORE_RUN});
+    return ($ENV{QNX_MAC_RUN_CORE_STORE} // '', $ENV{QNX_MAC_CORE_RUN});
 }
 
 # The program's name on QNX, from the run's description (core_run_file in bin/qnx-mac), or undef.

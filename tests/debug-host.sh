@@ -4,6 +4,11 @@
 # what stays clean on the protocol stream, the exit status, and that nothing is left however a session
 # ends. Needs LLVM and the target files, to build the program. Exits 0 only if every check passes.
 set -uo pipefail
+# Ctrl-C, or SIGINT to this script alone, ends the test: bash would otherwise only end the
+# command running and carry on. The EXIT trap still cleans up.
+trap 'exit 130' INT
+# The person's own core store isn't this test's: its scratch QNX_MAC_HOME holds one.
+unset QNX_MAC_CORE_STORE
 
 # The physical path: qnx-mac names its own files with readlink -f, so a checkout reached through a
 # symlink must compare as the same directory.
@@ -511,8 +516,9 @@ check "--force without --core: 126" 126 "$status"
 contains "--force without --core: says so" "--force is for --core" "$tmp/err"
 # qnx-gdb, as VS Code's core configuration runs it, takes a kept core's id, or latest, for --core,
 # and opens the binary kept with it rather than the workspace's program; a core pulled from QNX,
-# with no kept binary, opens with the workspace's program.
-store="$home/cores"
+# with no kept binary, opens with the workspace's program. The store is QNX_MAC_CORE_STORE's.
+store="$tmp/core store"
+export QNX_MAC_CORE_STORE="$store"
 mkdir -p "$store/prog-20261112-100000-42/program" "$store/other-20261112-100001-7"
 cp "$program" "$store/prog-20261112-100000-42/program/prog"
 printf 'core' > "$store/prog-20261112-100000-42/core"
@@ -536,6 +542,7 @@ reset_logs
 check "qnx-gdb --core <unknown id>: 126" 126 "$?"
 contains "qnx-gdb --core <unknown id>: says so" "no kept core file has the id nosuch" "$tmp/err"
 rm -rf "$store" "$tmp/coreinfo" "$tmp/sysroot/target"
+unset QNX_MAC_CORE_STORE
 
 # --------------------------------------------------------------------------------- attach and core
 FAKE_GDB=exit:0 debug --attach 12345 "$program"

@@ -14,7 +14,7 @@
 #   After the program, the run's script says "<token> ended <status>", and when a crash left a core
 #   file, sends it between "<token> core <pid> <gzipped bytes>" and "<token> core-end", gzipped and in
 #   base64, or says why not ("<token> core-skipped <pid> <bytes> <reason>"); the core goes into the
-#   core store (CoreStore.pm; QNX_MAC_CORE_STORE, QNX_MAC_CORE_RUN and QNX_MAC_CORE_COPIES come from
+#   core store (CoreStore.pm; QNX_MAC_RUN_CORE_STORE, QNX_MAC_CORE_RUN and QNX_MAC_CORE_COPIES come from
 #   qnx-mac run). Once the program has ended, its timeout no longer counts: the transfer has 120
 #   seconds of its own, so that a program that crashes just before its timeout still gets its core.
 # Exit status: the program's, or 124 on timeout, or 125 if QEMU stopped before the program finished,

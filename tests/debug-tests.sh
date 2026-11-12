@@ -5,11 +5,20 @@
 # as an editor speaks them, two sessions at once, --env, a Rust program built with qnx-mac cargo, and
 # that nothing is left behind however a session ends. Needs the installed SDP. Takes a few minutes.
 set -uo pipefail
+# Ctrl-C, or SIGINT to this script alone, ends the test: bash would otherwise only end the
+# command running and carry on. The EXIT trap still cleans up.
+trap 'exit 130' INT
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$root/build/tests/debug"
 qnx_mac="$root/bin/qnx-mac"
 failures=0
+# Tests never write to the person's core store: a crash here is kept in a store of this test's own,
+# and the person's is checked to be unchanged at the end.
+user_cores="${QNX_MAC_CORE_STORE:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/cores}"
+user_cores_before="$(ls -A "$user_cores" 2>/dev/null)"
+export QNX_MAC_CORE_STORE="$root/build/tests/debug-cores"
+rm -rf "$QNX_MAC_CORE_STORE"
 
 check() {
   if [[ "$2" == "$3" ]]; then
@@ -204,7 +213,7 @@ nothing_left "attach"
 # ---------------------------------------------------------------- core files
 # A crash in run keeps its core in the store with the binary, removed from QNX: QNX's dumper was
 # restarted at boot with -I (the pid in the name) and -H. Every core this test keeps is removed again.
-store="${QNX_MAC_HOME:-$HOME/.qnx-mac}/cores"
+store="$QNX_MAC_CORE_STORE"
 field() {  # Usage: field <JSON file> <path, such as core.id>
   python3 -c 'import json, sys
 v = json.load(open(sys.argv[1]))
@@ -473,6 +482,7 @@ for id in "${kept[@]}"; do
   [[ "$id" == null || -z "$id" ]] || "$qnx_mac" core rm "$id" >/dev/null 2>&1
 done
 
+check "the person's core store is unchanged" "$user_cores_before" "$(ls -A "$user_cores" 2>/dev/null)"
 if [[ $failures -gt 0 ]]; then
   echo "debug-tests: $failures FAILED"
   exit 1

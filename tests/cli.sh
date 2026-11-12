@@ -4,6 +4,11 @@
 # so they need Homebrew LLVM and the copied target files.
 # Usage: tests/cli.sh [path/to/qnx-mac]. Exits 0 when every case passes.
 set -uo pipefail
+# Ctrl-C, or SIGINT to this script alone, ends the test: bash would otherwise only end the
+# command running and carry on. The EXIT trap still cleans up.
+trap 'exit 130' INT
+# The person's own core store isn't this test's: its scratch QNX_MAC_HOME holds one.
+unset QNX_MAC_CORE_STORE
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 qnx_mac="${1:-$root/bin/qnx-mac}"
@@ -343,6 +348,14 @@ core bogus >"$out" 2>&1
 verdict "core: an unknown command shows the usage"
 [[ "$(stat -f %Lp "$corehome/cores")" == 700 ]]
 verdict "core: the store is private"
+
+# A test stopped with SIGINT (Ctrl-C, or kill -INT to the script alone) ends instead of carrying on
+# with its next command: each script traps it.
+for script in "$root"/tests/*.sh; do
+  grep -qx "trap 'exit 130' INT" "$script" || echo "$script"
+done >"$out"
+[[ ! -s "$out" ]]
+verdict "every test script ends on SIGINT"
 
 if [[ $failures -gt 0 ]]; then
   echo "cli: $failures FAILED"

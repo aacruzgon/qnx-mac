@@ -13,7 +13,7 @@
 # vm-run.pl creates <run dir>/result, so that qnx-mac can tell when it was killed before that.
 # With json 1, QNX_MAC_RUN_MAX_OUTPUT, if set, bounds each output field (qnx-mac run --max-output).
 # When a signal for which dumper writes a core ends the program, its core is copied into the core
-# store and removed from QNX, within the timeout (CoreStore.pm; QNX_MAC_CORE_STORE, empty for
+# store and removed from QNX, within the timeout (CoreStore.pm; QNX_MAC_RUN_CORE_STORE, empty for
 # --no-core, and QNX_MAC_CORE_RUN, the run's description, come from qnx-mac run).
 # Exit status: the program's, or 124 (timeout: the program is killed, the VM stays up), 125 (QEMU
 # stopped), 126 (qnx-mac couldn't run the program), or 130, 143 or 129 (interrupted by SIGINT,

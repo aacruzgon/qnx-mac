@@ -33,7 +33,7 @@ runs QNX.
 | `tests/rust/` | The Rust project `tests/cargo.sh`, `target-tests.sh` and `debug-tests.sh` build with `qnx-mac cargo` |
 | `libexec/qnx-mac/serial-bridge.pl` | `qnx-mac vm serial` and `qnx-mac serial`: the commands, and the helper that bridges a Mac serial device to a VM port, records, or replays; `SerialDevice.pm` opens a device (TIOCEXCL, termios, IOSSIOSPEED, the reset sequence), `Pcapng.pm` writes and reads recordings |
 | `tests/fake-serial-qemu`, `tests/fake-serial-device` | For the serial tests: a QEMU that serves the ports' sockets and plays the guest, and a board made of a pseudo-terminal that can be unplugged |
-| `libexec/qnx-mac/CoreStore.pm` | The core store (`$QNX_MAC_HOME/cores`): adding a crash's core with copies of its binaries and `info.json`, retention, ids and prefixes; shared by both `run` back ends and `core-store.pl` |
+| `libexec/qnx-mac/CoreStore.pm` | The core store (`QNX_MAC_CORE_STORE`, by default `$QNX_MAC_HOME/cores`): adding a crash's core with copies of its binaries and `info.json`, retention, ids and prefixes; shared by both `run` back ends and `core-store.pl` |
 | `libexec/qnx-mac/core-store.pl` | `qnx-mac core`'s work: list, rm, export, pull's add, and show, which reads GDB/MI from `qnx-mac debug --interpreter mi2` |
 | `libexec/qnx-mac/RunResult.pm` | Code shared by the two `run` back ends: JSON escaping, signal names, and the files that hold a program's output until the result is printed |
 | `tests/mcp-golden.sh`, `tests/mcp-cli.sh` | Write `mcp/tests/golden/` from the real `bin/qnx-mac` with fakes; test `qnx-mac mcp` with a fake cargo |
@@ -183,8 +183,10 @@ bug gets a case in the matching test script. Check that the case fails without t
   whether the port is taken. A bridge never touches DTR or RTS unless `--reset` or `vm serial reset`
   asks. Recordings are the user's data: never overwrite one, never commit one (`*.pcapng` is ignored).
 - A crash's core file is the user's data, and holds the process's memory: it goes only to the store,
-  `$QNX_MAC_HOME/cores` (mode 700, outside every project), never into a repository, a log or a test's
-  output. Both images restart `dumper` from
+  `QNX_MAC_CORE_STORE` (`$QNX_MAC_HOME/cores`; mode 700, outside every project), never into a
+  repository, a log or a test's output. Tests never write to the user's core store: each one that can
+  crash a program sets `QNX_MAC_CORE_STORE` to a store of its own and checks that the user's is
+  unchanged at its end. Both images restart `dumper` from
   `/system/etc/qnx-mac/dumper.sh` (`vm_dumper_script`), keeping the running dumper's options and adding
   `-I -H 128M`; the script is part of the persistent image's fingerprint. `run --json`'s `core` and
   `signal_source`, and `core`'s JSON, are interfaces like the rest. `qnx-mac core` exits 0, 1 for an

@@ -60,7 +60,7 @@ if [[ -n "$core_id" ]]; then
   # The kept core's arguments for qnx-mac debug, NUL-separated, in place of the editor's program.
   list="$(mktemp)"
   status=0
-  QNX_MAC_LLVM="$QNX_MAC_LLVM" perl "$root/libexec/qnx-mac/core-store.pl" debug-args "$QNX_MAC_HOME/cores" "$core_id" \
+  QNX_MAC_LLVM="$QNX_MAC_LLVM" perl "$root/libexec/qnx-mac/core-store.pl" debug-args "$QNX_MAC_CORE_STORE" "$core_id" \
     --fallback "${rest[0]:-}" > "$list" || status=$?
   if [[ $status != 0 ]]; then rm -f "$list"; exit 126; fi
   rest=()

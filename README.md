@@ -492,8 +492,8 @@ GDB shows today's sources, and says when one is newer than the binary.
 Each exits 0, 1 for an id that names no kept core or several, or 126 when the work couldn't be done
 (no container runtime, a damaged core); `core debug` exits with GDB's status.
 
-**Where they are.** `~/.qnx-mac/cores/<id>/` (`$QNX_MAC_HOME/cores`), mode 700, outside every
-project, so that a core, which holds the process's memory and maybe its secrets, never ends up in a
+**Where they are.** `~/.qnx-mac/cores/<id>/` (`$QNX_MAC_HOME/cores`, or `QNX_MAC_CORE_STORE` if you
+set it), mode 700, outside every project, so that a core, which holds the process's memory and maybe its secrets, never ends up in a
 repository by accident: `core export` copies one out when you mean to share it. Each entry has
 `core`, `program/` (the copies) and `info.json` (the program's path when it ran, its arguments, the
 signal, the process id, where it ran, the binary's build ID). The 20 newest cores are kept, and at

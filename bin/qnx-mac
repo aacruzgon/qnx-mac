@@ -221,7 +221,8 @@ Usage:
 The compiler drivers bin/qnx-clang and bin/qnx-clang++ work like gcc and g++.
 Settings (environment): QNX_MAC_HOME, QNX_MAC_SYSROOT, QNX_MAC_LLVM, QNX_MAC_LLD,
 QNX_MAC_IMAGE, QNX_MAC_VOLUME, QNX_MAC_VERBOSE, QNX_MAC_DEBUG_HOST, QNX_MAC_MCP_TARGET,
-QNX_MAC_MCP_LOG, QNX_MAC_RUST_TOOLCHAIN, QNX_MAC_CORE_KEEP (cores kept, default 20),
+QNX_MAC_MCP_LOG, QNX_MAC_RUST_TOOLCHAIN, QNX_MAC_CORE_STORE (where cores are kept, default
+$QNX_MAC_HOME/cores), QNX_MAC_CORE_KEEP (cores kept, default 20),
 QNX_MAC_CORE_MAX_MB (their megabytes in all, default 1024), QNX_MAC_CORE_CONSOLE_MAX (the largest
 core a one-shot run carries back, in gzipped megabytes, default 16).
 EOF
@@ -752,7 +753,7 @@ stop_orphan_qemu() {
 }
 
 # The core store, where a run keeps the core file of a crashed program (see libexec/qnx-mac/CoreStore.pm).
-CORE_STORE="$QNX_MAC_HOME/cores"
+CORE_STORE="$QNX_MAC_CORE_STORE"
 
 # An absolute path for a file, its directory resolved. Usage: absolute_path <file>
 absolute_path() {
@@ -776,8 +777,8 @@ core_run_file() {
 # run's description from core_run_file, the directory with the program and its files as they ran,
 # and LLVM, for the binary's build ID. Reads core from run_program. Usage: core_env <file> <directory>
 core_env() {
-  CORE_ENV=("QNX_MAC_CORE_RUN=$1" "QNX_MAC_LLVM=$QNX_MAC_LLVM" "QNX_MAC_CORE_STORE=" "QNX_MAC_CORE_COPIES=$2")
-  [[ "$core" == 0 ]] || CORE_ENV[2]="QNX_MAC_CORE_STORE=$CORE_STORE"
+  CORE_ENV=("QNX_MAC_CORE_RUN=$1" "QNX_MAC_LLVM=$QNX_MAC_LLVM" "QNX_MAC_RUN_CORE_STORE=" "QNX_MAC_CORE_COPIES=$2")
+  [[ "$core" == 0 ]] || CORE_ENV[2]="QNX_MAC_RUN_CORE_STORE=$CORE_STORE"
 }
 
 # The largest core, gzipped, that a one-shot run carries back over QNX's console, in bytes:

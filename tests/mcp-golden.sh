@@ -9,6 +9,11 @@
 # Usage: tests/mcp-golden.sh. Writes the files, then exits 1 if they differ from what git has, so
 # that a change to qnx-mac's JSON is seen and committed with the change to the server.
 set -uo pipefail
+# Ctrl-C, or SIGINT to this script alone, ends the test: bash would otherwise only end the
+# command running and carry on. The EXIT trap still cleans up.
+trap 'exit 130' INT
+# The person's own core store isn't this test's: its scratch QNX_MAC_HOME holds one.
+unset QNX_MAC_CORE_STORE
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 qnx_mac="$root/bin/qnx-mac"

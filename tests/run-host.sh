@@ -4,6 +4,11 @@
 # lock, the payload, the exit statuses and the JSON results. Needs LLVM and the target files, to build
 # the program, and cc, for the stale-QEMU check. Exits 0 only if every check passes.
 set -uo pipefail
+# Ctrl-C, or SIGINT to this script alone, ends the test: bash would otherwise only end the
+# command running and carry on. The EXIT trap still cleans up.
+trap 'exit 130' INT
+# The person's own core store isn't this test's: its scratch QNX_MAC_HOME holds one.
+unset QNX_MAC_CORE_STORE
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d)"
@@ -335,6 +340,16 @@ check "one-shot crash: info.json" "one-shot SIGSEGV 139 [a1,b 2] $tmp/prog /data
 check "one-shot crash: the store and the entry are private" "700 700 600 600" \
   "$(stat -f %Lp "$home/cores" "$home/cores/$id" "$home/cores/$id/core" "$home/cores/$id/info.json" | tr '\n' ' ' | sed 's/ $//')"
 check "one-shot crash: the core is gone from QNX's disk" "" "$(ls "$tmp/dumper")"
+# QNX_MAC_CORE_STORE puts the store elsewhere (the tests' own store, say): the core goes there, and
+# qnx-mac core reads it.
+before="$(core_ids)"
+QNX_MAC_CORE_STORE="$tmp/other store" FAKE_QEMU=script FAKE_PROG=crash run --json "$tmp/prog"
+check "QNX_MAC_CORE_STORE: the core is kept there" "$tmp/other store/$(core_field id)/core" "$(core_field path)"
+check "QNX_MAC_CORE_STORE: the file is there" yes "$([[ -f "$tmp/other store/$(core_field id)/core" ]] && echo yes || echo no)"
+check "QNX_MAC_CORE_STORE: nothing in QNX_MAC_HOME's store" "$before" "$(core_ids)"
+QNX_MAC_HOME="$home" QNX_MAC_CORE_STORE="$tmp/other store" "$root/bin/qnx-mac" core list --json >"$tmp/out" 2>/dev/null
+check "QNX_MAC_CORE_STORE: core list reads it" "$tmp/other store" "$(json_field store)"
+rm -rf "$tmp/other store"
 FAKE_QEMU=script FAKE_PROG=crash run "$tmp/prog"
 check "one-shot crash, plain: the status line" 1 "$(grep -c '^qnx-mac: exit status 139 (SIGSEGV) after' "$tmp/err")"
 check "one-shot crash, plain: says where the core is" 1 "$(grep -cE '^qnx-mac: core file kept as prog-[0-9-]+ \([0-9]+ KB\): qnx-mac core show prog-[0-9-]+$' "$tmp/err")"

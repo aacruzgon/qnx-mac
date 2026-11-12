@@ -3,6 +3,9 @@
 # qnx-clang++ predefine with the ones qcc's GCC predefines, for C and C++. Runs qcc in the tools
 # container. Exits 0 when every macro that defines the ABI matches.
 set -euo pipefail
+# Ctrl-C, or SIGINT to this script alone, ends the test: bash would otherwise only end the
+# command running and carry on. The EXIT trap still cleans up.
+trap 'exit 130' INT
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 workdir="$(mktemp -d)"

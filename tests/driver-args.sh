@@ -3,6 +3,9 @@
 # systems use. Runs on the Mac only: it needs LLVM and the target files from `qnx-mac setup`, but no
 # QNX target. Exits 0 when every check passes.
 set -euo pipefail
+# Ctrl-C, or SIGINT to this script alone, ends the test: bash would otherwise only end the
+# command running and carry on. The EXIT trap still cleans up.
+trap 'exit 130' INT
 
 # The physical path: the drivers and `qnx-mac env` name their own files with readlink -f, so a
 # checkout reached through a symlink must compare as the same directory.
