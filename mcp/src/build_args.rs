@@ -79,10 +79,6 @@ const FLAGS: &[&str] = &[
     "-static",
     "-pie",
     "-no-pie",
-    "-fPIC",
-    "-fpic",
-    "-fPIE",
-    "-fpie",
     "-w",
     "-v",
     "-pedantic",
@@ -90,34 +86,231 @@ const FLAGS: &[&str] = &[
     "-ansi",
 ];
 
-/// `-f` options that load code or read or write files outside the build's own outputs, refused
-/// whatever their value.
-const REFUSED_F_PREFIXES: &[&str] = &[
-    "-fplugin",
-    "-fpass-plugin",
-    "-fcrash-diagnostics-dir",
-    "-fmodules-cache-path",
-    "-fmodule-map-file",
-    "-fmodule-file",
-    "-fprebuilt-module-path",
-    "-foptimization-record-file",
-    "-fsanitize-blacklist",
-    "-fsanitize-ignorelist",
-    "-fsanitize-system-ignorelist",
-    "-fembed-offload-object",
+/// `-f` flags taken as `-f<name>` and as `-fno-<name>`: those C and C++ code for QNX commonly
+/// uses. None of them names a file. Every other `-f` option is refused: Clang keeps adding ones
+/// that read or write files (`-fsanitize-coverage-allowlist=`, `-fstack-usage`,
+/// `-fsave-optimization-record`), and a refused list can't keep up.
+const F_FLAGS: &[&str] = &[
+    // Language and runtime.
+    "exceptions",
+    "cxx-exceptions",
+    "rtti",
+    "unwind-tables",
+    "asynchronous-unwind-tables",
+    "threadsafe-statics",
+    "use-cxa-atexit",
+    "elide-constructors",
+    "sized-deallocation",
+    "aligned-allocation",
+    "char8_t",
+    "operator-names",
+    "signed-char",
+    "unsigned-char",
+    "short-enums",
+    "dollars-in-identifiers",
+    "common",
+    "builtin",
+    "freestanding",
+    // Hardening and code generation.
+    "stack-protector",
+    "stack-protector-strong",
+    "stack-protector-all",
+    "stack-clash-protection",
+    "omit-frame-pointer",
+    "function-sections",
+    "data-sections",
+    "pic",
+    "PIC",
+    "pie",
+    "PIE",
+    "plt",
+    "semantic-interposition",
+    "visibility-inlines-hidden",
+    "lto",
+    "verbose-asm",
+    // Optimisation and its assumptions.
+    "strict-aliasing",
+    "strict-overflow",
+    "strict-enums",
+    "wrapv",
+    "trapv",
+    "inline",
+    "inline-functions",
+    "delete-null-pointer-checks",
+    "merge-all-constants",
+    "zero-initialized-in-bss",
+    "jump-tables",
+    "vectorize",
+    "slp-vectorize",
+    "unroll-loops",
+    "math-errno",
+    "fast-math",
+    "finite-math-only",
+    "unsafe-math-optimizations",
+    "associative-math",
+    "reciprocal-math",
+    "signed-zeros",
+    "trapping-math",
+    "honor-nans",
+    "honor-infinities",
+    // Sanitizer and debug information settings.
+    "sanitize-address-use-after-scope",
+    "sanitize-minimal-runtime",
+    "standalone-debug",
+    "limit-debug-info",
+    "eliminate-unused-debug-types",
+    // Diagnostics and checking only.
+    "syntax-only",
+    "color-diagnostics",
+    "diagnostics-show-option",
+    "caret-diagnostics",
+    "show-column",
+    "show-source-location",
 ];
 
-/// `-f` options refused when they are given a value: their values are files to read or write
-/// (`-fprofile-instr-use=x.profdata`, `-ftime-trace=out.json`).
-const REFUSED_F_WITH_VALUE: &[&str] = &[
-    "-fprofile-",
-    "-fno-profile-",
-    "-fcoverage-",
-    "-fxray-",
-    "-ftime-trace",
-    "-fdepfile-entry",
-    "-fbasic-block-sections",
+/// What the value of a `-f<option>=<value>` must be.
+#[derive(Debug, Clone, Copy)]
+enum FValue {
+    /// One of these words.
+    OneOf(&'static [&'static str]),
+    /// A whole number of at most nine digits.
+    Number,
+    /// A comma-separated list of [`SANITIZERS`]; `all` too when the flag is true.
+    Sanitizers(bool),
+}
+
+/// `-f` options with a value, each with the values it takes.
+const F_VALUED: &[(&str, FValue)] = &[
+    (
+        "-fvisibility",
+        FValue::OneOf(&["default", "hidden", "protected", "internal"]),
+    ),
+    (
+        "-fdiagnostics-color",
+        FValue::OneOf(&["always", "never", "auto"]),
+    ),
+    ("-flto", FValue::OneOf(&["thin", "full"])),
+    (
+        "-ffp-contract",
+        FValue::OneOf(&["fast", "on", "off", "fast-honor-pragmas"]),
+    ),
+    (
+        "-ftrivial-auto-var-init",
+        FValue::OneOf(&["uninitialized", "zero", "pattern"]),
+    ),
+    ("-finput-charset", FValue::OneOf(&["UTF-8", "utf-8"])),
+    ("-fexec-charset", FValue::OneOf(&["UTF-8", "utf-8"])),
+    ("-fpack-struct", FValue::Number),
+    ("-fmessage-length", FValue::Number),
+    ("-ferror-limit", FValue::Number),
+    ("-ftabstop", FValue::Number),
+    ("-ftemplate-depth", FValue::Number),
+    ("-ftemplate-backtrace-limit", FValue::Number),
+    ("-fmacro-backtrace-limit", FValue::Number),
+    ("-fconstexpr-depth", FValue::Number),
+    ("-fconstexpr-steps", FValue::Number),
+    ("-fbracket-depth", FValue::Number),
+    ("-fsanitize", FValue::Sanitizers(false)),
+    ("-fno-sanitize", FValue::Sanitizers(true)),
+    ("-fsanitize-recover", FValue::Sanitizers(true)),
+    ("-fno-sanitize-recover", FValue::Sanitizers(true)),
+    ("-fsanitize-trap", FValue::Sanitizers(true)),
+    ("-fno-sanitize-trap", FValue::Sanitizers(true)),
 ];
+
+/// The sanitizers and `UBSan` checks `-fsanitize=` and its relatives take.
+const SANITIZERS: &[&str] = &[
+    "address",
+    "hwaddress",
+    "thread",
+    "memory",
+    "leak",
+    "undefined",
+    "safe-stack",
+    "shadow-call-stack",
+    "pointer-compare",
+    "pointer-subtract",
+    "integer",
+    "nullability",
+    "implicit-conversion",
+    "implicit-integer-truncation",
+    "implicit-integer-sign-change",
+    "implicit-signed-integer-truncation",
+    "implicit-unsigned-integer-truncation",
+    "alignment",
+    "array-bounds",
+    "bool",
+    "bounds",
+    "builtin",
+    "enum",
+    "float-cast-overflow",
+    "float-divide-by-zero",
+    "function",
+    "integer-divide-by-zero",
+    "local-bounds",
+    "nonnull-attribute",
+    "null",
+    "nullability-arg",
+    "nullability-assign",
+    "nullability-return",
+    "object-size",
+    "pointer-overflow",
+    "return",
+    "returns-nonnull-attribute",
+    "shift",
+    "shift-base",
+    "shift-exponent",
+    "signed-integer-overflow",
+    "unreachable",
+    "unsigned-integer-overflow",
+    "unsigned-shift-base",
+    "vla-bound",
+    "vptr",
+];
+
+/// Checks a `-f` option against [`F_FLAGS`] and [`F_VALUED`].
+fn check_f(arg: &str) -> Result<(), BuildArgError> {
+    if let Some((option, value)) = arg.split_once('=') {
+        let Some((_, kind)) = F_VALUED.iter().find(|(name, _)| *name == option) else {
+            return Err(BuildArgError::NotAllowed(arg.to_owned()));
+        };
+        let allowed = match *kind {
+            FValue::OneOf(words) => words.contains(&value),
+            FValue::Number => {
+                !value.is_empty() && value.len() <= 9 && value.bytes().all(|b| b.is_ascii_digit())
+            }
+            FValue::Sanitizers(all) => value
+                .split(',')
+                .all(|name| SANITIZERS.contains(&name) || (all && name == "all")),
+        };
+        return if allowed {
+            Ok(())
+        } else {
+            Err(BuildArgError::BadValue {
+                option: option.to_owned(),
+                value: value.to_owned(),
+            })
+        };
+    }
+    // -fno-builtin-memcpy and the like: one builtin function left alone.
+    if let Some(function) = arg.strip_prefix("-fno-builtin-")
+        && !function.is_empty()
+        && function
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Ok(());
+    }
+    let name = arg
+        .strip_prefix("-fno-")
+        .or_else(|| arg.strip_prefix("-f"))
+        .unwrap_or(arg);
+    if F_FLAGS.contains(&name) {
+        Ok(())
+    } else {
+        Err(BuildArgError::NotAllowed(arg.to_owned()))
+    }
+}
 
 /// `-m` options allowed.
 const M_OPTIONS: &[&str] = &["-mcpu=", "-mtune=", "-march="];
@@ -284,22 +477,8 @@ pub fn check(args: &[String], roots: &Roots, cwd: &Path) -> Result<BuildArgs, Bu
             out.push(arg.clone());
             continue;
         }
-        if arg.starts_with("-f") && arg.len() > 2 {
-            // A value with a path in it (-fdebug-prefix-map=/a=/b, -fsomething=@file) is refused too:
-            // new options that take files keep appearing in Clang.
-            let value = arg.split_once('=').map(|(_, value)| value);
-            let path_like =
-                value.is_some_and(|value| value.contains('/') || value.starts_with('@'));
-            let refused = REFUSED_F_PREFIXES
-                .iter()
-                .any(|prefix| arg.starts_with(prefix))
-                || (value.is_some()
-                    && REFUSED_F_WITH_VALUE
-                        .iter()
-                        .any(|prefix| arg.starts_with(prefix)));
-            if path_like || refused {
-                return Err(BuildArgError::NotAllowed(arg.clone()));
-            }
+        if arg.starts_with("-f") {
+            check_f(arg)?;
             out.push(arg.clone());
             continue;
         }
@@ -463,6 +642,112 @@ mod tests {
                 "{refused}: {result:?}"
             );
         }
+    }
+
+    /// The options an audit used to read files outside the roots through Clang's diagnostics
+    /// (a symlink `k` to a key, `.env`), `-fuse-ld=` in every form, and others that read or write
+    /// files: none is on the `-f` allowlist.
+    #[test]
+    fn f_options_off_the_allowlist_are_refused() {
+        let p = project();
+        for refused in [
+            "-fsanitize-coverage=trace-pc-guard",
+            "-fsanitize-coverage-allowlist=k",
+            "-fsanitize-coverage-ignorelist=.env",
+            "-fsanitize-coverage-allowlist",
+            "-fsanitize-ignorelist=x.txt",
+            "-fsanitize-blacklist=x.txt",
+            "-fuse-ld=bfd",
+            "-fuse-ld=lld",
+            "-fuse-ld=ld",
+            "-fuse-ld=gold",
+            "-fuse-ld=/bin/sh",
+            "-fuse-ld=",
+            "-fuse-ld",
+            "-fno-use-ld",
+            "-fstack-usage",
+            "-fsave-optimization-record",
+            "-fsave-optimization-record=yaml",
+            "-fmodules",
+            "-fimplicit-module-maps",
+            "-fprofile-instr-generate",
+            "-fprofile-use",
+            "-fcoverage-mapping",
+            "-fxray-instrument",
+            "-ftime-trace",
+            "-fmacro-prefix-map=a=b",
+            "-fdebug-compilation-dir=.",
+            "-fembed-bitcode",
+            "-fno-plugin",
+            "-f",
+            "-fno-",
+            "-fno-builtin-",
+            "-fno-builtin-mem.cpy",
+        ] {
+            let result = check(&args(&[refused, "main.cpp"]), &p.roots, &p.root);
+            assert!(
+                matches!(result, Err(BuildArgError::NotAllowed(ref arg)) if arg == refused),
+                "{refused}: {result:?}"
+            );
+        }
+        for (refused, option) in [
+            ("-fsanitize=address,coverage", "-fsanitize"),
+            ("-fsanitize=all", "-fsanitize"),
+            ("-fsanitize=", "-fsanitize"),
+            ("-fvisibility=hidden/x", "-fvisibility"),
+            ("-fdiagnostics-color=k", "-fdiagnostics-color"),
+            ("-flto=jobserver", "-flto"),
+            ("-ftemplate-depth=1e9", "-ftemplate-depth"),
+            ("-ftemplate-depth=1234567890", "-ftemplate-depth"),
+            ("-finput-charset=latin1", "-finput-charset"),
+        ] {
+            let result = check(&args(&[refused, "main.cpp"]), &p.roots, &p.root);
+            assert!(
+                matches!(result, Err(BuildArgError::BadValue { option: ref o, .. }) if o == option),
+                "{refused}: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn f_options_on_the_allowlist_pass_as_given() {
+        let p = project();
+        let allowed = [
+            "-fexceptions",
+            "-fno-exceptions",
+            "-fno-rtti",
+            "-fvisibility=hidden",
+            "-fvisibility-inlines-hidden",
+            "-fstack-protector-strong",
+            "-fno-stack-protector",
+            "-fno-omit-frame-pointer",
+            "-ffunction-sections",
+            "-fdata-sections",
+            "-fsanitize=address,undefined",
+            "-fno-sanitize=vptr",
+            "-fno-sanitize-recover=all",
+            "-fsanitize-trap=signed-integer-overflow",
+            "-fdiagnostics-color=always",
+            "-fcolor-diagnostics",
+            "-fno-strict-aliasing",
+            "-fno-common",
+            "-fno-builtin",
+            "-fno-builtin-memcpy",
+            "-fwrapv",
+            "-fPIC",
+            "-fno-pic",
+            "-fPIE",
+            "-flto=thin",
+            "-ftemplate-depth=2048",
+            "-fsyntax-only",
+        ];
+        let mut list = allowed.to_vec();
+        list.push("main.cpp");
+        let checked = check(&args(&list), &p.roots, &p.root).unwrap();
+        assert_eq!(
+            checked.args.get(..allowed.len()),
+            Some(args(&allowed).as_slice())
+        );
     }
 
     #[test]

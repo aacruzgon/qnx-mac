@@ -61,9 +61,10 @@ pub fn build_arg(error: &BuildArgError, roots: &Roots) -> String {
     match error {
         BuildArgError::Path(error) => path(error, roots),
         BuildArgError::NotAllowed(_) | BuildArgError::BadValue { .. } => sentence(format!(
-            "{error}: qnx_build takes common compiler options, include and library options, and source files inside the \
-             roots. A project with a Makefile or CMake is built with those tools outside MCP (qnx-mac env puts the \
-             compiler drivers on PATH)"
+            "{error}: qnx_build takes only an allowlist of common compiler options, include and library options, and \
+             source files inside the roots. The qnx-mac build command itself takes any option, so a build that needs \
+             this one is run with qnx-mac build in a terminal, outside MCP; a project with a Makefile or CMake is built \
+             with those tools (qnx-mac env puts the compiler drivers on PATH)"
         )),
         BuildArgError::Empty => {
             "Give qnx_build gcc-style arguments, for example [\"main.cpp\", \"-g\", \"-O0\", \"-o\", \"build/main\"].".to_owned()
@@ -170,5 +171,12 @@ mod tests {
             Forgotten::Expired,
         ));
         assert!(message.contains("15 minutes"), "{message}");
+        let roots = Roots::new(&[], std::path::Path::new("/"), None, None).0;
+        let message = build_arg(&BuildArgError::NotAllowed("-fuse-ld=lld".into()), &roots);
+        assert!(
+            message.contains("-fuse-ld=lld")
+                && message.contains("qnx-mac build command itself takes any option"),
+            "{message}"
+        );
     }
 }

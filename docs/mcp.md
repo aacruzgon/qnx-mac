@@ -1030,24 +1030,52 @@ and is passed through; qnx-mac quotes it.
 
 - **Options without a value**: `-c`, `-S`, `-E`, `-M`, `-MM`, `-MD`, `-MMD`, `-g`, `-g0` to `-g3`,
   `-ggdb`, `-O0` to `-O3`, `-Os`, `-Oz`, `-Og`, `-pthread`, `-shared`, `-static`, `-pie`, `-no-pie`,
-  `-fPIC`, `-fpic`, `-fPIE`, `-fpie`, `-w`, `-v`, `-pedantic`, `-pedantic-errors`, `-ansi`;
-  `-std=<standard>`; `-W<warning>` except `-Wl,`, `-Wa,` and `-Wp,`; `-f<flag>` and `-fno-<flag>`
-  except those that load code or reach files (`-fplugin*`, `-fpass-plugin*`, `-fcrash-diagnostics-dir*`,
-  `-fmodules-cache-path*`, `-fmodule-map-file*`, `-fmodule-file*`, `-fprebuilt-module-path*`,
-  `-foptimization-record-file*`, `-fsanitize-*list*`, `-fembed-offload-object*`), those of
-  `-fprofile-*`, `-fno-profile-*`, `-fcoverage-*`, `-fxray-*`, `-ftime-trace*`, `-fdepfile-entry*` and
-  `-fbasic-block-sections*` that take a value, and any `-f` option whose value holds a `/` or starts
-  with `@`; `-m<flag>` for `-mcpu=`, `-mtune=`, `-march=`, `-mno-outline-atomics`,
+  `-w`, `-v`, `-pedantic`, `-pedantic-errors`, `-ansi`; `-std=<standard>`; `-W<warning>` except
+  `-Wl,`, `-Wa,` and `-Wp,`; `-m<flag>` for `-mcpu=`, `-mtune=`, `-march=`, `-mno-outline-atomics`,
   `-moutline-atomics`.
+- **`-f` options**, an allowlist too, since Clang keeps adding `-f` options that read or write files
+  (`-fsanitize-coverage-allowlist=` printed a file's first line in the diagnostics):
+  - as `-f<name>` and `-fno-<name>`: `exceptions`, `cxx-exceptions`, `rtti`, `unwind-tables`,
+    `asynchronous-unwind-tables`, `threadsafe-statics`, `use-cxa-atexit`, `elide-constructors`,
+    `sized-deallocation`, `aligned-allocation`, `char8_t`, `operator-names`, `signed-char`,
+    `unsigned-char`, `short-enums`, `dollars-in-identifiers`, `common`, `builtin`, `freestanding`;
+    `stack-protector`, `stack-protector-strong`, `stack-protector-all`, `stack-clash-protection`,
+    `omit-frame-pointer`, `function-sections`, `data-sections`, `pic`, `PIC`, `pie`, `PIE`, `plt`,
+    `semantic-interposition`, `visibility-inlines-hidden`, `lto`, `verbose-asm`; `strict-aliasing`,
+    `strict-overflow`, `strict-enums`, `wrapv`, `trapv`, `inline`, `inline-functions`,
+    `delete-null-pointer-checks`, `merge-all-constants`, `zero-initialized-in-bss`, `jump-tables`,
+    `vectorize`, `slp-vectorize`, `unroll-loops`, `math-errno`, `fast-math`, `finite-math-only`,
+    `unsafe-math-optimizations`, `associative-math`, `reciprocal-math`, `signed-zeros`,
+    `trapping-math`, `honor-nans`, `honor-infinities`; `sanitize-address-use-after-scope`,
+    `sanitize-minimal-runtime`, `standalone-debug`, `limit-debug-info`,
+    `eliminate-unused-debug-types`; `syntax-only`, `color-diagnostics`, `diagnostics-show-option`,
+    `caret-diagnostics`, `show-column`, `show-source-location`;
+  - `-fno-builtin-<function>` (letters, digits and `_`);
+  - with a value: `-fvisibility=` (`default`, `hidden`, `protected`, `internal`),
+    `-fdiagnostics-color=` (`always`, `never`, `auto`), `-flto=` (`thin`, `full`), `-ffp-contract=`
+    (`fast`, `on`, `off`, `fast-honor-pragmas`), `-ftrivial-auto-var-init=` (`uninitialized`,
+    `zero`, `pattern`), `-finput-charset=` and `-fexec-charset=` (`UTF-8`); a whole number for
+    `-fpack-struct=`, `-fmessage-length=`, `-ferror-limit=`, `-ftabstop=`, `-ftemplate-depth=`,
+    `-ftemplate-backtrace-limit=`, `-fmacro-backtrace-limit=`, `-fconstexpr-depth=`,
+    `-fconstexpr-steps=`, `-fbracket-depth=`; and for `-fsanitize=`, `-fno-sanitize=`,
+    `-fsanitize-recover=`, `-fno-sanitize-recover=`, `-fsanitize-trap=`, `-fno-sanitize-trap=`, a
+    comma-separated list of sanitizers (`address`, `hwaddress`, `thread`, `memory`, `leak`,
+    `undefined`, `safe-stack`, `shadow-call-stack`, `pointer-compare`, `pointer-subtract`) and
+    UBSan checks (`integer`, `nullability`, `alignment`, `bounds`, `null`, `shift`,
+    `signed-integer-overflow`, `vptr` and the rest of Clang's list in `build_args.rs`), `all` too
+    except for `-fsanitize=`.
 - **Options with a value** (attached or as the next argument): `-D`, `-U` (any text);
   `-I`, `-isystem`, `-iquote`, `-L`, `-include`, `-MF`, `-o` (a path, checked as above);
   `-l` (a library name: letters, digits, `_`, `+`, `-`, `.`); `-x` (`c`, `c++`, `c-header`,
   `c++-header`, `none`); `-MT`, `-MQ` (any text).
 - **Inputs**: any argument not starting with `-`, as a path inside the roots.
 - Everything else is refused, naming the argument: `@file`, `-Xclang`, `-Xlinker`, `-Wl,`, `-B`,
-  `--ld-path`, `-fuse-ld=`, `--config`, `-specs`, `--sysroot`, `-target`, `-load` and any option not
-  listed. The refusal says that a project with a Makefile or CMake should be built with those tools
-  (`qnx-mac env` puts the drivers on `PATH`), outside MCP.
+  `--ld-path`, `-fuse-ld` in any form, `--config`, `-specs`, `--sysroot`, `-target`, `-load`, every
+  `-f` option not listed (`-fsanitize-coverage*`, `-fplugin*`, `-fprofile-*`, `-fmodules*`,
+  `-fstack-usage`, `-fsave-optimization-record`, `-f*-prefix-map=`, …) and any other option not
+  listed. The refusal says that the `qnx-mac build` command itself takes any option, so a build that needs one
+  is run with it in a terminal, outside MCP, and that a project with a Makefile or CMake is built
+  with those tools (`qnx-mac env` puts the drivers on `PATH`).
 
 ### What the server refuses, in short
 
