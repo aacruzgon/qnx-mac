@@ -629,7 +629,9 @@ Shuts the persistent VM down. First stops this server's debug sessions and cance
 VM (they would fail anyway), then calls `qnx-mac vm stop --json`.
 
 - **Input**: none.
-- **Output**: `{was_running: bool, stopped_sessions: [session], cancelled_jobs: [job], error?}`;
+- **Output**: `{was_running: bool, active_sessions: int, stopped_sessions: [session], cancelled_jobs:
+  [job], error?}`; `active_sessions` is qnx-mac's count of the runs and `qnx-mac debug` sessions
+  that stopping the VM ended (other clients' and terminals', since this server's own end first);
   `error` is qnx-mac's message (a failed operation) if it couldn't stop the VM.
 
 ### qnx_vm_processes

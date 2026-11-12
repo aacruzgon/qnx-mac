@@ -270,6 +270,9 @@ pub struct VmStopped {
     pub ok: bool,
     /// Whether a VM was running.
     pub was_running: bool,
+    /// Runs and `qnx-mac debug` sessions in progress in the VM that stopping it ended.
+    #[serde(default)]
+    pub active_sessions: u32,
 }
 
 /// A `vm` subcommand's result.

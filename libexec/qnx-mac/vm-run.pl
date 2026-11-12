@@ -3,13 +3,18 @@
 # files to a directory of their own, runs the program, returns its output and status, and removes
 # the directory afterwards, also after a failure. Used by `qnx-mac run`.
 #
-# Usage: vm-run.pl <json 0|1> <timeout seconds> <start> <qemu pid> <stage dir> <remote dir>
+# Usage: vm-run.pl run|stop <json 0|1> <timeout seconds> <start> <qemu pid> <run dir> <remote dir>
 #                  <token> <remote command> <port> <ssh option...>
-# The timeout counts from <start>, in seconds since the epoch. The remote command must print
-# "<token> exit <status>" as its last line on standard error, and write its own process id to
-# <remote dir>/.qnx-mac-pid.
+# run copies <run dir>/files to <remote dir> and runs the program; stop only stops a program that an
+# earlier vm-run.pl run, killed outright, left on QNX. The timeout counts from <start>, in seconds
+# since the epoch. The remote command must print "<token> exit <status>" as its last line on standard
+# error, write its own process id to <remote dir>/.qnx-mac-shell and the program's, which leads a
+# process group of its own, to <remote dir>/.qnx-mac-pid. Just before it gives its result,
+# vm-run.pl creates <run dir>/result, so that qnx-mac can tell when it was killed before that.
 # Exit status: the program's, or 124 (timeout: the program is killed, the VM stays up), 125 (QEMU
-# stopped), 126 (qnx-mac couldn't run the program) or 130 (interrupted).
+# stopped), 126 (qnx-mac couldn't run the program), or 130, 143 or 129 (interrupted by SIGINT,
+# SIGTERM or SIGHUP: the program is killed). If the process that started it dies, it kills the
+# program and exits without a result, since nobody is left to read one.
 use strict;
 use warnings;
 use File::Basename ();
@@ -19,33 +24,62 @@ use POSIX ();
 use Time::HiRes qw(time sleep);
 use RunResult qw(json_string signal_name);
 
-my ($json, $timeout, $start, $qemu_pid, $stage, $remote_dir, $token, $remote_command, $port, @ssh_options) = @ARGV;
+my ($mode, $json, $timeout, $start, $qemu_pid, $run_dir, $remote_dir, $token, $remote_command, $port, @ssh_options) = @ARGV;
+my $stage = "$run_dir/files";
+my $state_file = File::Basename::dirname($run_dir) . '/state';
 my $host = 'root@127.0.0.1';
 $| = 1;
 
+# A failure of this script is qnx-mac's (126), and still gives its one result.
 $SIG{__DIE__} = sub {
+    return if $^S;    # inside an eval
+    if (open(my $mark, '>', "$run_dir/result")) { close $mark }
     return unless $json;
     print '{"ok":false,"exit_code":126,"vm":"persistent","error":', json_string($_[0]), "}\n";
     exit 126;
 };
 
-my $interrupted = 0;
-$SIG{INT} = $SIG{TERM} = sub { $interrupted = 1 };
+# A signal is only noted here; the loops below then stop the program on QNX and report it.
+my %signal_status = (INT => 130, TERM => 143, HUP => 129);
+my $interrupted;
+for my $name (keys %signal_status) {
+    $SIG{$name} = sub { $interrupted //= $name };
+}
+my $parent = getppid();
+sub orphaned { return getppid() != $parent }
+sub stopping { return defined $interrupted || orphaned() }
 
 my ($status, $failure, $signal, $program_started);
-my ($stdout, $stderr, $merged, $stderr_line) = ('', '', '', '');
+# With --json the output is kept in files in <run dir> (RunResult::Spool), not in memory. What the
+# messages and the retries need is kept here: whether there was standard output, and the end of
+# standard error.
+my ($spool, $stdout_seen, $stderr_tail, $stderr_line) = (undef, 0, '', '');
 my $deadline = $start + $timeout;
 my $deploy_started = time;
 
+# Sets the result for a run cut short by a signal (or by the parent's death, which reports nothing).
+sub interrupted_failure {
+    $status = $signal_status{$interrupted // 'TERM'};
+    $failure = !defined $interrupted || $interrupted eq 'INT' ? 'interrupted' : "interrupted by SIG$interrupted";
+}
+
 sub ssh_argv { return ('ssh', '-p', $port, '-T', @ssh_options, $host, @_); }
 
+# In a child about to run ssh or scp: a process group of its own, so that Ctrl-C at the terminal
+# reaches only this script, which then stops the program on QNX, and can't kill that cleanup.
+sub own_group {
+    POSIX::setpgid(0, 0);
+    $SIG{$_} = 'DEFAULT' for keys %signal_status;
+}
+
 # Runs a command with a deadline and standard error collected. Returns its exit status, or undef
-# if it had to be killed.
+# if it had to be killed. Unless <interruptible> is 0, a signal or the parent's death cuts it short.
 sub run_until {
-    my ($limit, $err_ref, @command) = @_;
+    my ($limit, $err_ref, $interruptible, @command) = @_;
     pipe(my $r, my $w) or die "qnx-mac: pipe: $!\n";
     my $child = fork() // die "qnx-mac: fork: $!\n";
     if ($child == 0) {
+        own_group();
         close $r;
         open(STDIN, '<', '/dev/null') or POSIX::_exit(126);
         open(STDOUT, '>', '/dev/null') or POSIX::_exit(126);
@@ -57,7 +91,7 @@ sub run_until {
     my $text = '';
     while ($select->count) {
         my $left = $limit - time;
-        last if $left <= 0 || $interrupted;
+        last if $left <= 0 || ($interruptible && stopping());
         my @ready = $select->can_read($left < 0.1 ? $left : 0.1);
         for my $fh (@ready) {
             my $n = sysread($fh, my $chunk, 65536);
@@ -86,22 +120,23 @@ sub deploy {
     my $code;
     for my $attempt (1 .. 4) {
         # A failed attempt may have left part of the directory, and scp copies into an existing one.
-        run_until($deadline, undef, ssh_argv("rm -rf '$remote_dir'")) if $attempt > 1;
-        $code = run_until($deadline, \$err, 'scp', '-O', '-q', '-r', '-P', $port, @ssh_options, $stage, "$host:$remote_dir");
+        run_until($deadline, undef, 1, ssh_argv("rm -rf '$remote_dir'")) if $attempt > 1;
+        $code = run_until($deadline, \$err, 1, 'scp', '-O', '-q', '-r', '-P', $port, @ssh_options, $stage, "$host:$remote_dir");
         last if defined $code && $code == 0;
-        last unless is_transient($err) && !$interrupted && time < $deadline;
+        last unless is_transient($err) && !stopping() && time < $deadline;
         sleep 0.5 * $attempt;
     }
     return 1 if defined $code && $code == 0;
-    if (!defined $code && !$interrupted) {
+    if (stopping()) { interrupted_failure(); return 0 }
+    if (!defined $code) {
         $failure = "couldn't copy the program to the VM within ${timeout}s";
         $status = 124;
         return 0;
     }
-    if ($interrupted) { $status = 130; $failure = "interrupted"; return 0 }
     $err =~ s/\s+\z//;
-    if (!kill(0, $qemu_pid)) {
-        $failure = "QEMU stopped before the program finished";
+    if (vm_going(3)) {
+        $failure = vm_stop_requested() ? "the persistent VM was stopped (qnx-mac vm stop) before the program started"
+                                       : "QEMU stopped before the program started";
         $status = 125;
     } else {
         $failure = "couldn't copy the program to the VM" . ($err ne '' ? ": $err" : '');
@@ -110,26 +145,66 @@ sub deploy {
     return 0;
 }
 
-# Kills the program and everything it started (their process group), then removes the deploy
-# directory. A program killed this way leaves its status to the caller.
+# Kills the program and everything it started (their process group), and the shell that runs it,
+# then removes the deploy directory. A program killed this way leaves its status to the caller. The
+# shell is stopped first, so that it can't start the program meanwhile; if it started it but hadn't
+# yet written its process id, the program is found as the shell's child.
 sub stop_remote_program {
-    my $quoted = $remote_dir;
-    my $command = 'p=$(cat ' . "'$quoted/.qnx-mac-pid'" . ' 2>/dev/null);'
-        . ' if [ -n "$p" ]; then kill -KILL -- "-$p" 2>/dev/null; kill -KILL "$p" 2>/dev/null; fi;'
-        . " rm -rf '$quoted'";
-    run_until(time + 10, undef, ssh_argv($command));
+    my $command = join(' ',
+        qq{d='$remote_dir'; s=\$(cat "\$d/.qnx-mac-shell" 2>/dev/null);},
+        q{if [ -n "$s" ]; then},
+        q{kill -STOP "$s" 2>/dev/null;},
+        q{p=$(cat "$d/.qnx-mac-pid" 2>/dev/null);},
+        q{[ -n "$p" ] || p=$(pidin -F '%a %e' 2>/dev/null | awk -v s="$s" '$2 == s { print $1; exit }');},
+        q{if [ -n "$p" ]; then kill -KILL -- "-$p" 2>/dev/null; kill -KILL "$p" 2>/dev/null; fi;},
+        q{kill -KILL "$s" 2>/dev/null;},
+        q{fi;},
+        q{rm -rf "$d"});
+    run_until(time + 10, undef, 0, ssh_argv($command));
+}
+
+# Whether qnx-mac vm stop is shutting the VM down: it marks the state "stopping", then removes it.
+sub vm_stop_requested {
+    open(my $f, '<', $state_file) or return 1;
+    my $state = '';
+    while (<$f>) { $state = $1 if /^state=(.*)/ }
+    return $state eq 'stopping';
+}
+
+# Whether the VM is going away, after a lost connection: QEMU has stopped, or vm stop is shutting the
+# guest down. QEMU is given a moment to finish exiting: up to <seconds> during a vm stop, else one.
+sub vm_going {
+    my ($seconds) = @_;
+    my $requested = vm_stop_requested();
+    my $until = time + ($requested ? $seconds : 1);
+    sleep 0.1 while kill(0, $qemu_pid) && time < $until;
+    return $requested || !kill(0, $qemu_pid);
 }
 
 sub on_stdout {
     my ($chunk) = @_;
-    $stdout .= $chunk;
-    $merged .= $chunk;
-    print $chunk unless $json;
+    $stdout_seen = 1;
+    if ($spool) { $spool->add('stdout', $chunk) } else { print $chunk }
 }
+
+# ssh's own notice when the VM goes away comes on the program's standard error. It is held back
+# until more comes, which shows it was the program's; at a lost connection it is dropped. (ssh -q
+# would also silence the messages that tell a connection refused under load, which is retried.)
+my $held = '';
+sub ssh_closed_notice { return $_[0] =~ /\AConnection to \S+ closed by remote host\.\r?\n?\z/ }
 
 # Standard error, one line at a time, so that the final status line can be found.
 sub on_stderr_line {
     my ($line) = @_;
+    if ($held ne '') {
+        my $h = $held;
+        $held = '';
+        emit_stderr($h);
+    }
+    if (ssh_closed_notice($line)) {
+        $held = $line;
+        return;
+    }
     my $at = index($line, "$token exit ");
     if ($at >= 0) {
         my ($code) = substr($line, $at + length("$token exit ")) =~ /(\d+)/;
@@ -138,9 +213,13 @@ sub on_stderr_line {
         $line = $before;
         return if $line eq '';
     }
-    $stderr .= $line;
-    $merged .= $line;
-    print STDERR $line unless $json;
+    emit_stderr($line);
+}
+
+sub emit_stderr {
+    my ($line) = @_;
+    $stderr_tail = substr($stderr_tail . $line, -4096);
+    if ($spool) { $spool->add('stderr', $line) } else { print STDERR $line }
 }
 
 sub on_stderr {
@@ -155,6 +234,7 @@ sub start_ssh {
     pipe(my $err_r, my $err_w) or die "qnx-mac: pipe: $!\n";
     my $ssh = fork() // die "qnx-mac: fork: $!\n";
     if ($ssh == 0) {
+        own_group();
         close $out_r;
         close $err_r;
         open(STDIN, '<', '/dev/null') or POSIX::_exit(126);
@@ -177,15 +257,21 @@ sub launch {
     my ($out_r, $err_r, $ssh, $attempt) = @_;
     $attempt //= 1;
     my $select = IO::Select->new($out_r, $err_r);
-    while (!defined $status && $select->count) {
+    my $drain_until;
+    while ($select->count) {
+        # The status comes on standard error, maybe before the end of standard output: read that,
+        # for a moment, up to the end.
+        if (defined $status) {
+            $drain_until //= time + 1;
+            last if time >= $drain_until || !grep { $_ == $out_r } $select->handles;
+        }
         my $now = time;
-        if ($interrupted) {
+        if (stopping() && !defined $status) {
             stop_remote_program();
-            $status = 130;
-            $failure = "interrupted";
+            interrupted_failure();
             last;
         }
-        if ($now >= $deadline) {
+        if ($now >= $deadline && !defined $status) {
             stop_remote_program();
             $failure = "the program didn't finish within ${timeout}s";
             $status = 124;
@@ -208,27 +294,34 @@ sub launch {
         # The connection ended without the program's status.
         if ($stderr_line ne '') { on_stderr_line($stderr_line); $stderr_line = '' }
         # Refused before the program started: try again, if there's time left.
-        if ($stdout eq '' && is_transient($stderr) && $attempt < 4 && !$interrupted && time < $deadline) {
+        if (!$stdout_seen && is_transient($stderr_tail) && $attempt < 4 && !stopping() && time < $deadline) {
             sleep 0.5 * $attempt;
-            ($stderr, $merged, $stderr_line) = ('', '', '');
+            ($stderr_tail, $stderr_line, $held) = ('', '', '');
+            $spool->clear if $spool;
             return launch(start_ssh(), $attempt + 1);
         }
-        if ($interrupted) {
+        if (stopping()) {
             stop_remote_program();
-            $status = 130;
-            $failure = "interrupted";
-        } elsif (!kill(0, $qemu_pid)) {
-            $failure = "QEMU stopped before the program finished";
+            interrupted_failure();
+        } elsif (vm_going(3)) {
+            # As when QEMU stops during a one-shot run.
+            $failure = vm_stop_requested() ? "the persistent VM was stopped (qnx-mac vm stop) before the program finished"
+                                           : "QEMU stopped before the program finished";
             $status = 125;
         } else {
             stop_remote_program();
-            my $last = $stderr =~ /([^\n]+)\n*\z/ ? $1 : '';
+            my $last = $stderr_tail =~ /([^\n]+)\n*\z/ ? $1 : '';
             $failure = 'lost the connection to the VM' . ($last ne '' ? ": $last" : '');
             $status = 126;
         }
     }
 }
 
+if ($mode eq 'stop') {
+    stop_remote_program();
+    exit 0;
+}
+$spool = RunResult::Spool->new($run_dir) if $json;
 if (deploy()) {
     run_program();
 } elsif (!defined $status) {
@@ -237,15 +330,22 @@ if (deploy()) {
 }
 # The remote command removed the directory itself when the program finished. On a failure before the
 # program's status came back, remove whatever is left, if the VM is still there.
-run_until(time + 10, undef, ssh_argv("rm -rf '$remote_dir'")) if defined $failure && $status != 125;
+run_until(time + 10, undef, 0, ssh_argv("rm -rf '$remote_dir'")) if defined $failure && $status != 125;
+# Whoever started this is gone, and so is the place a result would go.
+if (orphaned()) {
+    system('rm', '-rf', $run_dir);
+    exit $status;
+}
+if (open(my $mark, ">", "$run_dir/result")) { close $mark }
 
 $signal = !defined $failure ? signal_name($status) : undef;
 my $end = time;
 my $run_seconds = defined $program_started ? $end - $program_started : undef;
 
 if ($json) {
-    for my $text (\$merged, \$stdout, \$stderr) { $$text =~ s/\n\z// }
-    my @fields = (
+    # Each output field is written straight from its file, without the last newline.
+    $| = 0;
+    print '{' . join(',',
         '"ok":' . ($status == 0 ? 'true' : 'false'),
         "\"exit_code\":$status",
         '"signal":' . (defined $signal ? json_string($signal) : 'null'),
@@ -253,12 +353,13 @@ if ($json) {
         sprintf('"boot_seconds":0.0'),
         sprintf('"run_seconds":%s', defined $run_seconds ? sprintf('%.1f', $run_seconds) : 'null'),
         sprintf('"deploy_seconds":%.2f', (defined $program_started ? $program_started : $end) - $deploy_started),
-        '"output":' . json_string($merged),
-        '"stdout":' . json_string($stdout),
-        '"stderr":' . json_string($stderr),
     );
-    push @fields, '"error":' . json_string($failure) if defined $failure;
-    print '{' . join(',', @fields) . "}\n";
+    for my $name (qw(output stdout stderr)) {
+        print ',';
+        $spool->print_field(\*STDOUT, $name);
+    }
+    print ',"error":' . json_string($failure) if defined $failure;
+    print "}\n";
 } elsif (defined $failure) {
     print STDERR "qnx-mac: $failure\n";
 } else {

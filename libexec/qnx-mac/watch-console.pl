@@ -3,22 +3,39 @@
 # output (the lines between the run's start and exit markers) as it arrives and exits with the
 # program's exit status.
 #
-# Usage: watch-console.pl <log> <token> <qemu pid> <timeout seconds> <console 0|1> <json 0|1> [<start>]
+# Usage: watch-console.pl <log> <token> <qemu pid> <timeout seconds> <console 0|1> <json 0|1> [<start>
+#                         [<result mark> [<spool directory>]]]
 #   console 1 also prints the boot messages; json 1 prints one JSON object at the end instead.
 #   The timeout counts from <start> (seconds since the epoch), or from when the watcher starts.
-# Exit status: the program's, or 124 on timeout, or 125 if QEMU stopped before the program finished.
+#   Just before it gives its result, it creates the file <result mark>, so that qnx-mac can tell
+#   when it was killed before that. With json 1, the program's output is kept in files in <spool
+#   directory> (a temporary one if none is given) until the result is printed, not in memory.
+# Exit status: the program's, or 124 on timeout, or 125 if QEMU stopped before the program finished,
+# or 130, 143 or 129 if interrupted by SIGINT, SIGTERM or SIGHUP (qnx-mac then stops QEMU). If the
+# process that started it dies, it stops QEMU and exits without a result, since nobody is left to
+# read one.
 use strict;
 use warnings;
 use Time::HiRes qw(time sleep);
 use File::Basename ();
 use lib File::Basename::dirname(__FILE__);
 use RunResult qw(json_string signal_name);
+use File::Temp ();
 
-my ($log, $token, $qemu_pid, $timeout, $console, $json, $start) = @ARGV;
+my ($log, $token, $qemu_pid, $timeout, $console, $json, $start, $result_mark, $spool_dir) = @ARGV;
 $| = 1;
+
+my %signal_status = (INT => 130, TERM => 143, HUP => 129);
+my $interrupted;
+for my $name (keys %signal_status) {
+    $SIG{$name} = sub { $interrupted //= $name };
+}
+my $parent = getppid();
 
 # With --json, the one result this watcher owes must come out even if it fails.
 $SIG{__DIE__} = sub {
+    return if $^S;    # inside an eval
+    if (defined $result_mark && open(my $mark, '>', $result_mark)) { close $mark }
     return unless $json;
     print '{"ok":false,"exit_code":126,"vm":"one-shot","error":', json_string($_[0]), "}\n";
     exit 126;
@@ -27,14 +44,31 @@ $SIG{__DIE__} = sub {
 my $begin = time;
 $start //= $begin;
 my ($booted_at, $status, $failure);
-my (@recent, @output, @stdout, @stderr);
+my @recent;
+# The program's lines, each followed by \n in its files; the last \n is left out of the result.
+my $spool;
+if ($json) {
+    $spool_dir = File::Temp::tempdir(CLEANUP => 1) unless defined $spool_dir && $spool_dir ne '';
+    $spool = RunResult::Spool->new($spool_dir);
+}
+sub program_line {
+    my ($stream, $line) = @_;
+    if ($spool) {
+        $spool->add($stream, "$line\n");
+    } elsif ($stream eq 'stdout') {
+        print "$line\n";
+    }
+}
 my $buffer = '';
 my $fh;
 
 sub handle_line {
     my ($line) = @_;
-    $line =~ s/\r+$//;    # the console ends lines with \r\n
+    # The console turns each \n into \r\n: one \r goes, so that a program's own \r at the end of a
+    # line stays, as in a persistent VM.
+    $line =~ s/\r$//;
     if (!defined $booted_at) {
+        $line =~ s/\r+$//;
         if (index($line, "$token start") >= 0) {
             $booted_at = time;
             printf STDERR "qnx-mac: QNX booted in %.0fs, running the program\n", $booted_at - $begin
@@ -49,11 +83,7 @@ sub handle_line {
     my $at = index($line, "$token exit ");
     if ($at >= 0) {
         my $before = substr($line, 0, $at);
-        if ($before ne '') {
-            push @output, $before;
-            push @stdout, $before;
-            print "$before\n" unless $json;
-        }
+        program_line('stdout', $before) if $before ne '';
         ($status) = substr($line, $at + length("$token exit ")) =~ /(\d+)/;
         $status = 255 if !defined $status || $status > 255;
         return;
@@ -62,14 +92,10 @@ sub handle_line {
     # each line (see the run script in bin/qnx-mac).
     my $mark = index($line, "$token err ");
     if ($mark >= 0) {
-        my $text = substr($line, $mark + length("$token err "));
-        push @output, $text;
-        push @stderr, $text;
+        program_line('stderr', substr($line, $mark + length("$token err ")));
         return;
     }
-    push @output, $line;
-    push @stdout, $line;
-    print "$line\n" unless $json;
+    program_line('stdout', $line);
 }
 
 while (!defined $status) {
@@ -91,6 +117,16 @@ while (!defined $status) {
         seek($fh, 0, 1);    # clear EOF so later writes are read
     }
     last if defined $status;
+    if (getppid() != $parent) {
+        kill 'TERM', $qemu_pid;
+        exit 1;
+    }
+    if (defined $interrupted) {
+        handle_line($buffer) if defined $booted_at && $buffer ne '';
+        $failure = $interrupted eq 'INT' ? 'interrupted' : "interrupted by SIG$interrupted";
+        $status = $signal_status{$interrupted};
+        last;
+    }
     if (time - $start > $timeout) {
         # Show output the program wrote without a final newline before it stopped responding.
         handle_line($buffer) if defined $booted_at && $buffer ne '';
@@ -111,25 +147,31 @@ while (!defined $status) {
 }
 
 my $signal = !defined $failure ? signal_name($status) : undef;
+if (defined $result_mark) {
+    if (open(my $mark, ">", $result_mark)) { close $mark }
+}
 
 my $end = time;
 if ($json) {
-    my @fields = (
+    # Each output field is written straight from its file.
+    $| = 0;
+    print '{' . join(',',
         '"ok":' . ($status == 0 ? 'true' : 'false'),
         "\"exit_code\":$status",
         '"signal":' . (defined $signal ? json_string($signal) : 'null'),
         sprintf('"boot_seconds":%s', defined $booted_at ? sprintf('%.1f', $booted_at - $begin) : 'null'),
         sprintf('"run_seconds":%s', defined $booted_at ? sprintf('%.1f', $end - $booted_at) : 'null'),
-        '"output":' . json_string(join("\n", @output)),
-        '"stdout":' . json_string(join("\n", @stdout)),
-        '"stderr":' . json_string(join("\n", @stderr)),
-        '"vm":"one-shot"',
     );
-    if (defined $failure) {
-        push @fields, '"error":' . json_string($failure);
-        push @fields, '"console_tail":' . json_string(join("\n", @recent)) unless defined $booted_at;
+    for my $name (qw(output stdout stderr)) {
+        print ',';
+        $spool->print_field(\*STDOUT, $name);
     }
-    print '{' . join(',', @fields) . "}\n";
+    print ',"vm":"one-shot"';
+    if (defined $failure) {
+        print ',"error":' . json_string($failure);
+        print ',"console_tail":' . json_string(join("\n", @recent)) unless defined $booted_at;
+    }
+    print "}\n";
 } elsif (defined $failure) {
     print STDERR "qnx-mac: $failure\n";
     if (!defined $booted_at && !$console && @recent) {

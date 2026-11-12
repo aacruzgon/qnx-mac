@@ -72,6 +72,45 @@ int main(int argc, char** argv) {
         printf("file says: %s", line);
         return 0;
     }
+    if (strcmp(mode, "orphan") == 0 || strcmp(mode, "daemon") == 0) {
+        // A child that outlives the program: in its process group (orphan), or in a session of its
+        // own (daemon), which qnx-mac can't tell from any other process on QNX.
+        pid_t child = fork();
+        if (child == 0) {
+            if (strcmp(mode, "daemon") == 0) {
+                setsid();
+            }
+            sleep(60);
+            _exit(0);
+        }
+        printf("left child %d\n", (int)child);
+        return 0;
+    }
+    if (strcmp(mode, "env") == 0) {
+        // The environment, one variable per line, sorted by the test.
+        extern char** environ;
+        for (char** e = environ; *e; ++e) {
+            printf("%s\n", *e);
+        }
+        return 0;
+    }
+    if (strcmp(mode, "cr") == 0) {
+        // Carriage returns at the end of lines, in the middle, and alone.
+        fputs("a\r\nb\rc\n\r\nd\r", stdout);
+        return 0;
+    }
+    if (strcmp(mode, "big") == 0) {
+        // argv[2] megabytes on standard output, in lines of 64 characters, and a tenth as much on
+        // standard error.
+        long bytes = atol(argv[2]) * 1024 * 1024;
+        char line[65];
+        for (long i = 0; i < bytes / 64; ++i) {
+            snprintf(line, sizeof line, "%010ld %052d", i, 0);
+            line[63] = '\n';
+            fwrite(line, 1, 64, i % 10 == 9 ? stderr : stdout);
+        }
+        return 0;
+    }
     if (strcmp(mode, "whereami") == 0) {
         char cwd[1024] = "";
         getcwd(cwd, sizeof cwd);

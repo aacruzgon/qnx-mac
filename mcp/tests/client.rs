@@ -581,7 +581,9 @@ async fn runs_in_the_vm_are_limited_by_max_runs() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_vm_starts_stops_and_shows_its_processes() {
     let fixture = fixture();
-    let server = fixture.start(&["--allow-vm-shell"], &[]).await;
+    let server = fixture
+        .start(&["--allow-vm-shell"], &[("FAKE_VM_ACTIVE", "2")])
+        .await;
     let refused = server.call("qnx_vm_processes", json!({})).await;
     assert!(
         is_error(&refused) && text(&refused).contains("qnx_vm_start"),
@@ -627,6 +629,7 @@ async fn the_vm_starts_stops_and_shows_its_processes() {
     );
     let stopped = server.call("qnx_vm_stop", json!({})).await;
     assert_eq!(content(&stopped)["was_running"], true);
+    assert_eq!(content(&stopped)["active_sessions"], 2, "qnx-mac's count");
     let status = server.call("qnx_status", json!({})).await;
     assert_eq!(content(&status)["vm"]["state"], "stopped");
     server.close().await;

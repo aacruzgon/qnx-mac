@@ -107,7 +107,7 @@ if ($command eq 'vm') {
         my $was = vm_running();
         unlink("$dir/vm-state");
         unlink(($ENV{QNX_MAC_HOME} // "$dir/home") . "/vm/persistent/state");
-        print $json->encode({ ok => JSON::PP::true, was_running => $was ? JSON::PP::true : JSON::PP::false }), "\n";
+        print $json->encode({ ok => JSON::PP::true, was_running => $was ? JSON::PP::true : JSON::PP::false, active_sessions => $was ? ($ENV{FAKE_VM_ACTIVE} // 0) + 0 : 0 }), "\n";
         exit 0;
     }
     if ($sub eq 'shell') {

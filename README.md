@@ -514,32 +514,58 @@ qnx-mac vm shell -- ls -l /proc/boot   # one command; arguments are passed as gi
 qnx-mac vm stop                        # clean shutdown; leaves no QEMU behind
 ```
 
+`vm stop` during runs or `qnx-mac debug` sessions says how many it ends (`active_sessions` with
+`--json`); a run it ends exits 125. `vm start` removes the directories that runs and sessions which
+ended with an earlier VM left in its `/tmp`.
+
 `qnx-mac run` keeps its options and exit statuses, and its JSON adds a `vm` field: `"persistent"`
 when the VM was running and healthy, `"one-shot"` when it booted as usual. In the persistent VM each
 run gets a directory of its own (`/tmp/qnx-mac-<unique>`, also the working directory), so several
-`run`s at once don't interfere, and the directory is removed afterwards, also after a failure.
+`run`s at once don't interfere, and the directory is removed afterwards, also after a failure or an
+interrupt (one left by a run killed outright, or by a VM stopped during a run, goes at the next
+`vm start`).
 `--timeout` still applies: it kills the program on QNX, not just the connection, and the VM stays up.
+The program runs in a process group of its own: when it exits, times out or is interrupted, whatever
+is still running in that group (children it forked and didn't wait for) is killed, so nothing piles
+up in the VM. A process that moved to a session of its own (it called `setsid`, as daemons do)
+escapes that and keeps running until `qnx-mac vm stop`.
 The run's directory is first on `LD_LIBRARY_PATH`, so shared libraries installed with `--file` are
 found, as in a one-shot run.
 
-Differences from a one-shot run: the program's standard output is a pipe, so C `stdio` buffers it
-(flush, or use `setvbuf`, to see output before a crash); `--console` has no effect; and files the
-program writes outside its run directory stay in the VM until it stops. Programs in the persistent
-VM can use `127.0.0.1` too; the network stays isolated (`restrict=on`).
+A program sees the same environment in both modes (the variables `sshd` adds, such as
+`SSH_CONNECTION` and `USER`, are removed, and `LD_LIBRARY_PATH` is its directory followed by QNX's
+usual path), and its output comes back the same: in a one-shot run only the `\r` that QNX's console
+adds before each `\n` is removed, so a program's own `\r` stays in both. What still differs:
+
+- Standard output is a pipe, not a terminal, so C `stdio` buffers it in blocks rather than lines:
+  output still in the buffer when the program crashes is lost (`printf("x\n"); abort();` shows `x`
+  in a one-shot run and nothing here). Call `fflush`, or `setvbuf(stdout, NULL, _IOLBF, 0)`.
+- `argv[0]` is `/tmp/qnx-mac-<unique>/<name>` rather than `/system/qnx-mac/<name>`, and the working
+  directory is that directory rather than `/data/var/tmp`.
+- `--console` has no effect.
+- Files the program writes outside its run directory stay on the VM's disk, also across `vm stop`
+  and `vm start` (`/tmp` is on the persistent `/data` partition), until the image is rebuilt.
+
+Programs in the persistent VM can use `127.0.0.1` too; the network stays isolated (`restrict=on`).
 
 SSH is forwarded on a free port on `127.0.0.1` only, never on other interfaces, with a key pair that
 qnx-mac generates under `$QNX_MAC_HOME/vm/persistent` (mode 600) and a known-hosts file of its own, so
-your `~/.ssh` is neither read nor changed. `sshd-auth`, which the SDP's `sshd` needs and `mkqnximage`
-leaves out, is added from your SDP when the image is built.
+your `~/.ssh` is neither read nor changed. The VM's `sshd` lets in only `root` with that key: password
+and keyboard-interactive logins are off, since anyone on the Mac can reach the port and the image's
+`qnxuser` account has a known password. Local port forwarding stays on, for `qnx-mac debug`.
+`sshd-auth`, which the SDP's `sshd` needs and `mkqnximage` leaves out, is added from your SDP when the
+image is built.
 
 The VM and one-shot `run`s use one lock. `vm start` while a one-shot run holds the VM, or a
 one-shot `run` while `vm start` is booting, fails with a clear message. The lock is a kernel `flock`
 that the VM's QEMU holds, so a killed QEMU, a killed `vm start` or a rebooted Mac can't leave it
 stuck: `vm status` checks the QEMU process is really that QEMU and that SSH answers, and `vm start`
-recovers from stale state by itself. Ctrl-C during `vm start` leaves no QEMU behind.
+recovers from stale state by itself. A `vm start` killed while booting leaves a VM nobody will hand
+over; `vm status`, `vm start` and `run` take it for stopped and stop its QEMU. Ctrl-C during `vm start` leaves no QEMU behind.
 
 `vm start` rebuilds the image when its inputs change: the settings (the options passed to
-`mkqnximage`, the SSH key, the tools image and volume names) or the target files (each file's name,
+`mkqnximage`, what is added to the image, `sshd`'s options among them, the SSH key, the tools image's
+name and ID, the volume name) or the target files (each file's name,
 size and modification time under `~/.qnx-mac/qnx800`, so a `qnx-mac setup` resync is noticed). A
 running VM keeps the image it booted; `vm status` says if a new one is due
 (`image_stale`); `vm stop` then `vm start` rebuilds it. `vm start --timeout <seconds>` (default 120)
@@ -550,9 +576,10 @@ qnx-mac exits with the program's exit status, or with one of its own:
 | Status | Meaning |
 | --- | --- |
 | 124 | The timeout passed. It counts from the start of the image build. |
-| 125 | QEMU stopped before the program finished. If QNX didn't finish booting, qnx-mac also shows the last console lines. |
+| 125 | QEMU stopped before the program finished. If QNX didn't finish booting, qnx-mac also shows the last console lines. In a persistent VM, also when `qnx-mac vm stop` shut it down during the run. |
 | 124 (persistent VM) | The timeout passed; it counts from the start of the deploy. The program is killed on QNX and the VM stays up. |
 | 126 | qnx-mac couldn't run the program: a bad option, a busy virtual machine, Docker not running, a failed image build, and so on. With `--json`, it prints `{"ok":false,"exit_code":126,"error":"..."}`. |
+| 130, 143, 129 | qnx-mac was interrupted by SIGINT (Ctrl-C), SIGTERM or SIGHUP. The program and everything in its process group are stopped, on QNX too, and its directory in a persistent VM is removed. With `--json`, the one result says `"error":"interrupted"` (or `"interrupted by SIGTERM"`, `"interrupted by SIGHUP"`) and has the output so far. |
 
 QNX's shell gives a program killed by a signal the status 128 plus the signal number, so a segfault
 gives 139. For such a status qnx-mac names the signal it probably was, for example

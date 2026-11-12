@@ -114,6 +114,10 @@ impl VmStartResult {
 pub struct VmStopOutput {
     /// Whether a VM was running.
     pub was_running: bool,
+    /// Runs and `qnx-mac debug` sessions still in progress in the VM that stopping it ended: other
+    /// clients' or terminals', since this server's own were stopped first; 0 if qnx-mac couldn't
+    /// count them.
+    pub active_sessions: u32,
     /// Debug sessions of this server stopped first.
     pub stopped_sessions: Vec<SessionId>,
     /// Runs of this server in the VM cancelled first.
@@ -371,6 +375,7 @@ impl Server {
             Ok(VmOutcome::Done(stopped)) => structured(
                 &VmStopOutput {
                     was_running: stopped.was_running,
+                    active_sessions: stopped.active_sessions,
                     stopped_sessions,
                     cancelled_jobs,
                     error: None,
@@ -380,6 +385,7 @@ impl Server {
             Ok(VmOutcome::Failed(failure)) => structured(
                 &VmStopOutput {
                     was_running: true,
+                    active_sessions: 0,
                     stopped_sessions,
                     cancelled_jobs,
                     error: Some(failure.error),
