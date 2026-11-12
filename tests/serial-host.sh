@@ -391,6 +391,20 @@ check "merging: one-byte writes to the device within 1 ms are one packet" "out a
   "$(blocks "$tmp/merge.1000" | grep '^packet' | cut -d' ' -f3- | paste -sd'|' -)"
 check "merging: --merge-us 0 keeps every write apart" "out a|out b|out c|out d|in x|in y" \
   "$(blocks "$tmp/merge.0" | grep '^packet' | cut -d' ' -f3- | paste -sd'|' -)"
+# Timestamps are whole nanoseconds: a double holds only 256 ns steps at today's dates.
+check "timestamps are whole nanoseconds, not a double's 256 ns steps" yes \
+  "$(perl -I"$root/libexec/qnx-mac" -MPcapng -e 'my $w = Pcapng->create($ARGV[0]); my @t = map { $w->now_ns } 1 .. 20; $w->close;
+    print((grep { /^[0-9]+$/ && $_ % 256 } @t) ? "yes" : "no: @t")' "$tmp/clock.pcapng")"
+# And read back to the nanosecond at another tool's resolution, 2^-30 s: 1700000000 s and 3 units.
+perl -I"$root/libexec/qnx-mac" -MPcapng -e 'my $w = Pcapng->create($ARGV[0], merge_us => 0); $w->add_interface(name => "d");
+  $w->packet(0, "in", "x", 1); $w->close;
+  open(my $f, "<", $ARGV[0]) or die; binmode $f; local $/; my $d = <$f>; close $f;
+  my $shb = unpack("V", substr($d, 4, 4)); my $idb = unpack("V", substr($d, $shb + 4, 4));
+  my $o = index($d, pack("vv", 9, 1), $shb); substr($d, $o + 4, 1) = pack("C", 0x9e);
+  my $ts = (1700000000 << 30) + 3; substr($d, $shb + $idb + 12, 8) = pack("VV", $ts >> 32, $ts & 0xFFFFFFFF);
+  open($f, ">", $ARGV[0]) or die; binmode $f; print $f $d' "$tmp/binary.pcapng"
+check "a timestamp in 2^-30 s reads back to the nanosecond" 1700000000000000002 \
+  "$(perl -I"$root/libexec/qnx-mac" -MPcapng -e 'my $r = Pcapng::Reader->open($ARGV[0]); while (my $b = $r->next_block) { print $b->{t} if $b->{type} eq "packet" }' "$tmp/binary.pcapng")"
 attach "$tmp/devs/a0" --merge-us x
 check "attach --merge-us x: refused" "1 --merge-us must be a whole number of microseconds, 0 to keep every write apart" "$status $(json "$result" error)"
 

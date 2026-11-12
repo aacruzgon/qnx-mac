@@ -1515,9 +1515,11 @@ sub cmd_info {
     my @events = map { obj(interface => $_->{if}, seconds => 0 + sprintf('%.6f', $_->{seconds}),
         event => $_->{comment}, dropped => num($_->{dropped})) } @{$rec->{events}};
     my $section = $rec->{sections}[0] // {};
-    my $start = defined $rec->{start_ns}
-        ? strftime('%Y-%m-%dT%H:%M:%S', gmtime(int($rec->{start_ns} / 1e9))) . sprintf('.%03dZ', ($rec->{start_ns} / 1e6) % 1000)
-        : undef;
+    my $start;
+    if (defined(my $ns = $rec->{start_ns})) {
+        use integer;
+        $start = strftime('%Y-%m-%dT%H:%M:%S', gmtime($ns / 1_000_000_000)) . sprintf('.%03dZ', ($ns / 1_000_000) % 1000);
+    }
     my $text = "$file" . ($rec->{truncated} ? " (cut off: read up to its last whole block)" : '') . "\n"
         . (defined $start ? sprintf("  from %s, %.3fs\n", $start, $last // 0) : "  no packets\n")
         . (defined $section->{comment} ? "  recorded by: $section->{comment}\n" : '')

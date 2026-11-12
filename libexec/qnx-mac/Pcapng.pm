@@ -13,7 +13,7 @@ package Pcapng;
 use strict;
 use warnings;
 use Fcntl qw(O_WRONLY O_CREAT O_EXCL);
-use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC_RAW);
 
 use constant {
     SHB => 0x0A0D0D0A,
@@ -72,7 +72,7 @@ sub create {
     my $self = bless {
         fh => $fh, path => $path, interfaces => 0, pending => {},
         merge_ns => 1000 * ($o{merge_us} // 1000),
-        wall0 => Time::HiRes::time(), mono0 => clock_gettime(CLOCK_MONOTONIC),
+        wall0_ns => wall_ns(), mono0 => clock_gettime(CLOCK_MONOTONIC_RAW),
     }, $class;
     $self->write(block(SHB, pack('VvvVV', BYTE_ORDER_MAGIC, 1, 0, 0xFFFFFFFF, 0xFFFFFFFF)
         . options(1, utf8_bytes($o{comment}), 2, utf8_bytes($o{hardware}), 3, utf8_bytes($o{os}),
@@ -80,12 +80,24 @@ sub create {
     return $self;
 }
 
-# Now, in nanoseconds since the epoch: the wall clock when the recording started plus the
-# monotonic clock's time since, so that a clock change during a recording doesn't make time jump.
+# The wall clock in nanoseconds since the epoch, as an integer: a double holds only about 238 ns
+# steps at today's dates.
+sub wall_ns {
+    my ($seconds, $microseconds) = Time::HiRes::gettimeofday();
+    return $seconds * 1_000_000_000 + $microseconds * 1000;
+}
+
+# Now, in nanoseconds since the epoch, as an integer: the wall clock when the recording started plus
+# the monotonic clock's time since (small enough for a double to hold to the nanosecond), so that a
+# clock change during a recording doesn't make time jump. macOS's CLOCK_MONOTONIC counts only
+# microseconds; CLOCK_MONOTONIC_RAW counts nanoseconds, and goes on while the Mac sleeps too.
 sub now_ns {
     my ($self) = @_;
-    return int(($self->{wall0} + (clock_gettime(CLOCK_MONOTONIC) - $self->{mono0})) * 1e9);
+    return $self->{wall0_ns} + int((clock_gettime(CLOCK_MONOTONIC_RAW) - $self->{mono0}) * 1e9 + 0.5);
 }
+
+# A timestamp's two 32-bit halves, high first.
+sub halves { my ($t) = @_; return ($t >> 32, $t & 0xFFFFFFFF) }
 
 sub write {
     my ($self, $data) = @_;
@@ -121,7 +133,7 @@ sub add_interface {
 sub epb {
     my ($self, $if, $t, $direction, $data) = @_;
     my $pad = (4 - length($data) % 4) % 4;
-    $self->write(block(EPB, pack('VVVVV', $if, int($t / 2**32), $t % 2**32, length $data, length $data)
+    $self->write(block(EPB, pack('VVVVV', $if, halves($t), length $data, length $data)
         . $data . ("\0" x $pad) . options(2, pack('V', $direction))));
     my $s = $self->{stats}[$if];
     my $key = $direction == IN ? 'in' : 'out';
@@ -183,7 +195,7 @@ sub event {
     my ($self, $if, $comment, $dropped, $t) = @_;
     $self->flush_all;
     $t //= $self->now_ns;
-    $self->write(block(ISB, pack('VVV', $if, int($t / 2**32), $t % 2**32)
+    $self->write(block(ISB, pack('VVV', $if, halves($t))
         . options(1, utf8_bytes($comment), 5, pack('Q<', $dropped // 0))));
 }
 
@@ -257,13 +269,20 @@ sub parse_options {
     return \@options;
 }
 
-# A timestamp in nanoseconds, from the interface's resolution.
+# A timestamp in nanoseconds, from the interface's resolution, in integers.
 sub to_ns {
     my ($ts, $resol) = @_;
     if ($resol & 0x80) {
-        return int($ts * 1e9 / 2**($resol & 0x7f));
+        # Units of 2^-n seconds: whole seconds, then the fraction (exact while n is at most 30).
+        my $n = $resol & 0x7f;
+        return int($ts * 1e9 / 2**$n) if $n > 30;
+        return ($ts >> $n) * 1_000_000_000 + ((($ts & ((1 << $n) - 1)) * 1_000_000_000) >> $n);
     }
-    return $resol <= 9 ? $ts * 10**(9 - $resol) : int($ts / 10**($resol - 9));
+    return $ts * 10**(9 - $resol) if $resol <= 9;
+    return 0 if $resol > 27;
+    my $d = 10**($resol - 9);
+    use integer;
+    return $ts / $d;
 }
 
 # The next block of interest, as a hash: {type => 'packet', if, t, direction ('in', 'out' or
@@ -340,7 +359,7 @@ sub block {
         my $if = $self->{base} + $self->u32(substr($body, 0, 4));
         my $interface = $self->{interfaces}[$if];
         unless ($interface) { $self->{unknown_blocks}++; return 0 }
-        my $ts = $self->u32(substr($body, 4, 4)) * 2**32 + $self->u32(substr($body, 8, 4));
+        my $ts = ($self->u32(substr($body, 4, 4)) << 32) | $self->u32(substr($body, 8, 4));
         my $t = to_ns($ts, $interface->{tsresol});
         if ($type == Pcapng::EPB) {
             my $caplen = $self->u32(substr($body, 12, 4));
