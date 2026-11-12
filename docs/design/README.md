@@ -1,4 +1,36 @@
-# Designs: sensor hardware and Rust in qnx-mac
+# Designs
+
+Designs for features not built yet. Each one says what was tested (with the command), what comes
+from QNX's documentation, and what is still unverified.
+
+## Decided
+
+The owner chose the recommended option for every decision on 2026-11-12:
+
+- **Serial ports:** seven fixed ports (`/dev/ser2` a UART, `/dev/vcon3` to `/dev/vcon8` virtio
+  consoles), plus `/dev/serN` links to the virtio ports if they test well.
+- **MCP and hardware:** the serial tools are listed only with `--allow-serial`.
+- **Board locks:** qnx-mac takes `TIOCEXCL` and its own lock and knows nothing of other projects'
+  locks; there is no `--lock` option.
+- **Recordings:** reads from the device are never merged; writes to it are merged within 1 ms.
+- **Board reset:** never by default; `attach --reset` and `vm serial reset` when asked.
+- **Rust toolchain:** the project's own, with `RUSTC_BOOTSTRAP=1` when it isn't a nightly.
+- **`--env`:** on `run` and `debug`.
+- **Rust backtraces upstream:** being checked and drafted; nothing is posted without the owner.
+- **Traces:** the persistent VM only at first; a 64 MB limit; kernel calls included.
+- **Cores:** kept on every crash; carried back from one-shot runs over the console (capped at 16 MB
+  gzipped); `dumper -H 128M`; a core whose binary doesn't match is an error unless `--force`.
+- **Templates:** the five, plus a generic `sensor` template (a program that reads a serial port and
+  serves the readings as a resource manager, with nothing specific to any one device). Code that
+  `qnx-mac new` writes is under 0BSD, so it can be used under any license.
+
+## Build order
+
+1. `run`/`debug --env` and Rust (`qnx-mac cargo`).
+2. The serial ports and bridge, then recording and replay, which reuse the bridge's helper.
+3. `core`, then `new`, then `trace`.
+
+## Sensor hardware and Rust
 
 Designs for three features that let a QNX program in qnx-mac's VM work with data from serial
 devices plugged into the Mac, and be written in Rust. None is implemented yet.
@@ -16,32 +48,7 @@ persistent VM on 2026-11-12) or **[hardware]** (needs a real device and still un
 The order to build them: the serial ports in the VM and the bridge, then recording and replay,
 which reuse the bridge's helper; Rust is independent of both.
 
-## Decisions for the owner
-
-1. **Serial ports**: seven fixed ports (`/dev/ser2` a UART, `/dev/vcon3` to `/dev/vcon8` virtio
-   consoles), or a `vm start --serial-ports N` option? And keep the virtio ports' own `/dev/vconN`
-   names, or add `/dev/serN` links?
-   ([serial-bridge.md](serial-bridge.md#open-questions))
-2. **MCP and hardware**: list the serial tools by default, or only when the server is started with
-   `--allow-serial`, like `--allow-vm-shell`? They are the only tools that touch the user's own
-   devices. ([serial-bridge.md](serial-bridge.md#mcp-tools))
-3. **Other tools' board locks**: qnx-mac takes `TIOCEXCL` and its own lock. A project with its own
-   board lock takes it before `vm serial attach`; or should `attach` accept a `--lock <file>` to take
-   one for it? ([serial-bridge.md](serial-bridge.md#who-owns-the-device))
-4. **Recording merge window**: reads from the device are USB packets of up to 64 bytes, kept as
-   they are; writes to the device, which QEMU passes a byte at a time, are merged within 1 ms. Keep
-   that, or never merge? ([replay.md](replay.md#file-size))
-5. **Board reset**: the bridge never touches DTR and RTS unless asked (`attach --reset`,
-   `vm serial reset`), since opening and closing were measured not to reset the board. Is a reset
-   on attach ever wanted by default? ([serial-bridge.md](serial-bridge.md#what-the-boards-dtr-and-rts-do))
-6. **Rust toolchain**: use the project's own toolchain with `RUSTC_BOOTSTRAP=1` when it isn't a
-   nightly (recommended), or require a pinned nightly? ([rust.md](rust.md#toolchain-nightly-or-a-stable-release))
-7. **`qnx-mac run --env`**: add it (Rust programs want `RUST_BACKTRACE`), on `run` and `debug`?
-   ([rust.md](rust.md#running-testing-and-debugging))
-8. **Rust backtraces**: std doesn't symbolise backtraces on QNX 8.0 (`target_os = "qnx"` is missing
-   from one list in backtrace-rs). Report it upstream with the one-line fix? ([rust.md](rust.md#running-testing-and-debugging))
-
-## Open questions
+### Open questions
 
 Answered in the VM ([serial-bridge.md](serial-bridge.md#guest-side-the-serial-ports-in-qnx),
 [rust.md](rust.md#what-works-and-what-doesnt)):
@@ -76,3 +83,27 @@ or after the USB location when the chip has none.
 Not tried:
 
 - Wireshark and `editcap` on the recordings (only tcpdump was available).
+
+## Inspecting and starting QNX programs
+
+
+Three features for working on a QNX program from the Mac: seeing what its threads did, opening its
+crashes, and starting a new one. Spiked on 2026-11-12 against QNX 8.0.0 in the persistent VM; the
+spikes' programs are in [spikes/](spikes/).
+
+| Document | Feature | Size |
+| --- | --- | --- |
+| [trace.md](trace.md) | `qnx-mac trace`: a kernel event trace of a program (QNX's `tracelogger` in the VM, the SDP's `traceprinter` in the container), converted to a JSON file that ui.perfetto.dev and `chrome://tracing` open, with a summary for agents | medium |
+| [core.md](core.md) | `qnx-mac core`: a crash in `run` keeps its core file with the binary that crashed, on the Mac; `core show` gives every thread's backtrace, `core debug` opens GDB; VS Code and MCP open them too | medium |
+| [new.md](new.md) | `qnx-mac new`: project templates (resource manager, message-passing server and client, pulse timer, C and C++ apps) with CMake, clangd, VS Code and a test that `ctest` runs on QNX | medium |
+
+The order to build them: `core` first (smallest change to existing commands, and every crash
+benefits), then `new` (independent), then `trace`.
+
+### What the spikes didn't settle
+
+- Whether the trace JSON renders as intended in ui.perfetto.dev: its structure was checked, but no
+  browser here could load it. Recording [the spike's trace](trace.md#the-spike) again (six
+  commands) and dragging the JSON into the page settles it.
+- VS Code opening a core and a generated project (the GDB/MI path was tested, not the editor).
+- `tracelogger`'s ring and time-based modes, and `dumper`'s `-H` and `-z`: documented, not run.
