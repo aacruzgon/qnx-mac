@@ -1,0 +1,111 @@
+#!/usr/bin/perl
+# A stand-in for qemu-system-aarch64 in tests/serial-host.sh, linked as bin/qemu-system-aarch64 on the
+# test's PATH. It records its arguments, listens on the serial ports' sockets as QEMU does
+# (-chardev socket,...,path=<relative path>,server=on), and plays the QNX side of each port. What the
+# guest does on port N is set by files in $FAKE_DIR/guest:
+#   N.in       every byte the Mac side sent to the port, appended
+#   N.echo     if it exists, what arrives is sent back
+#   N.out      sent to the Mac side once a client is connected, then removed (write it elsewhere, then
+#              rename it into place)
+#   N.stop     if it exists, the guest stops reading the port, as a program that doesn't read does
+#   N.clients  how many clients have connected
+# Like QEMU, one client per port at a time: a second waits until the first has gone. SIGTERM removes
+# the sockets and exits; SIGKILL leaves them. It exits by itself once $FAKE_TEST_PID is gone.
+use strict;
+use warnings;
+use IO::Socket::UNIX;
+use IO::Select;
+use POSIX qw(EAGAIN EWOULDBLOCK);
+use Socket qw(SOCK_STREAM SOMAXCONN);
+
+my $dir = $ENV{FAKE_DIR} or die "FAKE_DIR isn't set\n";
+mkdir "$dir/guest";
+open(my $args, '>', "$dir/qemu-args") or die "$dir/qemu-args: $!\n";
+print $args "$_\n" for @ARGV;
+close $args;
+open(my $pidfile, '>', "$dir/qemu-pid") or die;
+print $pidfile "$$\n";
+close $pidfile;
+exit 1 if ($ENV{FAKE_QEMU} // '') eq 'die';
+
+my (%listener, %client, %port_of, @paths);
+for my $i (0 .. $#ARGV - 1) {
+    next unless $ARGV[$i] eq '-chardev' && $ARGV[$i + 1] =~ /^socket,id=qser(\d+),path=([^,]+),server=on/;
+    my ($port, $path) = ($1, $2);
+    unlink $path;
+    my $l = IO::Socket::UNIX->new(Type => SOCK_STREAM, Local => $path, Listen => SOMAXCONN)
+        or die "qemu-system-aarch64: -chardev socket,id=qser$port,path=$path: Failed to bind socket to $path: $!\n";
+    $listener{$port} = $l;
+    $port_of{fileno $l} = $port;
+    push @paths, $path;
+}
+my $quit = 0;
+$SIG{$_} = sub { $quit = 1 } for qw(TERM INT HUP);
+$SIG{PIPE} = 'IGNORE';
+my $test = $ENV{FAKE_TEST_PID};
+
+sub append {
+    my ($file, $data) = @_;
+    open(my $f, '>>', $file) or return;
+    binmode $f;
+    print $f $data;
+    close $f;
+}
+
+my $last_check = 0;
+until ($quit) {
+    my $read = IO::Select->new;
+    for my $port (keys %listener) {
+        if ($client{$port}) {
+            $read->add($client{$port}) unless -e "$dir/guest/$port.stop";
+        } else {
+            $read->add($listener{$port});
+        }
+    }
+    my @ready = $read->can_read(0.02);
+    for my $h (@ready) {
+        my $port = $port_of{fileno $h};
+        if ($listener{$port} && $h == $listener{$port}) {
+            my $c = $listener{$port}->accept or next;
+            $c->blocking(0);
+            $client{$port} = $c;
+            $port_of{fileno $c} = $port;
+            my $n = 0;
+            if (open(my $f, '<', "$dir/guest/$port.clients")) { $n = <$f> // 0; chomp $n; close $f }
+            if (open(my $f, ">", "$dir/guest/$port.clients")) { print $f $n + 1, "\n"; close $f }
+            next;
+        }
+        my $got = sysread($h, my $data, 65536);
+        if (!$got) {
+            next if !defined $got && ($! == EAGAIN || $! == EWOULDBLOCK);
+            delete $client{$port};
+            close $h;
+            next;
+        }
+        append("$dir/guest/$port.in", $data);
+        if (-e "$dir/guest/$port.echo") {
+            $h->blocking(1);
+            syswrite($h, $data);
+            $h->blocking(0);
+        }
+    }
+    for my $port (keys %client) {
+        my $out = "$dir/guest/$port.out";
+        next unless -e $out;
+        open(my $f, '<', $out) or next;
+        binmode $f;
+        local $/;
+        my $data = <$f> // '';
+        close $f;
+        unlink $out;
+        $client{$port}->blocking(1);
+        syswrite($client{$port}, $data);
+        $client{$port}->blocking(0);
+    }
+    if (time - $last_check >= 1) {
+        $last_check = time;
+        last if $test && !kill(0, $test);
+    }
+}
+unlink @paths;
+exit 0;

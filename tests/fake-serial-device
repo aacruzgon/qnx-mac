@@ -1,0 +1,98 @@
+#!/usr/bin/perl
+# A fake serial board for tests/serial-host.sh: a pseudo-terminal pair made with /dev/ptmx, whose
+# slave side is reached through a symlink, <link>, as a USB serial device's /dev/cu.* would be.
+# Unplugging is closing the master and removing the link; plugging in again is a new pair and link.
+# It is driven by files in <control dir>:
+#   in        every byte written to the device, appended
+#   out       sent from the device once it exists, then removed (rename it into place)
+#   echo      if it exists, what is written to the device is sent back
+#   unplug    if it exists, the device is unplugged, until the file is removed
+#   name      the slave's real name, rewritten at each plug
+# Usage: fake-serial-device <link> <control dir>. Exits on SIGTERM, or when $FAKE_TEST_PID is gone.
+use strict;
+use warnings;
+use Fcntl qw(O_RDWR O_NOCTTY O_NONBLOCK);
+use POSIX qw(EAGAIN EIO);
+use IO::Select;
+
+my ($link, $dir) = @ARGV;
+die "usage: fake-serial-device <link> <control dir>\n" unless defined $dir;
+my $TIOCPTYGRANT = 0x20007454;
+my $TIOCPTYUNLK = 0x20007452;
+my $TIOCPTYGNAME = 0x40807453;
+
+sub plug {
+    sysopen(my $master, '/dev/ptmx', O_RDWR | O_NOCTTY | O_NONBLOCK) or die "/dev/ptmx: $!\n";
+    ioctl($master, $TIOCPTYGRANT, 0) or die "TIOCPTYGRANT: $!\n";
+    ioctl($master, $TIOCPTYUNLK, 0) or die "TIOCPTYUNLK: $!\n";
+    my $name = "\0" x 128;
+    ioctl($master, $TIOCPTYGNAME, $name) or die "TIOCPTYGNAME: $!\n";
+    $name =~ s/\0.*//s;
+    # The slave stays open here too, so that the master doesn't read EIO before the bridge opens it;
+    # it is raw, so nothing is echoed or translated.
+    sysopen(my $slave, $name, O_RDWR | O_NOCTTY | O_NONBLOCK) or die "$name: $!\n";
+    system('/bin/stty', '-f', $name, 'raw', '-echo') == 0 or die "stty $name failed\n";
+    unlink "$link.tmp";
+    symlink($name, "$link.tmp") or die "symlink: $!\n";
+    rename("$link.tmp", $link) or die "rename: $!\n";
+    if (open(my $f, ">", "$dir/name")) { print $f "$name\n"; close $f }
+    return ($master, $slave);
+}
+
+sub append {
+    my ($file, $data) = @_;
+    open(my $f, '>>', $file) or return;
+    binmode $f;
+    print $f $data;
+    close $f;
+}
+
+my $quit = 0;
+$SIG{$_} = sub { $quit = 1 } for qw(TERM INT HUP);
+my ($master, $slave) = plug();
+my $test = $ENV{FAKE_TEST_PID};
+my $last_check = 0;
+until ($quit) {
+    if (-e "$dir/unplug") {
+        if ($master) {
+            close $master;
+            close $slave;
+            undef $master;
+            undef $slave;
+            unlink $link;
+        }
+        select(undef, undef, undef, 0.02);
+    } else {
+        ($master, $slave) = plug() unless $master;
+        my @ready = IO::Select->new($master)->can_read(0.02);
+        if (@ready) {
+            my $got = sysread($master, my $data, 65536);
+            if ($got) {
+                append("$dir/in", $data);
+                if (-e "$dir/echo") {
+                    $master->blocking(1);
+                    syswrite($master, $data);
+                    $master->blocking(0);
+                }
+            } elsif (!defined $got && $! != EAGAIN && $! != EIO) {
+                die "read: $!\n";
+            }
+        }
+        if (-e "$dir/out" && open(my $f, '<', "$dir/out")) {
+            binmode $f;
+            local $/;
+            my $data = <$f> // '';
+            close $f;
+            unlink "$dir/out";
+            $master->blocking(1);
+            syswrite($master, $data);
+            $master->blocking(0);
+        }
+    }
+    if (time - $last_check >= 1) {
+        $last_check = time;
+        last if $test && !kill(0, $test);
+    }
+}
+unlink $link;
+exit 0;

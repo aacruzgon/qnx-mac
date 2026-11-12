@@ -243,6 +243,70 @@ check "vm shell: the command's status" 9 "$?"
 # shellcheck disable=SC2016  # expanded on QNX
 check "vm shell: arguments stay intact" "a b" "$("$qnx_mac" vm shell -- /bin/sh -c 'printf %s "$1"' sh "a b")"
 
+# ------------------------------------------------------------------------------------- serial ports
+
+# The guest side of qnx-mac vm serial: /dev/ser2 (a UART) and /dev/ser3 to /dev/ser8 (links to the
+# virtio consoles /dev/vcon3 to /dev/vcon8), each fed by a Unix socket in the VM's serial directory.
+"$qnx_mac" build -std=gnu17 -O2 -Wall -Wextra "$root/tests/serial-probe.c" -o "$out/serial-probe" || exit 1
+sprobe="$out/serial-probe"
+serial_dir="${QNX_MAC_HOME:-$HOME/.qnx-mac}/vm/persistent/serial"
+# A Mac-side client of a port's socket, in the background: sends <bytes> of <text> repeated, keeps
+# what comes back in $out/serial.<port>.back and how much it sent in serial.<port>.back.sent, and
+# stays connected for <seconds>.
+# Usage: port_client <port> <text> <bytes> <seconds>
+port_client() {
+  (cd "$serial_dir" && perl -MIO::Socket::UNIX -MIO::Select -e '
+    my ($port, $text, $bytes, $seconds, $back) = @ARGV;
+    my $s = IO::Socket::UNIX->new(Peer => "$port.sock") or die "port $port: $!\n";
+    $s->blocking(0);
+    my $data = substr($text x (1 + int($bytes / length $text)), 0, $bytes);
+    open(my $f, ">", $back) or die; binmode $f; $f->autoflush(1);
+    my $end = time + $seconds;
+    while (time < $end) {
+      if (length $data && IO::Select->new($s)->can_write(0.05)) {
+        my $n = syswrite($s, $data, 65536);
+        if ($n) { substr($data, 0, $n, ""); open(my $p, ">", "$back.sent"); print $p $bytes - length $data }
+      }
+      if (IO::Select->new($s)->can_read(0.05)) { sysread($s, my $b, 65536) or last; print $f $b }
+    }' "$1" "$2" "$3" "$4" "$out/serial.$1.back") &
+}
+# Every port carries data both ways, the device names included: a console on the wrong bus would
+# leave its port silent.
+serial_pids=()
+for n in 2 3 4 5 6 7 8; do
+  port_client "$n" "to-ser$n;" 8 60
+  serial_pids+=($!)
+done
+for n in 2 3 4 5 6 7 8; do
+  run "$sprobe" echo "/dev/ser$n" 8 20
+  check "serial: a program on /dev/ser$n reads the Mac's bytes and writes back" "0 echoed 8" "$status $(json "$result" stdout)"
+done
+sleep 1
+for pid in "${serial_pids[@]}"; do kill "$pid" 2>/dev/null; done
+wait "${serial_pids[@]}" 2>/dev/null
+for n in 2 3 4 5 6 7 8; do
+  check "serial: the Mac reads what the program wrote to /dev/ser$n" "to-ser$n;" "$(cat "$out/serial.$n.back" 2>/dev/null)"
+done
+check "serial: /dev/ser3 links to the virtio port /dev/vcon3" "/dev/vcon3" \
+  "$("$qnx_mac" vm shell -- /bin/sh -c 'readlink /dev/ser3' 2>&1)"
+# With nothing attached on the Mac, a write returns at once and the bytes are thrown away.
+for n in 2 3; do
+  run "$sprobe" flood "/dev/ser$n" 200000
+  check "serial: a write to /dev/ser$n with nothing attached returns" "0 wrote 200000" "$status $(json "$result" stdout | cut -d' ' -f1-2)"
+done
+# A virtio port that filled while nobody read loses nothing and keeps working for the next reader,
+# because its driver keeps flow control on.
+port_client 4 "0123456789abcdef" 400000 90
+filler=$!
+sleep 5
+sent="$(cat "$out/serial.4.back.sent" 2>/dev/null || echo 0)"
+check "serial: a port nobody reads fills, and QEMU stops taking bytes" yes \
+  "$([[ $sent -gt 0 && $sent -lt 400000 ]] && echo yes || echo "no: $sent sent")"
+run "$sprobe" count /dev/ser4 400000 60
+check "serial: the next reader of a full virtio port gets every byte" "0 got 400000" "$status $(json "$result" stdout | cut -d' ' -f1-2)"
+kill "$filler" 2>/dev/null
+wait "$filler" 2>/dev/null
+
 # The user's own ssh setup is left alone.
 # shellcheck disable=SC2012  # only compared with itself
 check "the user's .ssh directory is unchanged" "$ssh_before" "$(ls -l "$HOME/.ssh" 2>/dev/null | shasum)"

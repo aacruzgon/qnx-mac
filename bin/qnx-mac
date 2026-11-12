@@ -1196,7 +1196,8 @@ VM_SNIPPETS=(system_files.custom post_start.custom)
 vm_snippet() {
   case "$1" in
     system_files.custom)
-      printf '[perms=755] bin/sshd-auth=usr/libexec/sshd-auth\n' ;;
+      printf '[perms=755] bin/sshd-auth=usr/libexec/sshd-auth\n'
+      printf '[perms=755] bin/devc-virtio=sbin/devc-virtio\n' ;;
     post_start.custom)
       cat <<'EOF'
 # Written by qnx-mac: the SDP's sshd needs the sshd-auth helper added to the image. Logins are
@@ -1206,8 +1207,50 @@ vm_snippet() {
 # backslash wrongly, so the command is one line.
 /system/bin/sshd -f /system/etc/ssh/sshd_config -o SshdAuthPath=/system/bin/sshd-auth -o AuthenticationMethods=publickey -o PubkeyAuthentication=yes -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o AllowUsers=root -o PermitRootLogin=prohibit-password -o AllowTcpForwarding=local -o AllowAgentForwarding=no -o AllowStreamLocalForwarding=no -o PermitTunnel=no -o X11Forwarding=no -o MaxStartups=64:30:128 -o PerSourcePenalties=no
 EOF
-      ;;
+      vm_serial_drivers ;;
   esac
+}
+
+# The persistent VM's serial ports, for qnx-mac vm serial: port 2 is QEMU's second PL011 UART, ports
+# 3 to 8 virtio consoles, one per virtio-serial device. Each is a Unix socket in $VM_P/serial on the
+# Mac, which a bridge (libexec/qnx-mac/serial-bridge.pl) connects to.
+VM_SERIAL_PORTS=(2 3 4 5 6 7 8)
+
+# The image's lines that start the serial drivers, after sshd. QEMU puts the virtio devices in the
+# virtio-mmio slots from 31 downwards in command-line order: after the disk (31), the network (30)
+# and the random number generator (29), port N's device is in slot 31-N, at 0xa000000 + 0x200 * slot,
+# with interrupt 48 + slot. devc-virtio keeps its flow control on (no -F): with it off, a full input
+# buffer stops the port for good. It names its ports /dev/vconN, so /dev/serN links to them.
+vm_serial_drivers() {
+  local port slot
+  printf '%s\n' "# Written by qnx-mac: the serial ports of qnx-mac vm serial. /dev/ser2 is the second PL011 UART;" \
+    "# /dev/ser3 to /dev/ser8 link to the virtio consoles /dev/vcon3 to /dev/vcon8." \
+    'devc-serpl011 -E -F -u2 0x9040000,40'
+  for port in "${VM_SERIAL_PORTS[@]}"; do
+    [[ $port == 2 ]] && continue
+    slot=$((31 - port))
+    printf 'devc-virtio -E -u%d 0x%x,%d\n' "$port" $((0xa000000 + 0x200 * slot)) $((48 + slot))
+  done
+  for port in "${VM_SERIAL_PORTS[@]}"; do
+    [[ $port == 2 ]] && continue
+    printf 'ln -sP /dev/vcon%d /dev/ser%d\n' "$port" "$port"
+  done
+}
+
+# QEMU's options for the serial ports, after the console's -serial and the existing devices (see
+# vm_serial_drivers for why the order matters). The socket paths are relative to $VM_P, where QEMU
+# runs: macOS limits a socket's path to 104 bytes, and QNX_MAC_HOME can be longer.
+vm_serial_qemu_options() {
+  local port
+  VM_SERIAL_QEMU_OPTIONS=()
+  for port in "${VM_SERIAL_PORTS[@]}"; do
+    VM_SERIAL_QEMU_OPTIONS+=(-chardev "socket,id=qser$port,path=serial/$port.sock,server=on,wait=off")
+    if [[ $port == 2 ]]; then
+      VM_SERIAL_QEMU_OPTIONS+=(-serial "chardev:qser$port")
+    else
+      VM_SERIAL_QEMU_OPTIONS+=(-device "virtio-serial-device,id=vs$port" -device "virtconsole,chardev=qser$port,bus=vs$port.0")
+    fi
+  done
 }
 
 # The tools image's ID, or, when docker can't say (it isn't running), the one the image was built
@@ -1544,16 +1587,24 @@ vm_start() {
 vm_start_qemu() {
   local port="$1"
   rm -f "$VM_P/console.log"
+  # The serial ports' directory starts empty: a QEMU that was killed leaves its sockets, and a
+  # bridge's files there belong to a VM that is gone. Mode 700, since connecting to a socket needs
+  # only write permission on it.
+  rm -rf "$VM_P/serial"
+  mkdir -m 700 "$VM_P/serial"
+  vm_serial_qemu_options
   (
     # Closed by an exec of their own: bash 3.2 moves descriptors that an exec with a command closes
     # to others, which the command then inherits.
     exec 6>&- 7>&-
+    cd "$VM_P" || exit 1
     exec perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV or exit 127' qemu-system-aarch64 -machine virt-8.2 -cpu cortex-a710 -accel tcg -smp 2 -m 1G \
       -no-reboot -display none -monitor none \
       -drive file="$VM_P/image/output/disk-qemu",format=raw,if=none,id=drv0 -device virtio-blk-device,drive=drv0 \
       -netdev "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:$port-:22" -device virtio-net-device,netdev=net0 \
       -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-device,rng=rng0 \
-      -kernel "$VM_P/image/output/ifs.bin" -serial file:"$VM_P/console.log" </dev/null >"$VM_P/qemu.log" 2>&1
+      -kernel "$VM_P/image/output/ifs.bin" -serial file:"$VM_P/console.log" \
+      "${VM_SERIAL_QEMU_OPTIONS[@]}" </dev/null >"$VM_P/qemu.log" 2>&1
   ) &
   VM_QEMU_PID=$!
   disown
@@ -1619,6 +1670,8 @@ vm_stop() {
       vm_fail "couldn't stop the VM's QEMU (process $pid)"
     fi
   fi
+  # QEMU removes its sockets when it stops cleanly, but not when it is killed.
+  rm -rf "$VM_P/serial"
   rm -f "$VM_STATE" "$VM_KNOWN_HOSTS"
   if [[ "$json" == 1 ]]; then
     printf '{"ok":true,"was_running":%s,"active_sessions":%d}\n' "$was_running" "$active"
