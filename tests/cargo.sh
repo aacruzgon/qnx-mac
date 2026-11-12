@@ -1,0 +1,393 @@
+#!/bin/bash
+# Checks qnx-mac cargo on the Mac, without QNX. First with fake cargo, rustc and rustup on PATH: the
+# toolchain chosen, RUSTC_BOOTSTRAP, the configuration cargo gets, the refusals, --json and the exit
+# statuses. Then with the real toolchain, when rustup and a toolchain with rust-src are installed: the
+# project in tests/rust built for QNX (std, threads, panics, C through the cc crate), --json,
+# --print-config with plain cargo, a nightly, and a toolchain without rust-src. Needs LLVM and the target
+# files. A few minutes with the real toolchain, which builds std several times. Exits 0 when every
+# check passes; skips the real builds if rustup or rust-src is missing. With --target, also runs the
+# program and its tests on QNX in QEMU, as tests/target-tests.sh does: much faster with a persistent VM.
+set -uo pipefail
+run_on_qnx=false
+[[ "${1:-}" != --target ]] || run_on_qnx=true
+
+# The physical path: the drivers name their own files with readlink -f.
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+qnx_mac="$root/bin/qnx-mac"
+tmp="$(mktemp -d)"
+tmp="$(cd "$tmp" && pwd -P)"
+trap 'rm -rf "$tmp"' EXIT
+failures=0
+passed=0
+
+check() {
+  if [[ "$2" == "$3" ]]; then
+    echo "ok: $1"
+    passed=$((passed + 1))
+  else
+    echo "FAIL: $1: expected [$2], got [$3]"
+    failures=$((failures + 1))
+  fi
+}
+contains() {  # Usage: contains <name> <fixed text> <file>
+  if grep -qF -- "$2" "$3" 2>/dev/null; then
+    echo "ok: $1"
+    passed=$((passed + 1))
+  else
+    echo "FAIL: $1: no [$2] in $3"
+    sed 's/^/    /' "$3" 2>/dev/null | tail -20
+    failures=$((failures + 1))
+  fi
+}
+lacks() {  # Usage: lacks <name> <fixed text> <file>
+  if grep -qF -- "$2" "$3" 2>/dev/null; then
+    echo "FAIL: $1: found [$2] in $3"
+    failures=$((failures + 1))
+  else
+    echo "ok: $1"
+    passed=$((passed + 1))
+  fi
+}
+# A field of a JSON file, as text: a path like "artifacts/0/kind" goes into arrays and objects; true and
+# false are printed as such, null and missing as null. Usage: json <file> <path>
+json() {
+  perl -MJSON::PP -e 'local $/; open(my $f, "<", $ARGV[0]) or die; my $v = JSON::PP->new->utf8->decode(<$f>);
+    for my $k (split m{/}, $ARGV[1]) { $v = ref $v eq "ARRAY" ? $v->[$k] : $v->{$k} }
+    print defined $v ? (JSON::PP::is_bool($v) ? ($v ? "true" : "false") : ref $v ? scalar(@$v) : $v) : "null"' "$1" "$2" 2>/dev/null
+}
+valid_json() {
+  perl -MJSON::PP -e 'local $/; JSON::PP->new->utf8->decode(<STDIN>); print "valid"' < "$1" 2>/dev/null
+}
+
+# ---------------------------------------------------------------------------------------- with fakes
+# A QNX program for the fake cargo to report as its artifact, built before PATH changes.
+printf 'int main(void) { return 0; }\n' > "$tmp/prog.c"
+"$root/bin/qnx-clang" "$tmp/prog.c" -o "$tmp/prog" || exit 1
+
+mkdir -p "$tmp/bin" "$tmp/sysroot/lib/rustlib/src/rust/library" "$tmp/no-src-sysroot"
+# rustup: the toolchain for the directory is FAKE_TOOLCHAIN; "missing" isn't installed.
+cat > "$tmp/bin/rustup" <<'EOF'
+#!/bin/bash
+echo "rustup $* RUSTUP_AUTO_INSTALL=${RUSTUP_AUTO_INSTALL:-}" >> "$FAKE_DIR/rustup-log"
+case "$1" in
+  show)
+    [[ "${FAKE_TOOLCHAIN:-stable}" != none ]] || { echo "error: no default toolchain is configured" >&2; exit 1; }
+    echo "${FAKE_TOOLCHAIN:-stable}-aarch64-apple-darwin (default)" ;;
+  run)
+    [[ "$2" != missing ]] || { echo "error: toolchain 'missing' is not installed" >&2; exit 1; }
+    RUSTUP_TOOLCHAIN="$2" exec "$FAKE_DIR/bin/rustc" "${@:4}" ;;
+esac
+EOF
+# rustc: FAKE_RELEASE is its version; FAKE_NO_QNX leaves the target out, FAKE_NO_SRC the std sources.
+cat > "$tmp/bin/rustc" <<'EOF'
+#!/bin/bash
+case "$*" in
+  -vV) printf 'rustc %s\nbinary: rustc\nhost: aarch64-apple-darwin\nrelease: %s\n' "${FAKE_RELEASE:-1.99.1}" "${FAKE_RELEASE:-1.99.1}" ;;
+  "--print target-list")
+    echo aarch64-apple-darwin
+    [[ -n "${FAKE_NO_QNX:-}" ]] || echo aarch64-unknown-qnx
+    echo x86_64-pc-qnx ;;
+  "--print sysroot") [[ -n "${FAKE_NO_SRC:-}" ]] && echo "$FAKE_DIR/no-src-sysroot" || echo "$FAKE_DIR/sysroot" ;;
+esac
+EOF
+# cargo: records its arguments, one per line, and its environment, then exits FAKE_CARGO_STATUS. With
+# --message-format it prints messages as cargo does, and plays the runner's part: a run's result in the
+# runner's results directory.
+cat > "$tmp/bin/cargo" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$@" > "$FAKE_DIR/cargo-args"
+{
+  echo "RUSTC_BOOTSTRAP=${RUSTC_BOOTSTRAP:-unset}"
+  echo "RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-unset}"
+  echo "RUSTUP_AUTO_INSTALL=${RUSTUP_AUTO_INSTALL:-unset}"
+} > "$FAKE_DIR/cargo-env"
+if [[ "$*" == *--message-format=json-render-diagnostics* ]]; then
+  echo '{"reason":"compiler-artifact","target":{"kind":["custom-build"],"name":"build-script-build"},"profile":{"test":false},"filenames":["/x/build-script-build"],"executable":"/x/build-script-build"}'
+  printf '{"reason":"compiler-artifact","target":{"kind":["bin"],"name":"prog"},"profile":{"test":false},"filenames":["%s"],"executable":"%s"}\n' "$FAKE_DIR/prog" "$FAKE_DIR/prog"
+  printf '{"reason":"compiler-artifact","target":{"kind":["lib"],"name":"prog"},"profile":{"test":true},"filenames":["%s"],"executable":"%s"}\n' "$FAKE_DIR/prog-test" "$FAKE_DIR/prog-test"
+  echo '{"reason":"build-finished","success":true}'
+  echo "   Compiling prog v0.1.0" >&2
+  printf 'warning: unused \033[1mvariable\033[0m \xff\n' >&2
+  results="$(sed -n 's/.*"--results", "\([^"]*\)".*/\1/p' "$FAKE_DIR/cargo-args")"
+  if [[ -n "$results" && "${FAKE_RUNS:-0}" == 1 ]]; then
+    printf '%s\n' "$results/run.1" "$results/run.2" > "$results/index"
+    printf '["%s","--nocapture"]' "$FAKE_DIR/prog-test" > "$results/run.1.argv"
+    echo '{"ok":false,"exit_code":101,"signal":null,"vm":"persistent","output":"running 3 tests\ntest result: FAILED. 2 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out\n","stdout":"running 3 tests\ntest result: FAILED. 2 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out\n","stderr":""}' > "$results/run.1"
+    printf '["%s"]' "$FAKE_DIR/crashed" > "$results/run.2.argv"
+    echo '{"ok":false,"exit_code":124,"signal":null,"vm":"persistent","output":"","stdout":"","stderr":"","error":"timed out"}' > "$results/run.2"
+    printf '\nrunning 1 test\ntest src/lib.rs - add (line 3) ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s\n\n'
+    echo "   Doc-tests prog" >&2
+  fi
+fi
+exit "${FAKE_CARGO_STATUS:-0}"
+EOF
+chmod +x "$tmp/bin/rustup" "$tmp/bin/rustc" "$tmp/bin/cargo"
+fake_path="$tmp/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+sysroot="${QNX_MAC_SYSROOT:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/qnx800}"
+fcargo() {  # Runs qnx-mac cargo with the fakes. Leaves $status, $tmp/out, $tmp/err.
+  rm -f "$tmp/cargo-args" "$tmp/cargo-env" "$tmp/rustup-log"
+  (cd "$tmp" && PATH="$fake_path" HOME="$tmp/home" QNX_MAC_SYSROOT="$sysroot" FAKE_DIR="$tmp" "$qnx_mac" cargo "$@") >"$tmp/out" 2>"$tmp/err"
+  status=$?
+}
+args_have() { grep -qxF -- "$1" "$tmp/cargo-args" 2>/dev/null && echo yes || echo no; }
+
+# The toolchain: rustup's for the directory, else the one named, and RUSTC_BOOTSTRAP for a release.
+fcargo build
+check "a release: cargo's status" 0 "$status"
+contains "a release: rustup's toolchain" "RUSTUP_TOOLCHAIN=stable-aarch64-apple-darwin" "$tmp/cargo-env"
+contains "a release: RUSTC_BOOTSTRAP" "RUSTC_BOOTSTRAP=1" "$tmp/cargo-env"
+contains "a release: says so once" "building std from source with RUSTC_BOOTSTRAP=1 on Rust 1.99.1 (stable)" "$tmp/err"
+check "a release: one line on stderr" 1 "$(grep -c . "$tmp/err")"
+contains "rustup never installs a toolchain" "RUSTUP_AUTO_INSTALL=0" "$tmp/cargo-env"
+check "rustup is asked with RUSTUP_AUTO_INSTALL=0" "" "$(grep -v 'RUSTUP_AUTO_INSTALL=0$' "$tmp/rustup-log")"
+FAKE_RELEASE=1.101.0-nightly FAKE_TOOLCHAIN=nightly-2026-11-06 fcargo build
+contains "a nightly: its toolchain" "RUSTUP_TOOLCHAIN=nightly-2026-11-06-aarch64-apple-darwin" "$tmp/cargo-env"
+contains "a nightly: no RUSTC_BOOTSTRAP" "RUSTC_BOOTSTRAP=unset" "$tmp/cargo-env"
+check "a nightly: nothing on stderr" "" "$(cat "$tmp/err")"
+QNX_MAC_RUST_TOOLCHAIN=1.92 fcargo build
+contains "QNX_MAC_RUST_TOOLCHAIN picks the toolchain" "RUSTUP_TOOLCHAIN=1.92" "$tmp/cargo-env"
+QNX_MAC_RUST_TOOLCHAIN=1.92 fcargo +nightly build
+contains "+toolchain picks it, over QNX_MAC_RUST_TOOLCHAIN" "RUSTUP_TOOLCHAIN=nightly" "$tmp/cargo-env"
+check "+toolchain isn't passed on to cargo as an argument" no "$(args_have +nightly)"
+fcargo +missing build
+check "a toolchain that isn't installed: 126" 126 "$status"
+contains "a toolchain that isn't installed: the command to install it" "rustup toolchain install missing --component rust-src" "$tmp/err"
+check "a toolchain that isn't installed: cargo isn't run" no "$([[ -f "$tmp/cargo-args" ]] && echo yes || echo no)"
+FAKE_TOOLCHAIN=none fcargo build
+check "no toolchain for the directory: 126" 126 "$status"
+contains "no toolchain for the directory: says so" "rustup found no Rust toolchain" "$tmp/err"
+FAKE_NO_SRC=1 fcargo build
+check "no rust-src: 126" 126 "$status"
+contains "no rust-src: the command to add it" "rustup component add rust-src --toolchain stable-aarch64-apple-darwin" "$tmp/err"
+FAKE_NO_QNX=1 fcargo build
+check "a toolchain without the QNX target: 126" 126 "$status"
+contains "a toolchain without the QNX target: says so" "doesn't know the target aarch64-unknown-qnx" "$tmp/err"
+FAKE_NO_SRC=1 fcargo --json build
+check "--json, no rust-src: valid JSON" valid "$(valid_json "$tmp/out")"
+check "--json, no rust-src: exit_code" "126 false" "$(json "$tmp/out" exit_code) $(json "$tmp/out" ok)"
+contains "--json, no rust-src: the error" "rust-src" "$tmp/out"
+
+# What cargo is given: the target, std built from source, qnx-mac's linker, runner and C compilers.
+fcargo build --release
+check "--config: the target" yes "$(args_have 'build.target="aarch64-unknown-qnx"')"
+check "--config: build-std, both panic runtimes" yes "$(args_have 'unstable.build-std=["std", "panic_unwind", "panic_abort"]')"
+check "--config: the linker" yes "$(args_have "target.aarch64-unknown-qnx.linker=\"$root/bin/qnx-clang\"")"
+check "--config: the runner" yes "$(args_have "target.aarch64-unknown-qnx.runner=[\"$root/libexec/qnx-mac/cargo-runner\", \"--\"]")"
+check "--config: CC for the cc crate" yes "$(args_have "env.CC_aarch64_unknown_qnx=\"$root/bin/qnx-clang\"")"
+check "--config: CXX for the cc crate" yes "$(args_have "env.CXX_aarch64_unknown_qnx=\"$root/bin/qnx-clang++\"")"
+check "--config: AR for the cc crate" yes "$(args_have "env.AR_aarch64_unknown_qnx=\"$root/bin/qnx-ar\"")"
+check "no CRATE_CC_NO_DEFAULTS" "" "$(grep CRATE_CC_NO_DEFAULTS "$tmp/cargo-args")"
+check "the command and its arguments come last, as given" "build --release" "$(tail -2 "$tmp/cargo-args" | paste -sd ' ' -)"
+fcargo b
+check "an alias: b is build" build "$(tail -1 "$tmp/cargo-args")"
+fcargo --timeout 600 --env RUST_BACKTRACE=1 --env 'A=two words' --file "$tmp/prog.c" test
+check "--timeout, --env and --file go to the runner" yes \
+  "$(args_have "target.aarch64-unknown-qnx.runner=[\"$root/libexec/qnx-mac/cargo-runner\", \"--timeout\", \"600\", \"--env\", \"RUST_BACKTRACE=1\", \"--env\", \"A=two words\", \"--file\", \"$tmp/prog.c\", \"--\"]")"
+contains "test with no persistent VM: says to start one" "qnx-mac vm start" "$tmp/err"
+# A path with a quote, a backslash and a space is quoted for TOML.
+mkdir -p "$tmp/odd \"dir\\"
+cp "$tmp/prog.c" "$tmp/odd \"dir\\/x.c"
+fcargo --file "$tmp/odd \"dir\\/x.c" run
+check "a --file path with quotes and a backslash: TOML-quoted" yes \
+  "$(args_have "target.aarch64-unknown-qnx.runner=[\"$root/libexec/qnx-mac/cargo-runner\", \"--file\", \"$tmp/odd \\\"dir\\\\/x.c\", \"--\"]")"
+
+# Refused before cargo runs, with 126 and a reason.
+for case in "build --target x86_64-apple-darwin|builds for aarch64-unknown-qnx only, not x86_64-apple-darwin" \
+  "build --target=x86_64-pc-qnx|not x86_64-pc-qnx" "build --target|--target needs a target" \
+  "install ripgrep|cargo install puts programs in ~/.cargo/bin" "--bogus build|unknown cargo option: --bogus" \
+  "--json fmt|--json works with cargo build" "--json build --message-format short|--json sets cargo's --message-format" \
+  "--timeout 0 build|--timeout needs a whole number" "--env 1X=1 build|can only use letters" \
+  "--file $tmp/nope run|file not found" "--max-output 100 --json build|at least 256" "--max-output 1000 build|--max-output needs --json" \
+  "|usage: qnx-mac cargo" "--print-config build|--print-config takes no cargo command"; do
+  # shellcheck disable=SC2086  # split on purpose
+  fcargo ${case%%|*}
+  check "'qnx-mac cargo ${case%%|*}': 126" 126 "$status"
+  # With --json the message is the JSON result's error, on standard output.
+  cat "$tmp/out" "$tmp/err" > "$tmp/both"
+  contains "'qnx-mac cargo ${case%%|*}': says so" "${case#*|}" "$tmp/both"
+done
+fcargo build --target aarch64-unknown-qnx
+check "--target aarch64-unknown-qnx is accepted" 0 "$status"
+fcargo run -- --target x86_64-apple-darwin
+check "--target after -- is the program's" 0 "$status"
+
+# The exit status is cargo's.
+FAKE_CARGO_STATUS=101 fcargo test
+check "cargo's status: 101" 101 "$status"
+FAKE_CARGO_STATUS=7 fcargo run
+check "cargo run's status (the program's): 7" 7 "$status"
+
+# --json: one summary, from cargo's messages and the runner's results.
+fcargo --json build --release
+check "--json: cargo's status" 0 "$status"
+check "--json: valid JSON" valid "$(valid_json "$tmp/out")"
+check "--json: one line" 1 "$(grep -c . "$tmp/out")"
+check "--json: --message-format right after the command" "build --message-format=json-render-diagnostics --release" \
+  "$(tail -3 "$tmp/cargo-args" | paste -sd ' ' -)"
+check "--json: ok, exit_code, command" "true 0 build" "$(json "$tmp/out" ok) $(json "$tmp/out" exit_code) $(json "$tmp/out" command)"
+check "--json: toolchain, rustc, bootstrap" "stable 1.99.1 true" \
+  "$(json "$tmp/out" toolchain) $(json "$tmp/out" rustc) $(json "$tmp/out" bootstrap)"
+check "--json: the build script isn't an artifact" 2 "$(json "$tmp/out" artifacts)"
+check "--json: the program" "$tmp/prog bin prog" \
+  "$(json "$tmp/out" artifacts/0/path) $(json "$tmp/out" artifacts/0/kind) $(json "$tmp/out" artifacts/0/name)"
+check "--json: what the program is" "AArch64 /usr/lib/ldqnx-64.so.2 $(stat -f %z "$tmp/prog")" \
+  "$(json "$tmp/out" artifacts/0/machine) $(json "$tmp/out" artifacts/0/interpreter) $(json "$tmp/out" artifacts/0/bytes)"
+check "--json: the libraries it needs" "libc.so.6" "$(json "$tmp/out" artifacts/0/needed/0)"
+check "--json: a unit-test binary's kind" test "$(json "$tmp/out" artifacts/1/kind)"
+contains "--json: cargo's text in diagnostics" "Compiling prog" "$tmp/out"
+check "--json: no runs for a build" "null null" "$(json "$tmp/out" runs) $(json "$tmp/out" tests)"
+FAKE_RUNS=1 FAKE_CARGO_STATUS=101 fcargo --json --max-output 1024 test
+check "--json test: cargo's status" 101 "$status"
+check "--json test: valid JSON, for escape codes and invalid UTF-8 too" valid "$(valid_json "$tmp/out")"
+check "--json test: ok and exit_code" "false 101" "$(json "$tmp/out" ok) $(json "$tmp/out" exit_code)"
+check "--json test: --max-output goes to the runner" yes "$(grep -c -- '"--max-output", "1024"' "$tmp/cargo-args" | sed 's/^1$/yes/')"
+check "--json test: every run" 2 "$(json "$tmp/out" runs)"
+check "--json test: a run's program and arguments" "$tmp/prog-test --nocapture 101" \
+  "$(json "$tmp/out" runs/0/program) $(json "$tmp/out" runs/0/args/0) $(json "$tmp/out" runs/0/exit_code)"
+check "--json test: a test binary's counts" "$tmp/prog-test 101 2 1 1" \
+  "$(json "$tmp/out" tests/0/path) $(json "$tmp/out" tests/0/exit_code) $(json "$tmp/out" tests/0/passed) $(json "$tmp/out" tests/0/failed) $(json "$tmp/out" tests/0/ignored)"
+check "--json test: a binary that timed out has no counts" "$tmp/crashed 124 null timed out" \
+  "$(json "$tmp/out" tests/1/path) $(json "$tmp/out" tests/1/exit_code) $(json "$tmp/out" tests/1/passed) $(json "$tmp/out" tests/1/error)"
+check "--json test: doctests, from rustdoc's report" "prog 0 1 0" \
+  "$(json "$tmp/out" tests/2/doctests) $(json "$tmp/out" tests/2/exit_code) $(json "$tmp/out" tests/2/passed) $(json "$tmp/out" tests/2/failed)"
+contains "--json test: rustdoc's report in output" "test src/lib.rs - add (line 3) ... ok" "$tmp/out"
+
+# --print-config: the same settings as a .cargo/config.toml.
+fcargo --env RUST_BACKTRACE=1 --print-config
+check "--print-config: 0" 0 "$status"
+cp "$tmp/out" "$tmp/config.toml"
+contains "--print-config: the target" 'target = "aarch64-unknown-qnx"' "$tmp/config.toml"
+contains "--print-config: [unstable]" '[unstable]' "$tmp/config.toml"
+contains "--print-config: build-std" 'build-std = ["std", "panic_unwind", "panic_abort"]' "$tmp/config.toml"
+contains "--print-config: the runner, with --env" "runner = [\"$root/libexec/qnx-mac/cargo-runner\", \"--env\", \"RUST_BACKTRACE=1\", \"--\"]" "$tmp/config.toml"
+contains "--print-config: [env]" "CC_aarch64_unknown_qnx = \"$root/bin/qnx-clang\"" "$tmp/config.toml"
+check "--print-config: no toolchain needed" "" "$(cat "$tmp/rustup-log" 2>/dev/null)"
+
+# ----------------------------------------------------------------------------- with the real toolchain
+rustup="$(command -v rustup || echo "$HOME/.cargo/bin/rustup")"
+project="$root/tests/rust"
+toolchain="$(cd "$project" && "$rustup" show active-toolchain 2>/dev/null | sed 's/ .*//')"
+has_src() { [[ -d "$("$rustup" run "$1" rustc --print sysroot 2>/dev/null)/lib/rustlib/src/rust/library" ]]; }
+if [[ ! -x "$rustup" || -z "$toolchain" ]] || ! has_src "$toolchain"; then
+  echo "cargo: SKIP the real builds (needs rustup and a toolchain with rust-src: rustup component add rust-src)"
+else
+  out="$root/build/tests/cargo"
+  mkdir -p "$out"
+  readelf="${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/llvm-readelf"
+  rcargo() {  # Runs qnx-mac cargo in the project. Leaves $status, $out/out, $out/err.
+    (cd "$project" && CARGO_TARGET_DIR="$out/target" "$qnx_mac" cargo "$@") >"$out/out" 2>"$out/err"
+    status=$?
+  }
+
+  rcargo --json build --locked
+  check "build: cargo's status" 0 "$status"
+  sed 's/^/    /' "$out/err" | head -5
+  check "build: valid JSON" valid "$(valid_json "$out/out")"
+  program="$out/target/aarch64-unknown-qnx/debug/rust-check"
+  check "build: the program in artifacts" "$program bin rust-check" \
+    "$(json "$out/out" artifacts/0/path) $(json "$out/out" artifacts/0/kind) $(json "$out/out" artifacts/0/name)"
+  check "build: an AArch64 QNX program" "AArch64 /usr/lib/ldqnx-64.so.2" \
+    "$(json "$out/out" artifacts/0/machine) $(json "$out/out" artifacts/0/interpreter)"
+  headers="$("$readelf" -h -l -d "$program" 2>&1)"
+  check "build: readelf agrees: AArch64" 1 "$(grep -c 'Machine:.*AArch64' <<< "$headers")"
+  check "build: readelf agrees: QNX's dynamic linker" 1 "$(grep -c 'interpreter: /usr/lib/ldqnx-64.so.2' <<< "$headers")"
+  check "build: needs only libgcc_s and libc" "libc.so.6 libgcc_s.so.1" \
+    "$(sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' <<< "$headers" | LC_ALL=C sort | paste -sd ' ' -)"
+  check "build: a position-independent program" 1 "$(grep -c 'Type:.*DYN' <<< "$headers")"
+  symbols="$("$readelf" -s "$program" 2>&1)"
+  check "build: the cc crate's C code is linked in" 1 "$(grep -c ' qnx_mac_channel_works$' <<< "$symbols")"
+  check "build: the C code calls QNX's ChannelCreate" 1 "$(grep -c ' ChannelCreate' <<< "$symbols" | sed 's/^[1-9][0-9]*$/1/')"
+  # The build script's output: what the cc crate found and ran.
+  cat "$out"/target/aarch64-unknown-qnx/debug/build/qnx-mac-rust-check-*/output > "$out/cc-output" 2>/dev/null
+  contains "build: the cc crate compiled with qnx-clang" "CC_aarch64_unknown_qnx = Some($root/bin/qnx-clang)" "$out/cc-output"
+  lacks "build: the cc crate didn't need CRATE_CC_NO_DEFAULTS" "CRATE_CC_NO_DEFAULTS = Some" "$out/cc-output"
+
+  rcargo build --locked --profile abort
+  check "panic = \"abort\" builds: cargo's status" 0 "$status"
+  check "panic = \"abort\" builds: a QNX program" 1 \
+    "$("$readelf" -l "$out/target/aarch64-unknown-qnx/abort/rust-check" 2>&1 | grep -c 'interpreter: /usr/lib/ldqnx-64.so.2')"
+
+  rcargo --json test --locked --no-run
+  check "test --no-run: cargo's status" 0 "$status"
+  check "test --no-run: valid JSON" valid "$(valid_json "$out/out")"
+  check "test --no-run: the test binaries (unit, main's, integration)" "test test test" \
+    "$(perl -MJSON::PP -e 'local $/; my $r = JSON::PP->new->decode(<STDIN>); print join " ", map { $_->{kind} } grep { $_->{kind} eq "test" } @{$r->{artifacts}}' < "$out/out")"
+  check "test --no-run: nothing ran" 0 "$(json "$out/out" runs)"
+
+  # --print-config, with plain cargo: the same build, with the settings in the project's own
+  # .cargo/config.toml, in a copy of the project.
+  rm -rf "$out/plain"
+  mkdir -p "$out/plain/.cargo"
+  cp -R "$project/Cargo.toml" "$project/Cargo.lock" "$project/build.rs" "$project/src" "$project/c" "$project/tests" "$out/plain/"
+  "$qnx_mac" cargo --print-config > "$out/plain/.cargo/config.toml"
+  bootstrap=()
+  [[ "$("$rustup" run "$toolchain" rustc -vV | sed -n 's/^release: //p')" == *-nightly ]] || bootstrap=(RUSTC_BOOTSTRAP=1)
+  (cd "$out/plain" && env ${bootstrap[@]+"${bootstrap[@]}"} CARGO_TARGET_DIR="$out/plain/target" "$rustup" run "$toolchain" cargo build --locked) \
+    >"$out/plain.log" 2>&1
+  check "--print-config with plain cargo: builds" 0 "$?"
+  check "--print-config with plain cargo: a QNX program" 1 \
+    "$("$readelf" -l "$out/plain/target/aarch64-unknown-qnx/debug/rust-check" 2>&1 | grep -c 'interpreter: /usr/lib/ldqnx-64.so.2')"
+
+  if [[ "$run_on_qnx" == true ]]; then
+    # On QNX: cargo run through the runner, with the program's exit status, and qnx-mac run of the
+    # program cargo built.
+    rcargo run --locked -q
+    check "on QNX: hello and threads" "0 hello from Rust on qnx threads: 499500" "$status $(paste -sd ' ' - < "$out/out")"
+    rcargo run --locked -q -- c
+    check "on QNX: C from the cc crate makes a QNX channel" "0 c: add 5, channel 1" "$status $(cat "$out/out")"
+    rcargo run --locked -q -- catch
+    check "on QNX: catch_unwind" "0 caught: true" "$status $(cat "$out/out")"
+    rcargo run --locked -q -- panic
+    check "on QNX: an uncaught panic exits 101" 101 "$status"
+    contains "on QNX: the panic's message" "panicked on purpose" "$out/err"
+    rcargo run --locked -q --profile abort -- panic
+    check "on QNX: panic = \"abort\" gives SIGABRT" 134 "$status"
+    rcargo --env 'RUST_LOG=two words' --env RUST_BACKTRACE=1 run --locked -q -- env RUST_LOG RUST_BACKTRACE
+    check "on QNX: --env reaches the program" "0 env RUST_LOG [two words] env RUST_BACKTRACE [1]" "$status $(paste -sd ' ' - < "$out/out")"
+    "$qnx_mac" run --json "$program" c > "$out/run.json" 2>"$out/err"
+    check "on QNX: qnx-mac run of the program cargo built" "0 c: add 5, channel 1" "$? $(json "$out/run.json" stdout)"
+    # cargo test: unit tests, the binary's, the integration test and the doctest, each run on QNX
+    # through the runner (the doctest checks std::env::consts::OS is "qnx").
+    rcargo test --locked
+    check "on QNX: cargo test passes" 0 "$status"
+    check "on QNX: cargo test: three test binaries ran on QNX" 3 "$(grep -c '^qnx-mac: exit status 0' "$out/err")"
+    check "on QNX: cargo test: their results" "4 0 1 1" \
+      "$(grep '^test result:' "$out/out" | sed -n 's/^test result: ok\. \([0-9]*\) passed.*/\1/p' | paste -sd ' ' -)"
+    contains "on QNX: cargo test: the doctest ran" "test src/lib.rs - add (line" "$out/out"
+    rcargo --json --env QNX_MAC_CHECK_FAIL=1 test --locked --no-fail-fast
+    check "on QNX: a failing test: cargo's status" 101 "$status"
+    check "on QNX: a failing test: valid JSON" valid "$(valid_json "$out/out")"
+    check "on QNX: a failing test: the unit tests' counts" "101 3 1 1" \
+      "$(json "$out/out" tests/0/exit_code) $(json "$out/out" tests/0/passed) $(json "$out/out" tests/0/failed) $(json "$out/out" tests/0/ignored)"
+    check "on QNX: a failing test: the failure's message" 1 "$(json "$out/out" runs/0/stdout | grep -c 'QNX_MAC_CHECK_FAIL is set')"
+    check "on QNX: a failing test: the doctest's counts" "qnx_mac_rust_check 1 0" \
+      "$(json "$out/out" tests/3/doctests) $(json "$out/out" tests/3/passed) $(json "$out/out" tests/3/failed)"
+    check "on QNX: a failing test: four test reports" 4 "$(json "$out/out" tests)"
+  fi
+
+  # A nightly with rust-src, if there is one: no RUSTC_BOOTSTRAP.
+  nightly="${QNX_MAC_TEST_NIGHTLY:-$("$rustup" toolchain list | sed -n 's/^\(nightly-[0-9-]*\)-.*/\1/p' | while read -r t; do has_src "$t" && echo "$t"; done | tail -1)}"
+  if [[ -n "$nightly" ]]; then
+    QNX_MAC_RUST_TOOLCHAIN="$nightly" rcargo --json build --locked
+    check "a nightly ($nightly): builds" 0 "$status"
+    check "a nightly: no RUSTC_BOOTSTRAP" "false $nightly" "$(json "$out/out" bootstrap) $(json "$out/out" toolchain)"
+    check "a nightly: nothing said about it" "" "$(grep RUSTC_BOOTSTRAP "$out/err")"
+  else
+    echo "skipped: a nightly toolchain (none with rust-src)"
+  fi
+  # A toolchain without rust-src, if there is one: the rustup command that adds it.
+  no_src="$("$rustup" toolchain list | sed 's/ .*//' | while read -r t; do has_src "$t" || echo "$t"; done | head -1)"
+  if [[ -n "$no_src" ]]; then
+    QNX_MAC_RUST_TOOLCHAIN="$no_src" rcargo build
+    check "a toolchain without rust-src ($no_src): 126" 126 "$status"
+    contains "a toolchain without rust-src: the command to add it" "rustup component add rust-src --toolchain $no_src" "$out/err"
+  else
+    echo "skipped: a toolchain without rust-src (none installed)"
+  fi
+fi
+
+if [[ $failures -gt 0 ]]; then
+  echo "cargo: $failures FAILED"
+  exit 1
+fi
+echo "cargo: PASS ($passed checks)"

@@ -13,7 +13,7 @@ runs QNX.
 
 | Path | What it is |
 | --- | --- |
-| `bin/qnx-mac` | The CLI: `doctor`, `setup`, `build`, `run`, `vm`, `debug`, `editor`, `mcp`, `container`, `env` |
+| `bin/qnx-mac` | The CLI: `doctor`, `setup`, `build`, `run`, `vm`, `debug`, `cargo`, `editor`, `mcp`, `container`, `env` |
 | `bin/qnx-gdb` | Symlink to `libexec/qnx-mac/qnx-gdb`, what an editor runs as GDB; it runs `qnx-mac debug --interpreter` |
 | `bin/qnx-clang`, `bin/qnx-clang++` | Symlinks to `libexec/qnx-mac/qnx-clang`, the gcc-style compiler driver (mode from the name) |
 | `bin/qnx-{ar,ranlib,strip,nm,objcopy,objdump,readelf}` | Symlinks to `libexec/qnx-mac/qnx-llvm-tool`, which runs the LLVM tool |
@@ -28,6 +28,9 @@ runs QNX.
 | `libexec/qnx-mac/debug-input.pl` | Passes an editor's requests to GDB, interrupting it when it can't read them because the program is running, and GDB's replies back, with a pause reported as SIGINT |
 | `container/gdb-session.sh` | Runs GDB in the container for `qnx-mac debug`, after finding the host name that reaches the Mac |
 | `container/gdb-hint.py` | GDB's Python at GDB's own prompt: after the program was resumed and GDB gave the prompt back with no stop, a `qnx-mac:` line on which thread to select when a thread ended |
+| `libexec/qnx-mac/cargo-runner` | The runner `qnx-mac cargo` gives cargo: runs each program with `qnx-mac run`, one boot at a time without a persistent VM, and records results for `--json` |
+| `libexec/qnx-mac/cargo-summary.pl` | Builds `qnx-mac cargo --json`'s result from cargo's messages and the runner's results |
+| `tests/rust/` | The Rust project `tests/cargo.sh`, `target-tests.sh` and `debug-tests.sh` build with `qnx-mac cargo` |
 | `libexec/qnx-mac/RunResult.pm` | Code shared by the two `run` back ends: JSON escaping, signal names, and the files that hold a program's output until the result is printed |
 | `tests/mcp-golden.sh`, `tests/mcp-cli.sh` | Write `mcp/tests/golden/` from the real `bin/qnx-mac` with fakes; test `qnx-mac mcp` with a fake cargo |
 | `tests/` | Test scripts, the programs that run on QNX (`gonogo.c`, `gonogo.cpp`, `gonogo-shared.*`, `gonogo-atomic.c`, `sockets.c`, `vm-probe.c`, `debug/`), and `fake-docker` |
@@ -71,11 +74,12 @@ Run these before you finish a change. All take a few seconds except `target-test
 
 ```sh
 shellcheck bin/qnx-mac libexec/qnx-mac/qnx-clang libexec/qnx-mac/qnx-llvm-tool libexec/qnx-mac/qnx-gdb \
-  libexec/qnx-mac/config.sh container/*.sh tests/*.sh mcp/tests/clients/*.sh
+  libexec/qnx-mac/cargo-runner libexec/qnx-mac/config.sh container/*.sh tests/*.sh mcp/tests/clients/*.sh
 perl -c libexec/qnx-mac/watch-console.pl
 perl -c libexec/qnx-mac/vm-run.pl
 perl -c libexec/qnx-mac/debug-sources.pl
 perl -c libexec/qnx-mac/debug-input.pl
+perl -c libexec/qnx-mac/cargo-summary.pl
 perl -c mcp/tests/fake-qnx-mac
 perl -c mcp/tests/mi/record-qnx-mac
 /bin/bash tests/driver-args.sh   # driver argument handling; needs LLVM and the target files
@@ -84,6 +88,7 @@ perl -c mcp/tests/mi/record-qnx-mac
 /bin/bash tests/editor.sh        # qnx-mac editor: clangd --check finds no errors; needs the target files
 /bin/bash tests/debug-host.sh    # qnx-mac debug with fake docker, QEMU and ssh; needs LLVM and the target files
 /bin/bash tests/cmake.sh         # the CMake toolchain file; skipped if cmake isn't installed
+/bin/bash tests/cargo.sh         # qnx-mac cargo, with fakes, then real std builds (a minute or two); skips those without rustup and rust-src
 /bin/bash tests/mcp-cli.sh       # qnx-mac mcp build, serve and install, with a fake cargo
 /bin/bash tests/mcp-golden.sh    # qnx-mac's JSON for the MCP server: fails if mcp/tests/golden changed; needs LLVM and the target files
 ```
@@ -155,6 +160,10 @@ bug gets a case in the matching test script. Check that the case fails without t
   rather than rename or remove, and update [docs/mcp.md](docs/mcp.md) in the same change. The server
   reads `bin/qnx-mac`'s `--json` output, so a change to that output updates the golden files in
   `mcp/tests/golden/` too.
+- `qnx-mac cargo` exits with cargo's status (for `cargo run`, the program's, with `run`'s meanings),
+  or 126 when it refused before cargo ran. It never installs a toolchain or component, and sets
+  `RUSTUP_AUTO_INSTALL=0` so that rustup doesn't either. Its `--json` result is an interface like
+  `run --json`'s, built in `libexec/qnx-mac/cargo-summary.pl`.
 - `qnx-mac editor` takes the compile flags from `qnx-clang --print-compile-flags`, so a flag added to
   the driver reaches editors without other changes; users run `qnx-mac editor --force` again to
   pick it up. Keep that mode printing every flag the driver compiles with.

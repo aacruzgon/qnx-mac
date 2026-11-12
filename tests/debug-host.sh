@@ -78,6 +78,11 @@ int d(void) { return 4; }
 int main(void) { return a() + b() + c() + d(); }
 EOF
 (cd "$tmp/project" && "$root/bin/qnx-clang" -g src/crafted.c -o crafted) || exit 1
+# A program that names Rust's pretty-printers in .debug_gdb_scripts, as rustc's programs do.
+printf '__asm__(".pushsection .debug_gdb_scripts, \\"MS\\",@progbits,1\\n.byte 1\\n.asciz \\"gdb_load_rust_pretty_printers.py\\"\\n.popsection");\nint main(void) { return 0; }\n' \
+  > "$tmp/project/src/rusty.c"
+(cd "$tmp/project" && "$root/bin/qnx-clang" -g src/rusty.c -o rusty) || exit 1
+
 # The docker client: records each call. "run" is GDB, whose behaviour FAKE_GDB chooses:
 #   exit:<n>   exit with n
 #   output     print one protocol line to stdout, one to stderr, exit 0
@@ -363,6 +368,30 @@ FAKE_GDB=exit:0 "$root/bin/qnx-gdb" -i=dap --env E1=from-an-editor "$program" </
 check "bin/qnx-gdb --env: a session" 0 "$?"
 contains "bin/qnx-gdb --env: reaches pdebug" "E1='from-an-editor'" "$tmp/ssh-log"
 session_was_torn_down "--env"
+
+# A Rust program (rustc names its pretty-printers in .debug_gdb_scripts): the toolchain's printers, which a
+# fake rustc places, are mounted read-only and loaded from GDB's source path, before the program is read,
+# with std's sources mounted too. A C program gets none of it.
+mkdir -p "$tmp/rust-sysroot/lib/rustlib/etc" "$tmp/rust-sysroot/lib/rustlib/src/rust/library"
+touch "$tmp/rust-sysroot/lib/rustlib/etc/gdb_load_rust_pretty_printers.py"
+# shellcheck disable=SC2016  # expanded by the fake
+printf '#!/bin/bash\n[[ "$*" == "--print sysroot" ]] && echo "${FAKE_RUST_SYSROOT:-%s}"\n' "$tmp/rust-sysroot" > "$tmp/bin/rustc"
+chmod +x "$tmp/bin/rustc"
+FAKE_GDB=exit:0 debug "$tmp/project/rusty"
+check "Rust: a session" 0 "$status"
+contains "Rust: the printers are mounted, read-only" "type=bind,\"src=$tmp/rust-sysroot/lib/rustlib/etc\",\"dst=/opt/qnx-mac-debug/rust-printers\",readonly" "$run_args"
+contains "Rust: std's sources are mounted, read-only" "type=bind,\"src=$tmp/rust-sysroot/lib/rustlib/src/rust/library\",\"dst=$tmp/rust-sysroot/lib/rustlib/src/rust/library\",readonly" "$run_args"
+contains "Rust: GDB finds the printers on its source path" "directory /opt/qnx-mac-debug/rust-printers" "$run_args"
+contains "Rust: and may load them" "add-auto-load-safe-path /opt/qnx-mac-debug/rust-printers" "$run_args"
+check "Rust: before the program is read" "-iex" "$(grep -B1 -x 'directory /opt/qnx-mac-debug/rust-printers' "$run_args" | head -1)"
+check "Rust: the program is still GDB's last argument" "$tmp/project/rusty" "$(tail -1 "$run_args")"
+FAKE_RUST_SYSROOT="$tmp/nowhere" FAKE_GDB=exit:0 debug "$tmp/project/rusty"
+check "Rust, no printers found: a session all the same" 0 "$status"
+contains "Rust, no printers found: a warning" "pretty-printers weren't found" "$tmp/err"
+lacks "Rust, no printers found: nothing mounted" "rust-printers" "$run_args"
+FAKE_GDB=exit:0 debug "$program"
+lacks "a C program: no Rust printers" "rust-printers" "$run_args"
+lacks "a C program: no warning about them" "pretty-printers" "$tmp/err"
 
 # The connection that holds the shell on QNX can be dropped by a busy VM; the cleanup must still happen.
 FAKE_HOLD_LOST=1 FAKE_GDB=exit:0 debug "$program"

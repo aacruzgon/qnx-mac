@@ -1,0 +1,20 @@
+# A Rust program and library for QNX, for tests/cargo.sh, tests/target-tests.sh and
+# tests/debug-tests.sh: std, named threads, panics, C code built by the cc crate, unit tests, a
+# doctest and an integration test. Built with qnx-mac cargo.
+[package]
+name = "qnx-mac-rust-check"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "rust-check"
+path = "src/main.rs"
+
+[build-dependencies]
+cc = "=1.2.60"
+
+# panic = "abort", to check that both panic runtimes are built: qnx-mac cargo build --profile abort.
+[profile.abort]
+inherits = "release"
+panic = "abort"

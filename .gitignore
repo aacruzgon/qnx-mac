@@ -1,6 +1,7 @@
 # Build output
 build/
 mcp/target/
+tests/rust/target/
 *.o
 examples/hello/hello
 

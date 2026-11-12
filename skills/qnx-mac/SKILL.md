@@ -1,6 +1,6 @@
 ---
 name: qnx-mac
-description: Build C and C++ programs for QNX 8.0 (aarch64le) natively on an Apple Silicon Mac and run them on QNX in QEMU with the qnx-mac CLI, reading JSON results. Use when asked to write, port, compile, link, test or debug a QNX program on a Mac; when a project uses qnx-clang, qnx-clang++, qnx-ar or `qnx-mac run`; or when checking that code works on QNX (message passing, pulses, resource managers, threads, POSIX on QNX Neutrino). Not for installing the QNX SDP, which the person does themselves.
+description: Build C, C++ and Rust programs for QNX 8.0 (aarch64le) natively on an Apple Silicon Mac and run them on QNX in QEMU with the qnx-mac CLI, reading JSON results. Use when asked to write, port, compile, link, test or debug a QNX program on a Mac; when a project uses qnx-clang, qnx-clang++, qnx-ar, `qnx-mac run` or `qnx-mac cargo` (Rust's aarch64-unknown-qnx); or when checking that code works on QNX (message passing, pulses, resource managers, threads, POSIX on QNX Neutrino). Not for installing the QNX SDP, which the person does themselves.
 license: Apache-2.0
 compatibility: macOS on Apple Silicon with qnx-mac set up (QNX SDP 8.0 installed under the person's license), Homebrew LLVM and lld, QEMU and a Docker-compatible container runtime.
 ---
@@ -121,6 +121,31 @@ unless you add `-DCMAKE_CROSSCOMPILING_EMULATOR="$(command -v qnx-mac);run"`, wh
   Microsoft C/C++ extension's IntelliSense off) unless the person has one of their own.
 - `qnx-mac container qcc ...` runs QNX's own qcc in the x86-64 container (slow, emulated). Use it
   only to compare with qcc, not for normal builds.
+
+### Rust
+
+For a cargo project, use `qnx-mac cargo` with cargo's own command and arguments; qnx-mac's options
+come first:
+
+```sh
+qnx-mac cargo --json build --release
+qnx-mac cargo --json --env RUST_BACKTRACE=1 run -- arg1 arg2   # runs on QNX
+qnx-mac cargo --json --timeout 600 test                        # each test binary and doctest on QNX
+```
+
+It builds Rust's `aarch64-unknown-qnx` target with `std` built from source, so the toolchain needs
+`rust-src` (`rustup component add rust-src`); on a release toolchain it sets `RUSTC_BOOTSTRAP=1` and
+says so on stderr, which is expected. The result has `ok`, `exit_code` (cargo's: the program's for
+`run`, 101 for failed tests), `artifacts` (each program with `path`, `kind`, `machine`, `needed`),
+`diagnostics` (cargo's messages: read it on a failure), and for `run` and `test` `runs` (each
+program's `qnx-mac run` result) and `tests` (per test binary `passed`, `failed`, `ignored`, then
+doctests). Exit status 126 with an `error` means qnx-mac refused before cargo ran: no toolchain, no
+`rust-src` (the error gives the `rustup` command for the person to run), or another `--target`.
+Don't install toolchains or components yourself unless the person asks. Start the persistent VM
+first for `test`: without it each test binary boots QNX. The program is an ordinary QNX program for
+`qnx-mac run` and `qnx-mac debug`. On QNX 8.0, Rust's backtraces show no symbols yet: use
+`qnx-mac debug` and `bt` for a stack. Tests that open files by `CARGO_MANIFEST_DIR` fail on QNX
+(a Mac path): pass the file with `--file` and open it next to `std::env::current_exe()`.
 
 ## 4. Run on QNX
 
