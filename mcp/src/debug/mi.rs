@@ -1276,4 +1276,60 @@ mod tests {
             prop_assert_eq!(parse_line(line.as_bytes()), Ok(Record::Stream { kind: StreamKind::Console, text }));
         }
     }
+
+    #[test]
+    fn transcripts_recorded_on_real_qnx_parse() {
+        // tests/mi/*.mi: the e2e test's debug sessions, recorded with tests/mi/record-qnx-mac;
+        // "< " lines are what GDB, through qnx-mac, wrote.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mi");
+        let mut files = 0;
+        let mut reasons = std::collections::BTreeSet::new();
+        let mut target_ids = std::collections::BTreeSet::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|extension| extension != "mi") {
+                continue;
+            }
+            files += 1;
+            let text = std::fs::read_to_string(&path).unwrap();
+            for line in text.lines().filter_map(|line| line.strip_prefix("< ")) {
+                let record = parse_line(line.as_bytes())
+                    .unwrap_or_else(|error| panic!("{}: {error}: {line}", path.display()));
+                assert!(
+                    !matches!(record, Record::Unknown(_)),
+                    "{}: not MI: {line}",
+                    path.display()
+                );
+                if let Record::Async { class, results, .. } = &record
+                    && class == "stopped"
+                {
+                    reasons.insert(results.str("reason").unwrap_or("none").to_owned());
+                }
+                if let Record::Result { results, .. } = &record
+                    && let Some(Value::List(threads)) = results.get("threads")
+                {
+                    for thread in threads {
+                        if let Value::Tuple(thread) = thread {
+                            target_ids.extend(thread.str("target-id").map(str::to_owned));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(files >= 6, "{files} transcripts in {}", dir.display());
+        for reason in [
+            "breakpoint-hit",
+            "end-stepping-range",
+            "function-finished",
+            "exited-normally",
+            "signal-received",
+        ] {
+            assert!(reasons.contains(reason), "no {reason} stop in {reasons:?}");
+        }
+        assert!(
+            target_ids.iter().all(|id| id.starts_with("Thread ")),
+            "{target_ids:?}"
+        );
+        assert!(target_ids.len() >= 3, "{target_ids:?}");
+    }
 }

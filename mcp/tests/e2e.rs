@@ -27,22 +27,78 @@ struct Scratch {
     env: Vec<(String, String)>,
 }
 
+/// Stops the VM of a scratch `QNX_MAC_HOME`, if one runs: removing the directory under a running VM
+/// would leave its QEMU behind with nothing to stop it.
+#[expect(
+    clippy::print_stderr,
+    reason = "test code: a drop can't fail the test, so it says what went wrong"
+)]
+fn stop_vm(home: &Path) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test code: vm stop runs to its end, outside the server"
+    )]
+    let status = std::process::Command::new(repository().join("bin/qnx-mac"))
+        .args(["vm", "stop"])
+        .env("QNX_MAC_HOME", home)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .status();
+    if !status.is_ok_and(|status| status.success()) {
+        eprintln!("e2e: qnx-mac vm stop failed for {}", home.display());
+    }
+}
+
+impl Drop for Scratch {
+    /// However the test ends, a panic included, the VM it started stops.
+    fn drop(&mut self) {
+        stop_vm(&self.home);
+    }
+}
+
 fn scratch() -> Scratch {
     let repository = repository();
     let home = repository.join("build/mcp-e2e/home");
+    stop_vm(&home);
     let _gone = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
     let user_home = PathBuf::from(std::env::var_os("HOME").unwrap());
     let sysroot = std::env::var_os("QNX_MAC_SYSROOT")
         .map_or_else(|| user_home.join(".qnx-mac/qnx800"), PathBuf::from);
-    let env = vec![
+    let mut env = vec![
         ("PATH".into(), std::env::var("PATH").unwrap()),
         ("HOME".into(), user_home.display().to_string()),
         ("QNX_MAC_HOME".into(), home.display().to_string()),
         ("QNX_MAC_SYSROOT".into(), sysroot.display().to_string()),
         ("QNX_MAC_MCP_LOG".into(), "debug".into()),
     ];
+    if let Ok(record) = std::env::var("QNX_MAC_MCP_E2E_RECORD") {
+        // tests/mi/record-qnx-mac stands in for qnx-mac and keeps each debug session's MI.
+        std::fs::create_dir_all(&record).unwrap();
+        env.push(("QNX_MAC_MCP_E2E_RECORD".into(), record));
+        env.push((
+            "QNX_MAC_REAL".into(),
+            repository.join("bin/qnx-mac").display().to_string(),
+        ));
+        env.push((
+            "QNX_MAC_RECORD_REPOSITORY".into(),
+            repository.display().to_string(),
+        ));
+    }
     Scratch { home, env }
+}
+
+/// The qnx-mac the server runs: the relay that records MI, when recording.
+fn qnx_mac(scratch: &Scratch) -> PathBuf {
+    if scratch
+        .env
+        .iter()
+        .any(|(name, _)| name == "QNX_MAC_MCP_E2E_RECORD")
+    {
+        repository().join("mcp/tests/mi/record-qnx-mac")
+    } else {
+        repository().join("bin/qnx-mac")
+    }
 }
 
 async fn server(scratch: &Scratch) -> Server {
@@ -52,7 +108,7 @@ async fn server(scratch: &Scratch) -> Server {
         args: vec![
             "serve".into(),
             "--qnx-mac".into(),
-            repository.join("bin/qnx-mac").display().to_string(),
+            qnx_mac(scratch).display().to_string(),
             "--root".into(),
             repository.display().to_string(),
             "--allow-vm-shell".into(),
@@ -157,7 +213,7 @@ async fn on_real_qnx() {
     let built = server
         .call(
             "qnx_build",
-            json!({"args": ["tests/gonogo.c", "-std=gnu17", "-O2", "-o", "build/mcp-e2e/gonogo"]}),
+            json!({"args": ["tests/gonogo.c", "-std=gnu17", "-O2", "-o", "build/mcp-e2e/gonogo", "-lm"]}),
         )
         .await;
     assert_eq!(content(&built)["result"]["ok"], true, "{}", text(&built));
@@ -259,14 +315,13 @@ async fn on_real_qnx() {
             .await,
     );
     assert!(stack["threads"].as_array().unwrap().len() >= 2, "{stack}");
-    let variables = content(
-        &server
-            .call("qnx_debug_variables", json!({"session": id}))
-            .await,
-    );
+    let variables_reply = server
+        .call("qnx_debug_variables", json!({"session": id}))
+        .await;
+    let variables = content(&variables_reply);
     let arguments: Vec<&str> = variables["arguments"]
         .as_array()
-        .unwrap()
+        .unwrap_or_else(|| panic!("{}", text(&variables_reply)))
         .iter()
         .map(|v| v["name"].as_str().unwrap())
         .collect();

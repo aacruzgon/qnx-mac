@@ -1,0 +1,132 @@
+< =thread-group-added,id="i1"
+< ~"Reading symbols from /repo/build/mcp-e2e/threads...\n"
+< =cmd-param-changed,param="confirm",value="off"
+< =cmd-param-changed,param="nto-cwd",value="/tmp/qnx-mac-30100dbeec359c03"
+< =cmd-param-changed,param="nto-executable",value="/tmp/qnx-mac-30100dbeec359c03/threads"
+< ~"Remote target is little-endian\n"
+< (gdb) 
+> 1-interpreter-exec console "python exec(\"class QnxMacRefused(gdb.Function):\\n    def __init__(self, name):\\n        super().__init__(name)\\n        self.refused = name\\n    def invoke(self, *args):\\n        raise gdb.GdbError(\\\"$\\\" + self.refused + \\\" is turned off by qnx-mac's MCP server\\\")\\nQnxMacRefused(\\\"_shell\\\")\\n\")"
+< 1^done
+< (gdb) 
+> 2-gdb-set print elements 200
+< 2^done
+< (gdb) 
+> 3-gdb-set print repeats 10
+< 3^done
+< (gdb) 
+> 4-gdb-set max-value-size 1048576
+< 4^done
+< (gdb) 
+> 5-break-insert -f "threads.cpp:22"
+< 5^done,bkpt={number="1",type="breakpoint",disp="keep",enabled="y",addr="0x0000000000002c30",func="compute(int, int)",file="/repo/tests/debug/threads.cpp",fullname="/repo/tests/debug/threads.cpp",line="22",thread-groups=["i1"],times="0",original-location="threads.cpp:22"}
+< (gdb) 
+> 6-break-insert -t -f "main"
+< 6^done,bkpt={number="2",type="breakpoint",disp="del",enabled="y",addr="0x00000000000027a8",func="main(int, char**)",file="/repo/tests/debug/threads.cpp",fullname="/repo/tests/debug/threads.cpp",line="40",thread-groups=["i1"],times="0",original-location="main"}
+< (gdb) 
+> 7-exec-run
+< ~"Remote: /tmp/qnx-mac-30100dbeec359c03/threads\n"
+< =thread-group-started,id="i1",pid="1052694"
+< =thread-group-started,id="i1",pid="1052694"
+< =thread-created,id="1",group-id="i1"
+< ~"[New pid 1052694 tid 1]\n"
+< =breakpoint-modified,bkpt={number="1",type="breakpoint",disp="keep",enabled="y",addr="0x00000000100c2c30",func="compute(int, int)",file="/repo/tests/debug/threads.cpp",fullname="/repo/tests/debug/threads.cpp",line="22",thread-groups=["i1"],times="0",original-location="threads.cpp:22"}
+< =breakpoint-modified,bkpt={number="2",type="breakpoint",disp="del",enabled="y",addr="0x00000000100c27a8",func="main(int, char**)",file="/repo/tests/debug/threads.cpp",fullname="/repo/tests/debug/threads.cpp",line="40",thread-groups=["i1"],times="0",original-location="main"}
+< =library-loaded,id="/usr/lib/ldqnx-64.so.2",target-name="/usr/lib/ldqnx-64.so.2",host-name="/home/qnxdev/qnx800/target/qnx/aarch64le/usr/lib/ldqnx-64.so.2",symbols-loaded="0",thread-group="i1",ranges=[{from="0x0000000001000000",to="0x000000000103cba8"}]
+< 7^running
+< *running,thread-id="all"
+< (gdb) 
+< =library-unloaded,id="/usr/lib/ldqnx-64.so.2",target-name="/usr/lib/ldqnx-64.so.2",host-name="/home/qnxdev/qnx800/target/qnx/aarch64le/usr/lib/ldqnx-64.so.2",thread-group="i1"
+< =library-loaded,id="libc++.so.2",target-name="libc++.so.2",host-name="/home/qnxdev/qnx800/target/qnx/aarch64le/usr/lib/libc++.so.2.0",symbols-loaded="0",thread-group="i1",ranges=[{from="0x0000000078000000",to="0x000000007813d430"}]
+< =library-loaded,id="libm.so.3",target-name="libm.so.3",host-name="/home/qnxdev/qnx800/target/qnx/aarch64le/lib/libm.so.3",symbols-loaded="0",thread-group="i1",ranges=[{from="0x000000007813e000",to="0x000000007817d1f0"}]
+< =library-loaded,id="ldqnx-64.so.2",target-name="ldqnx-64.so.2",host-name="/home/qnxdev/qnx800/target/qnx/aarch64le/usr/lib/ldqnx-64.so.2",symbols-loaded="0",thread-group="i1",ranges=[{from="0x0000000001000000",to="0x000000000103cba8"}]
+< =library-loaded,id="libc.so.6",target-name="libc.so.6",host-name="/home/qnxdev/qnx800/target/qnx/aarch64le/lib/libc.so.6",symbols-loaded="0",thread-group="i1",ranges=[{from="0x000000007817e000",to="0x0000000078230740"}]
+< =library-loaded,id="libgcc_s.so.1",target-name="libgcc_s.so.1",host-name="/home/qnxdev/qnx800/target/qnx/aarch64le/lib/libgcc_s.so.1",symbols-loaded="0",thread-group="i1",ranges=[{from="0x0000000078231000",to="0x00000000782452a0"}]
+< =breakpoint-modified,bkpt={number="2",type="breakpoint",disp="del",enabled="y",addr="0x00000000100c27a8",func="main(int, char**)",file="/repo/tests/debug/threads.cpp",fullname="/repo/tests/debug/threads.cpp",line="40",thread-groups=["i1"],times="1",original-location="main"}
+< ~"\n"
+< ~"Temporary breakpoint 2, main (argc=1, argv=0x81ce8) at /repo/tests/debug/threads.cpp:40\n"
+< ~"40\t    if (argc > 1 && strcmp(argv[1], \"args\") == 0) {\n"
+< *stopped,reason="breakpoint-hit",disp="del",bkptno="2",frame={addr="0x00000000100c27a8",func="main",args=[{name="argc",value="1"},{name="argv",value="0x81ce8"}],file="/repo/tests/debug/threads.cpp",fullname="/repo/tests/debug/threads.cpp",line="40",arch="aarch64"},thread-id="1",stopped-threads="all"
+< =breakpoint-deleted,id="2"
+> 8-interpreter-exec console "print $_shell(\"id\")"
+< (gdb) 
+< &"$_shell is turned off by qnx-mac's MCP server\n"
+< 8^error,msg="$_shell is turned off by qnx-mac's MCP server"
+< (gdb) 
+> 9-exec-continue
+< 9^running
+< *running,thread-id="all"
+< (gdb) 
+< =thread-created,id="2",group-id="i1"
+< ~"[New pid 1052694 tid 2]\n"
+< =breakpoint-modified,bkpt={number="1",type="breakpoint",disp="keep",enabled="y",addr="0x00000000100c2c30",func="compute(int, int)",file="/repo/tests/debug/threads.cpp",fullname="/repo/tests/debug/threads.cpp",line="22",thread-groups=["i1"],times="1",original-location="threads.cpp:22"}
+< =thread-created,id="3",group-id="i1"
+< ~"[New pid 1052694 tid 3]\n"
+< ~"[Switching to pid 1052694 tid 2]\n"
+< ~"\n"
+< ~"Thread 2 hit Breakpoint 1, compute (id=1, step=0) at /repo/tests/debug/threads.cpp:22\n"
+< ~"22\t    long value = id * 100 + step;  // line 22: the breakpoint the tests set\n"
+< *stopped,reason="breakpoint-hit",disp="keep",bkptno="1",frame={addr="0x00000000100c2c30",func="compute",args=[{name="id",value="1"},{name="step",value="0"}],file="/repo/tests/debug/threads.cpp",fullname="/repo/tests/debug/threads.cpp",line="22",arch="aarch64"},thread-id="2",stopped-threads="all"
+< (gdb) 
+> 10-thread-info
+< 10^done,threads=[{id="1",target-id="Thread 1",details="JOIN",frame={level="0",addr="0x00000000781ce624",func="ThreadJoin_r",args=[],file="/builds/workspace/QNXOS_805/build_aarch64/lib/c/kercalls/aarch64/ThreadJoin_r.S",fullname="/builds/workspace/QNXOS_805/build_aarch64/lib/c/kercalls/aarch64/ThreadJoin_r.S",line="7",arch="aarch64"},state="stopped"},{id="2",target-id="Thread 2",details="STOPPED",frame={level="0",addr="0x00000000100c2c30",func="compute",args=[{name="id",value="1"},{name="step",value="0"}],file="/repo/tests/debug/threads.cpp",fullname="/repo/tests/debug/threads.cpp",line="22",arch="aarch64"},state="stopped"},{id="3",target-id="Thread 3",details="STOPPED",frame={level="0",addr="0x00000000781b4a30",func="__thread_entry",args=[{name="arg",value="0x7822bd98 <__main_arena+4136>"},{name="start_routine",value="0x100c2b7c <worker(void*)>"}],file="/builds/workspace/QNXOS_805/build_aarch64/lib/c/1c/__thread_entry.c",fullname="/builds/workspace/QNXOS_805/build_aarch64/lib/c/1c/__thread_entry.c",line="33",arch="aarch64"},state="stopped"}],current-thread-id="2"
+< (gdb) 
+> 11-stack-list-frames --thread 1 0 31
+< 11^done,stack=[frame={level="0",addr="0x00000000781ce624",func="ThreadJoin_r",file="/builds/workspace/QNXOS_805/build_aarch64/lib/c/kercalls/aarch64/ThreadJoin_r.S",fullname="/builds/workspace/QNXOS_805/build_aarch64/lib/c/kercalls/aarch64/ThreadJoin_r.S",line="7",arch="aarch64"},frame={level="1",addr="0x00000000781b33a4",func="pthread_join",file="/builds/workspace/QNXOS_805/build_aarch64/lib/c/1c/pthread_join.c",fullname="/builds/workspace/QNXOS_805/build_aarch64/lib/c/1c/pthread_join.c",line="28",arch="aarch64"},frame={level="2",addr="0x00000000100c2af8",func="main",file="/repo/tests/debug/threads.cpp",fullname="/repo/tests/debug/threads.cpp",line="60",arch="aarch64"}]
+< (gdb) 
+> 12-stack-list-frames --thread 2 0 31
+< 12^done,stack=[frame={level="0",addr="0x00000000100c2c30",func="compute",file="/repo/tests/debug/threads.cpp",fullname="/repo/tests/debug/threads.cpp",line="22",arch="aarch64"},frame={level="1",addr="0x00000000100c2bbc",func="worker",file="/repo/tests/debug/threads.cpp",fullname="/repo/tests/debug/threads.cpp",line="30",arch="aarch64"},frame={level="2",addr="0x00000000781b4a50",func="__thread_entry",file="/builds/workspace/QNXOS_805/build_aarch64/lib/c/1c/__thread_entry.c",fullname="/builds/workspace/QNXOS_805/build_aarch64/lib/c/1c/__thread_entry.c",line="34",arch="aarch64"},frame={level="3",addr="0x0000000000000000",func="??",arch="aarch64"}]
+< (gdb) 
+> 13-stack-list-frames --thread 3 0 31
+< 13^done,stack=[frame={level="0",addr="0x00000000781b4a30",func="__thread_entry",file="/builds/workspace/QNXOS_805/build_aarch64/lib/c/1c/__thread_entry.c",fullname="/builds/workspace/QNXOS_805/build_aarch64/lib/c/1c/__thread_entry.c",line="33",arch="aarch64"},frame={level="1",addr="0x0000000000000000",func="??",arch="aarch64"}]
+< (gdb) 
+> 14-stack-list-variables --thread 2 --frame 0 --simple-values
+< 14^done,variables=[{name="id",arg="1",type="int",value="1"},{name="step",arg="1",type="int",value="0"},{name="value",type="long",value="798528"}]
+< (gdb) 
+> 15-stack-list-variables --thread 2 --frame 0 --all-values
+< 15^done,variables=[{name="id",arg="1",value="1"},{name="step",arg="1",value="0"},{name="value",value="798528"}]
+< (gdb) 
+> 16-data-evaluate-expression --thread 2 --frame 0 "id * 100 + step"
+< 16^done,value="100"
+< (gdb) 
+> 17-data-read-memory-bytes --thread 2 --frame 0 "&grand_total" 8
+< 17^done,memory=[{begin="0x00000000100c6e90",offset="0x0000000000000000",end="0x00000000100c6e98",contents="0000000000000000"}]
+< (gdb) 
+> 18-exec-next
+< 18^running
+< *running,thread-id="all"
+< (gdb) 
+< &"warning: Thread pid 1052694 tid 3 already exists!\n"
+< *stopped,reason="end-stepping-range",frame={addr="0x00000000100c2c50",func="compute",args=[{name="id",value="1"},{name="step",value="0"}],file="/repo/tests/debug/threads.cpp",fullname="/repo/tests/debug/threads.cpp",line="23",arch="aarch64"},thread-id="2",stopped-threads="all"
+< (gdb) 
+> 19-exec-finish
+< 19^running
+< *running,thread-id="all"
+< (gdb) 
+< *stopped,reason="function-finished",frame={addr="0x00000000100c2bbc",func="worker",args=[{name="arg",value="0x7822bd70 <__main_arena+4096>"}],file="/repo/tests/debug/threads.cpp",fullname="/repo/tests/debug/threads.cpp",line="30",arch="aarch64"},gdb-result-var="$1",return-value="200",thread-id="2",stopped-threads="all"
+< (gdb) 
+> 20-break-list
+< 20^done,BreakpointTable={nr_rows="1",nr_cols="6",hdr=[{width="7",alignment="-1",col_name="number",colhdr="Num"},{width="14",alignment="-1",col_name="type",colhdr="Type"},{width="4",alignment="-1",col_name="disp",colhdr="Disp"},{width="3",alignment="-1",col_name="enabled",colhdr="Enb"},{width="18",alignment="-1",col_name="addr",colhdr="Address"},{width="40",alignment="2",col_name="what",colhdr="What"}],body=[bkpt={number="1",type="breakpoint",disp="keep",enabled="y",addr="0x00000000100c2c30",func="compute(int, int)",file="/repo/tests/debug/threads.cpp",fullname="/repo/tests/debug/threads.cpp",line="22",thread-groups=["i1"],times="1",original-location="threads.cpp:22"}]}
+< (gdb) 
+> 21-break-delete 1
+< 21^done
+< (gdb) 
+> 22-break-list
+< 22^done,BreakpointTable={nr_rows="0",nr_cols="6",hdr=[{width="7",alignment="-1",col_name="number",colhdr="Num"},{width="14",alignment="-1",col_name="type",colhdr="Type"},{width="4",alignment="-1",col_name="disp",colhdr="Disp"},{width="3",alignment="-1",col_name="enabled",colhdr="Enb"},{width="10",alignment="-1",col_name="addr",colhdr="Address"},{width="40",alignment="2",col_name="what",colhdr="What"}],body=[]}
+< (gdb) 
+> 23-exec-continue
+< 23^running
+< *running,thread-id="all"
+< (gdb) 
+< @"grand_total=1204\r\n"
+< ~"[Inferior 1 (pid 1052694) exited normally]\n"
+< =thread-exited,id="1",group-id="i1"
+< =thread-exited,id="2",group-id="i1"
+< =thread-exited,id="3",group-id="i1"
+< =thread-group-exited,id="i1",exit-code="0"
+< &"No inferior.\n"
+< *stopped,reason="exited-normally"
+< (gdb) 
+> 24-gdb-exit
+< &"Quit\n"
+< (gdb) 
+< 24^exit
