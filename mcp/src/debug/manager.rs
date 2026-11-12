@@ -1,6 +1,7 @@
 //! The debug sessions of this server: ids, the session limit, records of ended sessions, and the
 //! way tools reach a session's actor.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -197,7 +198,7 @@ pub struct Sessions {
     max: usize,
     idle_timeout: Duration,
     entries: Mutex<Vec<Entry>>,
-    issued: Mutex<Vec<SessionId>>,
+    issued: Mutex<VecDeque<SessionId>>,
     closed: std::sync::atomic::AtomicBool,
 }
 
@@ -215,7 +216,7 @@ impl Sessions {
             max,
             idle_timeout,
             entries: Mutex::new(Vec::new()),
-            issued: Mutex::new(Vec::new()),
+            issued: Mutex::new(VecDeque::new()),
             closed: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -256,26 +257,22 @@ impl Sessions {
             return Err(SessionError::Limit(self.max));
         }
         // QNX lets one debugger at a time attach; a second gets only "Failed to attach".
-        if let Some(holder) = entries.iter().find(|entry| {
-            entry.ended_at.is_none()
-                && spec.info.mode == ModeName::Attach
-                && entry.info.mode == ModeName::Attach
-                && entry.info.pid.is_some()
-                && entry.info.pid == spec.info.pid
-        }) {
+        if spec.info.mode == ModeName::Attach
+            && let Some(pid) = spec.info.pid
+            && let Some(holder) = entries.iter().find(|entry| {
+                entry.ended_at.is_none()
+                    && entry.info.mode == ModeName::Attach
+                    && entry.info.pid == Some(pid)
+            })
+        {
             return Err(SessionError::AlreadyAttached {
-                pid: spec.info.pid.unwrap_or_default(),
+                pid,
                 session: holder.id,
             });
         }
         let id = {
             let mut issued = self.issued.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut id = SessionId::random();
-            while issued.contains(&id) {
-                id = SessionId::random();
-            }
-            issued.push(id);
-            id
+            issue(&mut issued)
         };
         let spawn = self
             .qnx_mac
@@ -412,5 +409,37 @@ impl Sessions {
             .iter()
             .find(|entry| entry.id == id)
             .map(|entry| PathBuf::from(&entry.info.program))
+    }
+}
+
+/// A session id not issued before, as far as `issued` remembers. Ids aren't reused while a
+/// session or its record may still be asked about; the oldest are forgotten, long after their
+/// sessions were.
+fn issue(issued: &mut VecDeque<SessionId>) -> SessionId {
+    let mut id = SessionId::random();
+    while issued.contains(&id) {
+        id = SessionId::random();
+    }
+    if issued.len() >= limits::SESSION_IDS_KEPT {
+        issued.pop_front();
+    }
+    issued.push_back(id);
+    id
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn issued_ids_are_new_and_their_list_is_bounded() {
+        let mut issued = VecDeque::new();
+        let first = issue(&mut issued);
+        for _ in 0..limits::SESSION_IDS_KEPT * 2 {
+            let id = issue(&mut issued);
+            assert_eq!(issued.iter().filter(|kept| **kept == id).count(), 1);
+        }
+        assert_eq!(issued.len(), limits::SESSION_IDS_KEPT);
+        assert!(!issued.contains(&first), "the oldest is forgotten");
     }
 }

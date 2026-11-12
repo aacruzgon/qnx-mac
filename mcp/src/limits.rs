@@ -163,6 +163,10 @@ pub const STOP_TERM_WAIT: Duration = Duration::from_secs(5);
 /// A stopped or ended session is kept as a record for this long.
 pub const SESSION_RETENTION: Duration = Duration::from_mins(15);
 
+/// Session ids remembered so that none is issued twice: far more than a server starts while an
+/// ended session's record is kept ([`SESSION_RETENTION`]).
+pub const SESSION_IDS_KEPT: usize = 1024;
+
 // ---------------------------------------------------------------------------------------- shutdown
 
 /// How long the server's shutdown waits for its children.
