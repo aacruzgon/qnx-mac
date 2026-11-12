@@ -2,6 +2,14 @@
 # shellcheck shell=bash disable=SC2034  # used by the scripts that source this file
 
 QNX_MAC_HOME="${QNX_MAC_HOME:-$HOME/.qnx-mac}"
+# Doubled and trailing slashes go (a QNX_MAC_HOME built from $TMPDIR has them): docker cleans them out
+# of the paths it is given, so the image build, which takes this path off the front of its working
+# directory, would look for it in the wrong place. (Variables for the slashes: bash 3.2 keeps the
+# backslashes of an escaped replacement.)
+qnx_mac_one=/ qnx_mac_two=//
+while [[ "$QNX_MAC_HOME" == *"$qnx_mac_two"* ]]; do QNX_MAC_HOME="${QNX_MAC_HOME//$qnx_mac_two/$qnx_mac_one}"; done
+[[ ${#QNX_MAC_HOME} -le 1 ]] || QNX_MAC_HOME="${QNX_MAC_HOME%/}"
+unset qnx_mac_one qnx_mac_two
 
 # The QNX 8.0 target files (headers, aarch64le libraries, GCC runtime objects) that `qnx-mac setup`
 # copies from your licensed SDP. They never go in this repository.

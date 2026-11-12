@@ -601,6 +601,21 @@ export QNX_MAC_SYSROOT="$tmp/sysroot"  # for helper too
 rm -rf "$home"
 qemu_left2() { local p; p="$1"; kill -0 "$p" 2>/dev/null && echo running || echo stopped; }
 
+# A QNX_MAC_HOME with doubled and trailing slashes (one built from $TMPDIR, say) is the plain path:
+# docker cleans the build's working directory up, and the image build's script finds its place in
+# the VM directory by taking QNX_MAC_HOME's vm directory off the front of it.
+slashed="${home%/*}//${home##*/}/"
+# What the image build's script computes in the container: docker's working directory (VM_P/image,
+# cleaned up) with the VM directory taken off the front, under its link. Usage: build_dir
+build_dir() {
+  # shellcheck disable=SC2016  # expanded by the bash that sources qnx-mac
+  QNX_MAC_HOME="$slashed" /bin/bash -c 'source "$1"
+    workdir="$(printf "%s" "$VM_P/image" | tr -s /)"
+    echo "$VM_P $CONTAINER_VM${workdir#"$VM_HOME"}"' _ "$root/bin/qnx-mac"
+}
+check "QNX_MAC_HOME with // and a trailing /: the plain path, and the image build finds its directory" \
+  "$home/vm/persistent /tmp/qnx-mac-vm/persistent/image" "$(build_dir)"
+
 # Port forwarding, restrict and the key. vm start's output is a pipe here, as in vm start | jq: QEMU
 # must not keep a copy of it, or the pipe never ends.
 FAKE_QEMU=hang qemu vm start --json 2>"$tmp/err" | cat >"$tmp/out" &
