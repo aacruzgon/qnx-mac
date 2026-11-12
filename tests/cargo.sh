@@ -268,10 +268,10 @@ printf '{"ok":true,"exit_code":3,"args":"%s"}\n' "$*"
 exit 3
 EOF
 chmod +x "$tmp/tree/bin/qnx-mac"
-runner_pair() {  # Two runs at once; prints "overlap" or "one at a time". Usage: runner_pair [--results <dir>]
+runner_pair() {  # Two runs at once; prints "overlap" or "one at a time".
   rm -f "$tmp/runner-log"
   for _ in 1 2; do
-    QNX_MAC_HOME="$tmp/runner-home" FAKE_DIR="$tmp" "$tmp/tree/libexec/qnx-mac/cargo-runner" "$@" --timeout 9 -- /x/prog a >>"$tmp/runner-out" &
+    QNX_MAC_HOME="$tmp/runner-home" FAKE_DIR="$tmp" "$tmp/tree/libexec/qnx-mac/cargo-runner" --timeout 9 -- /x/prog a >>"$tmp/runner-out" &
   done
   wait
   perl -e 'my @e = map { [split] } <STDIN>; my ($depth, $max) = (0, 0);
