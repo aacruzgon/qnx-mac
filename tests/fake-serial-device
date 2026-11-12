@@ -7,6 +7,7 @@
 #   out       sent from the device once it exists, then removed (rename it into place)
 #   echo      if it exists, what is written to the device is sent back
 #   unplug    if it exists, the device is unplugged, until the file is removed
+#   stop      if it exists, the device stops reading, as a board whose buffer is full does
 #   name      the slave's real name, rewritten at each plug
 # Usage: fake-serial-device <link> <control dir>. Exits on SIGTERM, or when $FAKE_TEST_PID is gone.
 use strict;
@@ -64,7 +65,7 @@ until ($quit) {
         select(undef, undef, undef, 0.02);
     } else {
         ($master, $slave) = plug() unless $master;
-        my @ready = IO::Select->new($master)->can_read(0.02);
+        my @ready = -e "$dir/stop" ? do { select(undef, undef, undef, 0.02); () } : IO::Select->new($master)->can_read(0.02);
         if (@ready) {
             my $got = sysread($master, my $data, 65536);
             if ($got) {

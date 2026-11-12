@@ -253,6 +253,27 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
 done
 check "a guest that doesn't read: what wasn't dropped arrives" 1048576 "$((received + dropped))"
 
+# A board that doesn't read: the helper keeps 64 KiB for it, then stops reading the guest, whose
+# writes then wait (flow control) instead of piling up on the Mac; nothing is dropped. The guest
+# writes 2 MB: with the limit it gets 80 KB out in 2 s (the 64 KiB and the sockets' buffers),
+# without it 600 KB and more.
+: > "$tmp/devs/a0.d/in"
+dropped_before="$(port_field 3 dropped_to_device)"
+touch "$tmp/devs/a0.d/stop"
+echo 2000000 > "$FAKE_DIR/guest/3.flood.tmp" && mv "$FAKE_DIR/guest/3.flood.tmp" "$FAKE_DIR/guest/3.flood"
+sleep 2
+flooded="$(cat "$FAKE_DIR/guest/3.flooded" 2>/dev/null)"
+check "a board that doesn't read: the guest's writes wait once 64 KiB are kept" yes \
+  "$([[ -n $flooded && $flooded -gt 65536 && $flooded -lt 200000 ]] && echo yes || echo "no: the guest wrote ${flooded:-nothing}")"
+rm "$tmp/devs/a0.d/stop"
+for _ in $(seq 1 100); do
+  [[ "$(wc -c < "$tmp/devs/a0.d/in" | tr -d ' ')" -ge 2000000 ]] && break
+  sleep 0.2
+done
+check "a board that doesn't read: then all of it reaches the board, in order, nothing dropped" "ok $dropped_before" \
+  "$(perl -e 'local $/; open(my $f, "<", $ARGV[0]) or die; my $d = <$f>; my $want = join "", map { sprintf "%07d\n", $_ } 0 .. 249_999;
+    print $d eq $want ? "ok" : "no: " . length($d) . " bytes"' "$tmp/devs/a0.d/in") $(port_field 3 dropped_to_device)"
+
 # detach: the result has the counters; the files go, and the device is free again.
 pid="$(helper_pid 3)"
 "$qnx_mac" vm serial detach 3 --json >"$result"

@@ -9,6 +9,9 @@
 #   N.out      sent to the Mac side once a client is connected, then removed (write it elsewhere, then
 #              rename it into place)
 #   N.stop     if it exists, the guest stops reading the port, as a program that doesn't read does
+#   N.flood    a number of bytes for the guest to write to the Mac side without blocking, as lines
+#              "%07d\n" counting from 0, as fast as the Mac side takes them; then removed
+#   N.flooded  how many of them have been written so far
 #   N.clients  how many clients have connected
 # Like QEMU, one client per port at a time: a second waits until the first has gone. SIGTERM removes
 # the sockets and exits; SIGKILL leaves them. It exits by itself once $FAKE_TEST_PID is gone.
@@ -30,7 +33,7 @@ print $pidfile "$$\n";
 close $pidfile;
 exit 1 if ($ENV{FAKE_QEMU} // '') eq 'die';
 
-my (%listener, %client, %port_of, @paths);
+my (%listener, %client, %port_of, @paths, %flood);
 for my $i (0 .. $#ARGV - 1) {
     next unless $ARGV[$i] eq '-chardev' && $ARGV[$i + 1] =~ /^socket,id=qser(\d+),path=([^,]+),server=on/;
     my ($port, $path) = ($1, $2);
@@ -93,6 +96,23 @@ until ($quit) {
         }
     }
     for my $port (keys %client) {
+        if (open(my $f, '<', "$dir/guest/$port.flood")) {
+            my $n = <$f> // 0;
+            close $f;
+            unlink "$dir/guest/$port.flood";
+            $flood{$port} = { data => join('', map { sprintf("%07d\n", $_) } 0 .. int(($n + 7) / 8) - 1), done => 0 };
+            substr($flood{$port}{data}, $n) = '';
+        }
+        if (my $f = $flood{$port}) {
+            my $w = syswrite($client{$port}, $f->{data}, 65536, $f->{done});
+            $f->{done} += $w if $w;
+            if (open(my $p, '>', "$dir/guest/$port.flooded.tmp")) {
+                print $p "$f->{done}\n";
+                close $p;
+                rename "$dir/guest/$port.flooded.tmp", "$dir/guest/$port.flooded";
+            }
+            delete $flood{$port} if $f->{done} >= length $f->{data};
+        }
         my $out = "$dir/guest/$port.out";
         next unless -e $out;
         open(my $f, '<', $out) or next;
