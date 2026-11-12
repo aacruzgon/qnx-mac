@@ -234,12 +234,21 @@ touch "$FAKE_DIR/guest/3.stop"
 : > "$FAKE_DIR/guest/3.in"
 perl -e 'print "z" x (1024 * 1024)' > "$tmp/devs/a0.d/out.tmp" && mv "$tmp/devs/a0.d/out.tmp" "$tmp/devs/a0.d/out"
 wait_for "the board to send its megabyte" gone "$tmp/devs/a0.d/out"
-sleep 0.5
+# The counters are written once a second.
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  dropped="$(port_field 3 dropped_to_vm)"
+  [[ $dropped -gt 0 ]] && break
+  sleep 0.2
+done
+sleep 1.2
 dropped="$(port_field 3 dropped_to_vm)"
 check "a guest that doesn't read: bytes are dropped past the buffer" yes "$([[ $dropped -gt 0 && $dropped -lt 1048576 ]] && echo yes || echo "no: $dropped")"
 rm "$FAKE_DIR/guest/3.stop"
-sleep 1
-received="$(wc -c < "$FAKE_DIR/guest/3.in" | tr -d ' ')"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  received="$(wc -c < "$FAKE_DIR/guest/3.in" | tr -d ' ')"
+  [[ $((received + dropped)) -ge 1048576 ]] && break
+  sleep 0.2
+done
 check "a guest that doesn't read: what wasn't dropped arrives" 1048576 "$((received + dropped))"
 
 # detach: the result has the counters; the files go, and the device is free again.
@@ -273,6 +282,124 @@ check "vm stop: detaches the serial ports" 2 "$(json "$result" serial_detached)"
 check "vm stop: the helpers are gone" gone "$(kill -0 "$pid" 2>/dev/null && echo running || echo gone)"
 "$qnx_mac" vm serial list --json >"$result"
 check "list with the VM stopped: no ports" "stopped 0" "$(json "$result" vm) $(perl -MJSON::PP -e 'local $/; print scalar @{decode_json(<STDIN>)->{ports}}' < "$result")"
+
+# ------------------------------------------------------------------------------------ recording
+
+# A recording's blocks, one line each: packet <interface> <in|out> <bytes>, event <interface>
+# <comment> <dropped>, interface <index> <name> <label> <baud>. Usage: blocks <file>
+blocks() {
+  perl -I"$root/libexec/qnx-mac" -MPcapng -e 'my $r = Pcapng::Reader->open($ARGV[0]);
+    while (my $b = $r->next_block) {
+      if ($b->{type} eq "packet") { print "packet $b->{if} ", $b->{direction} // "none", " $b->{data}\n" }
+      elsif ($b->{type} eq "event") { print "event $b->{if} $b->{comment} $b->{dropped}\n" }
+      elsif ($b->{type} eq "interface") { print "interface $b->{index} $b->{name} ", $b->{description} // "-", " $b->{speed}\n" }
+    }
+    print "truncated\n" if $r->truncated' "$1"
+}
+info() { "$qnx_mac" serial info --json "$1" > "$tmp/info.json" 2>"$tmp/err"; }
+# A value in serial info's JSON, by its path: info_field interfaces.0.device; a list's length with
+# a path ending in .length; each item's field, joined with commas, with a * in the path.
+info_field() {
+  perl -MJSON::PP -e 'local $/; open(my $f, "<", shift) or die; my @v = (decode_json(<$f>));
+    for my $k (split /\./, $ARGV[0]) {
+      @v = map { $k eq "*" ? @$_ : $k eq "length" ? scalar @$_ : ref $_ eq "ARRAY" ? $_->[$k] : $_->{$k} } @v;
+    }
+    print join ",", map { defined $_ ? (JSON::PP::is_bool($_) ? ($_ ? "true" : "false") : $_) : "null" } @v' "$tmp/info.json" "$1"
+}
+
+"$qnx_mac" vm start --json >"$result" 2>"$tmp/err"
+attach "$tmp/devs/a0" --record rec1.pcapng --label A0 --baud 460800
+recording="$home/recordings/rec1.pcapng"
+check "attach --record: a bare name goes in QNX_MAC_HOME/recordings" "0 $recording" "$status $(json "$result" record)"
+check "the recordings directory is mode 700" 700 "$(stat -f %Lp "$home/recordings")"
+: > "$FAKE_DIR/guest/3.in"
+: > "$tmp/devs/a0.d/in"
+dev_send a0 "board says hi"
+wait_for "the guest's bytes" content "$FAKE_DIR/guest/3.in" "board says hi"
+guest_send 3 "qnx answers"
+wait_for "the board's bytes" content "$tmp/devs/a0.d/in" "qnx answers"
+touch "$tmp/devs/a0.d/unplug"
+wait_field 3 device_state waiting
+rm "$tmp/devs/a0.d/unplug"
+wait_field 3 device_state open
+"$qnx_mac" vm serial detach 3 --json >"$result"
+check "detach: names the recording" "$recording" "$(perl -MJSON::PP -e 'local $/; print decode_json(<STDIN>)->{detached}[0]{record}' < "$result")"
+check "the recording: the device, its label and rate, both directions, the events in order" \
+  "interface 0 $tmp/devs/a0 A0 460800|packet 0 in board says hi|packet 0 out qnx answers|event 0 device gone 0|event 0 device back 0|event 0 recording stopped 0" \
+  "$(blocks "$recording" | paste -sd'|' -)"
+attach "$tmp/devs/a0" --record rec1.pcapng
+check "attach --record to an existing file: refused" "1 $recording already exists: give the recording another name, or remove it" "$status $(json "$result" error)"
+check "a refused attach leaves the port free" false "$(port_field 3 attached)"
+check "a refused attach leaves the recording as it was" 6 "$(blocks "$recording" | wc -l | tr -d ' ')"
+if command -v tcpdump >/dev/null; then
+  check "tcpdump reads the recording" "0 2" "$(tcpdump -r "$recording" -nn >"$tmp/tcpdump" 2>/dev/null; echo "$? $(grep -c UNSUPPORTED "$tmp/tcpdump")")"
+else
+  echo "skipped: tcpdump isn't installed"
+fi
+
+# serial info: what the recording holds.
+info "$recording"
+check "serial info: the interface" "$tmp/devs/a0 A0 460800 1 13 1 11" \
+  "$(for f in device label baud packets_from_device bytes_from_device packets_to_device bytes_to_device; do info_field "interfaces.0.$f"; echo; done | paste -sd' ' -)"
+check "serial info: the events" "device gone,device back,recording stopped" "$(info_field 'events.*.event')"
+check "serial info: who recorded it" yes "$([[ "$(info_field recorded_by)" == "qnx-mac vm serial attach "*"--record rec1.pcapng"* ]] && echo yes || echo no)"
+check "serial info: not cut off, nothing unknown" "false 0" "$(info_field truncated) $(info_field unknown_blocks)"
+# Cut in the middle of the last block, it reads up to the cut.
+size="$(stat -f %z "$recording")"
+head -c $((size - 10)) "$recording" > "$tmp/cut.pcapng"
+info "$tmp/cut.pcapng"
+check "serial info: a cut recording reads up to the cut" "true 2" "$(info_field truncated) $(info_field events.length)"
+# A block of a kind qnx-mac doesn't write (another tool's) is skipped.
+perl -e 'local $/; open(my $f, "<", $ARGV[0]) or die; binmode $f; my $d = <$f>;
+  my $shb = unpack("V", substr($d, 4, 4)); my $idb = unpack("V", substr($d, $shb + 4, 4));
+  my $odd = pack("VV", 0x0BAD, 16) . "abcd" . pack("V", 16);
+  print substr($d, 0, $shb + $idb), $odd, substr($d, $shb + $idb)' "$recording" > "$tmp/odd.pcapng"
+info "$tmp/odd.pcapng"
+check "serial info: an unknown block is skipped" "1 1 1" "$(info_field unknown_blocks) $(info_field interfaces.0.packets_from_device) $(info_field interfaces.0.packets_to_device)"
+"$qnx_mac" serial info --json "$tmp/err" > "$tmp/info.json"
+check "serial info: a file that isn't a recording" "1 $tmp/err isn't a pcapng recording" "$? $(info_field error)"
+
+# Merging: writes towards the device within --merge-us of the first are one packet; reads from it
+# never are.
+perl -I"$root/libexec/qnx-mac" -MPcapng -e 'for my $merge (1000, 0) {
+    my $w = Pcapng->create("$ARGV[0].$merge", merge_us => $merge); $w->add_interface(name => "d");
+    my $t = 1_000_000_000;
+    $w->packet(0, "out", "a", $t); $w->packet(0, "out", "b", $t + 100_000); $w->packet(0, "out", "c", $t + 900_000);
+    $w->packet(0, "out", "d", $t + 1_000_000); $w->packet(0, "in", "x", $t + 1_100_000); $w->packet(0, "in", "y", $t + 1_100_010);
+    $w->close }' "$tmp/merge"
+check "merging: one-byte writes to the device within 1 ms are one packet" "out abc|out d|in x|in y" \
+  "$(blocks "$tmp/merge.1000" | grep '^packet' | cut -d' ' -f3- | paste -sd'|' -)"
+check "merging: --merge-us 0 keeps every write apart" "out a|out b|out c|out d|in x|in y" \
+  "$(blocks "$tmp/merge.0" | grep '^packet' | cut -d' ' -f3- | paste -sd'|' -)"
+attach "$tmp/devs/a0" --merge-us x
+check "attach --merge-us x: refused" "1 --merge-us must be a whole number of microseconds, 0 to keep every write apart" "$status $(json "$result" error)"
+
+# serial record: no VM needed; several devices, each with its label; nothing is written to them.
+"$qnx_mac" vm stop >/dev/null 2>&1
+: > "$tmp/devs/a0.d/in"
+"$qnx_mac" serial record --json "$tmp/devs/a0" "$tmp/devs/a1" --output "$tmp/bench.pcapng" --baud 460800 \
+  --label A0 --label A1 --duration 2 >"$tmp/record.json" 2>"$tmp/err" &
+recorder=$!
+sleep 0.7
+dev_send a0 "zero"
+dev_send a1 "one!"
+attach "$tmp/devs/a0"
+check "a device being recorded can't be attached" yes "$([[ "$(json "$result" error)" == *"in use by a qnx-mac serial record (process $recorder)" || "$(json "$result" error)" == "the persistent VM isn't running"* ]] && echo yes || echo "no: $(json "$result" error)")"
+wait "$recorder"
+check "serial record: exits 0 after --duration" "0 duration" "$? $(json "$tmp/record.json" stopped_by)"
+check "serial record: each device's bytes" "A0 4 A1 4" \
+  "$(perl -MJSON::PP -e 'local $/; print join " ", map { "$_->{label} $_->{bytes}" } @{decode_json(<STDIN>)->{interfaces}}' < "$tmp/record.json")"
+check "serial record: nothing is written to the devices" "" "$(cat "$tmp/devs/a0.d/in")"
+check "serial record: the recording (sorted: the two devices' bytes come in either order)" "event 0 recording stopped 0|event 1 recording stopped 0|interface 0 $tmp/devs/a0 A0 460800|interface 1 $tmp/devs/a1 A1 460800|packet 0 in zero|packet 1 in one!" \
+  "$(blocks "$tmp/bench.pcapng" | sort | paste -sd'|' -)"
+"$qnx_mac" serial record "$tmp/devs/a0" --output "$tmp/ctrl-c.pcapng" >"$tmp/out" 2>"$tmp/err" &
+recorder=$!
+sleep 0.7
+kill -INT "$recorder"
+wait "$recorder"
+check "serial record: Ctrl-C ends it normally" "0 recorded" "$? $(head -1 "$tmp/out" | cut -d' ' -f1)"
+"$qnx_mac" serial record "$tmp/devs/a0" >"$result" 2>&1
+check "serial record without --output: usage" 1 "$?"
 
 # A VM that goes away (QEMU killed) ends its helpers by itself.
 "$qnx_mac" vm start --json >"$result" 2>"$tmp/err"

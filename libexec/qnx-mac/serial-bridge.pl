@@ -27,6 +27,7 @@ use POSIX qw(setsid strftime WNOHANG);
 use Socket qw(SOCK_STREAM);
 use Time::HiRes qw(time sleep);
 use SerialDevice;
+use Pcapng;
 
 my @PORTS = (2 .. 8);
 # --port's default order: the virtio ports first, so that the UART stays free for a program that
@@ -256,6 +257,44 @@ sub check_device {
     return $device;
 }
 
+# Where a recording goes: a bare name in $QNX_MAC_HOME/recordings (mode 700), any other path as given.
+sub recording_path {
+    my ($path, $option) = @_;
+    fail("$option needs a file name") unless length $path;
+    fail("$option: the file name has a control character") if $path =~ /[\x00-\x1f\x7f]/;
+    return absolute($path) if $path =~ m{/};
+    mkdir $home, 0700;
+    mkdir "$home/recordings", 0700;
+    return "$home/recordings/$path";
+}
+
+sub parse_merge {
+    my ($value) = @_;
+    fail("--merge-us must be a whole number of microseconds, 0 to keep every write apart")
+        unless $value =~ /^[0-9]+$/ && $value <= 1_000_000;
+    return 0 + $value;
+}
+
+# The Mac, for a recording's header.
+sub mac_description {
+    my $model = `/usr/sbin/sysctl -n hw.model 2>/dev/null` // '';
+    my $version = `/usr/bin/sw_vers -productVersion 2>/dev/null` // '';
+    chomp($model, $version);
+    return ($model, "macOS $version");
+}
+
+# Creates a recording, with the command that made it as its comment. Fails with a message.
+sub open_recording {
+    my ($path, $merge_us, $command, @args) = @_;
+    my ($hardware, $os) = mac_description();
+    my $line = join(' ', 'qnx-mac', $command, map { /^[A-Za-z0-9_.\/:=,+-]+$/ ? $_ : "'" . s/'/'\\''/gr . "'" } @args);
+    my $writer = eval {
+        Pcapng->create($path, merge_us => $merge_us, userappl => 'qnx-mac', hardware => $hardware, os => $os,
+            comment => $line);
+    } or fail($@);
+    return $writer;
+}
+
 # ------------------------------------------------------------------------------------- the helper
 
 my $quit;
@@ -399,7 +438,10 @@ sub bridge_loop {
         vec($rin, fileno $ctl, 1) = 1;
         vec($rin, fileno $_, 1) = 1 for values %clients;
         my $timeout = 0.2;
-        $timeout = $rec->flush_due($now) if $rec && defined $rec->flush_due($now) && $rec->flush_due($now) < $timeout;
+        if ($rec) {
+            my $due = $rec->flush_due;
+            $timeout = $due if defined $due && $due < $timeout;
+        }
         $timeout = 0 if $timeout < 0;
         my $n = select(my $rout = $rin, my $wout = $win, undef, $timeout);
         last if $quit;
@@ -621,13 +663,17 @@ sub cmd_list {
 
 sub cmd_attach {
     my @args = @_;
-    my ($device, $port, $baud, $record, $reset, $merge_us) = (undef, undef, 115200, undef, 0, 1000);
+    my @command_line = @args;
+    my ($device, $port, $baud, $record, $reset, $merge_us, $label) = (undef, undef, 115200, undef, 0, 1000, undef);
     while (@args) {
         my $a = shift @args;
         if ($a eq '--json') { $json = 1 }
         elsif ($a eq '--port') { $port = parse_port(need_value(\@args, $a), '--port') }
         elsif ($a eq '--baud') { $baud = need_value(\@args, $a) }
         elsif ($a eq '--reset') { $reset = 1 }
+        elsif ($a eq '--record') { $record = recording_path(need_value(\@args, $a), $a) }
+        elsif ($a eq '--merge-us') { $merge_us = parse_merge(need_value(\@args, $a)) }
+        elsif ($a eq '--label') { $label = need_value(\@args, $a) }
         elsif ($a =~ /^-/) { fail("unknown option for vm serial attach: $a") }
         elsif (defined $device) { fail("vm serial attach takes one device; attach each device to its own port") }
         else { $device = $a }
@@ -669,24 +715,31 @@ sub cmd_attach {
     my $sock = IO::Socket::UNIX->new(Type => SOCK_STREAM, Peer => "$port.sock")
         or fail("can't connect to port ${port}'s socket ($serial_dir/$port.sock): $!");
     $sock->blocking(0);
+    # The recording starts before a reset, so that it holds the board's start-up.
+    my ($writer, $rec);
+    if (defined $record) {
+        $writer = open_recording($record, $merge_us, 'vm serial attach', @command_line);
+        $rec = $writer->add_interface(name => $device, description => $label, speed => $baud);
+    }
     if ($reset) {
-        eval { SerialDevice::reset_board($dev, $device); 1 } or fail($@);
+        eval { SerialDevice::reset_board($dev, $device); 1 } or do { unlink $record if defined $record; fail($@) };
+        $rec->event('reset', 0) if $rec;
     }
     my @warnings;
     if (defined(my $stable = SerialDevice::name_is_stable($device))) {
         push @warnings, "$device is named after its USB port, since its chip has no serial number: plugged into another port it gets another name, and the bridge only finds it again where it was" unless $stable;
     }
     my $attached_at = iso_time();
-    my $b = { port => $port, device => $device, baud => $baud, dev => $dev, sock => $sock };
+    my $b = { port => $port, device => $device, baud => $baud, dev => $dev, sock => $sock, rec => $rec };
     my $pid = start_helper([$port],
         [mode => 'bridge', port => $port, device => $device, baud => $baud, record => $record // '', attached_at => $attached_at],
-        [fileno $dev, fileno $sock, fileno $port_lock, fileno $device_lock],
+        [fileno $dev, fileno $sock, fileno $port_lock, fileno $device_lock, ($writer ? fileno $writer->{fh} : ())],
         sub {
             note_lock($device_lock, mode => 'bridge', port => $port, pid => $$);
             bridge_loop($b);
         });
     my $text = "attached $device to port $port (" . guest_device($port) . " in QNX) at $baud baud"
-        . ($reset ? ", after resetting it" : '') . "\n";
+        . ($reset ? ", after resetting it" : '') . (defined $record ? ", recording to $record" : '') . "\n";
     print STDERR "qnx-mac: warning: $_\n" for $json ? () : @warnings;
     done(obj(ok => JSON::PP::true, port => $port, guest_device => guest_device($port), driver_device => driver_device($port),
         kind => port_kind($port), device => $device, baud => 0 + $baud, pid => $pid, record => $record, reset => bool($reset),
@@ -808,8 +861,183 @@ sub cmd_count {
     exit 0;
 }
 
+# ------------------------------------------------------------------------------- record and info
+
+# qnx-mac serial record: what one or more devices send, recorded without the VM, until --duration
+# or Ctrl-C (SIGINT, SIGTERM or SIGHUP), which end it normally. Nothing is written to the devices.
+sub cmd_record {
+    my @args = @_;
+    my @command_line = @args;
+    my ($output, $baud, $duration, @devices, @labels) = (undef, 115200, undef);
+    while (@args) {
+        my $a = shift @args;
+        if ($a eq '--json') { $json = 1 }
+        elsif ($a eq '--output' || $a eq '-o') { $output = recording_path(need_value(\@args, $a), $a) }
+        elsif ($a eq '--baud') { $baud = need_value(\@args, $a) }
+        elsif ($a eq '--duration') { $duration = need_value(\@args, $a) }
+        elsif ($a eq '--label') { push @labels, need_value(\@args, $a) }
+        elsif ($a =~ /^-/) { fail("unknown option for serial record: $a") }
+        else { push @devices, $a }
+    }
+    fail("usage: qnx-mac serial record <device>... --output <file> [--baud B] [--duration S] [--label NAME]... [--json]")
+        unless @devices && defined $output;
+    fail("--baud must be a whole number of bits per second from $SerialDevice::MIN_BAUD to $SerialDevice::MAX_BAUD")
+        unless SerialDevice::valid_baud($baud);
+    fail("--duration must be a number of seconds above 0") if defined $duration && !($duration =~ /^[0-9]*\.?[0-9]+$/ && $duration > 0);
+    fail("serial record takes at most 8 devices") if @devices > 8;
+    fail("there are more labels than devices: --label names the devices in order") if @labels > @devices;
+    my %seen;
+    @devices = map { check_device($_) } @devices;
+    for (@devices) { fail("$_ is given twice") if $seen{$_}++ }
+
+    mkdir "$home/serial", 0700;
+    mkdir $devices_dir, 0700;
+    my (@locks, @d);
+    for my $device (@devices) {
+        my $lock = take_lock(device_lock_file($device)) or fail("$device is already in use by " . device_holder($device));
+        note_lock($lock, mode => 'record', pid => $$);
+        push @locks, $lock;
+    }
+    for my $i (0 .. $#devices) {
+        my $fh = eval { SerialDevice::open_device($devices[$i], $baud) } or fail($@);
+        push @d, { device => $devices[$i], label => $labels[$i], fh => $fh, reopens => 0, dropped => 0, next_reopen => 0 };
+    }
+    my $writer = open_recording($output, 1000, 'serial record', @command_line);
+    $_->{rec} = $writer->add_interface(name => $_->{device}, description => $_->{label}, speed => $baud) for @d;
+
+    my $stop;
+    $SIG{$_} = sub { $stop = 'signal' } for qw(INT TERM HUP);
+    $SIG{PIPE} = 'IGNORE';
+    my $begin = time;
+    unless ($json) {
+        print STDERR "qnx-mac: recording ", join(', ', map { $_->{device} } @d), " at $baud baud to $output; ",
+            (defined $duration ? "for ${duration}s, or until " : 'until '), "Ctrl-C\n";
+    }
+    until ($stop) {
+        my $now = time;
+        if (defined $duration && $now - $begin >= $duration) { $stop = 'duration'; last }
+        my $rin = '';
+        vec($rin, fileno $_->{fh}, 1) = 1 for grep { $_->{fh} } @d;
+        my $timeout = 0.2;
+        $timeout = $begin + $duration - $now if defined $duration && $begin + $duration - $now < $timeout;
+        my $n = select(my $rout = $rin, undef, undef, $timeout > 0 ? $timeout : 0);
+        last if $stop;
+        if ($n < 0) { next if $! == EINTR; fail("select: $!") }
+        for my $x (@d) {
+            if ($x->{fh} && vec($rout, fileno $x->{fh}, 1)) {
+                my $got = sysread($x->{fh}, my $data, 4096);
+                if ($got) {
+                    $x->{rec}->packet('in', $data);
+                } elsif (!defined $got && ($! == EAGAIN || $! == EWOULDBLOCK || $! == EINTR)) {
+                } else {
+                    close $x->{fh};
+                    undef $x->{fh};
+                    $x->{rec}->event('device gone', 0);
+                    print STDERR "qnx-mac: $x->{device} has gone; recording it again when it is back\n" unless $json;
+                }
+            }
+            if (!$x->{fh} && time >= $x->{next_reopen}) {
+                $x->{next_reopen} = time + 0.2;
+                if (-e $x->{device} && (my $fh = eval { SerialDevice::open_device($x->{device}, $baud) })) {
+                    $x->{fh} = $fh;
+                    $x->{reopens}++;
+                    $x->{rec}->event('device back', 0);
+                    print STDERR "qnx-mac: $x->{device} is back\n" unless $json;
+                }
+            }
+        }
+    }
+    my $seconds = sprintf('%.1f', time - $begin);
+    for my $x (@d) {
+        close $x->{fh} if $x->{fh};
+        $writer->event($x->{rec}->number, 'recording stopped', 0);
+    }
+    $writer->close;
+    my @interfaces = map {
+        my $st = $_->{rec}->stats;
+        obj(index => $_->{rec}->number, device => $_->{device}, label => $_->{label}, baud => 0 + $baud,
+            packets => $st->{in_packets}, bytes => $st->{in_bytes}, reopens => $_->{reopens});
+    } @d;
+    my $text = "recorded ${seconds}s to $output:\n" . join('', map {
+        my %e = @$_; "  $e{device}: $e{bytes} bytes in $e{packets} packets" . ($e{reopens} ? ", unplugged $e{reopens} times" : '') . "\n";
+    } @interfaces);
+    done(obj(ok => JSON::PP::true, output => $output, seconds => 0 + $seconds, stopped_by => $stop,
+        error => $writer->error, interfaces => \@interfaces), $text);
+}
+
+# Reads a whole recording: its interfaces, packets and events, with times in seconds from its start
+# (the first timestamped block). Usage: read_recording(<path>) -> hash
+sub read_recording {
+    my ($path) = @_;
+    my $r = eval { Pcapng::Reader->open($path) } or fail($@);
+    my (%rec, @blocks);
+    $rec{sections} = [];
+    while (my $b = $r->next_block) {
+        if ($b->{type} eq 'section') { push @{$rec{sections}}, $b }
+        elsif ($b->{type} eq 'packet' || $b->{type} eq 'event') { push @blocks, $b }
+    }
+    $r->close;
+    my ($start) = sort { $a <=> $b } map { $_->{t} } @blocks;
+    $rec{start_ns} = $start;
+    $_->{seconds} = ($_->{t} - $start) / 1e9 for @blocks;
+    $rec{packets} = [grep { $_->{type} eq 'packet' } @blocks];
+    $rec{events} = [grep { $_->{type} eq 'event' } @blocks];
+    $rec{interfaces} = $r->interfaces;
+    $rec{unknown_blocks} = $r->unknown_blocks;
+    $rec{truncated} = $r->truncated;
+    return \%rec;
+}
+
+sub cmd_info {
+    my @args = @_;
+    my $file;
+    while (@args) {
+        my $a = shift @args;
+        if ($a eq '--json') { $json = 1 }
+        elsif ($a =~ /^-/) { fail("unknown option for serial info: $a") }
+        elsif (defined $file) { fail("serial info takes one file") }
+        else { $file = $a }
+    }
+    fail("usage: qnx-mac serial info <file> [--json]") unless defined $file;
+    $file = absolute($file);
+    my $rec = read_recording($file);
+    my @interfaces;
+    for my $i (@{$rec->{interfaces}}) {
+        my @p = grep { $_->{if} == $i->{index} } @{$rec->{packets}};
+        my @in = grep { ($_->{direction} // 'in') eq 'in' } @p;
+        my @out = grep { ($_->{direction} // '') eq 'out' } @p;
+        my $bytes = sub { my $n = 0; $n += length $_->{data} for @_; $n };
+        push @interfaces, obj(index => $i->{index}, device => $i->{name}, label => $i->{description},
+            baud => num($i->{speed}), link_type => $i->{linktype},
+            packets_from_device => scalar @in, bytes_from_device => $bytes->(@in),
+            packets_to_device => scalar @out, bytes_to_device => $bytes->(@out),
+            first_seconds => (@p ? 0 + sprintf('%.6f', $p[0]{seconds}) : undef),
+            last_seconds => (@p ? 0 + sprintf('%.6f', $p[-1]{seconds}) : undef));
+    }
+    my @all = (@{$rec->{packets}}, @{$rec->{events}});
+    my ($last) = sort { $b <=> $a } map { $_->{seconds} } @all;
+    my @events = map { obj(interface => $_->{if}, seconds => 0 + sprintf('%.6f', $_->{seconds}),
+        event => $_->{comment}, dropped => num($_->{dropped})) } @{$rec->{events}};
+    my $section = $rec->{sections}[0] // {};
+    my $start = defined $rec->{start_ns}
+        ? strftime('%Y-%m-%dT%H:%M:%S', gmtime(int($rec->{start_ns} / 1e9))) . sprintf('.%03dZ', ($rec->{start_ns} / 1e6) % 1000)
+        : undef;
+    my $text = "$file" . ($rec->{truncated} ? " (cut off: read up to its last whole block)" : '') . "\n"
+        . (defined $start ? sprintf("  from %s, %.3fs\n", $start, $last // 0) : "  no packets\n")
+        . (defined $section->{comment} ? "  recorded by: $section->{comment}\n" : '')
+        . join('', map { my %e = @$_; sprintf("  interface %d: %s%s%s: %d bytes in %d packets from the device, %d bytes in %d to it\n",
+            $e{index}, $e{device} // '(no name)', defined $e{label} ? " ($e{label})" : '', defined $e{baud} ? " at $e{baud} baud" : '',
+            $e{bytes_from_device}, $e{packets_from_device}, $e{bytes_to_device}, $e{packets_to_device}) } @interfaces)
+        . join('', map { my %e = @$_; sprintf("  %.3fs interface %d: %s\n", $e{seconds}, $e{interface}, $e{event} // '') } @events)
+        . ($rec->{unknown_blocks} ? "  $rec->{unknown_blocks} blocks of other kinds, skipped\n" : '');
+    done(obj(ok => JSON::PP::true, file => $file, start => $start, duration_seconds => 0 + sprintf('%.6f', $last // 0),
+        recorded_by => $section->{comment}, application => $section->{userappl}, sections => scalar @{$rec->{sections}},
+        interfaces => \@interfaces, events => \@events, unknown_blocks => $rec->{unknown_blocks},
+        truncated => bool($rec->{truncated})), $text);
+}
+
 my %commands = (list => \&cmd_list, attach => \&cmd_attach, detach => \&cmd_detach, reset => \&cmd_reset,
-    'stop-all' => \&cmd_stop_all, count => \&cmd_count);
+    'stop-all' => \&cmd_stop_all, count => \&cmd_count, record => \&cmd_record, info => \&cmd_info);
 my $command = shift @ARGV // '';
 $json = 1 if grep { $_ eq '--json' } @ARGV;
 my $run = $commands{$command} or fail("unknown vm serial command: $command (try qnx-mac help)");
