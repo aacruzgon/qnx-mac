@@ -91,7 +91,10 @@ fn run_server(options: options::ServeOptions) -> anyhow::Result<qnx_mac_mcp::ser
     let served = runtime
         .block_on(qnx_mac_mcp::server::serve(options))
         .context("the server couldn't start")?;
-    // Children are owned by tasks that have ended by now; nothing is left to wait for.
-    runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+    // Children are owned by tasks that have ended by now; nothing is left to wait for. The one
+    // blocking thread left is rmcp's read of standard input, which the client may never end (a
+    // SIGTERM with the input still open): waiting for it, as shutdown_timeout does, only delayed
+    // the exit by its whole timeout, past the 2 seconds after which Codex sends SIGKILL.
+    runtime.shutdown_background();
     Ok(served)
 }

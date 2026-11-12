@@ -1137,7 +1137,11 @@ Triggers: end of standard input (the client closed it, rmcp's `waiting()` return
    (qnx-mac stops the program on QNX or the boot, and removes its files).
 3. Keep reading the children's output and wait for them to exit, until the budget is spent. Reading
    matters: a child's cleanup trap that writes to a closed pipe dies part-way **[tested]**.
-4. Exit 0, or 1 if a child had to be left.
+4. Exit 0, or 1 if a child had to be left, at once: the runtime is shut down without waiting for
+   its blocking threads, since rmcp's read of standard input, which a client that sent `SIGTERM`
+   may keep open, never ends. Waiting for it (`shutdown_timeout`) had added a whole second after
+   the cleanup, so that a server with a session exited 2.2 s after `SIGTERM` on real QNX, past
+   Codex's `SIGKILL` at 2 s.
 
 Because each child has its own process group, the client's `SIGKILL` of the server's group (Codex
 sends it 2 seconds after `SIGTERM` **[source]**) doesn't reach them, and their own cleanup finishes.

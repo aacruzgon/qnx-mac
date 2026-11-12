@@ -1556,6 +1556,28 @@ async fn sigterm_shuts_down_the_same_way() {
     );
 }
 
+/// Codex sends SIGKILL two seconds after SIGTERM: once its cleanup is done, the server must exit
+/// at once, not after the runtime's wait for the thread blocked reading standard input.
+#[tokio::test(flavor = "multi_thread")]
+async fn sigterm_exits_as_soon_as_the_cleanup_is_done() {
+    let fixture = fixture();
+    fixture.vm_up();
+    let server = fixture.start(&[], &[]).await;
+    let started = server
+        .call("qnx_debug_start", json!({"program": "prog"}))
+        .await;
+    assert_eq!(content(&started)["state"], "stopped", "{}", text(&started));
+    server.signal(rustix::process::Signal::TERM);
+    let (status, took, log) = server.wait_exit().await;
+    assert!(status.success(), "{log}");
+    assert!(fixture.debug_log().contains("gdb-exit"));
+    eprintln!("exited {took:?} after SIGTERM");
+    assert!(
+        took < Duration::from_millis(800),
+        "{took:?} after SIGTERM: {log}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn killing_the_server_s_group_leaves_the_children_to_clean_up() {
     let fixture = fixture();

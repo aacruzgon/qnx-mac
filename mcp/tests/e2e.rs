@@ -554,6 +554,22 @@ async fn on_real_qnx() {
     let server = self::server(&scratch).await;
     nothing_left(&server, &scratch, "closing the server's input mid-session").await;
 
+    // SIGTERM with a session open: the server stops it and exits within the 2 seconds after which
+    // Codex sends SIGKILL, leaving nothing.
+    let start = content(
+        &server
+            .call("qnx_debug_start", json!({"program": threads}))
+            .await,
+    );
+    assert_eq!(start["state"], "stopped", "{start}");
+    server.signal(rustix::process::Signal::TERM);
+    let (status, took, log) = server.wait_exit().await;
+    eprintln!("the server exited {took:?} after SIGTERM");
+    assert!(status.success(), "{log}");
+    assert!(took < Duration::from_secs(2), "{took:?} after SIGTERM");
+    let server = self::server(&scratch).await;
+    nothing_left(&server, &scratch, "a SIGTERM to the server").await;
+
     // SIGKILL to the server with a session open: the session tears itself down.
     let start = content(
         &server
