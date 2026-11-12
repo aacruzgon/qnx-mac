@@ -1418,6 +1418,42 @@ The design picks these; the owner may want them otherwise.
 9. **`install` doesn't edit Zed's settings** and doesn't write Codex project files; it prints them.
 10. **Runs in the persistent VM capped at 4 and sessions at 2** by default.
 
+## Known limits
+
+Gaps in rmcp 3.9.0's handling of JSON-RPC, seen with the server binary on standard input (each
+`printf` is followed by a 2-second pause before the input closes, so that the server can answer;
+`$Q` is `bin/qnx-mac` or `mcp/tests/fake-qnx-mac`). The server can't work around them without
+taking over rmcp's transport, which it doesn't. Nothing is filed upstream from here. None matters to
+the clients in [The clients](#the-clients), which send valid JSON-RPC and start with `initialize`
+or a request.
+
+1. **A notification as the first message ends the server** in the 2026-07-28 era, where a client
+   may send requests without `initialize`. rmcp expects `initialize` or a request first, logs "the
+   client didn't complete the handshake", and the server exits 0 without answering what follows:
+
+   ```sh
+   printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}' \
+     '{"jsonrpc":"2.0","id":2,"method":"server/discover","params":{}}' | qnx-mac-mcp serve --qnx-mac "$Q"
+   # no output; stderr: "the client didn't complete the handshake error=expect initialized request,
+   # but received: Some(Notification(...Cancelled...))"
+   ```
+
+2. **Malformed JSON gets no reply.** JSON-RPC 2.0 asks for a −32700 parse error with `"id": null`;
+   rmcp drops the line and goes on:
+
+   ```sh
+   printf '%s\n' 'not json' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25",
+     "capabilities":{},"clientInfo":{"name":"t","version":"1"}}}' | qnx-mac-mcp serve --qnx-mac "$Q"
+   # only the initialize result, for id 1
+   ```
+
+3. **An "invalid request" reply has no `id`**, though the request had one that could be read:
+
+   ```sh
+   printf '%s\n' '{"jsonrpc":"2.0","id":7,"method":42}' | qnx-mac-mcp serve --qnx-mac "$Q"
+   # {"jsonrpc":"2.0","error":{"code":-32600,"message":"Invalid request"}}   (no "id":7)
+   ```
+
 ## Not verified
 
 As of 2026-11-11. The end-to-end test passes on real QNX 8.0 in the persistent VM (85 seconds),
