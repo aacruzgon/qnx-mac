@@ -331,7 +331,10 @@ sub launch {
 
 # After a crash: copies the program's core file from QNX into the core store, waiting up to 2 seconds
 # for dumper to write it, and removes it from QNX once it is kept; with --no-core, only removes it.
-# Sets $core, or leaves it undef if there is no core.
+# Sets $core, or leaves it undef if there is no core. The core is first renamed to <core>.run, which
+# claims it: core pull, which claims the cores it takes the same way, then leaves it alone. If it
+# can't be kept (an interrupt, the timeout, a store that can't take it), it gets its name back, and
+# the result says where it is.
 sub fetch_core {
     my ($store_dir, $run) = CoreStore::run_settings();
     my $name = CoreStore::run_name($run);
@@ -345,28 +348,38 @@ sub fetch_core {
     }
     my $local = "$run_dir/core";
     my $err = '';
-    my $code = do { local $stdout_to = $local; run_until($deadline, \$err, 1, ssh_argv($wait . 'exec cat "$f"')) };
+    my $left = "it is still at $qnx on QNX: qnx-mac core pull copies it";
+    my $give_back = sub { run_until(time + 10, undef, 0, ssh_argv("mv -f '$qnx.run' '$qnx'")) };
+    my $code = do {
+        local $stdout_to = $local;
+        run_until($deadline, \$err, 1, ssh_argv($wait . 'mv -f "$f" "$f.run" 2>/dev/null || exit 3; exec cat "$f.run"'));
+    };
     if (!defined $code) {
         unlink $local;
-        if (stopping()) { interrupted_failure(); return }
-        $core = { pid => $program_pid, skipped => "the run's timeout (${timeout}s) ran out while the core file was copied from QNX;"
-            . " it is still at $qnx there: qnx-mac core pull copies it" };
+        $give_back->();
+        if (stopping()) {
+            interrupted_failure();
+            $core = { pid => $program_pid, skipped => "the run was interrupted while the core file was copied from QNX; $left" };
+            return;
+        }
+        $core = { pid => $program_pid, skipped => "the run's timeout (${timeout}s) ran out while the core file was copied from QNX; $left" };
         return;
     }
     if ($code == 3) { unlink $local; return }
     if ($code != 0) {
         unlink $local;
+        $give_back->();
         $err =~ s/\s+\z//;
-        $core = { pid => $program_pid, skipped => "couldn't copy it from QNX" . ($err ne '' ? ": $err" : '')
-            . "; it is still at $qnx there: qnx-mac core pull copies it" };
+        $core = { pid => $program_pid, skipped => "couldn't copy it from QNX" . ($err ne '' ? ": $err" : '') . "; $left" };
         return;
     }
     $core = CoreStore::keep_run_core(core => $local, name => $name, pid => $program_pid, exit_code => $status,
         signal => signal_name($status), vm => 'persistent', qnx_path => $qnx, copies => $stage);
     if (defined $core->{id}) {
-        run_until(time + 10, undef, 0, ssh_argv("rm -f '$qnx'"));
+        run_until(time + 10, undef, 0, ssh_argv("rm -f '$qnx.run'"));
     } else {
-        $core->{skipped} .= "; it is still at $qnx on QNX: qnx-mac core pull copies it";
+        $give_back->();
+        $core->{skipped} .= "; $left";
     }
 }
 
@@ -420,6 +433,7 @@ if ($json) {
     print "}\n";
 } elsif (defined $failure) {
     print STDERR "qnx-mac: $failure\n";
+    print STDERR CoreStore::run_report_text($core);
 } else {
     printf STDERR "qnx-mac: exit status %d%s after %.1fs\n", $status,
         defined $signal ? ($core ? " ($signal)" : " (probably $signal)") : '', ($program_ended // $end) - $program_started;

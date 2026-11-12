@@ -142,6 +142,15 @@ case "$remote" in
 esac
 remote="${remote//\/tmp\/qnx-mac-/$FAKE_DIR/remote/qnx-mac-}"
 remote="${remote//\/data\/var\/dumper/$FAKE_DIR/dumper}"
+# FAKE_CORE_VANISH=<file>: that core in dumper's directory is taken (by a run, say) just before this
+# command claims it. FAKE_CORE_COPY_SLEEP=<s>: a run's copy of its core takes that long, once claimed.
+if [[ -n "${FAKE_CORE_VANISH:-}" && "$remote" == *"mv -f"*"$FAKE_CORE_VANISH"* ]]; then
+  rm -f "$FAKE_DIR/dumper/$FAKE_CORE_VANISH"
+fi
+# shellcheck disable=SC2016  # the remote command's own text
+if [[ -n "${FAKE_CORE_COPY_SLEEP:-}" && "$remote" == *'exec cat "$f.run"'* ]]; then
+  remote="${remote/exec cat/touch $FAKE_DIR/copying; sleep $FAKE_CORE_COPY_SLEEP; exec cat}"
+fi
 # The remote command runs in a session of its own, as under sshd. Like ssh, the fake can be killed
 # without that stopping the remote command, and when the VM (QEMU) stops, the session goes with it
 # and the connection closes.
@@ -915,6 +924,28 @@ FAKE_PROG=crash run --json "$tmp/prog"
 check "an unwritable store: the program's status" "139 null" "$status $(core_field id)"
 check "an unwritable store: says why" "the core store couldn't take it" "$(core_field skipped | cut -c1-31)"
 check "an unwritable store: the core is left on QNX" 1 "$(find "$tmp/dumper" -type f | grep -c .)"
+dumper_files() { (cd "$tmp/dumper" 2>/dev/null && for f in *; do [[ ! -e "$f" ]] || printf '%s\n' "$f"; done); }
+check "an unwritable store: under its own name, for core pull" 1 "$(dumper_files | grep -cE '^prog-[0-9]+\.core$')"
+# A run claims its core on QNX (renamed to <core>.run) before it copies it, so that core pull leaves
+# it alone.
+# shellcheck disable=SC2016  # the remote command's own text
+check "persistent crash: the core is claimed before it is copied" yes "$(grep -q 'mv -f "$f" "$f.run"' "$tmp/ssh-log" && echo yes || echo no)"
+# Interrupted while the core is copied: one result, which says the core is still on QNX, where it has
+# its name back.
+rm -rf "$home/cores" "$tmp/dumper" "$tmp/copying"
+mkdir -p "$tmp/dumper"
+perl -e 'setpgrp(0, 0); exec @ARGV' /bin/bash -c 'QNX_MAC_HOME="$1" FAKE_PROG=crash FAKE_CORE_COPY_SLEEP=5 exec "${@:2}"' _ "$home" \
+  "$root/bin/qnx-mac" run --json "$tmp/prog" >"$tmp/out" 2>"$tmp/err" &
+runner=$!
+for _ in $(seq 1 100); do [[ -e "$tmp/copying" ]] && break; sleep 0.1; done
+kill -INT -- "-$runner"
+wait "$runner" 2>/dev/null
+status=$?
+check "SIGINT while the core is copied: 130, one result" "130 valid" "$status $(valid_json "$tmp/out")"
+check "SIGINT while the core is copied: the result says where the core is" yes \
+  "$([[ "$(core_field skipped)" == "the run was interrupted while the core file was copied from QNX; it is still at /data/var/dumper/prog-"*.core" on QNX: qnx-mac core pull copies it" ]] && echo yes || echo "no: $(core_field skipped)")"
+check "SIGINT while the core is copied: it has its name back on QNX" 1 "$(dumper_files | grep -cE '^prog-[0-9]+\.core$')"
+rm -rf "$tmp/dumper" "$tmp/copying"
 # core pull: the cores in dumper's directory that no run kept (a program started by hand, a child of
 # a run's program), each removed from QNX once it is kept.
 rm -rf "$home/cores" "$tmp/dumper"
@@ -938,6 +969,14 @@ pull relative.core
 check "core pull: a relative path: 1" "1 1" "$status $(grep -c 'needs an absolute path' "$tmp/err")"
 pull
 check "core pull: nothing there" "0 1" "$status $(grep -c 'no core files in /data/var/dumper' "$tmp/err")"
+# A core that a run (or another pull) takes between the listing and the copy is theirs: neither kept
+# twice nor a failure.
+echo g > "$tmp/dumper/race-77.core"
+echo h > "$tmp/dumper/other-78.core"
+FAKE_CORE_VANISH=race-77.core pull --json
+check "core pull racing a run: not a failure" "0 true 0" "$status $(json_field ok) $(perl -MJSON::PP -e 'local $/; print scalar @{JSON::PP->new->decode(<STDIN>)->{failed}}' < "$tmp/out")"
+check "core pull racing a run: the other core is kept, the raced one isn't" "yes no" \
+  "$([[ "$(core_ids)" == *other-*-78\ * ]] && echo yes || echo no) $([[ "$(core_ids)" == *race-* ]] && echo yes || echo no)"
 # Odd names: a pid with leading zeros is a number; more digits than a pid has stay in the name; a name
 # too long for a file name (macOS allows 255 bytes) gives an id with its first 100 bytes.
 rm -rf "$home/cores"

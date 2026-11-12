@@ -2786,7 +2786,10 @@ core_pull_name() {
 
 # Copies core files from the persistent VM's dumper directory (or the paths given) into the store,
 # each removed from QNX once it is kept: cores from runs are kept already; these are the others, such
-# as a crash of a program started by hand, or a child of a run's program.
+# as a crash of a program started by hand, or a child of a run's program. Each is claimed first by
+# renaming it to <core>.pull, as a run claims its own (<core>.run): a core that a run, or another
+# pull, takes between the listing and the copy is left to it, and isn't a failure. One that can't be
+# kept gets its name back.
 core_pull() {
   local json=0 paths=() arg
   for arg in "$@"; do [[ "$arg" != --json ]] || json=1; done
@@ -2800,8 +2803,12 @@ core_pull() {
   done
   [[ "$(vm_health)" == running ]] ||
     core_error "$json" 126 "no persistent VM is running; start one with qnx-mac vm start (qnx-mac run keeps a crash's core by itself)"
+  # Cores found by listing dumper's directory, rather than named: one gone by the time it is copied
+  # isn't a failure.
+  local listed=0
   if [[ ${#paths[@]} == 0 ]]; then
     local listing name
+    listed=1
     listing="$(vm_ssh "ls $VM_CORE_DIR" </dev/null 2>/dev/null)" ||
       core_error "$json" 126 "couldn't list $VM_CORE_DIR on QNX"
     while IFS= read -r name; do
@@ -2810,22 +2817,34 @@ core_pull() {
   fi
   { mkdir -p "$CORE_STORE" && chmod 700 "$CORE_STORE"; } 2>/dev/null ||
     core_error "$json" 126 "couldn't create the core store $CORE_STORE"
-  local path tmp names pulled="" failed="" result error count=0 failed_count=0
+  local path tmp names pulled="" failed="" result error count=0 failed_count=0 claim code
   for path in ${paths[@]+"${paths[@]}"}; do
     tmp="$(mktemp "$CORE_STORE/.pull.XXXXXX")"
     error=""
-    if ! vm_ssh "cat $(shell_quote "$path")" </dev/null >"$tmp" 2>"$tmp.err"; then
+    claim="$(shell_quote "$path.pull")"
+    code=0
+    vm_ssh "mv -f $(shell_quote "$path") $claim 2>/dev/null || exit 3; exec cat $claim" </dev/null >"$tmp" 2>"$tmp.err" || code=$?
+    if [[ $code == 3 && "$listed" == 1 ]]; then
+      # Taken since the listing, by a run or another pull: theirs.
+      rm -f "$tmp" "$tmp.err"
+      [[ "$json" == 1 ]] || printf 'qnx-mac: %s: taken by a run or another pull meanwhile\n' "$path" >&2
+      continue
+    elif [[ $code == 3 ]]; then
+      error="no such file on QNX"
+    elif [[ $code != 0 ]]; then
       error="couldn't copy it from QNX: $(tail -1 "$tmp.err")"
+      vm_ssh "mv -f $claim $(shell_quote "$path")" </dev/null >/dev/null 2>&1 || true
     else
       names="$(core_pull_name "$path")"
       if result="$(core_store add "$CORE_STORE" "$tmp" "${names%% *}" "${names#* }" "$path" 2>"$tmp.err")"; then
-        vm_ssh "rm -f $(shell_quote "$path")" </dev/null >/dev/null 2>&1 || true
+        vm_ssh "rm -f $claim" </dev/null >/dev/null 2>&1 || true
         pulled+="${pulled:+,}$result"
         count=$((count + 1))
         [[ "$json" == 1 ]] || printf 'qnx-mac: pulled %s as %s\n' "$path" "$(printf '%s' "$result" | sed 's/^{"id":"\([^"]*\)".*/\1/')" >&2
       else
         error="$(tail -1 "$tmp.err")"
         error="${error#qnx-mac: }"
+        vm_ssh "mv -f $claim $(shell_quote "$path")" </dev/null >/dev/null 2>&1 || true
       fi
     fi
     rm -f "$tmp" "$tmp.err"
