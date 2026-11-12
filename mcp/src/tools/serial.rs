@@ -16,13 +16,14 @@ use serde::Deserialize;
 
 use super::jobs::start_and_wait;
 use super::{JobReply, NoParams, advice, default_wait, in_range};
+use crate::cli::CliError;
 use crate::jobs::{JobKind, JobSpec, Slot};
 use crate::limits;
 use crate::paths::Use;
 use crate::schema;
 use crate::serial::{
-    SerialAttached, SerialDetached, SerialInfo, SerialList, SerialRecorded, SerialReplay,
-    SerialReply, SerialReset, SerialStep,
+    ReplayState, SerialAttached, SerialDetached, SerialInfo, SerialList, SerialRecorded,
+    SerialReplay, SerialReply, SerialReset, SerialStep,
 };
 use crate::server::{Outcome, Server, refusal, structured};
 
@@ -267,16 +268,40 @@ impl Server {
             .serial::<T>(command, args, SERIAL_COMMAND_TIMEOUT)
             .await
         {
-            Ok(reply) => {
-                let outcome = if reply.ok {
-                    Outcome::Done
-                } else {
-                    Outcome::Failed
-                };
-                structured(&reply, outcome)
-            }
+            Ok(reply) => answer(&reply),
             Err(error) => refusal(advice::cli(&error)),
         }
+    }
+}
+
+/// A serial command's reply as the tool's result: done, or failed with qnx-mac's error.
+fn answer<T: serde::Serialize>(reply: &SerialReply<T>) -> Result<CallToolResult, ErrorData> {
+    let outcome = if reply.ok {
+        Outcome::Done
+    } else {
+        Outcome::Failed
+    };
+    structured(reply, outcome)
+}
+
+/// What to say when a step didn't finish in time. Trying again would only queue more packets, so
+/// say why it is slow: a replay that is stalled is held back by a program in QNX that isn't reading
+/// the port; otherwise its packets are still going in.
+fn step_timeout_advice(error: &CliError, port: u8, list: Option<&SerialList>) -> String {
+    let state = list
+        .and_then(|list| list.ports.iter().find(|entry| entry.port == port))
+        .and_then(|entry| entry.state);
+    if state == Some(ReplayState::Stalled) {
+        format!(
+            "{error}: the replay into port {port} is stalled, because the program in QNX isn't \
+             reading /dev/ser{port}; the step's packets stay queued and go in when it reads. Don't \
+             step again: start or fix the program that reads the port, then check qnx_serial_list."
+        )
+    } else {
+        format!(
+            "{error}: the step's packets are still going in. Don't step again yet: check \
+             qnx_serial_list, and step once port {port}'s state is waiting_for_step."
+        )
     }
 }
 
@@ -690,7 +715,26 @@ impl Server {
         if !self.vm_running() {
             return refusal(advice::NO_VM);
         }
-        self.serial_call::<SerialStep>("vm serial step", args).await
+        let qnx_mac = &self.context().qnx_mac;
+        match qnx_mac
+            .serial::<SerialStep>("vm serial step", args, SERIAL_COMMAND_TIMEOUT)
+            .await
+        {
+            Err(error @ CliError::TimedOut { .. }) => {
+                let list = qnx_mac
+                    .serial::<SerialList>(
+                        "vm serial list",
+                        words(&["vm", "serial", "list"]),
+                        SERIAL_COMMAND_TIMEOUT,
+                    )
+                    .await
+                    .ok()
+                    .and_then(|reply| reply.result);
+                refusal(step_timeout_advice(&error, params.port, list.as_ref()))
+            }
+            Err(error) => refusal(advice::cli(&error)),
+            Ok(reply) => answer(&reply),
+        }
     }
 }
 
@@ -720,5 +764,28 @@ mod tests {
         assert!(seconds_problem("speed", 0.0, 0.01, 1000.0).is_some());
         assert!(seconds_problem("speed", f64::NAN, 0.01, 1000.0).is_some());
         assert_eq!(seconds_problem("speed", 4.0, 0.01, 1000.0), None);
+    }
+
+    #[test]
+    fn a_step_that_times_out_says_why_instead_of_try_again() -> Result<(), serde_json::Error> {
+        let error = CliError::TimedOut {
+            command: "vm serial step",
+            seconds: 40,
+        };
+        let list: SerialList = serde_json::from_str(
+            r#"{"vm": "running", "devices": [], "ports": [{"port": 5, "guest_device": "/dev/ser5",
+                "driver_device": "/dev/vcon5", "kind": "virtio", "attached": true, "mode": "replay",
+                "file": "/r.pcapng", "state": "stalled"}]}"#,
+        )?;
+        let stalled = step_timeout_advice(&error, 5, Some(&list));
+        assert!(
+            stalled.contains("is stalled, because the program in QNX isn't reading /dev/ser5"),
+            "{stalled}"
+        );
+        for advice in [stalled, step_timeout_advice(&error, 5, None)] {
+            assert!(advice.contains("Don't step again"), "{advice}");
+            assert!(!advice.contains("try again"), "{advice}");
+        }
+        Ok(())
     }
 }

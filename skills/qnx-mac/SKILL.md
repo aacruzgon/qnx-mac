@@ -256,7 +256,8 @@ qnx-mac vm serial step <port> [--packets N | --seconds S] --json
   quiet, `device_state` is `waiting`, and data flows again when it is back.
 - To test without the board: record once (`--record` or `serial record`), then `vm serial replay` it
   into a port before each run. `--step` sends nothing until `vm serial step`, so you can check the
-  program's reaction after each packet. A replay never drops bytes and ends after its last packet
+  program's reaction after each packet; a step that fails with "stalled" means the program isn't
+  reading the port, so fix that rather than stepping again. A replay never drops bytes and ends after its last packet
   (with `--capture`, at `detach`). Recordings are the user's data: write them where the user says,
   never into the repository, and never overwrite one (qnx-mac refuses).
 - A recording or capture that can't be written any more (a full disk) stops while the bridge or

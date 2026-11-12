@@ -667,6 +667,20 @@ check "a stalled replay drops nothing" 614400 "$(wc -c < "$FAKE_DIR/guest/5.in" 
 check "a stalled replay says how long it was held back" yes \
   "$("$qnx_mac" vm serial list --json | perl -MJSON::PP -e 'local $/; my ($p) = grep { $_->{port} == 5 } @{decode_json(<STDIN>)->{ports}}; print $p->{last_replay}{stalled_seconds} > 0.5 ? "yes" : "no: $p->{last_replay}{stalled_seconds}"')"
 
+# A step that a program not reading holds back says so once the replay has been stalled for 5 s,
+# instead of waiting a minute for an answer.
+fresh_guest 5
+touch "$FAKE_DIR/guest/5.stop"
+replay "$tmp/big.pcapng" --port 5 --step
+started=$SECONDS
+step 5 --packets 600
+waited=$((SECONDS - started))
+check "step into a port QNX doesn't read: says the replay is stalled" "1 yes" \
+  "$status $([[ "$(json "$result" error)" == "port 5's replay is stalled: the program in QNX isn't reading /dev/ser5, so the step's packets can't all go in"* ]] && echo yes || echo "no: $(json "$result" error)")"
+check "step into a port QNX doesn't read: within seconds, not a minute" yes "$([[ $waited -le 15 ]] && echo yes || echo "no: ${waited}s")"
+rm "$FAKE_DIR/guest/5.stop"
+"$qnx_mac" vm serial detach 5 --json >/dev/null
+
 # A long recording isn't held in memory: serial info adds it up as it reads, and a replay keeps an
 # index and reads each packet from the file as it plays it. 150,000 packets (16 MB, about 3.5 minutes
 # at 460800 baud) took 140 MB when they were read whole.

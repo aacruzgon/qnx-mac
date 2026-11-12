@@ -96,7 +96,8 @@ Usage:
   qnx-mac vm serial step <port> [--packets <n> | --seconds <s>] [--json]
                                    Send the port's next packet of a --step replay, or n packets,
                                    or s seconds of the recording; returns when they are in the
-                                   port. With --map, each port is stepped on its own
+                                   port. With --map, each port is stepped on its own. Fails
+                                   once the replay has been stalled for 5 s (QNX not reading)
   qnx-mac serial record <device>... --output <file> [options]
                                    Record what serial devices send, without the VM, as pcapng,
                                    until Ctrl-C or --duration; nothing is written to them

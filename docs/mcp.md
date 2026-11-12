@@ -847,7 +847,7 @@ qnx_vm_start"). The types are in `mcp/src/serial.rs`; the goldens are `serial-*.
 | `qnx_serial_record` | `serial record --json --duration` as a [job](#jobs-waiting-within-45-seconds) | `devices` (1 to 8 `/dev/cu.*`), `output` (a new `.pcapng` in a root), `baud?`, `duration_seconds` (1 to 3,600), `labels?`, `wait_seconds`. `qnx_job_cancel` sends SIGTERM, which ends the recording normally: the result has `stopped_by: "signal"` and what was recorded |
 | `qnx_serial_info` | `serial info --json` | `file` (a `.pcapng` in a root) |
 | `qnx_serial_replay` | `vm serial replay --json` | `file`, `port?` or `map?` (`[{interface, port}]`), `interface?`, at most one of `speed?` (0.01 to 1000), `max?`, `step?`, `from_seconds?`, `to_seconds?`, `loop?`, `capture_path?` (a new `.pcapng` in a root) |
-| `qnx_serial_step` | `vm serial step --json` | `port`, `packets?` (1 to 100,000) or `seconds?`; returns once the packets are in the port, within the 40 s a quick command gets |
+| `qnx_serial_step` | `vm serial step --json` | `port`, `packets?` (1 to 100,000) or `seconds?`; returns once the packets are in the port, within the 40 s a quick command gets. A replay that stays stalled for 5 s (the program in QNX isn't reading) fails at once with that reason; past the 40 s, the refusal says whether the port is stalled, and never to try again, which would only queue more packets |
 
 A typical agent loop for a test: `qnx_serial_replay` with `step: true`, `qnx_run` the program in the
 background (a job), then `qnx_serial_step` and read the program's output after each step.

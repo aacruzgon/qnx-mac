@@ -373,9 +373,10 @@ sub listen_ctl {
     return $ctl;
 }
 
-# Sends a request to a helper's control socket and returns its one-line JSON answer.
+# Sends a request to a helper's control socket and returns its one-line JSON answer. While it waits,
+# <check>, if given, is called twice a second and can end the wait by failing with a message.
 sub ctl_request {
-    my ($port, $request, $timeout) = @_;
+    my ($port, $request, $timeout, $check) = @_;
     chdir $serial_dir or fail("can't use $serial_dir: $!");
     my $s = IO::Socket::UNIX->new(Type => SOCK_STREAM, Peer => "$port.ctl")
         or fail("can't reach port ${port}'s helper: $!");
@@ -385,7 +386,10 @@ sub ctl_request {
     while ($answer !~ /\n/) {
         my $left = $end - time;
         fail("port ${port}'s helper didn't answer within ${timeout}s") if $left <= 0;
-        next unless IO::Select->new($s)->can_read($left);
+        unless (IO::Select->new($s)->can_read($left < 0.5 ? $left : 0.5)) {
+            if ($check && defined(my $problem = $check->())) { fail($problem) }
+            next;
+        }
         sysread($s, my $chunk, 65536) or last;
         $answer .= $chunk;
     }
@@ -1451,7 +1455,19 @@ sub cmd_step {
     my $holder = port_holder($port) or fail("nothing is replaying on port $port: start a replay with qnx-mac vm serial replay <file> --step");
     fail("port $port is bridged to $holder->{device}, not replaying") if ($holder->{mode} // '') ne 'replay';
     my $request = defined $seconds ? "step seconds $seconds" : "step packets " . ($packets // 1);
-    my $reply = ctl_request($port, $request, 60);
+    # A step returns once its packets are in the port, which a program that doesn't read never lets
+    # happen: after 5 s of the replay being stalled, say so instead of waiting. The packets stay
+    # queued and go when it reads; another step would only queue more.
+    my $stalled_since;
+    my $reply = ctl_request($port, $request, 60, sub {
+        my $state = read_stats($port)->{state} // '';
+        if ($state ne 'stalled') { undef $stalled_since; return undef }
+        $stalled_since //= time;
+        return undef if time - $stalled_since < 5;
+        return "port ${port}'s replay is stalled: the program in QNX isn't reading " . guest_device($port)
+            . ", so the step's packets can't all go in; they stay queued and go when it reads"
+            . " (qnx-mac vm serial list shows the port's state). Don't step again until it reads";
+    });
     fail($reply->{error} // "port ${port}'s replay gave no answer") unless $reply->{ok};
     done(obj(ok => JSON::PP::true, map { $_ => $reply->{$_} } qw(port sent_packets sent_bytes position_seconds remaining_packets done)),
         "sent $reply->{sent_packets} packets ($reply->{sent_bytes} bytes) into port $port; at "
