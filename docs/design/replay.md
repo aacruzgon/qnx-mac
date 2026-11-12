@@ -8,7 +8,7 @@ nothing about what the bytes mean: raw bytes, which direction they went, and whe
 
 Labels as in [serial-bridge.md](serial-bridge.md): **[tested]** (run on 2026-11-11), **[docs]**,
 **[board]** (run against the real board described in [serial-bridge.md](serial-bridge.md#the-board)),
-**[VM pending]**, **[hardware]**.
+**[VM]** (in a persistent VM, 2026-11-12), **[hardware]**.
 
 ## Contents
 
@@ -36,6 +36,8 @@ Labels as in [serial-bridge.md](serial-bridge.md): **[tested]** (run on 2026-11-
   with `--speed <factor>`, `--max` or `--step`, and `qnx-mac vm serial step` to advance a stepped
   replay.
 - Real time keeps the recorded span to within a few milliseconds and never drifts **[tested]**.
+- End to end: a recording of the real board, replayed into a QNX program at 1×, 4× and full speed,
+  gave it the same 515 frames each time **[VM]**.
 
 ## File format: pcapng
 
@@ -286,4 +288,21 @@ for byte, and `--capture` holds what the program wrote back.
   | `--speed 4`, sleep then wait actively | 0.927 s | 0.44 ms / 0.88 ms | 0.31 ms |
   | `--max` | 0.009 s | n/a | 0.23 ms |
   | `--step`, 40 steps | n/a | n/a | 0.23 ms |
-- Into QNX rather than the echo guest **[VM pending]**.
+- **Into QNX, from the real board** **[VM]**. The bridge recorded A2 while it booted and answered a
+  500 × 200 burst that a QNX program asked for through `/dev/vcon3` (see
+  [serial-bridge.md](serial-bridge.md#spikes-and-how-to-repeat-them)). The recording: 3,133 packets,
+  111,958 bytes from the board and 80 bytes (four commands) to it, the same as the bridge's own
+  counters; the burst in 1,692 packets of exactly 64 bytes, the 115200-baud boot text in packets of
+  1 or 2 bytes; 253 KB on disk for 112 KB of data; read by tcpdump. A player then wrote the first 6 s
+  of packets from the board (3,125 packets, 111,863 bytes) into `/dev/vcon3` while the QNX program
+  read frames:
+
+  | Speed | Played in | Player lateness, median / 99th percentile / worst | QNX read | The 500 replies spanned |
+  | --- | --- | --- | --- | --- |
+  | live | | | 515 frames | 2.338 s from the command |
+  | 1× | 5.466 s for 5.466 s recorded | 0.00 / 4.34 / 15.98 ms | 515 frames | 2.314 s |
+  | 4× | 1.367 s | 0.00 / 0.07 / 8.02 ms | 515 frames | 0.574 s |
+  | as fast as the guest takes it | 0.002 s (into the socket) | | 515 frames | 0.212 s |
+
+  The same 515 frames (14 start-up, 1 acknowledgement, 500 replies) every time, in order, with the
+  replies' timing scaled by the speed. The stepped mode was tested only into the echo guest.

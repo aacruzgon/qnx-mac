@@ -6,7 +6,8 @@ Build Rust programs for QNX 8.0 aarch64le with qnx-mac's toolchain (Homebrew Cla
 the SDP's target files), and run and debug them with `qnx-mac run` and `qnx-mac debug` like C
 programs.
 
-Labels: **[tested]** (run on this Mac on 2026-11-11, command given), **[docs]**, **[VM pending]**.
+Labels: **[tested]** (run on this Mac on 2026-11-11, command given), **[docs]**, **[VM]** (run on QNX in a
+persistent VM on 2026-11-12, with `qnx-mac run` and `qnx-mac debug`).
 
 ## Contents
 
@@ -33,8 +34,12 @@ Labels: **[tested]** (run on this Mac on 2026-11-11, command given), **[docs]**,
 - With `qnx-clang` as the linker instead, `cargo build -Zbuild-std=std,panic_unwind --target
   aarch64-unknown-qnx` builds `std` and a threaded program in 12 to 14 s, with no change to qnx-mac
   **[tested]**. The binary is a QNX aarch64le PIE that needs `libgcc_s.so.1` and `libc.so.6`.
+- On QNX **[VM]**: threads, `Mutex`, `catch_unwind`, panics with exit status 101, `panic = "abort"`
+  (SIGABRT), `cargo test` through the runner (doctests too) and `qnx-mac debug` all work. Backtraces
+  unwind but aren't symbolised: std's backtrace code lacks `target_os = "qnx"`, a one-line gap
+  upstream.
 - Two crates written for `no_std` boards build as dependencies of a `std` program for QNX, and that
-  program's checks pass when built for the Mac **[tested]**; on QNX **[VM pending]**.
+  program's checks pass on the Mac **[tested]** and on QNX **[VM]**. Their own unit tests pass on QNX too.
 - `qnx-mac cargo` wraps cargo: target, `-Zbuild-std`, linker, C compiler and runner set, so that
   `qnx-mac cargo build`, `run` and `test` work, `run` and `test` executing on QNX.
 - One driver change is needed, for crates with C code: the `cc` crate passes
@@ -81,9 +86,9 @@ From `platform-support/nto-qnx.md` **[docs]**, all tier 3:
 
 | Program | What it does | Result |
 | --- | --- | --- |
-| `hello` | prints, 4 named threads summing with `Arc<Mutex>`, `catch_unwind`, an uncaught panic, `Backtrace::force_capture` | built: debug 15 MB, release 586 KB (with 1.99.1), release with `panic = "abort"` 488 KB **[tested]**; on QNX **[VM pending]** |
-| `hwdemo` | uses two `no_std` crates (a COBS framing crate and a positioning crate, MIT/Apache) with their `std` features; encodes and decodes a frame, solves a position, runs the crate's embedded self-test; can read or write frames on a serial device | built; on the Mac: "1 frame decoded", position (1.200, 0.900) Consistent, self-test passed **[tested]**; on QNX **[VM pending]** |
-| the two crates' own tests | `cargo test --no-run --target aarch64-unknown-qnx` | four test binaries built **[tested]**; on QNX **[VM pending]** |
+| `hello` | prints, 4 named threads summing with `Arc<Mutex>`, `catch_unwind`, an uncaught panic, `Backtrace::force_capture` | built: debug 15 MB, release 586 KB (with 1.99.1), release with `panic = "abort"` 488 KB **[tested]**; on QNX all of it works, except that backtraces aren't symbolised (below) **[VM]** |
+| `hwdemo` | uses two `no_std` crates (a COBS framing crate and a positioning crate, MIT/Apache) with their `std` features; encodes and decodes a frame, solves a position, runs the crate's embedded self-test; can read or write frames on a serial device | built; on the Mac: "1 frame decoded", position (1.200, 0.900) Consistent, self-test passed **[tested]**; the same on QNX **[VM]**, and it read and wrote the serial ports and commanded the real board in the [serial-bridge](serial-bridge.md) tests |
+| the two crates' own tests | `cargo test --no-run --target aarch64-unknown-qnx` | four test binaries built **[tested]**; on QNX: the framing crate's 28 unit tests and the positioning crate's 40 pass; its two integration-test binaries fail where they read fixture files (below), and one is slow under emulation **[VM]** |
 | `ccdemo` | a build script compiles C (calls `ChannelCreate`) with the `cc` crate | see [the cc crate](#c-code-in-rust-crates-the-cc-crate) |
 
 The crates were copies in a scratch directory; nothing from them is in this repository.
@@ -108,7 +113,8 @@ Why it works with the driver as it is:
   `/usr/lib/ldqnx-64.so.2`, `--no-rosegment` (which QNX needs) and the SDP's library directories.
 - All six libraries are in the SDP's `aarch64le/lib` **[tested]**; `--as-needed` keeps only
   `libgcc_s.so.1` and `libc.so.6` for these programs **[tested: `llvm-readelf -d`]**. A program using
-  sockets will need `libsocket.so.4` on QNX **[VM pending: whether it is in the image]**.
+  sockets will need `libsocket.so.4` on QNX; it is in the image, and so are `libregex.so.1` and
+  `libfsnotify.so.1` (the image's `system.build`) **[VM]**.
 - Unwinding goes through `libgcc_s.so.1`, not the driver's static `-lgcc_eh`, because of
   `-nodefaultlibs`.
 
@@ -196,39 +202,63 @@ Runs cargo with:
 ## Running, testing and debugging
 
 - **Run**: `qnx-mac run target/aarch64-unknown-qnx/debug/hello`, or `qnx-mac cargo run`. Debug
-  binaries are about 15 MB (the debug information of `std`), which deploys over SSH to the persistent
-  VM in about a second per 15 MB **[VM pending: the time]**.
-- **cargo test**: the runner runs each test binary with `qnx-mac run`. With the persistent VM up that
+  binaries are about 15 MB (the debug information of `std`); `qnx-mac run` of one into the persistent
+  VM reported 0.6 s **[VM]**.
+- **cargo test**: the runner runs each test binary with `qnx-mac run`. Plain `cargo test --target
+  aarch64-unknown-qnx -Zbuild-std=std,panic_unwind` with `CARGO_TARGET_AARCH64_UNKNOWN_QNX_RUNNER="qnx-mac
+  run --"` ran the framing crate's unit tests on QNX (28 passed) and then its doctest, compiled for
+  QNX and run through the same runner (1 passed) **[VM]**. With the persistent VM up that
   is a deploy per binary; without it, a QEMU boot per binary (a minute or more each), so `qnx-mac
   cargo test` says to start the VM when it isn't running.
   - Tests that read files by `CARGO_MANIFEST_DIR` (an absolute Mac path compiled into the binary) fail
     on QNX: the path doesn't exist there. One of the spike's crates does this in two of its test
-    binaries **[VM pending: the failure]**. Such tests need the file passed with `--file` and the path
+    binaries, and on QNX those tests fail with `NotFound` ("No such file or directory"): one fixture
+    test of nine in one binary, four in the other **[VM]**. The rest of the first passed; the rest of
+    the second, heavy numerical tests in a debug build under CPU emulation, were still running at
+    `run`'s 300 s limit, so slow tests want `--release` and a longer `--timeout`. Such tests need the file passed with `--file` and the path
     taken from the environment or arguments; `qnx-mac cargo test` can't fix that alone.
-  - Doctests for a cross target need cargo's `-Zdoctest-xcompile` or its stabilised form, and run
-    through the runner **[not tried]**.
+  - Doctests: cross-compiled and run through the runner with no extra flag on this toolchain
+    (nightly-2026-11-06) **[VM]**.
 - **Environment**: `qnx-mac run` passes no environment variables from the Mac, so `RUST_BACKTRACE=1`
   can't be set from outside today. `qnx-mac run --env NAME=VALUE` (repeatable, also on `debug`) is a
   small addition that Rust programs want for backtraces and `RUST_LOG`; until then a program can call
   `Backtrace::force_capture()`.
-- **Debug**: `qnx-mac debug target/.../hello` with the SDP's GDB 14.2, which has Rust support built
-  in **[VM pending]**. For Rust's pretty-printers (`Vec`, `String`, `HashMap` shown by contents),
-  `qnx-mac debug` mounts the toolchain's `lib/rustlib/etc` read-only into the GDB container and
-  sources `gdb_load_rust_pretty_printers.py`, which the toolchain ships **[tested: present in
-  nightly-2026-11-06]**; whether they load in the SDP's GDB's Python is **[VM pending]**.
+- **Backtraces aren't symbolised on QNX 8.0.** A captured backtrace on QNX listed 18 frames, every
+  one `<unknown>` **[VM]**: unwinding works, symbol lookup doesn't. The cause is in std's copy of
+  backtrace-rs (`library/backtrace/src/symbolize/gimli.rs` in `rust-src`): it finds the program's
+  loaded objects through `dl_iterate_phdr` for `target_os = "nto"` (QNX 7.x) but not `"qnx"` (8.0), so
+  8.0 falls through to "no libraries" **[tested: read in nightly-2026-11-06's `rust-src`]**. The fix
+  is one line upstream, in rust-lang/backtrace-rs; until it reaches a toolchain, `qnx-mac debug` gives
+  symbolised stacks. qnx-mac can't work around it without patching std.
+- **Debug**: `qnx-mac debug target/.../hello` works with the SDP's GDB 14.2, which has Rust support
+  built in **[VM]**: GDB said "currently rust"; a breakpoint by `file:line` inside a thread's closure
+  stopped "Thread 3 "worker-1" hit Breakpoint 2, hello::main::{closure#0}::{closure#0}"; `info
+  threads` showed the four workers by name with their frames; `bt` gave symbolised Rust and std
+  frames; locals printed (`print sum`, `print i`); `next` stepped; a second breakpoint after the joins
+  was hit; the program ran to "exited normally".
+- **Pretty-printers.** Without them, a `Vec` or an `Arc` prints as its raw fields. GDB warns "Missing
+  auto-load script ... .debug_gdb_scripts", because rustc asks for the toolchain's printers, which
+  aren't in the container. With the toolchain's `gdb_load_rust_pretty_printers.py` sourced, the same
+  session printed `args` as `Vec(size=3) = {"/tmp/qnx-mac-.../hello", "a1", "b2"}` and `total` as
+  `Arc(strong=1, weak=0) = {...}` **[VM]**; the SDP's GDB has Python 3.13.7, and the script registers 18
+  Rust printers in it. For that, the scripts must be visible in the GDB container: `qnx-mac debug`
+  mounts only the program's sources (a copy placed in a new folder outside them wasn't visible), so
+  the design adds a read-only mount of `20 20 12 61 79 80 81 701 33 98 100 204 250 395 398 399 400rustc --print sysroot)/lib/rustlib/etc` and sources the
+  script when the program's DWARF says it is Rust (`DW_LANG_Rust`), or always (it does nothing for C).
 
 ## What works and what doesn't
 
 | Area | Status |
 | --- | --- |
 | `std` builds for `aarch64-unknown-qnx` with qnx-mac's linker | works **[tested]** |
-| Threads, `Mutex`, named threads | builds **[tested]**; runs **[VM pending]** |
-| Panics: unwinding, `catch_unwind`, an uncaught panic's exit status | builds **[tested]**; runs **[VM pending]** |
-| `panic = "abort"` | builds **[tested]**; runs **[VM pending]** |
-| Backtraces | `default-uwtable` and `--eh-frame-hdr` are there **[tested]**; symbolised output **[VM pending]** |
+| Threads, `Mutex`, named threads | work on QNX: four named threads, joined, results summed **[VM]** |
+| Panics: unwinding, `catch_unwind`, an uncaught panic's exit status | work: `catch_unwind` caught a panic, an uncaught one printed its message and exited 101, in debug and in release built with 1.99.1 **[VM]** |
+| `panic = "abort"` | works: the panic message, then SIGABRT, `run`'s exit status 134 **[VM]** |
+| Backtraces | unwind (18 frames) but print `<unknown>` for every frame: std's backtrace code doesn't look up symbols on `target_os = "qnx"` yet **[VM]**; GDB gives symbolised stacks |
 | Thread-locals | the target says `has-thread-local: false`, so `thread_local!` uses the slower pthread-key path; works, slower **[docs]** |
-| `no_std` crates as dependencies | build and pass on the Mac **[tested]**; on QNX **[VM pending]** |
-| `cargo test` on QNX | test binaries build **[tested]**; run through the runner **[VM pending]** |
+| `no_std` crates as dependencies | build and pass, on the Mac **[tested]** and on QNX **[VM]** |
+| `cargo test` on QNX | runs through the `qnx-mac run --` runner, unit tests and doctests **[VM]**; tests that read files by `CARGO_MANIFEST_DIR` fail |
+| `qnx-mac debug` | works, including threads and Rust names **[VM]**; pretty-printers need the toolchain's scripts mounted |
 | C through `cc` | needs the driver change, or `CRATE_CC_NO_DEFAULTS=1` today **[tested]** |
 | `x86_64-pc-qnx` | out of scope: qnx-mac builds aarch64le only |
 
@@ -267,4 +297,5 @@ do for any cargo build: the tool descriptions say so. The resulting binaries go 
 1. Nightly or `RUSTC_BOOTSTRAP=1` on the project's release (above)?
 2. Should `qnx-mac doctor` check for a Rust toolchain with `rust-src`, as a `warn` rather than a
    `fail`?
-3. Results on QNX: threads, panics, backtraces, `cargo test`, debugging **[VM pending]**.
+3. Backtrace symbols on QNX 8.0: report the missing `target_os = "qnx"` to rust-lang/backtrace-rs (a
+   one-line change), or wait for it? Until then `qnx-mac debug` is the way to a symbolised stack.

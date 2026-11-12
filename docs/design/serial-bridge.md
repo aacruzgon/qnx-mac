@@ -11,7 +11,7 @@ Every claim is labelled:
 
 - **[tested]**: run on this Mac on 2026-11-11, with the command or spike named;
 - **[docs]**: from the documentation cited, not run;
-- **[VM pending]**: needs the persistent VM, not run yet;
+- **[VM]**: run in a persistent VM on 2026-11-12, with the spike's patched copy of qnx-mac;
 - **[board]**: run on 2026-11-11 against one real board (see [The board](#the-board));
 - **[hardware]**: needs a real device and still untested (only the Mac sleeping or a hub resetting is left).
 
@@ -37,8 +37,9 @@ Every claim is labelled:
 
 - At `qnx-mac vm start`, QEMU gets a fixed set of serial ports, each backed by a Unix socket in
   `$QNX_MAC_HOME/vm/persistent/serial/`. QNX drives them with the SDP's own drivers: the second PL011
-  UART (`devc-serpl011`) as `/dev/ser2`, and virtio consoles (`devc-virtio`) as `/dev/ser3` to
-  `/dev/ser8`.
+  UART (`devc-serpl011`) as `/dev/ser2`, and virtio consoles (`devc-virtio`) as `/dev/vcon3` to
+  `/dev/vcon8`. Both work in the VM; the virtio ports are lossless and fast, the UART drops bytes
+  above about 100 KB/s.
 - `qnx-mac vm serial attach /dev/cu.X` starts a small Perl helper on the Mac that opens the device,
   sets its baud rate and raw mode, and copies bytes between the device and one of those sockets.
   Unplugging the device and plugging it back in doesn't disturb the guest: `/dev/serN` stays, goes
@@ -49,8 +50,11 @@ Every claim is labelled:
   DTR and RTS as macOS sets them; `--reset` reboots the board on purpose with a sequence that was
   tested. `TIOCEXCL` keeps every other program out ("Resource busy"). The firmware's stream runs at
   460800 baud and reaches the Mac in 64-byte USB packets 1 to 2 ms apart.
-- Fallback if `devc-virtio` doesn't work with QEMU's virtio console: a pseudo-terminal in QNX
-  carried over SSH, with no change to QEMU or the image.
+- End to end with the real board: its start-up and a 500-reply burst it sent on a QNX program's
+  command reached that program through the bridge and `/dev/vcon3`, complete; the recording,
+  replayed, gave the program the same 515 frames at 1×, 4× and full speed ([replay.md](replay.md)).
+- A fallback for when the virtio consoles can't be used, a pseudo-terminal in QNX carried over SSH,
+  is described but wasn't needed.
 
 ## Sources and versions
 
@@ -116,13 +120,18 @@ at run time is only the Mac side: which helper, if any, is connected to each por
   | `virtio-blk-device` | 31 | `0xa003e00` | 79 | `devb-virtio` (matches the image's `smem=0xa003e00,irq=79`) |
   | `virtio-net-device` | 30 | `0xa003c00` | 78 | the network |
   | `virtio-rng-device` | 29 | `0xa003a00` | 77 | `random` (matches `devr-virtio.so:mem=0xa003a00`) |
-  | 1st `virtio-serial-device` | 28 | `0xa003800` | 76 | `/dev/ser3` |
-  | 2nd `virtio-serial-device` | 27 | `0xa003600` | 75 | `/dev/ser4` |
-  | ... `k`-th | `29 - k` | `0xa003a00 - 0x200·k` | `77 - k` | `/dev/ser(k+2)` |
+  | 1st `virtio-serial-device` | 28 | `0xa003800` | 76 | `/dev/vcon3` |
+  | 2nd `virtio-serial-device` | 27 | `0xa003600` | 75 | `/dev/vcon4` |
+  | ... `k`-th | `29 - k` | `0xa003a00 - 0x200·k` | `77 - k` | `/dev/vcon(k+2)` |
 
   (`info qtree` in QEMU's monitor, with two `virtio-serial-device` each holding one `virtconsole`.)
   One `virtconsole` per `virtio-serial-device` keeps one port per transport, which is what a QNX
   driver instance takes.
+- **Each `virtconsole` must name its bus** **[tested]**. Without `bus=`, QEMU puts every
+  `virtconsole` on the *first* `virtio-serial-device`, as its ports 0, 1, 2 and so on, and leaves the
+  others empty (`info qtree`). In the VM that made `/dev/vcon3` work and `/dev/vcon4` to `/dev/vcon8`
+  silent. So each device gets an id and its console names it:
+  `-device virtio-serial-device,id=vsN -device virtconsole,chardev=qserN,bus=vsN.0`.
 
 The addresses depend on the order of `-device` options, so the implementation keeps the existing
 three first and appends the serial devices after them, and a test checks the order (see
@@ -141,8 +150,19 @@ three first and appends the serial devices after them, and a test checks the ord
   instead of PCI; it takes `-u`, `-E`, `-F`, but not `-b`, `-o` or `-c` (`use devc-virtio`).
   Libraries: `libsecpol.so.1`, `libpci.so.3.0`, `libc.so.6`, `libgcc_s.so.1`, all already in the
   image's IFS. The binary itself must be added to the image.
-- Whether `devc-virtio` works with QEMU's `virtio-serial-device` (its usage text's example is a QNX
-  hypervisor `vdev virtio-console`) **[VM pending]**. This is the main thing the VM spike settles.
+- **Both work in the VM** **[tested]**. `devc-serpl011 -u2` gives `/dev/ser2`. Each `devc-virtio`
+  found its device ("Found MMIO device, version 0.9.5 at location 0xa003800", in `slog2info`), but it
+  names its device **`/dev/vconN`**, not `/dev/serN`: `/dev/vcon3` to `/dev/vcon8`. A program takes the
+  path as an argument anyway; links named `/dev/serN` are possible (`ln -sP`) but weren't tried.
+- **`devc-virtio` must run with its flow control on**, the default, so not with `-F` **[tested]**.
+  With `-F`, once its input buffer (`-I`, 2,048 bytes by default) filled, the port stopped for good:
+  a reader got the first 2,048 bytes (or 65,408 with `-I 65536`) and then nothing, and the port
+  stayed dead until the driver was restarted. With flow control on, the same tests passed. With nobody
+  reading, QEMU stopped taking data after 272 KB, so the bridge sees the backpressure. A reader started
+  later got every byte, and the port went on working.
+- `devc-serpl011` behaves like a real UART without flow control, with `-F` or without **[tested]**.
+  QEMU's PL011 doesn't pass the driver's flow control on, so the socket keeps taking data and the
+  guest drops what it can't take: nothing is ever stuck, but bytes are lost under overload (below).
 
 ### What changes in qnx-mac
 
@@ -152,17 +172,21 @@ three first and appends the serial devices after them, and a test checks the ord
 
    ```sh
    devc-serpl011 -E -F -u2 0x9040000,40
-   devc-virtio -E -F -u3 0xa003800,76
-   devc-virtio -E -F -u4 0xa003600,75
+   devc-virtio -E -u3 0xa003800,76       # no -F: see above
+   devc-virtio -E -u4 0xa003600,75
    ...                                   # through -u8 0xa002e00,71
    ```
+
+   **[tested: all seven started at boot from `post_start.custom` and showed in `pidin`]**
 
    Both change the image's fingerprint (`vm_fingerprint` hashes the snippets), so the first `vm start`
    after the change rebuilds the image once, as any snippet change does.
 3. `vm_start_qemu` runs QEMU in `$VM_P` (`cd "$VM_P"` in its subshell) and adds, for port 2,
    `-chardev socket,id=qser2,path=serial/2.sock,server=on,wait=off -serial chardev:qser2`, and for
    ports 3 to 8,
-   `-chardev socket,id=qserN,path=serial/N.sock,server=on,wait=off -device virtio-serial-device -device virtconsole,chardev=qserN`.
+   `-chardev socket,id=qserN,path=serial/N.sock,server=on,wait=off -device virtio-serial-device,id=vsN -device virtconsole,chardev=qserN,bus=vsN.0`.
+   With those, `vm start` (image build included) took 16.5 s, and the seven sockets appeared
+   **[tested]**.
    - The path is **relative** because macOS limits a Unix socket's path to 104 bytes **[tested]**:
      QEMU refused `path=<138-byte absolute path>` ("UNIX socket path ... is too long. Path must be
      less than 104 bytes"), and so did Perl's `connect` on the client side. `QNX_MAC_HOME` can be
@@ -178,11 +202,26 @@ three first and appends the serial devices after them, and a test checks the ord
 
 ### What a program sees
 
-- `/dev/ser2` (a UART driver) and `/dev/ser3` to `/dev/ser8` (virtio consoles), all io-char devices
-  in raw mode, without flow control. They exist whether or not anything is attached on the Mac.
-- With nothing attached: reads block (no data arrives) and writes are thrown away by QEMU's socket
-  chardev, so a program that writes doesn't hang **[docs: QEMU drops data written to an unconnected
-  socket chardev; VM pending]**.
+- `/dev/ser2` (a UART driver) and `/dev/vcon3` to `/dev/vcon8` (virtio consoles), all io-char devices
+  in raw mode. They exist whether or not anything is attached on the Mac.
+- With nothing attached, writes return at once and QEMU throws the bytes away. A program wrote
+  200,000 bytes to `/dev/ser2` in 0.17 s and to `/dev/vcon3` in 0.05 s, and a Mac reader attached
+  afterwards received none of them **[tested]**. Reads wait.
+- Bytes sent while no program reads are kept for the next reader, up to a limit: the driver's input
+  buffer (2 KB) on `/dev/ser2`, about 272 KB (QEMU's queue) on a virtio port **[tested]**. A program
+  that wants only fresh data flushes its input when it opens the port (`tcflush(fd, TCIFLUSH)`) **[not
+  tried]**.
+- Throughput **[tested, in the VM under emulation, Rust `read`/`write` loops in QNX, a Perl writer or
+  reader on the Mac side of the socket]**:
+
+  | Direction | `/dev/ser2` (PL011) | `/dev/vconN` (virtio) |
+  | --- | --- | --- |
+  | Mac to QNX, paced at 46,080 bytes/s (a 460800-baud board) | 400,000 of 400,000 bytes, 46,090 bytes/s | 400,000 of 400,000 bytes, 45,000 bytes/s |
+  | Mac to QNX, as fast as possible | about 103 KB/s; 0.8 to 2.5 % lost to overruns | 2 MB at 3 to 4.5 MB/s, nothing lost |
+  | QNX to Mac, as fast as possible | 2 MB at 795 KB/s, nothing lost | 2 MB at 4 MB/s, nothing lost |
+
+  So the virtio ports are the ones for boards; `/dev/ser2` keeps up with one 460800-baud board but
+  drops bytes beyond about 100 KB/s, and is for a program that needs a real UART driver.
 - `tcsetattr()` succeeds and changes the QNX driver's line discipline (raw, canonical, echo), but the
   baud rate, parity and stop bits a program sets **do not reach the Mac device**: a socket has no
   line settings. The Mac side sets them (`attach --baud`). The program must still set raw mode, as on
@@ -270,7 +309,7 @@ running: with it stopped, `ports` is empty and `vm` says so.
 {"ok": true, "vm": "running",
  "ports": [
   {"port": 2, "guest_device": "/dev/ser2", "kind": "uart", "attached": false},
-  {"port": 3, "guest_device": "/dev/ser3", "kind": "virtio", "attached": true, "mode": "bridge",
+  {"port": 3, "guest_device": "/dev/vcon3", "kind": "virtio", "attached": true, "mode": "bridge",
    "device": "/dev/cu.usbserial-0001", "baud": 921600, "pid": 41235, "attached_at": "2026-11-11T22:50:03Z",
    "device_state": "open", "bytes_to_vm": 18342, "bytes_to_device": 96, "dropped_to_vm": 0,
    "dropped_to_device": 0, "reopens": 1, "record": "/Users/me/recordings/a0.pcapng"}],
@@ -284,7 +323,7 @@ the same process-id-and-start-time check as `qemu_is_alive`.
 ### `qnx-mac vm serial attach <device> [--port N] [--baud B] [--record FILE] [--reset] [--json]`
 
 ```json
-{"ok": true, "port": 3, "guest_device": "/dev/ser3", "kind": "virtio", "device": "/dev/cu.usbserial-0001",
+{"ok": true, "port": 3, "guest_device": "/dev/vcon3", "kind": "virtio", "device": "/dev/cu.usbserial-0001",
  "baud": 460800, "pid": 41235, "record": null, "reset": false, "device_state": "open"}
 ```
 
@@ -334,7 +373,10 @@ that [replay](replay.md#how) uses for steps.
 Each board is its own `attach`, its own helper and its own port: six boards fill ports 3 to 8 and
 leave `/dev/ser2`. At 460800 baud the board sent a 500-reply burst at the line's full rate, 46,139
 bytes/s for 107,513 bytes, with no reply missing **[board]**; six such boards would be about 280 KB/s.
-Whether the emulated VM keeps up with that, and how much CPU the helpers take, is **[VM pending]**.
+In the VM, six paced streams of 46,080 bytes/s into `/dev/vcon3` to `/dev/vcon8` at once, read by six
+QNX programs, all arrived complete: 368,640 bytes each in 8.0 s. QEMU used about 160 % of a Mac core
+meanwhile, against 1.5 % idle **[tested]**. The helpers' own CPU wasn't measured: the spike's Mac side
+was six Perl writers, not bridges.
 
 ### Hot-plugging
 
@@ -462,8 +504,9 @@ the Mac.
 
 ## Fallback: a pseudo-terminal in QNX over SSH
 
-If `devc-virtio` can't drive QEMU's virtio console **[VM pending]**, `/dev/ser2` (the PL011) still
-gives one real port. For more than one board, without changing QEMU or the image:
+Not needed: `devc-virtio` drives QEMU's virtio consoles **[VM]**. Kept for a QNX image without
+`devc-virtio`, or a guest where the virtio ports can't be added: `/dev/ser2` (the PL011) still gives
+one real port. For more than one board, without changing QEMU or the image:
 
 - qnx-mac builds a small relay for QNX with its own `qnx-clang`, `libexec`-side source, deployed into
   the VM like a run's program. On QNX it opens a pseudo-terminal pair (`devc-pty` is in the image:
@@ -511,9 +554,11 @@ In a new `tests/serial-host.sh` (fake QEMU, no QNX) and in `tests/vm-tests.sh` (
   - a long `QNX_MAC_HOME` (over 104 bytes) works, because the paths are relative;
   - `serial/` is mode 700;
   - the QEMU command line has the serial devices after blk, net and rng (the slot order).
-- **Real QNX** (`tests/vm-tests.sh`): `/dev/ser2` to `/dev/ser8` exist; a program reads frames sent
-  from a fake device on each kind of port and writes back; with nothing attached a program's write
-  returns; `vm stop` leaves no helper and no `serial/`.
+- **Real QNX** (`tests/vm-tests.sh`): `/dev/ser2` and `/dev/vcon3` to `/dev/vcon8` exist; a program
+  reads data sent from a fake device on **every** port, so that a console on the wrong bus is caught;
+  a program writes back; with nothing attached a program's write returns; a virtio port filled with
+  nobody reading still works for the next reader (the flow-control case); `vm stop` leaves no helper
+  and no `serial/`.
 - **With a real board, opt-in** (`QNX_MAC_TEST_SERIAL_BOARD=/dev/cu.X /bin/bash tests/serial-board.sh`,
   skipped otherwise; never run in CI): `TIOCEXCL` refuses a second open; attach without `--reset`
   doesn't reboot an ESP32-style board (its ROM's `rst:` line at 115200 doesn't appear); `--reset`
@@ -533,16 +578,18 @@ with JSON and usage text (medium), the tests (medium), MCP tools (small).
 
 ## Open questions
 
-1. Does `devc-virtio` drive QEMU's `virtio-serial-device` and `virtconsole` over MMIO? **[VM pending]**
-   If not: one UART plus the SSH fallback.
-2. Does a program's write to an unattached port return at once? **[VM pending]**
-3. Throughput and CPU with six ports busy under TCG emulation. **[VM pending]**
+1. Name the virtio ports `/dev/vconN`, as the driver does, or add `/dev/serN` links? (Not tried.)
+2. The helpers' own CPU with six boards attached, measured with the real helper.
+3. `tcflush` on a virtio port, to drop what was kept while nobody read.
 4. Does the Mac sleeping, or a USB hub resetting, look like an unplug? **[hardware]**
 5. Do the other five boards behave like this one? Same model, so probably; the opt-in board test
    checks each.
 6. Seven fixed ports, or a `vm start --serial-ports N` option (which changes the image fingerprint)?
 7. Should `attach` accept a USB serial number (or vendor, product and location for chips without one)
    instead of a path?
+
+Answered in the VM: `devc-virtio` drives QEMU's virtio consoles (as `/dev/vconN`, with flow control on, each
+console on its own bus); a write with nothing attached returns; throughput and CPU with six ports.
 
 Answered by the board tests: open and close don't reset the board, and which line changes do;
 `TIOCEXCL` works and gives "Resource busy"; rates above 921600 and non-standard rates need
@@ -592,3 +639,22 @@ commands below are enough to repeat them.
 
 The board was left running its firmware (it answered an echo after the last test), with no process
 holding the port.
+- **The VM** (2026-11-12): a second persistent VM in a scratch `QNX_MAC_HOME`, from a scratch copy of
+  `bin/qnx-mac` with the snippets and QEMU options of [What changes in qnx-mac](#what-changes-in-qnx-mac),
+  stopped afterwards. In QNX, a Rust program (`read` decodes frames; `drain` and `blast` count bytes;
+  `burst` sends the board's link-test command and counts the replies) run with `qnx-mac run`; on the
+  Mac, the prototype bridge and fake board, or Perl readers and writers on the sockets:
+  - `ls /dev`, `pidin`, `slog2info`: the drivers, `/dev/ser2`, `/dev/vcon3` to `/dev/vcon8`;
+  - 200 frames from the fake board through the bridge into `/dev/ser2` and `/dev/vcon3`: all 200;
+  - 1,000 bytes into each virtio socket: only `/dev/vcon3` at first (the consoles on one bus), all six
+    after adding `bus=`;
+  - each driver restarted by hand with other options for the flow-control tests (started with its
+    output redirected: one started over `vm shell` without that kept the SSH session open);
+  - the throughput table above, and six ports at once;
+  - **the board end to end**: the bridge attached A2 to port 3 with the reset sequence and recorded
+    it; the QNX program read the board's 14 start-up frames (and skipped 661 segments of its
+    115200-baud boot text), then sent a 500 × 200 burst command, which came back complete: 500
+    replies, no gaps, 107,513 bytes at 45,985 bytes/s, the first 11.9 ms after the program wrote the
+    command (2 to 3 ms for an echo straight from the Mac);
+  - `vm stop` with the bridge attached to A2: the bridge saw the socket close and exited, A2 was free
+    (`lsof`), `serial/` was empty, no QEMU left.

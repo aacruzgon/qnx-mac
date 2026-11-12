@@ -5,21 +5,22 @@ devices plugged into the Mac, and be written in Rust. None is implemented yet.
 
 | Document | Feature | Size |
 | --- | --- | --- |
-| [serial-bridge.md](serial-bridge.md) | `qnx-mac vm serial`: a Mac serial device (`/dev/cu.*`) as `/dev/serN` in the persistent VM, through QEMU socket chardevs and a Mac-side helper that survives unplugging | large |
+| [serial-bridge.md](serial-bridge.md) | `qnx-mac vm serial`: a Mac serial device (`/dev/cu.*`) as a serial port (`/dev/ser2`, `/dev/vcon3` to `/dev/vcon8`) in the persistent VM, through QEMU socket chardevs and a Mac-side helper that survives unplugging | large |
 | [replay.md](replay.md) | Recording a device's traffic as pcapng, and playing it back into a VM port in real time, faster, or a step at a time | medium |
 | [rust.md](rust.md) | `qnx-mac cargo`: Rust's `aarch64-unknown-qnx` target built with `-Zbuild-std`, linked by `qnx-clang`, run and tested on QNX | medium |
 
 Each claim in them is labelled **[tested]** (run on 2026-11-11, with the command), **[docs]**,
-**[board]** (run against one real ESP32 board with a CP2104, lent by the owner), **[VM pending]**
-(needs the persistent VM, not yet run) or **[hardware]** (needs a real device and still untested).
+**[board]** (run against one real ESP32 board with a CP2104, lent by the owner), **[VM]** (run in a
+persistent VM on 2026-11-12) or **[hardware]** (needs a real device and still untested).
 
 The order to build them: the serial ports in the VM and the bridge, then recording and replay,
 which reuse the bridge's helper; Rust is independent of both.
 
 ## Decisions for the owner
 
-1. **Serial ports**: seven fixed ports (`/dev/ser2` a UART, `/dev/ser3` to `/dev/ser8` virtio
-   consoles), or a `vm start --serial-ports N` option?
+1. **Serial ports**: seven fixed ports (`/dev/ser2` a UART, `/dev/vcon3` to `/dev/vcon8` virtio
+   consoles), or a `vm start --serial-ports N` option? And keep the virtio ports' own `/dev/vconN`
+   names, or add `/dev/serN` links?
    ([serial-bridge.md](serial-bridge.md#open-questions))
 2. **MCP and hardware**: list the serial tools by default, or only when the server is started with
    `--allow-serial`, like `--allow-vm-shell`? They are the only tools that touch the user's own
@@ -37,17 +38,29 @@ which reuse the bridge's helper; Rust is independent of both.
    nightly (recommended), or require a pinned nightly? ([rust.md](rust.md#toolchain-nightly-or-a-stable-release))
 7. **`qnx-mac run --env`**: add it (Rust programs want `RUST_BACKTRACE`), on `run` and `debug`?
    ([rust.md](rust.md#running-testing-and-debugging))
+8. **Rust backtraces**: std doesn't symbolise backtraces on QNX 8.0 (`target_os = "qnx"` is missing
+   from one list in backtrace-rs). Report it upstream with the one-line fix? ([rust.md](rust.md#running-testing-and-debugging))
 
 ## Open questions
 
-Needing the persistent VM (the next spike):
+Answered in the VM ([serial-bridge.md](serial-bridge.md#guest-side-the-serial-ports-in-qnx),
+[rust.md](rust.md#what-works-and-what-doesnt)):
 
-- Does `devc-virtio` drive QEMU's `virtio-serial-device` over MMIO? If not, the design falls back to
-  one UART plus a pseudo-terminal over SSH. ([serial-bridge.md](serial-bridge.md#fallback-a-pseudo-terminal-in-qnx-over-ssh))
-- Does a program's write to an unattached port return at once?
-- Throughput and CPU with several ports busy under emulation.
-- Rust on QNX: threads, panics and exit statuses, backtraces, `cargo test` through the runner,
-  `qnx-mac debug` with Rust's pretty-printers.
+- `devc-virtio` drives QEMU's virtio consoles, as `/dev/vcon3` to `/dev/vcon8`, provided each
+  console names its own bus and the driver keeps its flow control on (with `-F` a full buffer
+  stops the port for good). The SSH fallback isn't needed.
+- A write with nothing attached returns at once; QEMU throws the bytes away.
+- Throughput: virtio ports lossless at 3 to 4.5 MB/s; the PL011 drops bytes above about 100 KB/s;
+  six paced boards at once arrived complete, with QEMU at about 160 % of a core.
+- Rust on QNX: threads, panics (101), `panic = "abort"` (134), `cargo test` and doctests through the
+  runner, `qnx-mac debug` with pretty-printers once their scripts are mounted. Backtraces aren't
+  symbolised.
+- End to end with the real board: bridged into QNX, recorded, replayed at 1×, 4× and full speed,
+  with the same 515 frames each time.
+
+Still open, needing the VM:
+
+- The real helper's CPU with six boards; `tcflush` on a virtio port.
 
 Needing a real device, untested:
 
@@ -62,5 +75,4 @@ or after the USB location when the chip has none.
 
 Not tried:
 
-- Doctests for the cross target (`-Zdoctest-xcompile`).
 - Wireshark and `editcap` on the recordings (only tcpdump was available).
