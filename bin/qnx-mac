@@ -90,8 +90,8 @@ Usage:
                                    claude-desktop, vscode, zed
       --scope user|project         The user's configuration (default) or the current project's
       --root <dir>                 As for serve; Claude Desktop needs one
-      --allow-vm-shell, --allow-gdb-console
-                                   As for serve
+      --allow-vm-shell, --allow-gdb-console, --max-sessions <n>, --max-runs <n>,
+      --session-idle-timeout <t>   As for serve, written into the entry
       --print                      Print what would be written, and write nothing
       --force                      Replace a qnx-mac entry that something else wrote
   qnx-mac container <command> [args...]

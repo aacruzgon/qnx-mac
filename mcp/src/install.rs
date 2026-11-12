@@ -227,6 +227,10 @@ pub fn entry(
     if options.gdb_console == OptIn::Enabled {
         args.push("--allow-gdb-console".into());
     }
+    for (option, value) in &options.limits {
+        args.push((*option).to_owned());
+        args.push(value.clone());
+    }
     let mut vars = vec![("PATH".to_owned(), entry_path(env))];
     vars.extend(env.qnx_mac_vars.iter().cloned());
     Ok((
@@ -913,6 +917,7 @@ mod tests {
             gdb_console: OptIn::Disabled,
             output: Output::Write,
             replace: Replace::OwnOnly,
+            limits: Vec::new(),
         }
     }
 
@@ -1084,6 +1089,28 @@ mod tests {
 
     /// A configuration kept in a dotfiles checkout and linked into place: the file the link leads
     /// to gets the entry, with its backup beside it, and the link stays a link.
+    #[test]
+    fn serve_s_limits_reach_the_entry() {
+        let s = scratch();
+        let mut options = options(&s, Client::ClaudeDesktop);
+        options.limits = vec![
+            ("--max-sessions", "3".to_owned()),
+            ("--session-idle-timeout", "2h".to_owned()),
+        ];
+        install(&s, &options).unwrap();
+        let args = &read_json(&desktop_file(&s))["mcpServers"]["qnx-mac"]["args"];
+        assert_eq!(
+            args.as_array().unwrap().get(4..),
+            Some(
+                serde_json::json!(["--max-sessions", "3", "--session-idle-timeout", "2h"])
+                    .as_array()
+                    .unwrap()
+                    .as_slice()
+            ),
+            "{args}"
+        );
+    }
+
     #[test]
     fn a_linked_file_is_written_where_it_lives_and_the_link_kept() {
         let s = scratch();

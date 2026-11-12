@@ -471,7 +471,8 @@ rebuilds and works without `PATH`.
 qnx-mac-mcp serve --qnx-mac <path> [--root <dir>]... [--allow-vm-shell] [--allow-gdb-console]
                   [--max-sessions <n>] [--max-runs <n>] [--session-idle-timeout <duration>]
 qnx-mac-mcp install --client <client> [--scope user|project] [--root <dir>]...
-                    [--allow-vm-shell] [--allow-gdb-console] [--print] [--force]
+                    [--allow-vm-shell] [--allow-gdb-console] [--max-sessions <n>] [--max-runs <n>]
+                    [--session-idle-timeout <duration>] [--print] [--force]
 ```
 
 - `--root <dir>`: a directory the server may read programs, files and sources from and write build
@@ -480,7 +481,8 @@ qnx-mac-mcp install --client <client> [--scope user|project] [--root <dir>]...
   say how to add one.
 - `--allow-vm-shell`, `--allow-gdb-console`: list the opt-in tools. Off by default.
 - `--max-sessions` (default 2, at most 4), `--max-runs` (default 4, at most 8),
-  `--session-idle-timeout` (default `30m`, humantime-style `30s`, `10m`, `1h`).
+  `--session-idle-timeout` (default `30m`, humantime-style `30s`, `10m`, `1h`). `install` takes
+  them too, checks them as `serve` does, and writes those given into the entry's `args`.
 - Logging: `QNX_MAC_MCP_LOG=error|warn|info|debug|trace` (default `info`), to standard error.
 
 ### What install writes

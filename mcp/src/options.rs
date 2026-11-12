@@ -34,6 +34,9 @@ Usage:
       --root <dir>                 As for serve; written into a user-scope entry (repeatable)
       --allow-vm-shell             As for serve
       --allow-gdb-console          As for serve
+      --max-sessions <n>           As for serve, written into the entry
+      --max-runs <n>               As for serve, written into the entry
+      --session-idle-timeout <t>   As for serve, written into the entry
       --print                      Print what would be written, and write nothing
       --force                      Replace a qnx-mac entry that another program wrote
   qnx-mac-mcp --version            Print the version
@@ -179,6 +182,8 @@ pub struct InstallOptions {
     pub output: Output,
     /// Which entries to replace.
     pub replace: Replace,
+    /// `serve`'s limits to write into the entry, each checked as `serve` checks it.
+    pub limits: Vec<(&'static str, String)>,
 }
 
 /// A command line that can't be used.
@@ -352,6 +357,12 @@ fn parse_serve(mut args: impl Iterator<Item = String>) -> Result<ServeOptions, O
     Ok(options)
 }
 
+/// Records a limit for the entry; given twice, the last one counts, as it would for `serve`.
+fn set_limit(limits: &mut Vec<(&'static str, String)>, option: &'static str, text: String) {
+    limits.retain(|(given, _)| *given != option);
+    limits.push((option, text));
+}
+
 fn parse_install(mut args: impl Iterator<Item = String>) -> Result<InstallOptions, OptionsError> {
     let mut client = None;
     let mut qnx_mac = None;
@@ -364,6 +375,7 @@ fn parse_install(mut args: impl Iterator<Item = String>) -> Result<InstallOption
         gdb_console: OptIn::Disabled,
         output: Output::Write,
         replace: Replace::OwnOnly,
+        limits: Vec::new(),
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -391,6 +403,21 @@ fn parse_install(mut args: impl Iterator<Item = String>) -> Result<InstallOption
             "--allow-gdb-console" => options.gdb_console = OptIn::Enabled,
             "--print" => options.output = Output::Print,
             "--force" => options.replace = Replace::Any,
+            "--max-sessions" => {
+                let text = value(&mut args, "--max-sessions")?;
+                count(&text, "--max-sessions", limits::SESSIONS_LIMIT)?;
+                set_limit(&mut options.limits, "--max-sessions", text);
+            }
+            "--max-runs" => {
+                let text = value(&mut args, "--max-runs")?;
+                count(&text, "--max-runs", limits::RUNS_LIMIT)?;
+                set_limit(&mut options.limits, "--max-runs", text);
+            }
+            "--session-idle-timeout" => {
+                let text = value(&mut args, "--session-idle-timeout")?;
+                parse_duration(&text, "--session-idle-timeout")?;
+                set_limit(&mut options.limits, "--session-idle-timeout", text);
+            }
             _ => {
                 return Err(OptionsError::UnknownOption {
                     command: "install",
@@ -539,6 +566,49 @@ mod tests {
         );
         for client in Client::ALL {
             assert!(USAGE.contains(client.name()));
+        }
+    }
+
+    #[test]
+    fn install_takes_serve_s_limits_checked_as_serve_checks_them() {
+        let install = |extra: &[&str]| {
+            let mut all = vec!["install", "--client", "codex", "--qnx-mac", "/q"];
+            all.extend_from_slice(extra);
+            parse(args(&all))
+        };
+        let Ok(Command::Install(options)) = install(&[
+            "--max-runs",
+            "6",
+            "--max-sessions",
+            "1",
+            "--session-idle-timeout",
+            "90s",
+            "--max-runs",
+            "2",
+        ]) else {
+            panic!("not install");
+        };
+        assert_eq!(
+            options.limits,
+            [
+                ("--max-sessions", "1".to_owned()),
+                ("--session-idle-timeout", "90s".to_owned()),
+                ("--max-runs", "2".to_owned()),
+            ]
+        );
+        for bad in [
+            ["--max-sessions", "5"],
+            ["--max-runs", "0"],
+            ["--session-idle-timeout", "2d"],
+        ] {
+            assert!(
+                matches!(
+                    install(&bad),
+                    Err(OptionsError::OutOfRange { .. } | OptionsError::BadDuration { .. })
+                ),
+                "{bad:?}: {:?}",
+                install(&bad)
+            );
         }
     }
 }
