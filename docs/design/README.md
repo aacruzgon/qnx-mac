@@ -16,7 +16,8 @@ The owner chose the recommended option for every decision on 2026-11-12:
 - **Board reset:** never by default; `attach --reset` and `vm serial reset` when asked.
 - **Rust toolchain:** the project's own, with `RUSTC_BOOTSTRAP=1` when it isn't a nightly.
 - **`--env`:** on `run` and `debug`.
-- **Rust backtraces upstream:** being checked and drafted; nothing is posted without the owner.
+- **Rust backtraces upstream:** the one-line fix is proven on QNX ([rust.md](rust.md#backtraces-on-qnx-80));
+  the owner reports it to rust-lang/backtrace-rs.
 - **Traces:** the persistent VM only at first; a 64 MB limit; kernel calls included.
 - **Cores:** kept on every crash; carried back from one-shot runs over the console (capped at 16 MB
   gzipped); `dumper -H 128M`; a core whose binary doesn't match is an error unless `--force`.
