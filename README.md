@@ -100,6 +100,12 @@ which only handle Mach-O files: a static library made with them links as if it w
 `qnx-mac env` also sets `AR`, `RANLIB`, `STRIP` and `NM`. For CMake, use the
 [toolchain file](#cmake).
 
+The drivers always build for QNX 8.0 aarch64le. A build tool that names that target anyway is
+fine: `--target=` or `-target` with `aarch64-unknown-qnx`, `aarch64-unknown-unknown` (what Rust's
+`cc` crate passes), `aarch64-unknown-nto-qnx800` or `aarch64-unknown-nto-qnx8.0.0`, and qcc's
+`-Vgcc_ntoaarch64le` or `-Vgcc_ntoaarch64le_cxx`, are taken out and change nothing. Any other target,
+and `-arch`, is refused.
+
 `-shared` builds a shared library the way `qcc -shared` does: position-independent code, `crti.o`
 and `crtbegin.o` as start files, and the same libraries as an executable, so a C++ library links
 `libc++`. Use `-Wl,-soname,libfoo.so.1` to set its name:

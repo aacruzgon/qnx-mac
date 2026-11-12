@@ -81,9 +81,12 @@ unless you add `-DCMAKE_CROSSCOMPILING_EMULATOR="$(command -v qnx-mac);run"`, wh
 
 - Use `qnx-ar`, `qnx-ranlib`, `qnx-strip` and the other `qnx-` tools, never macOS's `ar`,
   `ranlib` or `strip`: those only handle Mach-O, and a library made with them links as if empty.
-- Refused on purpose: `-static`, `-no-pie`, `-flto`, `-fsanitize=`, and `--target`, `-target` or
-  `-arch`. Build position-independent executables or shared libraries, dynamically linked against
-  QNX's libc, and test without sanitizers. Don't try to get around these refusals.
+- Refused on purpose: `-static`, `-no-pie`, `-flto`, `-fsanitize=`, `-arch`, and `--target`,
+  `-target` or qcc's `-V` naming any other target. Build position-independent executables or shared
+  libraries, dynamically linked against QNX's libc, and test without sanitizers. Don't try to get
+  around these refusals. A target the drivers build anyway (`aarch64-unknown-qnx`,
+  `aarch64-unknown-unknown`, `aarch64-unknown-nto-qnx800`, `aarch64-unknown-nto-qnx8.0.0`, or
+  `-Vgcc_ntoaarch64le...`) is accepted and ignored, as Rust's `cc` crate passes them.
 - `-shared` builds a shared library (`qnx-clang -shared foo.c -Wl,-soname,libfoo.so.1 -o libfoo.so.1`).
   Objects you link into one need `-fPIC` or `-shared` when you compile them. Install it with the
   program using `qnx-mac run --file libfoo.so.1 prog`. A program can replace a C library's function,
