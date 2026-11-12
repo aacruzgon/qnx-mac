@@ -360,8 +360,20 @@ and ends 320 threads, with or without such a stop, didn't show it in 9 runs.
   from one of them, as the command that was running asked: the same step from the same thread if
   that thread still lives, otherwise a continue. The editor shows GDB's message and a line starting
   `qnx-mac:`, and the session goes on.
-- At a GDB prompt, do the same yourself: `info threads`, then `thread 1` (or another thread whose
-  frame isn't `<unavailable>`), then `continue`.
+- At GDB's own prompt (`qnx-mac debug` without `--interpreter`), qnx-mac doesn't resume the program
+  for you, since you may be typing, but it tells you what to type. Right after GDB's message, before
+  the prompt, a line like this one appears, naming a thread that is alive (the one that last stopped
+  if it still is, as thread 1 can end too):
+
+  ```text
+  PC register is not available
+  qnx-mac: a thread ended as GDB resumed the program, and GDB left the program stopped. To go on, type "thread 2", then "continue" (or the step you ran).
+  ```
+
+  Type those two commands. If no thread is left alive, the line says to end the session with `kill`
+  or `quit`. The line comes from a few lines of GDB's own Python (`container/gdb-hint.py`) that run
+  when GDB is about to show its prompt after the program was resumed and no stop was reported; your
+  typing, history, completion, Ctrl-C and GDB's output don't pass through qnx-mac.
 - With `--interpreter dap` (Zed) it wasn't seen in testing, and qnx-mac doesn't handle it there; if a
   session stops responding after a continue, end it and start again.
 

@@ -326,6 +326,10 @@ contains "stops at main: run" "run" "$tmp/session.gdb"
 contains "GDB connects through the container's ssh" "target qnx @TARGET@" "$tmp/session.gdb"
 check "GDB checks the connection right after connecting" "python" "$(sed -n '/^target qnx/{n;p;}' "$tmp/session.gdb")"
 contains "a connection that failed ends the session with 126" 'gdb.execute("quit 126")' "$tmp/session.gdb"
+check "at GDB's prompt: the hint for a thread that ended is loaded, after the check" "source /opt/qnx-mac/gdb-hint.py" \
+  "$(sed -n '/^end$/{n;p;q;}' "$tmp/session.gdb")"
+contains "at GDB's prompt: the hint is in the directory mounted at /opt/qnx-mac" "type=bind,\"src=$root/container\",\"dst=/opt/qnx-mac\",readonly" "$run_args"
+check "at GDB's prompt: the hint's file is there" yes "$([[ -f "$root/container/gdb-hint.py" ]] && echo yes || echo no)"
 contains "the check runs again after the session's commands" 'gdb.execute("quit 126")' "$tmp/connected.gdb"
 contains "the program's remote path" "set nto-executable $remote_dir/prog" "$tmp/session.gdb"
 contains "arguments" 'set args "one" "two words"' "$tmp/session.gdb"
@@ -388,6 +392,7 @@ for form in "--interpreter mi2" "--interpreter=mi2" "--interpreter dap"; do
   contains "$form: GDB gets the interpreter option" "--interpreter=${form##*[ =]}" "$run_args"
   contains "$form: confirm off" "set confirm off" "$tmp/session.gdb"
   lacks "$form: doesn't stop at main itself" "tbreak main" "$tmp/session.gdb"
+  lacks "$form: no hint at a prompt (MI recovers itself, DAP is left alone)" "gdb-hint.py" "$tmp/session.gdb"
 done
 
 # GDB exits while the editor still holds its end open: the teardown stops the input pump, silently.
@@ -398,6 +403,7 @@ lacks "GDB gone before the editor: no Terminated notice on stderr" "Terminated" 
 # --------------------------------------------------------------------------------- attach and core
 FAKE_GDB=exit:0 debug --attach 12345 "$program"
 contains "attach: GDB attaches" "attach 12345" "$tmp/session.gdb"
+contains "attach: the hint at GDB's prompt" "source /opt/qnx-mac/gdb-hint.py" "$tmp/session.gdb"
 lacks "attach: nothing is copied" "scp" "$tmp/ssh-log"
 contains "attach: pdebug runs" "pdebug -f" "$tmp/ssh-log"
 contains "attach: pdebug is stopped" "kill -KILL 777" "$tmp/hold-ended"
@@ -409,6 +415,7 @@ contains "core on the Mac: mounted" "\"src=$tmp/core file\",\"dst=$tmp/core file
 contains "core on the Mac: GDB loads it, a path with a space unquoted" "core-file $tmp/core file" "$tmp/session.gdb"
 lacks "core on the Mac: no target" "target qnx" "$tmp/session.gdb"
 lacks "core on the Mac: no connection check" "quit 126" "$tmp/session.gdb"
+lacks "core on the Mac: no hint, nothing resumes" "gdb-hint.py" "$tmp/session.gdb"
 lacks "core on the Mac: no key in the container" "id_ed25519" "$run_args"
 lacks "core on the Mac: no pdebug" "pdebug" "$tmp/ssh-log"
 FAKE_GDB=exit:0 debug --core /data/var/dumper/prog.core "$program"
@@ -677,6 +684,117 @@ check "no host reachable: nothing on stdout" "" "$(cat "$tmp/out")"
 container_script none QNX_MAC_DEBUG_GUEST_PORT=
 check "a core file: no connection, so no host is needed" "FROM_SDP=1" "$(cat "$tmp/out")"
 check "a core file: the session file as it is" "target qnx @TARGET@" "$(cat "$tmp/gdb-session")"
+
+# ------------------------------------------------------------------------ the hint at GDB's prompt
+# gdb-hint.py runs in GDB's Python; here a fake gdb module stands in for GDB. Each step of a scenario
+# is what GDB does: "threads 1:live 2:dead 3:running" (the program's threads), "select N", "cont" (resumed),
+# "stop" (a stop reported, on the selected thread), "exited", "message" (GDB prints the error on its
+# standard error), "nothing" (no program), "prompt" (GDB's before_prompt, then its prompt). Its output
+# is the session as a terminal shows it, standard error and output in order.
+hint_dir="$tmp/hint"
+mkdir -p "$hint_dir/fake"
+cat > "$hint_dir/fake/gdb.py" <<'FAKE'
+import sys
+class error(RuntimeError): pass
+STDOUT, STDERR, STDLOG = 0, 1, 2
+def write(text, stream=STDOUT): sys.stdout.write(text)
+def flush(stream=STDOUT): sys.stdout.flush()
+class _Registry:
+    def __init__(self): self.handlers = []
+    def connect(self, handler): self.handlers.append(handler)
+    def fire(self, *args):
+        for handler in self.handlers: handler(*args)
+class events:
+    cont, stop, exited, before_prompt = _Registry(), _Registry(), _Registry(), _Registry()
+class Thread:
+    def __init__(self, num, state): self.num, self.live, self.running = num, state == "live", state == "running"
+    def is_valid(self): return True
+    def is_exited(self): return False
+    def is_running(self): return self.running
+    def switch(self): _state.selected = self
+class _Frame:
+    def __init__(self, thread): self.thread = thread
+    def pc(self):
+        if not self.thread.live: raise error("PC not available")
+        return 0x1000
+    def read_register(self, name): return self.pc()
+class _Inferior:
+    pid = 5
+    def threads(self): return tuple(_state.threads)
+class _state:
+    threads, selected, inferior = [], None, _Inferior()
+def selected_inferior(): return _state.inferior
+def selected_thread(): return _state.selected
+def newest_frame():
+    if _state.selected is None: raise error("No stack.")
+    return _Frame(_state.selected)
+FAKE
+cat > "$hint_dir/drive.py" <<'DRIVE'
+import runpy, sys
+sys.path.insert(0, sys.argv[1])
+import gdb
+runpy.run_path(sys.argv[2])
+for step in sys.argv[3:]:
+    word, _, rest = step.partition(" ")
+    if word == "threads":
+        gdb._state.threads = [gdb.Thread(int(n), s) for n, s in (t.split(":") for t in rest.split())]
+        gdb._state.selected = gdb._state.threads[0]
+    elif word == "select":
+        gdb._state.selected = [t for t in gdb._state.threads if t.num == int(rest)][0]
+    elif word == "cont":
+        gdb.events.cont.fire(object())
+    elif word == "stop":
+        gdb.events.stop.fire(object())
+    elif word == "exited":
+        gdb._state.inferior.pid = 0
+        gdb.events.exited.fire(object())
+    elif word == "nothing":
+        gdb._state.inferior.pid = 0
+    elif word == "message":
+        print("PC register is not available")
+    elif word == "prompt":
+        gdb.events.before_prompt.fire()
+        print("(gdb)")
+    elif word == "selected?":
+        print("selected %d" % gdb._state.selected.num)
+DRIVE
+gdb_prompt() {  # Usage: gdb_prompt <step>...: the session, in $tmp/out
+  python3 -I "$hint_dir/drive.py" "$hint_dir/fake" "$root/container/gdb-hint.py" "$@" >"$tmp/out" 2>&1
+}
+hint_count() { grep -c '^qnx-mac: ' "$tmp/out"; }
+after_message() { sed -n '/^PC register is not available$/{n;p;q;}' "$tmp/out"; }
+if command -v python3 >/dev/null; then
+  # The fault: GDB resumed the program from thread 3, which had just ended.
+  gdb_prompt "threads 1:live 2:live 3:dead" "select 2" stop cont "select 3" message prompt "selected?" prompt cont stop prompt
+  check "a thread ended: one hint" 1 "$(hint_count)"
+  check "a thread ended: right after GDB's message, before the prompt" \
+    'qnx-mac: a thread ended as GDB resumed the program, and GDB left the program stopped. To go on, type "thread 2", then "continue" (or the step you ran).' \
+    "$(after_message)"
+  check "a thread ended: then GDB's prompt" "(gdb)" "$(sed -n '/^qnx-mac: /{n;p;q;}' "$tmp/out")"
+  check "a thread ended: GDB is left on the thread it was on" "selected 3" "$(grep '^selected' "$tmp/out")"
+  check "a thread ended: nothing else is printed" 6 "$(wc -l < "$tmp/out" | tr -d ' ')"
+  # Thread 1, main, ended too, and so did the thread of the last stop: the hint names one alive.
+  gdb_prompt "threads 1:dead 2:dead 4:live" "select 2" stop cont message prompt
+  check "thread 1 ended too: a thread that is alive is named" 'To go on, type "thread 4"' "$(after_message | grep -o 'To go on, type "thread [0-9]*"')"
+  gdb_prompt "threads 1:dead 2:dead" "select 1" stop cont message prompt
+  check "no thread alive: says to end the session" 'No thread is left to resume it from: type "kill" or "quit" to end the session.' \
+    "$(after_message | grep -o 'No thread .*')"
+  # Never without the fault.
+  gdb_prompt "threads 1:live 2:live" stop cont stop prompt cont prompt prompt
+  check "a stop, or a resume that ends at the prompt with every thread alive: no hint" 0 "$(hint_count)"
+  gdb_prompt "threads 1:live 2:dead" stop cont stop prompt prompt
+  check "a thread that can't be read after a stop that GDB reported: no hint" 0 "$(hint_count)"
+  gdb_prompt "threads 1:live 2:dead" prompt prompt
+  check "a thread that can't be read, never resumed: no hint" 0 "$(hint_count)"
+  gdb_prompt "threads 1:live 2:dead" stop cont exited prompt
+  check "the program exited: no hint" 0 "$(hint_count)"
+  gdb_prompt "threads 1:live 2:dead" stop cont nothing prompt
+  check "no program left (a connection lost): no hint" 0 "$(hint_count)"
+  gdb_prompt "threads 1:dead 2:running" stop cont prompt
+  check "a thread GDB takes for running: no hint" 0 "$(hint_count)"
+else
+  echo "skipped: the hint at GDB's prompt (no python3)"
+fi
 
 # ----------------------------------------------------------------------------- the editor's input
 input_pump="$root/libexec/qnx-mac/debug-input.pl"

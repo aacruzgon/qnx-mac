@@ -1859,6 +1859,9 @@ debug_write_session() {
       # gdb-session.sh puts the ssh command that reaches pdebug in place of @TARGET@.
       echo "target qnx @TARGET@"
       debug_connected_check
+      # At GDB's own prompt, a line on what to type when GDB leaves the program stopped as a thread
+      # ends (see gdb-hint.py). With --interpreter, debug-input.pl resumes the program itself (MI).
+      [[ -n "$DEBUG_INTERPRETER" ]] || echo "source /opt/qnx-mac/gdb-hint.py"
       if [[ -n "$DEBUG_ATTACH" ]]; then
         echo "attach $DEBUG_ATTACH"
       else
