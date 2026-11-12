@@ -561,7 +561,8 @@ async fn on_real_qnx() {
     );
     server.call("qnx_job_cancel", json!({"job": job})).await;
 
-    // A core file on QNX.
+    // A crash: qnx_run keeps its core, qnx_core_show says where it happened, and qnx_debug_start
+    // opens it by its id, with nothing left on QNX's disk.
     let crashed = finish_job(
         &server,
         content(
@@ -572,14 +573,29 @@ async fn on_real_qnx() {
     )
     .await;
     assert_eq!(crashed["result"]["signal"], "SIGSEGV", "{crashed}");
-    let cores = shell(&server, &["sh", "-c", "ls -t /data/var/dumper/* | head -1"]).await;
-    let core = cores.trim().to_owned();
-    assert!(core.starts_with("/data/var/dumper/"), "{cores}");
+    assert_eq!(crashed["result"]["signal_source"], "core", "{crashed}");
+    let core_id = crashed["result"]["core"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no core id: {crashed}"))
+        .to_owned();
+    let left = shell(&server, &["sh", "-c", "ls /data/var/dumper"]).await;
+    assert_eq!(left.trim(), "", "a core left on QNX");
+    let shown = content(&server.call("qnx_core_show", json!({"id": core_id})).await);
+    assert_eq!(shown["faulting_thread"], 1, "{shown}");
+    assert_eq!(shown["build_id_match"], true, "{shown}");
+    assert!(
+        shown["threads"][0]["frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|frame| frame["function"] == "main"),
+        "{shown}"
+    );
     let opened = content(
         &server
             .call(
                 "qnx_debug_start",
-                json!({"mode": "core", "program": threads, "core": core}),
+                json!({"mode": "core", "core_id": core_id}),
             )
             .await,
     );
@@ -591,6 +607,12 @@ async fn on_real_qnx() {
         "{stack}"
     );
     server.call("qnx_debug_stop", json!({"session": id})).await;
+    let deleted = content(
+        &server
+            .call("qnx_core_delete", json!({"ids": [core_id]}))
+            .await,
+    );
+    assert_eq!(deleted["removed"][0], core_id, "{deleted}");
 
     // $_shell is refused before GDB sees it.
     let start = content(
