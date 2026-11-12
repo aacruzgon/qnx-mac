@@ -783,7 +783,7 @@ impl InspectOp {
             (Inspect::Stack { .. }, InspectStep::ThreadInfo) => Command::new("thread-info"),
             (Inspect::Stack { max_frames, .. }, InspectStep::Frames { index }) => {
                 let id = self.threads.get(*index).map_or(0, |thread| thread.id);
-                let last = u64::try_from(max_frames.saturating_sub(1)).unwrap_or(u64::MAX);
+                let last = crate::convert::u64_of(max_frames.saturating_sub(1));
                 Command::new("stack-list-frames")
                     .thread(ThreadId::new(id))
                     .number(0_u64)
@@ -791,7 +791,7 @@ impl InspectOp {
             }
             (Inspect::Stack { .. }, InspectStep::Depth { index }) => {
                 let id = self.threads.get(*index).map_or(0, |thread| thread.id);
-                let deepest = u64::try_from(limits::FRAMES_MAX * 64).unwrap_or(u64::MAX);
+                let deepest = crate::convert::u64_of(limits::FRAMES_MAX * 64);
                 Command::new("stack-info-depth")
                     .thread(ThreadId::new(id))
                     .number(deepest)
@@ -844,7 +844,7 @@ impl InspectOp {
             ) => Self::in_frame(Command::new("data-read-memory-bytes"), *thread, *frame)
                 .end_options()
                 .text("the address", address.clone())
-                .number(u64::try_from(*bytes).unwrap_or(u64::MAX)),
+                .number(crate::convert::u64_of(*bytes)),
             (Inspect::Breakpoint(action), InspectStep::Change) => Self::change_command(action),
             (
                 Inspect::Breakpoint(BreakpointAction::Insert(BreakpointSpec::Watch {

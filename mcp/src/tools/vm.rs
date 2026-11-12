@@ -472,8 +472,8 @@ impl Server {
             in_range(
                 "max_output_bytes",
                 params.max_output_bytes,
-                u64::try_from(limits::RUN_OUTPUT_MIN_BYTES).unwrap_or(u64::MAX),
-                u64::try_from(limits::RUN_OUTPUT_MAX_BYTES).unwrap_or(u64::MAX),
+                crate::convert::u64_of(limits::RUN_OUTPUT_MIN_BYTES),
+                crate::convert::u64_of(limits::RUN_OUTPUT_MAX_BYTES),
             )
             .map(|max| (timeout, max))
         });
@@ -519,8 +519,8 @@ impl Server {
         };
         let omitted = (captured.stdout.omitted_bytes > 0 || captured.stderr.omitted_bytes > 0)
             .then(|| ShellOmitted {
-                stdout: u64::try_from(captured.stdout.omitted_bytes).unwrap_or(u64::MAX),
-                stderr: u64::try_from(captured.stderr.omitted_bytes).unwrap_or(u64::MAX),
+                stdout: crate::convert::u64_of(captured.stdout.omitted_bytes),
+                stderr: crate::convert::u64_of(captured.stderr.omitted_bytes),
             });
         structured(
             &ShellOutput {

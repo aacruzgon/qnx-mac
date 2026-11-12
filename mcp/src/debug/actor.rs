@@ -54,7 +54,7 @@ impl ProgramOutput {
         let omitted = cut
             .omitted_bytes
             .saturating_add(std::mem::take(&mut self.dropped));
-        (cut.text, u64::try_from(omitted).unwrap_or(u64::MAX))
+        (cut.text, crate::convert::u64_of(omitted))
     }
 }
 

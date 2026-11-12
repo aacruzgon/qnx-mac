@@ -74,7 +74,7 @@ impl BuildResult {
             output: report.output.clone(),
             diagnostics: cut.text,
             diagnostics_omitted_bytes: (cut.omitted_bytes > 0)
-                .then(|| u64::try_from(cut.omitted_bytes).unwrap_or(u64::MAX)),
+                .then(|| crate::convert::u64_of(cut.omitted_bytes)),
             machine: report.machine.clone(),
             interpreter: report.interpreter.clone(),
             needed: report.needed.clone(),

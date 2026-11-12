@@ -108,9 +108,8 @@ impl RunResult {
     pub fn new(report: &RunReport, max: usize) -> Self {
         let cut = |text: &str, already: Option<u64>| {
             let cut = head_and_tail(text, max);
-            let omitted = u64::try_from(cut.omitted_bytes)
-                .unwrap_or(u64::MAX)
-                .saturating_add(already.unwrap_or(0));
+            let omitted =
+                crate::convert::u64_of(cut.omitted_bytes).saturating_add(already.unwrap_or(0));
             (cut.text, omitted)
         };
         let (output, output_omitted) = cut(&report.output, report.output_omitted_bytes);
@@ -180,8 +179,8 @@ impl Server {
             let max_output = in_range(
                 "max_output_bytes",
                 params.max_output_bytes,
-                u64::try_from(limits::RUN_OUTPUT_MIN_BYTES).unwrap_or(u64::MAX),
-                u64::try_from(limits::RUN_OUTPUT_MAX_BYTES).unwrap_or(u64::MAX),
+                crate::convert::u64_of(limits::RUN_OUTPUT_MIN_BYTES),
+                crate::convert::u64_of(limits::RUN_OUTPUT_MAX_BYTES),
             )?;
             Ok::<_, super::RangeError>((timeout, wait, max_output))
         })();

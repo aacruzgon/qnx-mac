@@ -1042,7 +1042,7 @@ impl Server {
             "max_frames",
             params.max_frames,
             1,
-            u64::try_from(limits::FRAMES_MAX).unwrap_or(u64::MAX),
+            crate::convert::u64_of(limits::FRAMES_MAX),
         ) {
             Ok(max) => usize::try_from(max).unwrap_or(limits::FRAMES_MAX),
             Err(error) => return refusal(format!("{error}.")),
@@ -1087,7 +1087,7 @@ impl Server {
             "max_value_bytes",
             params.max_value_bytes,
             u64::try_from(limits::VALUE_MIN_BYTES).unwrap_or(0),
-            u64::try_from(limits::VALUE_MAX_BYTES).unwrap_or(u64::MAX),
+            crate::convert::u64_of(limits::VALUE_MAX_BYTES),
         ) {
             Ok(max) => usize::try_from(max).unwrap_or(limits::VALUE_DEFAULT_BYTES),
             Err(error) => return refusal(format!("{error}.")),
@@ -1175,7 +1175,7 @@ impl Server {
             "bytes",
             params.bytes,
             1,
-            u64::try_from(limits::MEMORY_MAX_BYTES).unwrap_or(u64::MAX),
+            crate::convert::u64_of(limits::MEMORY_MAX_BYTES),
         ) {
             Ok(bytes) => usize::try_from(bytes).unwrap_or(limits::MEMORY_DEFAULT_BYTES),
             Err(error) => return refusal(format!("{error}.")),
