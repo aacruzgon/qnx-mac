@@ -181,9 +181,9 @@ qnx-mac new --list [--json]      List the templates
 ```
 
 - `<name>`: 1 to 32 characters, a lowercase letter then lowercase letters, digits, `-` and `_`
-  (`sensor`, `uwb-anchor`). It becomes the directory, the program, `/dev/<name>` for `resmgr`, the
+  (`sensor`, `temp-logger`). It becomes the directory, the program, `/dev/<name>` for `resmgr`, the
   `name_attach()` name for `msg`, and, with `-` made `_`, the C identifiers and the header guard
-  (`UWB_ANCHOR_H`). Anything else is refused with the rule.
+  (`TEMP_LOGGER_H`). Anything else is refused with the rule.
 - The directory must not exist, or be empty. With `--force` an existing directory is used, but
   every file that exists is left alone and listed (`qnx-mac: kept your CMakeLists.txt`), as `qnx-mac
   editor` treats files it didn't write.
