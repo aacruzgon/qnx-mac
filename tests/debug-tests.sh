@@ -265,7 +265,7 @@ done
 
 # ---------------------------------------------------------------- the terminal
 python3 "$root/tests/debug-tty.py" "$qnx_mac" "$threads" >"$out/tty.out" 2>&1
-check "a terminal: stops at main, Ctrl-C stops the program, quit ends the session" 0 "$?"
+check "a terminal: stops at main, readline completes and recalls, Ctrl-C stops the program, the hint (simulated) appears once, quit ends the session" 0 "$?"
 grep -q '^EXIT: 0' "$out/tty.out" || sed 's/^/    /' "$out/tty.out" | tail -20
 nothing_left "terminal"
 
