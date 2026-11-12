@@ -519,6 +519,11 @@ pub fn advice(refusal: &Refusal) -> String {
         Refusal::NoAnswer => {
             "GDB stopped answering, so the session is being stopped; start a new one with qnx_debug_start.".to_owned()
         }
+        Refusal::VmGone => {
+            "The persistent VM went away (its QEMU crashed or was killed), so GDB lost the program and the session is \
+             ending. Start the VM again with qnx_vm_start, then a new session with qnx_debug_start."
+                .to_owned()
+        }
         Refusal::ShellFunction(what) => format!(
             "{} uses $_shell, which this server turns off: it would run a command in the tools container, not on QNX. To run a command on QNX, use qnx_vm_shell if the user has turned it on.",
             capitalized(what)
@@ -559,6 +564,10 @@ fn ended_advice(ended: &Ended) -> String {
         EndReason::GdbExited => "GDB or qnx-mac ended by itself",
         EndReason::GdbStoppedAnswering => "GDB stopped answering",
         EndReason::ProtocolError => "GDB wrote output the server can't read",
+        EndReason::VmGone => {
+            "the persistent VM went away (its QEMU crashed or was killed), so GDB lost the program; start the VM \
+             again with qnx_vm_start first"
+        }
     };
     let detail = ended
         .gdb_message

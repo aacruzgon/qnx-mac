@@ -75,6 +75,9 @@ pub struct Wiring {
     pub snapshot: watch::Sender<Snapshot>,
     /// The program's output.
     pub output: SharedOutput,
+    /// The persistent VM's QEMU when the session started: once it is gone, GDB has lost the
+    /// program, though it may not say so until it is asked something.
+    pub vm: Option<rustix::process::Pid>,
 }
 
 /// Runs a session until its child has exited and the machine has ended.
@@ -93,6 +96,8 @@ pub async fn run(mut child: Child, mut machine: Machine, mut wiring: Wiring) {
     let mut messages_open = true;
     // Once qnx-mac has exited, how long its output may stay open (a helper that outlived it).
     let mut exit_grace: Option<tokio::time::Instant> = None;
+    let mut vm_watch = tokio::time::interval(limits::VM_WATCH_INTERVAL);
+    vm_watch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
         let now = Instant::now();
@@ -158,6 +163,13 @@ pub async fn run(mut child: Child, mut machine: Machine, mut wiring: Wiring) {
                 }
             },
             () = sleep_until(deadline), if deadline.is_some() => actions = machine.on_tick(now),
+            _ = vm_watch.tick(), if wiring.vm.is_some() && !machine.is_ended() => {
+                if let Some(vm) = wiring.vm.filter(|vm| !crate::jobs::process_alive(*vm)) {
+                    tracing::warn!(pid, qemu = vm.as_raw_nonzero().get(), "the persistent VM's QEMU is gone");
+                    wiring.vm = None;
+                    actions = machine.on_vm_gone(now);
+                }
+            },
         }
         // The state goes out before the replies, so that a tool that gets "resumed" never reads
         // the state from before.

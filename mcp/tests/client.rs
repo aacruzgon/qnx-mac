@@ -110,14 +110,15 @@ impl Fixture {
 
     /// Makes the fake's persistent VM "running", with this test process standing in for QEMU.
     fn vm_up(&self) {
+        self.vm_up_with(std::process::id());
+    }
+
+    /// Makes the fake's persistent VM "running", with `pid` standing in for QEMU.
+    fn vm_up_with(&self, pid: u32) {
         std::fs::write(self.fake_dir.join("vm-state"), "").unwrap();
         let state = self.qnx_mac_home.join("vm/persistent");
         std::fs::create_dir_all(&state).unwrap();
-        std::fs::write(
-            state.join("state"),
-            format!("state=running\npid={}\n", std::process::id()),
-        )
-        .unwrap();
+        std::fs::write(state.join("state"), format!("state=running\npid={pid}\n")).unwrap();
     }
 
     fn calls(&self) -> Vec<Vec<String>> {
@@ -929,6 +930,105 @@ async fn a_program_that_never_stops_is_reported_and_its_session_still_ends_in_ti
     );
     let status = server.call("qnx_status", json!({})).await;
     assert_eq!(content(&status)["sessions"][0]["state"], "ended");
+    server.close().await;
+}
+
+/// What GDB wrote on real QNX when the VM's QEMU was killed under a running program: the session
+/// ends, saying why, without the interrupt that crashed GDB there, and no longer counts toward
+/// `--max-sessions`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_lost_with_the_vm_ends_its_session() {
+    let fixture = fixture();
+    fixture.vm_up();
+    let server = fixture
+        .start(&["--max-sessions", "1"], &[("FAKE_DEBUG_CONTINUE", "lost")])
+        .await;
+    let id = session(
+        &server
+            .call("qnx_debug_start", json!({"program": "prog"}))
+            .await,
+    );
+    let resumed = server
+        .call(
+            "qnx_debug_resume",
+            json!({"session": id, "action": "continue", "wait_seconds": 10}),
+        )
+        .await;
+    let state = content(&resumed);
+    assert_eq!(state["state"], "ended", "{state}");
+    assert_eq!(state["ended"]["reason"], "vm_gone", "{state}");
+    let stack = server.call("qnx_debug_stack", json!({"session": id})).await;
+    assert!(is_error(&stack));
+    assert!(
+        text(&stack).contains("the persistent VM went away"),
+        "{}",
+        text(&stack)
+    );
+    let log = fixture.debug_log();
+    assert!(
+        log.contains("gdb-exit") && !log.contains("interrupt"),
+        "{log}"
+    );
+    let again = server
+        .call("qnx_debug_start", json!({"program": "prog"}))
+        .await;
+    assert!(!is_error(&again), "{}", text(&again));
+    server.close().await;
+}
+
+/// GDB on QNX says nothing about a stopped program until it is asked something, so the session
+/// watches QEMU's pid itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_session_ends_when_the_vm_s_qemu_goes() {
+    let fixture = fixture();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a process the test kills, standing in for QEMU"
+    )]
+    let mut qemu = std::process::Command::new("sleep")
+        .arg("600")
+        .spawn()
+        .unwrap();
+    fixture.vm_up_with(qemu.id());
+    let server = fixture.start(&["--max-sessions", "1"], &[]).await;
+    let started = server
+        .call("qnx_debug_start", json!({"program": "prog"}))
+        .await;
+    assert_eq!(content(&started)["state"], "stopped", "{}", text(&started));
+    let id = session(&started);
+    qemu.kill().unwrap();
+    qemu.wait().unwrap();
+    let gone = Instant::now();
+    let mut state = json!(null);
+    while gone.elapsed() < Duration::from_secs(10) {
+        let status = server.call("qnx_status", json!({})).await;
+        state = content(&status)["sessions"][0].clone();
+        if state["state"] == "ended" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(state["state"], "ended", "{state}");
+    assert!(
+        gone.elapsed() < Duration::from_secs(5),
+        "ended {:?} after QEMU",
+        gone.elapsed()
+    );
+    let waited = server
+        .call("qnx_debug_wait", json!({"session": id, "wait_seconds": 1}))
+        .await;
+    assert_eq!(
+        content(&waited)["ended"]["reason"],
+        "vm_gone",
+        "{}",
+        text(&waited)
+    );
+    assert!(fixture.debug_log().contains("gdb-exit"));
+    fixture.vm_up();
+    let again = server
+        .call("qnx_debug_start", json!({"program": "prog"}))
+        .await;
+    assert!(!is_error(&again), "{}", text(&again));
     server.close().await;
 }
 

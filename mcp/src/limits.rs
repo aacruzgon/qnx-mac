@@ -89,6 +89,9 @@ pub const PROCESS_FILTER_MAX_BYTES: usize = 200;
 pub const SESSIONS_DEFAULT: usize = 2;
 /// The most `--max-sessions` may allow.
 pub const SESSIONS_LIMIT: usize = 4;
+/// How often a debug session checks that the persistent VM's QEMU is still there.
+pub const VM_WATCH_INTERVAL: Duration = Duration::from_secs(2);
+
 /// Runs in the persistent VM at once unless `--max-runs` says otherwise.
 pub const RUNS_DEFAULT: usize = 4;
 /// The most `--max-runs` may allow.

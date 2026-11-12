@@ -948,6 +948,134 @@ fn stopping_goes_on_when_the_interrupt_gets_no_stop() {
     assert!(writes(&actions)[0].ends_with("-gdb-exit"));
 }
 
+/// Ends a session whose GDB lost the program and checks what the end says.
+#[track_caller]
+fn ends_as_vm_gone(harness: &mut Harness, actions: &[Action]) {
+    let sent = writes(actions);
+    assert!(
+        sent.iter()
+            .all(|line| !line.contains("exec-interrupt") && !line.contains("target-detach")),
+        "GDB can't interrupt or detach a program it lost: {sent:?}"
+    );
+    assert!(
+        sent.last().is_some_and(|line| line.ends_with("-gdb-exit")),
+        "{sent:?}"
+    );
+    assert!(actions.contains(&Action::CloseInput));
+    harness.machine.on_output_closed(harness.now);
+    let _ = harness.machine.on_exit(
+        ChildStatus {
+            code: Some(0),
+            signal: None,
+        },
+        String::new(),
+        harness.now,
+    );
+    let snapshot = harness.machine.snapshot();
+    assert_eq!(snapshot.phase, Phase::Ended);
+    assert_eq!(snapshot.ended.unwrap().reason, EndReason::VmGone);
+}
+
+/// What GDB wrote on real QNX when the VM's QEMU was killed under a running program: no stop, a
+/// closed connection, and a prompt. The interrupt that would have followed crashed GDB.
+#[test]
+fn a_running_program_lost_with_the_vm_ends_the_session_without_an_interrupt() {
+    let mut harness = Harness::stopped_at_main();
+    let (_, actions) = harness.submit(Request::Resume {
+        action: ResumeAction::Continue,
+        thread: None,
+    });
+    harness.feed(&format!(
+        "{}^running",
+        Harness::token_of(&writes(&actions)[0])
+    ));
+    let mut actions = Vec::new();
+    for line in [
+        r#"&"Connection to host.docker.internal closed by remote host.\r\n""#,
+        r#"=thread-exited,id="1",group-id="i1""#,
+        r#"=thread-group-exited,id="i1""#,
+        r#"&"Remote connection closed\n""#,
+        "(gdb) ",
+    ] {
+        actions.extend(harness.feed(line));
+    }
+    ends_as_vm_gone(&mut harness, &actions);
+}
+
+/// On real QNX a stopped program's GDB noticed only at the next command.
+#[test]
+fn a_command_that_finds_the_vm_gone_is_refused_saying_so_and_the_session_ends() {
+    let mut harness = Harness::stopped_at_main();
+    let (id, actions) = harness.submit(Request::Inspect(Inspect::Breakpoint(
+        BreakpointAction::List,
+    )));
+    let (queued, _) = harness.submit(Request::Inspect(Inspect::Breakpoint(
+        BreakpointAction::List,
+    )));
+    let token = Harness::token_of(&writes(&actions)[0]).to_owned();
+    let actions = harness.feed(&format!(
+        r#"{token}^error,msg="putpkt: write failed: Broken pipe.""#
+    ));
+    assert_eq!(
+        replies(&actions),
+        [(id, Err(Refusal::VmGone)), (queued, Err(Refusal::VmGone))]
+    );
+    ends_as_vm_gone(&mut harness, &actions);
+}
+
+/// The actor saw QEMU's pid gone before GDB said anything: an attached process isn't detached.
+#[test]
+fn the_vm_s_qemu_gone_ends_the_session() {
+    let mut harness = Harness::new(Mode::Attach);
+    harness.answer_setup(&[
+        "interpreter-exec",
+        "gdb-set",
+        "gdb-set",
+        "gdb-set",
+        "thread-info",
+    ]);
+    let actions = harness.machine.on_vm_gone(harness.now);
+    ends_as_vm_gone(&mut harness, &actions);
+    none(&harness.machine.on_vm_gone(harness.now));
+}
+
+/// A stop already under way when the VM goes: it skips the interrupt it was waiting on.
+#[test]
+fn a_stop_waiting_on_an_interrupt_goes_on_when_the_vm_goes() {
+    let mut harness = Harness::stopped_at_main();
+    let (_, actions) = harness.submit(Request::Resume {
+        action: ResumeAction::Continue,
+        thread: None,
+    });
+    harness.feed(&format!(
+        "{}^running",
+        Harness::token_of(&writes(&actions)[0])
+    ));
+    let (id, actions) = harness.submit(Request::Stop(EndReason::Stopped));
+    assert!(writes(&actions)[0].ends_with("-exec-interrupt"));
+    let actions = harness.feed(r#"&"Remote connection closed\n""#);
+    assert!(writes(&actions)[0].ends_with("-gdb-exit"), "{actions:?}");
+    let actions = harness.machine.on_exit(
+        ChildStatus {
+            code: Some(0),
+            signal: None,
+        },
+        String::new(),
+        harness.now,
+    );
+    assert_eq!(
+        replies(&actions),
+        [(
+            id,
+            Ok(Outcome::Stopped(StopReport {
+                program: ProgramFate::None,
+                cleanup: Cleanup::Clean,
+                exit_status: Some(0)
+            }))
+        )]
+    );
+}
+
 #[test]
 fn stopping_an_attached_process_detaches_it() {
     let mut harness = Harness::new(Mode::Attach);

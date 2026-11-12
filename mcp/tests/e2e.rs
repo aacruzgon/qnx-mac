@@ -13,7 +13,7 @@
 pub mod support;
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use support::{Era, Launch, SERVER, Server, content, is_error, text};
@@ -532,7 +532,86 @@ async fn on_real_qnx() {
     let server = self::server(&scratch).await;
     nothing_left(&server, &scratch, "a SIGKILL of the server").await;
 
-    let stopped = content(&server.call("qnx_vm_stop", json!({})).await);
-    assert_eq!(stopped["was_running"], true, "{stopped}");
+    // QEMU killed under a running and a stopped session: both end, saying why, and leave no
+    // container.
+    let running = content(
+        &server
+            .call(
+                "qnx_debug_start",
+                json!({"program": threads, "args": ["wait"]}),
+            )
+            .await,
+    );
+    let running = running["session"].as_str().unwrap().to_owned();
+    let resumed = content(
+        &server
+            .call(
+                "qnx_debug_resume",
+                json!({"session": running, "action": "continue", "wait_seconds": 2}),
+            )
+            .await,
+    );
+    assert_eq!(resumed["state"], "running", "{resumed}");
+    let stopped = content(
+        &server
+            .call("qnx_debug_start", json!({"program": threads}))
+            .await,
+    );
+    assert_eq!(stopped["state"], "stopped", "{stopped}");
+    let qemu = content(&server.call("qnx_status", json!({})).await)["vm"]["pid"]
+        .as_i64()
+        .and_then(|pid| i32::try_from(pid).ok())
+        .and_then(rustix::process::Pid::from_raw)
+        .expect("the VM's pid");
+    rustix::process::kill_process(qemu, rustix::process::Signal::KILL).unwrap();
+    let killed = Instant::now();
+    let mut sessions = json!([]);
+    while killed.elapsed() < Duration::from_secs(60) {
+        sessions = content(&server.call("qnx_status", json!({})).await)["sessions"].clone();
+        if sessions
+            .as_array()
+            .is_some_and(|all| all.iter().all(|session| session["state"] == "ended"))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    eprintln!(
+        "sessions ended {:?} after QEMU was killed",
+        killed.elapsed()
+    );
+    assert!(
+        killed.elapsed() < Duration::from_secs(30),
+        "sessions after QEMU was killed: {sessions}"
+    );
+    for id in [&running, &stopped["session"].as_str().unwrap().to_owned()] {
+        let state = content(
+            &server
+                .call("qnx_debug_wait", json!({"session": id, "wait_seconds": 1}))
+                .await,
+        );
+        assert_eq!(state["ended"]["reason"], "vm_gone", "{state}");
+    }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test looks at docker as a user would"
+    )]
+    let containers = tokio::process::Command::new("docker")
+        .args([
+            "ps",
+            "--filter",
+            "name=qnx-mac-debug-",
+            "--format",
+            "{{.Names}}",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        containers.stdout.trim_ascii().is_empty(),
+        "containers left: {}",
+        String::from_utf8_lossy(&containers.stdout)
+    );
+    let _ = server.call("qnx_vm_stop", json!({})).await;
     let _ = server.close().await;
 }

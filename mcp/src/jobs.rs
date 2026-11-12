@@ -700,19 +700,28 @@ async fn run(
 /// starting a process: used only to choose which limit a run waits on, while qnx-mac's own lock
 /// decides where it really runs.
 pub fn persistent_vm_running(qnx_mac_home: &std::path::Path) -> bool {
-    let Ok(state) = std::fs::read_to_string(qnx_mac_home.join("vm/persistent/state")) else {
-        return false;
-    };
+    persistent_vm_pid(qnx_mac_home).is_some_and(process_alive)
+}
+
+/// The persistent VM's QEMU, if its state file says it is running.
+pub fn persistent_vm_pid(qnx_mac_home: &std::path::Path) -> Option<rustix::process::Pid> {
+    let state = std::fs::read_to_string(qnx_mac_home.join("vm/persistent/state")).ok()?;
     let value = |key: &str| {
         state
             .lines()
             .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
     };
-    value("state") == Some("running")
-        && value("pid")
-            .and_then(|pid| pid.parse::<i32>().ok())
-            .and_then(rustix::process::Pid::from_raw)
-            .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+    if value("state") != Some("running") {
+        return None;
+    }
+    value("pid")
+        .and_then(|pid| pid.parse::<i32>().ok())
+        .and_then(rustix::process::Pid::from_raw)
+}
+
+/// Whether a process exists, asked with signal 0.
+pub fn process_alive(pid: rustix::process::Pid) -> bool {
+    rustix::process::test_kill_process(pid) != Err(rustix::io::Errno::SRCH)
 }
 
 /// `$QNX_MAC_HOME`, or `~/.qnx-mac`, as qnx-mac's config.sh has it.

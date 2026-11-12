@@ -17,12 +17,14 @@
 #   FAKE_DEBUG_PROMPT_SECONDS=<s> debug takes this long to reach GDB's prompt (default 0.2)
 #   FAKE_DEBUG_GUARD=fail        GDB refuses the $_shell guard
 #   FAKE_DEBUG_CONTINUE=<list>   what each -exec-continue does, in turn: stop (at compute, the
-#                                default), exit (the program ends) or run (no stop)
+#                                default), exit (the program ends), run (no stop) or lost (what GDB
+#                                wrote on real QNX when the VM's QEMU was killed under the program;
+#                                every command after it fails as it did there)
 #   FAKE_DEBUG_IGNORE_TERM=1     debug ignores SIGTERM, so the server has to kill it
 #   FAKE_DEBUG_INTERRUPT=ignore  -exec-interrupt is answered but the program never stops, as GDB on
 #                                QNX has been seen to do
 # Markers in $FAKE_DIR: run-got-term, shell-got-term, and debug.log, with one "<pid> <event>" line
-# per debug event: start, guard, detach, gdb-exit, eof, term.
+# per debug event: start, guard, interrupt, detach, gdb-exit, eof, term.
 use strict;
 use warnings;
 use Cwd qw(abs_path);
@@ -243,7 +245,7 @@ $SIG{PIPE} = 'IGNORE';
 my $source = $ENV{FAKE_SOURCE} // '/nonexistent/threads.cpp';
 my @continue = split(/,/, $ENV{FAKE_DEBUG_CONTINUE} // '');
 my (@breakpoints, @events);
-my ($next_number, $running, $line) = (1, 0, 40);
+my ($next_number, $running, $line, $lost) = (1, 0, 40, 0);
 
 sub say { syswrite(STDOUT, "$_[0]\n") }
 
@@ -314,6 +316,10 @@ sub breakpoint_tuple {
 sub answer {
     my ($token, $operation, @args) = @_;
     my $rest = join(' ', @args);
+    event('interrupt') if $operation eq 'exec-interrupt';
+    if ($lost && $operation ne 'gdb-exit') {
+        return say(qq($token^error,msg="putpkt: write failed: Broken pipe."));
+    }
     # As GDB: a frame means nothing without its thread.
     if (grep({ $_ eq '--frame' } @args) && !grep({ $_ eq '--thread' } @args)) {
         return say(qq($token^error,msg="Cannot specify --frame without --thread."));
@@ -384,6 +390,16 @@ sub answer {
         resume($token);
         my $what = shift(@continue) // 'stop';
         if ($what eq 'exit') { later(0.2, \&exited) }
+        elsif ($what eq 'lost') {
+            later(0.2, sub {
+                $lost = 1;
+                say(q(&"Connection to host.docker.internal closed by remote host.\r\n"));
+                say('=thread-exited,id="1",group-id="i1"');
+                say('=thread-group-exited,id="i1"');
+                say(q(&"Remote connection closed\n"));
+                say('(gdb) ');
+            });
+        }
         elsif ($what eq 'stop') {
             say(q(@"started\n"));
             later(0.2, sub { stop_at('breakpoint-hit', 'compute', 22, q(disp="keep",bkptno="2",)) });

@@ -175,6 +175,7 @@ pub struct SessionSummary {
 #[derive(Debug)]
 pub struct Sessions {
     qnx_mac: QnxMac,
+    qnx_mac_home: Option<PathBuf>,
     max: usize,
     idle_timeout: Duration,
     entries: Mutex<Vec<Entry>>,
@@ -184,9 +185,15 @@ pub struct Sessions {
 
 impl Sessions {
     /// No sessions yet; at most `max` at once, each stopped after `idle_timeout` unused.
-    pub fn new(qnx_mac: QnxMac, max: usize, idle_timeout: Duration) -> Self {
+    pub fn new(
+        qnx_mac: QnxMac,
+        qnx_mac_home: Option<PathBuf>,
+        max: usize,
+        idle_timeout: Duration,
+    ) -> Self {
         Self {
             qnx_mac,
+            qnx_mac_home,
             max,
             idle_timeout,
             entries: Mutex::new(Vec::new()),
@@ -256,6 +263,10 @@ impl Sessions {
             messages: receiver,
             snapshot: snapshot_sender,
             output: Arc::clone(&output),
+            vm: self
+                .qnx_mac_home
+                .as_deref()
+                .and_then(crate::jobs::persistent_vm_pid),
         };
         let task = tokio::spawn(actor::run(child, machine, wiring));
         let handle = Handle {

@@ -109,6 +109,9 @@ pub enum EndReason {
     GdbStoppedAnswering,
     /// GDB wrote output the server can't read.
     ProtocolError,
+    /// The persistent VM's QEMU went away (it crashed or was killed), and GDB with it lost the
+    /// program.
+    VmGone,
 }
 
 /// How a session ended.
@@ -482,6 +485,11 @@ pub enum Refusal {
     /// Text that can't be written as MI.
     #[error(transparent)]
     Command(#[from] CommandError),
+    /// The VM's QEMU went away, and GDB lost the program: the session is ending.
+    #[error(
+        "the persistent VM went away (its QEMU crashed or was killed), so GDB lost the program"
+    )]
+    VmGone,
 }
 
 /// What the actor must do.
@@ -1179,7 +1187,47 @@ pub struct Machine {
     ended: Option<Ended>,
     stopping: Option<Stopping>,
     end_message: Option<(EndReason, String)>,
-    gdb_gone: bool,
+    reach: Reach,
+}
+
+/// What the server can still reach through qnx-mac.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Reach {
+    /// GDB, and through it the program.
+    Program,
+    /// GDB, which has lost its connection to the program on QNX.
+    Gdb,
+    /// Nothing: GDB is gone or can't be read.
+    Nothing,
+}
+
+impl Machine {
+    /// GDB can't be asked anything.
+    fn gdb_gone(&self) -> bool {
+        self.reach == Reach::Nothing
+    }
+
+    /// The program can't be reached: GDB lost it, or GDB is gone.
+    fn target_lost(&self) -> bool {
+        self.reach >= Reach::Gdb
+    }
+
+    fn lose(&mut self, reach: Reach) {
+        self.reach = self.reach.max(reach);
+    }
+}
+
+/// What GDB says when its connection to `pdebug` on QNX is gone, as it did on real QNX after the
+/// VM's QEMU was killed: `Remote connection closed` as a log line for a running program, `putpkt:
+/// write failed` as the error of the next command for a stopped one.
+const TARGET_LOST: &[&str] = &[
+    "Remote connection closed",
+    "putpkt: write failed",
+    "Remote communication error",
+];
+
+fn says_target_lost(text: &str) -> bool {
+    TARGET_LOST.iter().any(|words| text.contains(words))
 }
 
 impl Machine {
@@ -1203,7 +1251,7 @@ impl Machine {
             ended: None,
             stopping: None,
             end_message: None,
-            gdb_gone: false,
+            reach: Reach::Program,
         }
     }
 
@@ -1498,6 +1546,10 @@ impl Machine {
                     }
                 }
             }
+            Record::Stream {
+                kind: StreamKind::Log,
+                text,
+            } if says_target_lost(text) => self.lose_target(now, &mut actions),
             Record::Stream { kind, text } => {
                 if let Some(in_flight) = &mut self.in_flight {
                     let buffer = match kind {
@@ -1526,12 +1578,55 @@ impl Machine {
             },
             Record::Async { .. } | Record::Unknown(_) => {}
             Record::Result {
+                class: ResultClass::Error,
+                results,
+                ..
+            } if results.str("msg").is_some_and(says_target_lost) => {
+                self.lose_target(now, &mut actions);
+            }
+            Record::Result {
                 token,
                 class,
                 results,
             } => self.on_result(*token, *class, results, now, &mut actions),
         }
         actions
+    }
+
+    /// The persistent VM's QEMU is gone (the actor watches its pid).
+    pub fn on_vm_gone(&mut self, now: Instant) -> Vec<Action> {
+        let mut actions = Vec::new();
+        self.lose_target(now, &mut actions);
+        actions
+    }
+
+    /// GDB lost the program with the VM: what is waiting is refused saying so, and the session
+    /// ends without asking GDB to interrupt or detach, which it can't do any more (an
+    /// `-exec-interrupt` then crashed GDB on real QNX).
+    fn lose_target(&mut self, now: Instant, actions: &mut Vec<Action>) {
+        if self.target_lost() || self.is_ended() {
+            return;
+        }
+        self.lose(Reach::Gdb);
+        if let Some(stopping) = &mut self.stopping {
+            stopping.program = ProgramFate::None;
+            if let StopStep::Interrupting { .. } | StopStep::Detaching { .. } = stopping.step {
+                self.exit_gdb(now, actions);
+            }
+            return;
+        }
+        if let Some(in_flight) = self.in_flight.take() {
+            self.discarded.push(in_flight.token);
+            if let Some(id) = in_flight.origin {
+                actions.push(Action::Reply(id, Err(Refusal::VmGone)));
+            }
+        }
+        for (id, op) in self.queue.drain(..) {
+            if !matches!(op, Op::Setup(_)) {
+                actions.push(Action::Reply(id, Err(Refusal::VmGone)));
+            }
+        }
+        self.begin_stop(EndReason::VmGone, None, now, actions);
     }
 
     fn on_stopped(&mut self, results: &Results, now: Instant, actions: &mut Vec<Action>) {
@@ -1702,7 +1797,7 @@ impl Machine {
     /// GDB's output ended.
     pub fn on_output_closed(&mut self, now: Instant) -> Vec<Action> {
         let mut actions = Vec::new();
-        self.gdb_gone = true;
+        self.lose(Reach::Nothing);
         if self.is_ended() {
             return actions;
         }
@@ -1726,7 +1821,7 @@ impl Machine {
     /// GDB wrote something the server can't read; the session can't go on.
     pub fn on_protocol_error(&mut self, now: Instant) -> Vec<Action> {
         let mut actions = Vec::new();
-        self.gdb_gone = true;
+        self.lose(Reach::Nothing);
         self.begin_stop(EndReason::ProtocolError, None, now, &mut actions);
         actions
     }
@@ -1864,7 +1959,7 @@ impl Machine {
 
     fn program_fate(&self) -> ProgramFate {
         match self.mode {
-            _ if self.phase == Phase::Exited => ProgramFate::None,
+            _ if self.phase == Phase::Exited || self.reach == Reach::Gdb => ProgramFate::None,
             Mode::Attach if self.prompt_seen => ProgramFate::Detached,
             Mode::Launch { .. } if self.program_started => ProgramFate::Killed,
             Mode::Core | Mode::Attach | Mode::Launch { .. } => ProgramFate::None,
@@ -1907,7 +2002,7 @@ impl Machine {
             cleanup: Cleanup::Clean,
             requesters: requester.into_iter().collect(),
         });
-        if self.gdb_gone {
+        if self.gdb_gone() {
             // GDB can't be asked anything: wait for qnx-mac to notice its input closing.
             actions.push(Action::CloseInput);
             self.set_step(StopStep::WaitingExit {
@@ -1925,7 +2020,7 @@ impl Machine {
             });
             return;
         }
-        if self.phase == Phase::Running {
+        if self.phase == Phase::Running && !self.target_lost() {
             let token = self.take_token();
             if let Ok(line) = Command::new("exec-interrupt").line(token) {
                 self.interrupts.push(token);
@@ -1941,7 +2036,7 @@ impl Machine {
 
     /// Stops a session whose GDB can't be asked anything: closes its input and waits for its exit.
     fn broken(&mut self, reason: EndReason, now: Instant, actions: &mut Vec<Action>) {
-        self.gdb_gone = true;
+        self.lose(Reach::Nothing);
         self.begin_stop(reason, None, now, actions);
     }
 

@@ -260,6 +260,7 @@ pub fn context(options: &ServeOptions) -> Result<Context, ServeError> {
         jobs: Jobs::new(qnx_mac.clone(), options.max_runs),
         sessions: Sessions::new(
             qnx_mac.clone(),
+            qnx_mac_home.clone(),
             options.max_sessions,
             options.session_idle_timeout,
         ),
@@ -372,6 +373,7 @@ mod tests {
             jobs: Jobs::new(qnx_mac.clone(), limits::RUNS_DEFAULT),
             sessions: Sessions::new(
                 qnx_mac.clone(),
+                None,
                 limits::SESSIONS_DEFAULT,
                 limits::SESSION_IDLE_DEFAULT,
             ),
