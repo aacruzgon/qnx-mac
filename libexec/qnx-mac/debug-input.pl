@@ -1,22 +1,223 @@
 #!/usr/bin/perl
-# Carries an editor's requests to GDB for `qnx-mac debug --interpreter`. GDB can't read its input while
-# a program runs under pdebug (the qnx target is synchronous), so a request to pause or end the session
-# would wait forever. This watches for those requests and tells GDB with a SIGINT, which makes it stop
-# the program and read on, and passes the rest through. On end-of-file it does the same.
+# Carries an editor's requests to GDB, and GDB's replies back, for `qnx-mac debug --interpreter`.
 #
-# Usage: debug-input.pl <mi2|dap> <container>   (standard input to standard output)
+# Requests: GDB can't read its input while a program runs under pdebug (the qnx target is synchronous),
+# so a request to pause or end the session would wait forever. This watches for those requests and
+# tells GDB with a SIGINT, which makes it stop the program and read on, and passes the rest through.
+# On end-of-file it does the same, and so on SIGUSR1, which qnx-mac sends when it gets a SIGINT.
+#
+# Replies (MI only): GDB reports a program it stopped for a SIGINT with signal-name="0", because of
+# how pdebug reports it. VS Code's debugger treats only SIGINT or SIGTRAP as the pause it asked for, and
+# anything else as the program receiving a signal: it would show an exception, and a breakpoint added
+# while the program runs would leave it stopped. So the *stopped record after an interrupt asked for
+# here is rewritten to say SIGINT.
+#
+# Thread ids (MI only): GDB names a QNX thread "pid P tid T" in target-id. VS Code's debugger doesn't
+# know that form and makes up an id for each thread, counting down from 2^32 - 1, so its threads show
+# as -2, -3 and " [4294967294]". A result record says "Thread T" there instead, a form it reads.
+#
+# A thread that ended (MI only): when a thread of the program starts or ends, pdebug stops the program
+# and tells GDB, naming a thread, and GDB resumes it from that thread. Now and then the thread named is
+# one that has just ended: GDB can't read its registers, prints "PC register is not available" and
+# leaves the program stopped on QNX, with no *stopped record, so an editor waits for ever. (This is in
+# GDB's qnx target or pdebug; qnx-mac can't change either.) Seen here, it asks GDB for the threads and
+# resumes the program from one that is alive, as the command that ran asked: the same step from the
+# same thread if it still lives, or else a continue. The editor sees GDB's message and a note, and its
+# command goes on; the replies to these commands, with tokens of qnx-mac's own, are kept from it.
+# Every other line passes unchanged.
+#
+# Arguments (DAP only): GDB's DAP launch request sets the program's arguments from its "args", and to
+# none without one, replacing those qnx-mac's session set. A launch request without "args", or with
+# an empty list, gets the arguments given to qnx-mac debug after the program (Zed's gdb_args).
+#
+# Usage: debug-input.pl <mi2|dap> <container> [<GDB's output> [-- <program argument>...]]
+#   standard input: the editor's requests; standard output: GDB's input;
+#   <GDB's output> (a FIFO): read and passed to descriptor 3, the editor's side.
 use strict;
 use warnings;
+use Fcntl qw(F_GETFL F_SETFL O_NONBLOCK);
+use POSIX ();
 
-my ($mode, $container) = @ARGV;
+my ($mode, $container, $gdb_output, $separator, @program_args) = @ARGV;
+# Text, for the JSON they go into; a word that isn't UTF-8 stays as it is.
+utf8::decode($_) for @program_args;
 $| = 1;
 
+# Tokens of qnx-mac's own commands to GDB: digits, as MI tokens are, that an editor won't use.
+my $own = '4242424242';
+# The commands that the recovery below repeats: a step goes on from where it was.
+my $step_command = qr/-exec-(?:next|step|next-instruction|step-instruction|finish|until)\b/;
+
+# Each interrupt asked for here writes a byte to this pipe before GDB is signalled, so that the reply
+# side knows of it by the time GDB reports the stop.
+pipe(my $asked_read, my $asked_write) or die "qnx-mac: pipe: $!\n";
+# The reply side's commands for GDB, which this side writes to GDB's input, the only writer there.
+pipe(my $inject_read, my $inject_write) or die "qnx-mac: pipe: $!\n";
+# Each command that resumes the program, with its token, so that the reply side knows what ran.
+pipe(my $resumed_read, my $resumed_write) or die "qnx-mac: pipe: $!\n";
+if (defined $gdb_output) {
+    my $pid = fork() // die "qnx-mac: fork: $!\n";
+    if ($pid == 0) {
+        # GDB's input must see end-of-file when the editor's does: hold no copy of it.
+        close(STDIN);
+        close(STDOUT);
+        close($asked_write);
+        close($inject_read);
+        close($resumed_write);
+        $SIG{PIPE} = 'IGNORE';
+        replies();
+        exit 0;
+    }
+    # Standard output is the editor's: it must close when GDB's output does, so only the reply side
+    # holds it.
+    POSIX::close(3);
+}
+close($asked_read);
+close($inject_write);
+close($resumed_read);
+# Without the reply side, nobody reads the pipes.
+unless (defined $gdb_output && $mode eq 'mi2') {
+    undef $asked_write unless defined $gdb_output;
+    close($inject_read);
+    close($resumed_write);
+    undef $inject_read;
+    undef $resumed_write;
+}
+# Never wait on the reply side: it reads this pipe when it needs to, and a lost line only makes the
+# recovery above continue rather than repeat a step.
+if ($resumed_write) {
+    my $flags = fcntl($resumed_write, F_GETFL, 0);
+    fcntl($resumed_write, F_SETFL, $flags | O_NONBLOCK);
+}
+# GDB may be gone by the time an interrupt or a request is written: that is no error here.
+$SIG{PIPE} = 'IGNORE';
+$SIG{USR1} = sub { interrupt() };
+
 sub interrupt {
-    # The request is handled by GDB once it has stopped the program.
+    syswrite($asked_write, 'i') if $asked_write;
+    # The request is handled by GDB once it has stopped the program. docker's messages, such as one
+    # for a container that has already gone, are of no use to the editor.
     open(my $saved, '>&', \*STDOUT) or return;
+    open(my $saved_err, '>&', \*STDERR) or return;
     open(STDOUT, '>', '/dev/null') or return;
+    open(STDERR, '>', '/dev/null');
     system('docker', 'kill', '-s', 'INT', $container);
     open(STDOUT, '>&', $saved);
+    open(STDERR, '>&', $saved_err);
+}
+
+sub replies {
+    open(my $from_gdb, '<', $gdb_output) or exit 126;
+    open(my $editor, '>&=', 3) or exit 126;
+    for my $pipe ($asked_read, $resumed_read) {
+        my $flags = fcntl($pipe, F_GETFL, 0);
+        fcntl($pipe, F_SETFL, $flags | O_NONBLOCK);
+    }
+    my ($asked, $buffer) = (0, '');
+    # The commands that resumed the program, by token, as the request side saw them; what is running
+    # now; the thread of the last stop; and the recovery under way, if any.
+    my (%resumed, $resumed_buffer, $running, $running_command, $last_thread, $recovering, $recoveries);
+    $resumed_buffer = '';
+    $recoveries = 0;
+    my $read_resumed = sub {
+        while (sysread($resumed_read, my $bytes, 65536)) {
+            $resumed_buffer .= $bytes;
+        }
+        while ($resumed_buffer =~ s/\A(\d*)\t([^\n]*)\n//) {
+            $resumed{$1} = $2;
+        }
+    };
+    my $note = sub { '&"qnx-mac: ' . $_[0] . '\n"' . "\n" };
+    while (1) {
+        my $n = sysread($from_gdb, my $chunk, 65536);
+        if (!defined $n) {
+            next if $!{EINTR};
+            last;
+        }
+        last if $n == 0;
+        if ($mode ne 'mi2') {
+            syswrite($editor, $chunk) // exit 0;
+            next;
+        }
+        $buffer .= $chunk;
+        my $out = '';
+        while ($buffer =~ s/\A([^\n]*\n)//) {
+            my $line = $1;
+            if ($line =~ /\A$own(\d+)\^(\w+)(.*)/) {
+                # A reply to qnx-mac's own command, for the recovery.
+                my ($step, $class, $rest) = ($1, $2, $3);
+                if ($step eq '1' && $recovering) {
+                    $out .= resume_live($rest, $recovering, $note);
+                    $recovering = undef;
+                } elsif ($step eq '2' && $class eq 'error') {
+                    $out .= $note->('the program could not be resumed; end the session');
+                }
+                next;
+            }
+            if ($line =~ /\A(\d*)\^running/) {
+                $read_resumed->();
+                $running_command = delete $resumed{$1};
+            }
+            if ($line =~ /\A\*running,/) {
+                $running = 1;
+            }
+            if ($line eq "&\"PC register is not available\\n\"\n" && $running && !$recovering && $recoveries < 20) {
+                $recoveries++;
+                $recovering = {command => $running_command // '-exec-continue', thread => $last_thread};
+                $out .= $line . $note->('a thread ended as GDB resumed the program, and GDB left it stopped; resuming it');
+                syswrite($inject_write, "${own}1-thread-info\n");
+                next;
+            }
+            if ($line =~ /\A\d*\^done,/ && $line =~ /target-id="pid \d+ tid \d+"/) {
+                $line =~ s/target-id="pid \d+ tid (\d+)"/target-id="Thread $1"/g;
+            }
+            if ($line =~ /\A\d*\*stopped,/) {
+                $running = 0;
+                $recoveries = 0;
+                $last_thread = $1 if $line =~ /thread-id="(\d+)"/;
+                while (sysread($asked_read, my $bytes, 64)) {
+                    $asked += length $bytes;
+                }
+                if ($asked > 0) {
+                    $asked--;
+                    $line =~ s/\A(\d*\*stopped,reason="signal-received",)signal-name="0",signal-meaning="Signal 0"/$1signal-name="SIGINT",signal-meaning="Interrupt"/;
+                }
+            }
+            $out .= $line;
+        }
+        # A line without its end yet waits for it if it may be a *stopped record.
+        (my $rest = $buffer) =~ s/\A\d*//;
+        if ($buffer ne '' && index('*stopped,', $rest) != 0 && index($rest, '*stopped,') != 0) {
+            $out .= $buffer;
+            $buffer = '';
+        }
+        syswrite($editor, $out) // exit 0 if $out ne '';
+    }
+    syswrite($editor, $buffer) if $buffer ne '';
+}
+
+# The second step of the recovery, given GDB's -thread-info reply: resumes the program from a thread
+# that is alive (one whose frame has an address), and returns what to tell the editor.
+sub resume_live {
+    my ($threads, $recovering, $note) = @_;
+    my (@alive, %alive);
+    for my $thread (split /(?=\{id="\d+",target-id=)/, $threads) {
+        next unless $thread =~ /\A\{id="(\d+)",.*?\baddr="0x[0-9a-f]+"/;
+        push @alive, $1;
+        $alive{$1} = 1;
+    }
+    return $note->('no thread of the program is alive to resume it from; end the session') unless @alive;
+    my $command = $recovering->{command};
+    my $last = $recovering->{thread};
+    my $step_thread = $command =~ /--thread (\d+)/ ? $1 : $last;
+    if ($command =~ /\A$step_command/ && defined $step_thread && $alive{$step_thread}) {
+        $command =~ s/\A(-exec-[\w-]+)/$1 --thread $step_thread/ unless $command =~ /--thread /;
+    } else {
+        # -exec-run would start the program again, and the stepping thread is gone: a continue.
+        $command = '-exec-continue --thread ' . (defined $last && $alive{$last} ? $last : $alive[0]);
+    }
+    syswrite($inject_write, "${own}2$command\n");
+    return '';
 }
 
 my $buffer = '';
@@ -26,6 +227,9 @@ my $buffer = '';
 # GDB from being asked to stop a program that is already stopped.)
 sub mi_rewrite {
     my ($line) = @_;
+    if ($resumed_write && $line =~ /^(\d*)(-exec-(?:continue|next|step|next-instruction|step-instruction|finish|until|run|jump)\b[^\r\n]*)/) {
+        syswrite($resumed_write, "$1\t$2\n");
+    }
     if ($line =~ /^(\d*)-exec-interrupt\b/) {
         interrupt();
         return "$1-gdb-set confirm off\n";
@@ -52,6 +256,9 @@ sub scan_dap {
         }
         return if length($buffer) < $need;
         my $body = substr($buffer, 0, $need, '');
+        if (@program_args && $body =~ /"command"\s*:\s*"launch"/) {
+            ($headers, $body) = launch_with_arguments($headers, $body);
+        }
         syswrite(STDOUT, $headers . $body) // exit 0;
         $need = 0;
         # A pause request stays with GDB: its DAP interface runs the program synchronously, and a SIGINT
@@ -60,8 +267,53 @@ sub scan_dap {
     }
 }
 
+# The launch request, with the program's arguments if it has none of its own.
+sub launch_with_arguments {
+    my ($headers, $body) = @_;
+    require JSON::PP;
+    my $json = JSON::PP->new->utf8;
+    my $request = eval { $json->decode($body) };
+    return ($headers, $body) unless ref $request eq 'HASH' && ($request->{command} // '') eq 'launch';
+    my $arguments = $request->{arguments};
+    $arguments = $request->{arguments} = {} unless ref $arguments eq 'HASH';
+    return ($headers, $body) if ref $arguments->{args} eq 'ARRAY' && @{$arguments->{args}};
+    $arguments->{args} = [@program_args];
+    $body = $json->encode($request);
+    my $length = length $body;
+    $headers =~ s/(Content-Length:\s*)\d+/$1$length/i;
+    return ($headers, $body);
+}
+
+# The editor's requests, and the reply side's commands, each written to GDB as whole lines.
+my $injected = '';
 while (1) {
+    my $wanted = '';
+    vec($wanted, fileno(STDIN), 1) = 1;
+    vec($wanted, fileno($inject_read), 1) = 1 if $inject_read;
+    my $ready = select(my $readable = $wanted, undef, undef, undef);
+    if ($ready < 0) {
+        next if $!{EINTR};
+        last;
+    }
+    if ($inject_read && vec($readable, fileno($inject_read), 1)) {
+        my $n = sysread($inject_read, my $chunk, 65536);
+        if ($n) {
+            $injected .= $chunk;
+            while ($injected =~ s/\A([^\n]*\n)//) {
+                syswrite(STDOUT, $1) // exit 0;
+            }
+        } elsif (defined $n || !$!{EINTR}) {
+            # The reply side has gone with GDB's output.
+            close($inject_read);
+            undef $inject_read;
+        }
+    }
+    next unless vec($readable, fileno(STDIN), 1);
     my $n = sysread(STDIN, my $chunk, 65536);
+    if (!defined $n) {
+        next if $!{EINTR};
+        last;
+    }
     last unless $n;
     $buffer .= $chunk;
     if ($mode eq 'dap') { scan_dap() } else { scan_mi() }

@@ -26,7 +26,8 @@ Usage:
                                    Boot QNX in QEMU with the program installed, or deploy it over
                                    SSH if a persistent VM is running, run it and show its output;
                                    exits with the program's exit status, or 124 (timeout), 125
-                                   (QEMU stopped) or 126 (qnx-mac couldn't run the program)
+                                   (QEMU stopped), 126 (qnx-mac couldn't run the program), or
+                                   130, 143 or 129 (interrupted by SIGINT, SIGTERM or SIGHUP)
       --file <file>                Also install a file next to the program, on the library search
                                    path (repeatable)
       --timeout <seconds>          Give up after this long, image build and boot included
@@ -37,7 +38,7 @@ Usage:
                                    Boot a persistent QNX VM (rebuilding its image if needed); later
                                    qnx-mac runs deploy into it over SSH instead of booting. The
                                    timeout covers the image build and the boot (default: 120)
-  qnx-mac vm stop [--json]         Shut the persistent VM down
+  qnx-mac vm stop [--json]         Shut the persistent VM down, ending runs and debug sessions in it
   qnx-mac vm status [--json]       Show the VM's state; exits 0 only if it is running and answering
   qnx-mac vm shell [-- <command> [args...]]
                                    Open a shell on QNX, or run one command with its arguments as
@@ -46,7 +47,9 @@ Usage:
                                    Debug a program in the running persistent VM with GDB: copies
                                    the program and --file files to QNX, runs it under pdebug and
                                    stops at main. Exits with GDB's status, or 126 (qnx-mac
-                                   couldn't start the session)
+                                   couldn't start the session). Refuses arguments GDB can't pass
+                                   as given: empty ones, ones starting with <, > or 2>, and
+                                   control characters such as a newline, in paths too
       --attach <pid> <program>     Debug a process already running on QNX, instead of starting one
       --core <core file> <program> Examine a core file, on the Mac or at a path on QNX
                                    (/data/var/dumper/...); needs no VM if the file is on the Mac
@@ -58,7 +61,8 @@ Usage:
                                    Write a .clangd file in the project (default: the current
                                    directory), so that clangd-based editors read QNX code as
                                    qnx-clang and qnx-clang++ compile it
-      --force                      Replace the project's existing .clangd
+      --force                      Replace the project's existing .clangd (with --vscode or --zed,
+                                   one that is already what would be written needs no --force)
       --headers c|c++              Read .h files as C or C++ (default: C++ if the project has
                                    C++ files, else C)
       --print                      Print the configuration, and write nothing
@@ -454,6 +458,16 @@ build() {
 
 # ------------------------------------------------------------------------------------------------- run
 
+# mkqnximage can't build in a directory whose path has a space, which $QNX_MAC_HOME may have. In the
+# container, the image builds reach $QNX_MAC_HOME/vm through this link instead, and the files they
+# add to the image are named by it. Usage: in_container ... -- bash -c "$VM_BUILD_SCRIPT" _ <vm dir> <mkqnximage options>
+CONTAINER_VM=/tmp/qnx-mac-vm
+# shellcheck disable=SC2016  # expanded in the container
+VM_BUILD_SCRIPT='ln -sfn "$1" '"$CONTAINER_VM"' && cd "'"$CONTAINER_VM"'${PWD#"$1"}" || exit 1
+shift
+source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null
+exec mkqnximage "$@"'
+
 # Quote a word for the QNX shell that runs the program at boot.
 shell_quote() {
   # The x keeps $(...) from removing trailing newlines.
@@ -469,6 +483,22 @@ shell_quote() {
 vm_lock_take() {
   exec 9>>"$vm/vm.lock"
   perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 2; flock($f, LOCK_EX | LOCK_NB) or exit 1; exit 0'
+}
+
+# Records who took the lock, for the message of whoever finds it taken. Usage: vm_lock_note run|vm-start
+vm_lock_note() {
+  echo "$$ $1" > "$vm/vm.lock.owner"
+}
+
+# Who holds the lock, as the subject of a sentence, from what vm_lock_note recorded.
+vm_lock_holder() {
+  local holder kind
+  read -r holder kind < "$vm/vm.lock.owner" 2>/dev/null || true
+  if [[ "$kind" == vm-start ]]; then
+    printf 'another qnx-mac vm start%s' "${holder:+ (process $holder)}"
+  else
+    printf 'another qnx-mac run%s' "${holder:+ (process $holder)}"
+  fi
 }
 
 # Whether a process is still the QEMU recorded earlier: same process id, same start time, same
@@ -512,17 +542,24 @@ stop_orphan_qemu() {
 # can't report its program's status, so anything other than an interrupt becomes 126.
 run_cleanup() {
   local status=$?
+  trap '' INT TERM HUP
+  if [[ -n "${RUN_CHILD:-}" ]]; then
+    [[ "${RUN_CHILD_FUNCTION:-0}" == 0 ]] || pkill -TERM -P "$RUN_CHILD" 2>/dev/null || true
+    kill -TERM "$RUN_CHILD" 2>/dev/null || true
+  fi
   if [[ -n "${QEMU_PID:-}" ]]; then kill "$QEMU_PID" 2>/dev/null || true; fi
   if [[ -n "${RUN_VM:-}" ]]; then rm -f "$RUN_VM/oneshot-qemu" || true; fi
   if [[ -n "${RUN_STAGE:-}" ]]; then rm -rf "$RUN_STAGE" || true; fi
   if [[ "${RUN_RESULT:-0}" == 0 && $status != 0 ]]; then
     local error
     case "$status" in
-      130 | 143) error="interrupted" ;;
+      130) error="interrupted" ;;
+      143) error="interrupted by SIGTERM" ;;
+      129) error="interrupted by SIGHUP" ;;
       *) status=126; error="qnx-mac stopped before it could run the program; see its standard error" ;;
     esac
     if [[ "${RUN_JSON:-0}" == 1 ]]; then
-      printf '{"ok":false,"exit_code":%d,"error":%s}\n' "$status" "$(json_string "$error")" || true
+      printf '{"ok":false,"exit_code":%d,"error":%s}\n' "$status" "$(json_string "$error")" >&6 || true
     fi
   fi
   exit "$status"
@@ -540,6 +577,60 @@ run_fail() {
   exit 126
 }
 
+# The signal traps of a run. While a helper runs (RUN_CHILD), the signal is passed on to it: the
+# helpers stop the program, also on QNX, and report the signal's status (130, 143 or 129) themselves.
+# Otherwise the run ends here, and run_cleanup reports it. Usage: run_signal INT|TERM|HUP
+run_signal() {
+  RUN_SIGNALS=$((RUN_SIGNALS + 1))
+  RUN_SIGNAL="$1"
+  if [[ -n "$RUN_CHILD" ]]; then
+    # A function runs in a subshell of its own, which waits for the real command (docker).
+    [[ "$RUN_CHILD_FUNCTION" == 0 ]] || pkill -"$1" -P "$RUN_CHILD" 2>/dev/null || true
+    kill -"$1" "$RUN_CHILD" 2>/dev/null || true
+    return 0
+  fi
+  run_signal_exit
+}
+
+# Exits with the status of the signal that interrupted the run.
+run_signal_exit() {
+  case "$RUN_SIGNAL" in
+    INT) exit 130 ;;
+    TERM) exit 143 ;;
+    HUP) exit 129 ;;
+  esac
+}
+
+# Runs a command in the background and waits for it: bash runs a trap only once the foreground
+# command has finished, so a signal for qnx-mac would wait for the whole run. Returns the command's
+# status. The command doesn't get the VM lock (descriptor 9) or the copies of the run's output
+# (6 and 7); with --log, its input is /dev/null and its output goes to the file. Redirections must
+# not be put on the call itself: bash would keep copies of the descriptors they replace, which the
+# command would inherit. Usage: run_wait [--log <file>] <command> [args...]
+run_wait() {
+  local log=""
+  if [[ "$1" == --log ]]; then log="$2"; shift 2; fi
+  RUN_CHILD_FUNCTION=0
+  if declare -F "$1" >/dev/null; then RUN_CHILD_FUNCTION=1; fi
+  (
+    exec 6>&- 7>&- 9>&-
+    if [[ -n "$log" ]]; then exec </dev/null >"$log" 2>&1; fi
+    # A program replaces the subshell, so that signals reach it; a function needs the subshell.
+    if [[ "$RUN_CHILD_FUNCTION" == 1 ]]; then "$@"; else exec "$@"; fi
+  ) &
+  RUN_CHILD=$!
+  local status signals
+  while :; do
+    signals=$RUN_SIGNALS
+    status=0
+    wait "$RUN_CHILD" || status=$?
+    # A trap cut the wait short; the command is still running, or its status is still to be read.
+    [[ $status -gt 128 && $RUN_SIGNALS != "$signals" ]] || break
+  done
+  RUN_CHILD=""
+  return "$status"
+}
+
 run_program() {
   local timeout=300 console=0 json=0 files=() unknown=""
   say() {
@@ -547,14 +638,21 @@ run_program() {
   }
   # From here on the run ends through run_cleanup, which reads these globals: the trap runs after this
   # function returns.
-  RUN_JSON=0 RUN_RESULT=0 QEMU_PID="" RUN_VM="" RUN_STAGE=""
+  RUN_JSON=0 RUN_RESULT=0 QEMU_PID="" RUN_VM="" RUN_STAGE="" RUN_CHILD="" RUN_CHILD_FUNCTION=0 RUN_SIGNAL="" RUN_SIGNALS=0
   trap run_cleanup EXIT
+  # A trap can run while a command's output is redirected, so run_cleanup writes to copies of the
+  # run's standard output and error. Commands that may outlive qnx-mac don't get them.
+  exec 6>&1 7>&2
+  trap 'run_signal INT' INT
+  trap 'run_signal TERM' TERM
+  trap 'run_signal HUP' HUP
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --timeout) [[ $# -ge 2 ]] || run_fail "--timeout needs a number of seconds"; timeout="$2"; shift ;;
       --console) console=1 ;;
       --json) json=1; RUN_JSON=1 ;;
-      --file) [[ $# -ge 2 ]] || run_fail "--file needs a file"; files+=("$2"); shift ;;
+      # A name that starts with a dash would read as an option to cp, basename and llvm-readelf.
+      --file) [[ $# -ge 2 ]] || run_fail "--file needs a file"; files+=("${2/#-/./-}"); shift ;;
       --) shift; break ;;
       # Reported after the loop, so that a --json after it still applies.
       -*) unknown="${unknown:-$1}" ;;
@@ -565,7 +663,7 @@ run_program() {
   [[ -z "$unknown" ]] || run_fail "unknown run option: $unknown"
   [[ $# -gt 0 ]] || run_fail "usage: qnx-mac run [options] <program> [args...]"
   [[ "$timeout" =~ ^[1-9][0-9]*$ ]] || run_fail "--timeout needs a whole number of seconds above 0"
-  local program="$1"
+  local program="${1/#-/./-}"
   shift
 
   [[ -f "$program" ]] || run_fail "program not found: $program"
@@ -583,6 +681,7 @@ run_program() {
     [[ "$seen" != *$'\n'"$base"$'\n'* ]] || run_fail "two of the files to install are named $base"
     seen+="$base"$'\n'
   done
+  vm_clear_stale
   if vm_usable; then
     run_in_vm "$@"
     return $?
@@ -597,14 +696,18 @@ run_program() {
   # One virtual machine at a time: the image directory and console log are shared.
   if ! vm_lock_take; then
     local holder
-    holder="$(cat "$vm/vm.lock.owner" 2>/dev/null || true)"
+    holder="$(vm_lock_holder)"
     case "$(vm_health_quick)" in
       starting) run_fail "the persistent VM is still starting; wait for qnx-mac vm start to finish, then run this again" ;;
+      stopping) run_fail "the persistent VM is being stopped; run this again once qnx-mac vm stop has finished" ;;
       running | unhealthy) run_fail "the persistent VM isn't answering over SSH; run qnx-mac vm stop, then qnx-mac vm start" ;;
-      *) run_fail "another qnx-mac run${holder:+ (process $holder)} is using the virtual machine" ;;
+      *)
+        [[ "$holder" != *"vm start"* ]] ||
+          run_fail "the persistent VM is still starting (${holder#another }); wait for it to finish, then run this again"
+        run_fail "$holder is using the virtual machine" ;;
     esac
   fi
-  echo $$ > "$vm/vm.lock.owner"
+  vm_lock_note run
   # A run killed outright (kill -9) leaves its QEMU running with the disk image open.
   stop_orphan_qemu
   RUN_VM="$vm"
@@ -634,28 +737,33 @@ run_program() {
   token="qnx-mac-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
   if [[ "$json" == 1 ]]; then
     # With --json, standard error goes through a filter that marks each line, so that it can be told
-    # from standard output on the single console. Only the filter is in the pipeline: the shell's
-    # own messages (for a program killed by a signal) stay out of it.
+    # from standard output on the single console. The program runs in a subshell of its own (exec),
+    # so that the shell that reports a program killed by a signal ("Abort (core dumped)") is one
+    # whose standard error is /dev/null: ksh writes that message with the command's own
+    # redirections still in place, which would put it in the program's stderr.
     cat > "$vm/payload/.qnx-mac-run" <<EOF
 cd /tmp 2>/dev/null || cd /
 $library_path
 export LD_LIBRARY_PATH
 exec 3>&1
-( $command_line </dev/null 2>&4 4>&-; echo \$? >/tmp/.qnx-mac-status ) 4>&1 1>&3 2>/dev/null 3>&- |
+( ( exec $command_line </dev/null 2>&4 4>&- ); echo \$? >/tmp/.qnx-mac-status ) 4>&1 1>&3 2>/dev/null 3>&- |
   while IFS= read -r line || [ -n "\$line" ]; do printf '%s\n' "$token err \$line"; done
 status=\$(cat /tmp/.qnx-mac-status 2>/dev/null)
 rm -f /tmp/.qnx-mac-status
 exit "\${status:-255}"
 EOF
   else
-    printf 'cd /tmp 2>/dev/null || cd /\n%s\nexport LD_LIBRARY_PATH\nexec %s </dev/null\n' \
+    # The same without the filter: the shell's message goes to /dev/null, and the program gets the
+    # console as its standard error. The command is on lines of its own (an argument may hold a
+    # newline), between "exec" and the closing parenthesis.
+    printf 'cd /tmp 2>/dev/null || cd /\n%s\nexport LD_LIBRARY_PATH\nexec 3>&2 2>/dev/null\n(\nexec </dev/null 2>&3 3>&-\nexec %s\n)\n' \
       "$library_path" "$command_line" > "$vm/payload/.qnx-mac-run"
   fi
 
   local entry
   : > "$vm/image/local/snippets/system_files.custom"
   for entry in "$vm/payload"/* "$vm/payload/.qnx-mac-run"; do
-    echo "[perms=755] qnx-mac/$(basename "$entry")=$entry" >> "$vm/image/local/snippets/system_files.custom"
+    echo "[perms=755] qnx-mac/$(basename "$entry")=$CONTAINER_VM/payload/$(basename "$entry")" >> "$vm/image/local/snippets/system_files.custom"
   done
   cat > "$vm/image/local/snippets/post_start.custom" <<EOF
 # Written by qnx-mac run: runs the program once QNX has started, between markers the Mac watches for.
@@ -675,12 +783,12 @@ EOF
   # docker passes Ctrl-C only to the container's first process, so mkqnximage's own processes kept
   # building. With --init and this setting, tini passes it to all of them.
   local build_status=0
-  # shellcheck disable=SC2016  # expanded in the container
-  in_container --init -e TINI_KILL_PROCESS_GROUP=1 --mount "$(bind_mount "$vm" "$vm")" -w "$vm/image" -- bash -c \
-    'source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null; exec mkqnximage "$@"' _ \
+  run_wait --log "$vm/image-build.log" in_container --init -e TINI_KILL_PROCESS_GROUP=1 --mount "$(bind_mount "$vm" "$vm")" -w "$vm/image" -- bash -c \
+    "$VM_BUILD_SCRIPT" _ "$vm" \
     --type=qemu --arch=aarch64le --noprompt --ssh-ident=none --hostname=qnx-mac ${force[@]+"${force[@]}"} --build \
-    </dev/null >"$vm/image-build.log" 2>&1 9>&- || build_status=$?
+    || build_status=$?
   # docker then exits 130 rather than dying of the signal, so bash wouldn't stop by itself.
+  [[ -z "$RUN_SIGNAL" ]] || run_signal_exit
   [[ $build_status != 130 ]] || exit 130
   if [[ $build_status != 0 ]]; then
     [[ "$json" == 1 ]] || tail -20 "$vm/image-build.log" >&2
@@ -688,15 +796,19 @@ EOF
   fi
 
   # The machine and CPU that QNX's own QEMU scripts use. QEMU emulates the CPU (TCG): QNX 8.0 doesn't
-  # boot under Apple's hardware virtualization in QEMU yet.
+  # boot under Apple's hardware virtualization in QEMU yet. The disk is mkqnximage's flat file, read
+  # as raw: QEMU rewrites the .vmdk descriptor that points at it on every boot, adding a line each
+  # time, until after about twenty boots the descriptor no longer fits in its 512 bytes.
   say "booting QNX 8.0 in QEMU"
   rm -f "$vm/console.log"
-  qemu-system-aarch64 -machine virt-8.2 -cpu cortex-a710 -accel tcg -smp 2 -m 1G \
+  # In a session of its own, so that Ctrl-C at the terminal reaches qnx-mac and the watcher, which
+  # report it, rather than QEMU, which would just stop. The trap stops it.
+  perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV or exit 127' qemu-system-aarch64 -machine virt-8.2 -cpu cortex-a710 -accel tcg -smp 2 -m 1G \
     -no-reboot -display none -monitor none \
-    -drive file="$vm/image/output/disk-qemu.vmdk",if=none,id=drv0 -device virtio-blk-device,drive=drv0 \
+    -drive file="$vm/image/output/disk-qemu",format=raw,if=none,id=drv0 -device virtio-blk-device,drive=drv0 \
     -netdev user,id=net0,restrict=on -device virtio-net-device,netdev=net0 \
     -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-device,rng=rng0 \
-    -kernel "$vm/image/output/ifs.bin" -serial file:"$vm/console.log" </dev/null >"$vm/qemu.log" 2>&1 9>&- &
+    -kernel "$vm/image/output/ifs.bin" -serial file:"$vm/console.log" </dev/null >"$vm/qemu.log" 2>&1 6>&- 7>&- 9>&- &
   QEMU_PID=$!
   # Stop bash from tracking QEMU as a job, so that it doesn't print "Terminated: 15 qemu-system-..."
   # when the watcher or the trap kills it. qnx-mac only ever kills it by PID.
@@ -705,9 +817,15 @@ EOF
   { echo "$QEMU_PID"; started_at "$QEMU_PID"; } > "$vm/oneshot-qemu"
 
   local status=0
-  perl "$root/libexec/qnx-mac/watch-console.pl" "$vm/console.log" "$token" "$QEMU_PID" "$timeout" \
-    "$console" "$json" "$started" 9>&- || status=$?
   RUN_RESULT=1
+  # With --json the program's output is kept in files here until the result is printed.
+  rm -rf "$vm/watch-result" "$vm/output"
+  mkdir "$vm/output"
+  RUN_STAGE="$vm/output"
+  run_wait perl "$root/libexec/qnx-mac/watch-console.pl" "$vm/console.log" "$token" "$QEMU_PID" "$timeout" \
+    "$console" "$json" "$started" "$vm/watch-result" "$vm/output" || status=$?
+  [[ -e "$vm/watch-result" ]] ||
+    run_fail "qnx-mac's helper watch-console.pl stopped without a result (status $status)"
   if [[ $status == 125 && -s "$vm/qemu.log" ]]; then
     sed 's/^/qemu: /' "$vm/qemu.log" >&2
   fi
@@ -720,10 +838,10 @@ EOF
 #
 # Everything about it lives in $QNX_MAC_HOME/vm/persistent:
 #   state          what other commands read: one key=value per line, no quoting, written atomically.
-#                  Keys: state (starting|running), pid and started (the QEMU's process id and start
-#                  time from ps -o lstart= in the C locale), owner (process id of vm start while
-#                  booting), ssh_port, ssh_user, ssh_key, known_hosts, image, console. Read it with
-#                  state_get or `qnx-mac vm status --json`.
+#                  Keys: state (starting|running|stopping), pid and started (the QEMU's process id and start
+#                  time from ps -o lstart= in the C locale), owner and owner_started (process id
+#                  and start time of vm start while booting), ssh_port, ssh_user, ssh_key,
+#                  known_hosts, image, console. Read it with state_get or `qnx-mac vm status --json`.
 #   id_ed25519     the SSH key pair for this VM, mode 600
 #   known_hosts    the VM's host key, recorded on first contact after each start
 #   image/         the image, rebuilt only when its fingerprint changes (see vm_fingerprint)
@@ -805,24 +923,54 @@ vm_ssh_answers() {
   vm_ssh true </dev/null >/dev/null 2>&1
 }
 
-# The state of the persistent VM, printed as one word: stopped, starting, running or unhealthy.
-# Checks that the process in the state file is really that QEMU, and that SSH answers.
+# Succeeds if the vm start that wrote a "starting" state is still at work: its process is alive, and
+# is still that vm start (same start time), not a later process that got its id.
+vm_owner_alive() {
+  local owner owner_started
+  owner="$(state_get owner)"
+  owner_started="$(state_get owner_started)"
+  [[ -n "$owner" ]] && kill -0 "$owner" 2>/dev/null || return 1
+  [[ -z "$owner_started" || "$(started_at "$owner")" == "$owner_started" ]]
+}
+
+# Succeeds if the state is a "starting" that nobody will finish: the vm start that wrote it was
+# killed (kill -9, a crash). Its QEMU may still be running, holding the lock.
+vm_state_stale() {
+  [[ "$(state_get state)" == starting ]] && ! vm_owner_alive
+}
+
+# Clears a stale "starting" state: stops its QEMU, which no vm start will hand over, and removes the
+# state, so that status, start and run see no VM rather than one that can't be used.
+vm_clear_stale() {
+  vm_state_stale || return 0
+  local pid
+  pid="$(state_get pid)"
+  if qemu_is_alive "$pid" "$(state_get started)"; then
+    echo "qnx-mac: stopping a VM left by a qnx-mac vm start that was killed (QEMU process $pid)" >&2
+    vm_kill_qemu "$pid" 0
+  fi
+  vm_state_stale && rm -f "$VM_STATE"
+  return 0
+}
+
+# The state of the persistent VM, printed as one word: stopped, starting, running, unhealthy or
+# stopping (vm stop is shutting it down). Checks that the process in the state file is really that
+# QEMU, and that SSH answers. A stale "starting" state is stopped.
 vm_health() {
-  local state pid started owner
+  local state pid started
   state="$(state_get state)"
   [[ -n "$state" ]] || { echo stopped; return 0; }
   pid="$(state_get pid)"
   started="$(state_get started)"
-  owner="$(state_get owner)"
   if ! qemu_is_alive "$pid" "$started"; then
     echo stopped
     return 0
   fi
-  local answers=false
-  vm_ssh_answers && answers=true
-  if [[ "$state" == starting && -n "$owner" ]] && kill -0 "$owner" 2>/dev/null; then
-    echo starting
-  elif [[ "$answers" == true ]]; then
+  if [[ "$state" == starting ]]; then
+    vm_owner_alive && echo starting || echo stopped
+  elif [[ "$state" == stopping ]]; then
+    echo stopping
+  elif vm_ssh_answers; then
     echo running
   else
     echo unhealthy
@@ -831,15 +979,16 @@ vm_health() {
 
 # The same without an SSH round trip, for the error message of a run that found the VM busy.
 vm_health_quick() {
-  local state pid started owner
+  local state pid started
   state="$(state_get state)"
   [[ -n "$state" ]] || { echo stopped; return 0; }
   pid="$(state_get pid)"
   started="$(state_get started)"
-  owner="$(state_get owner)"
   qemu_is_alive "$pid" "$started" || { echo stopped; return 0; }
-  if [[ "$state" == starting && -n "$owner" ]] && kill -0 "$owner" 2>/dev/null; then
-    echo starting
+  if [[ "$state" == starting ]]; then
+    vm_owner_alive && echo starting || echo stopped
+  elif [[ "$state" == stopping ]]; then
+    echo stopping
   else
     echo running
   fi
@@ -852,39 +1001,69 @@ vm_usable() {
   [[ "$(state_get state)" == running ]] && qemu_is_alive "$(state_get pid)" "$(state_get started)"
 }
 
-# Deploys the program and files into the running VM and runs it, through vm-run.pl.
+# Removes the directories that runs killed outright (kill -9 of qnx-mac and vm-run.pl at once) left
+# in $VM_P: run.<process id of qnx-mac run>.<unique>, whose process is gone.
+run_remove_stale_dirs() {
+  local dir pid
+  for dir in "$VM_P"/run.*; do
+    [[ -d "$dir" ]] || continue
+    pid="${dir##*/run.}"
+    pid="${pid%%.*}"
+    if [[ "$pid" =~ ^[0-9]+$ ]] && ! kill -0 "$pid" 2>/dev/null; then rm -rf "$dir" || true; fi
+  done
+  # Earlier versions named them run.<unique>, with no process id: none of those is still running a
+  # day later.
+  find "$VM_P" -mindepth 1 -maxdepth 1 -type d -name 'run.??????' -mtime +0 -exec rm -rf {} + 2>/dev/null || true
+}
+
+# Deploys the program and files into the running VM and runs it, through vm-run.pl. The run's
+# directory on the Mac holds the files to copy (files/) and vm-run.pl's mark that it gave a result.
 run_in_vm() {
-  local name stage remote_dir token port command_line arg file
+  local name run_dir remote_dir token port command_line arg file
   name="$(basename "$program")"
   token="qnx-mac-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
   remote_dir="/tmp/$token"
   mkdir -p "$VM_P"
-  stage="$(mktemp -d "$VM_P/run.XXXXXX")"
-  RUN_STAGE="$stage"
+  run_remove_stale_dirs
+  run_dir="$(mktemp -d "$VM_P/run.$$.XXXXXX")"
+  RUN_STAGE="$run_dir"
+  mkdir "$run_dir/files"
   for file in "$program" ${files[@]+"${files[@]}"}; do
-    cp "$file" "$stage/"
+    cp "$file" "$run_dir/files/"
   done
-  chmod -R 755 "$stage"
+  chmod -R 755 "$run_dir/files"
 
   command_line="$(shell_quote "$remote_dir/$name")"
   for arg in "$@"; do
     command_line+=" $(shell_quote "$arg")"
   done
-  # Once the program has been started, its process group is this shell's, so a timeout can kill
-  # the group. Its own messages (for a program killed by a signal) stay out of the program's stderr.
+  # The shell starts the program in a process group of its own (set -m), so that when it exits, or
+  # the run times out or is interrupted, the group is killed: nothing it started is left behind on
+  # QNX, unless it moved to a session of its own (setsid). The shell's own messages (job control
+  # without a terminal, a program killed by a signal) stay out of the program's stderr.
   local remote
-  # As in a one-shot run, libraries installed with the program are found on the library path.
-  remote="d='$remote_dir'; cd \"\$d\" || exit 126; echo \$\$ > .qnx-mac-pid; exec 3>&2 2>/dev/null; "
-  remote+="LD_LIBRARY_PATH=\"\$d\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}\"; export LD_LIBRARY_PATH; "
-  remote+="( exec $command_line </dev/null 2>&3 3>&- ); s=\$?; cd /; rm -rf \"\$d\"; echo \"$token exit \$s\" >&3"
+  remote="d='$remote_dir'; cd \"\$d\" || exit 126; echo \$\$ > .qnx-mac-shell; exec 3>&2 2>/dev/null; set -m; "
+  # The environment is a one-shot run's: without what sshd adds, and with the libraries installed
+  # with the program first on QNX's usual library path.
+  remote+="unset SSH_CLIENT SSH_CONNECTION SSH_TTY SSH_AUTH_SOCK SSH_ORIGINAL_COMMAND USER LOGNAME SHELL MAIL; "
+  remote+="LD_LIBRARY_PATH=\"\$d:\${LD_LIBRARY_PATH:-/proc/boot:/system/lib:/system/lib/dll}\"; export LD_LIBRARY_PATH; "
+  remote+="$command_line </dev/null 2>&3 3>&- & p=\$!; echo \$p > .qnx-mac-pid; wait \$p; s=\$?; "
+  remote+="kill -KILL -- -\$p 2>/dev/null; cd /; rm -rf \"\$d\"; echo \"$token exit \$s\" >&3"
   vm_ssh_options
   port="$(state_get ssh_port)"
   [[ "$console" != 1 ]] || say "--console has no effect: the persistent VM's console is in $VM_P/console.log"
   local status=0 started
   started="$(perl -MTime::HiRes=time -e 'printf "%.3f", time')"
-  perl "$root/libexec/qnx-mac/vm-run.pl" "$json" "$timeout" "$started" "$(state_get pid)" \
-    "$stage" "$remote_dir" "$token" "$remote" "$port" "${VM_SSH_OPTIONS[@]}" || status=$?
   RUN_RESULT=1
+  local helper_args=("$json" "$timeout" "$started" "$(state_get pid)" "$run_dir" "$remote_dir" "$token"
+    "$remote" "$port" "${VM_SSH_OPTIONS[@]}")
+  run_wait perl "$root/libexec/qnx-mac/vm-run.pl" run "${helper_args[@]}" || status=$?
+  if [[ ! -e "$run_dir/result" ]]; then
+    # vm-run.pl was killed before it gave a result: stop what it left, here and on QNX.
+    pkill -KILL -f -- "$token" 2>/dev/null || true
+    perl "$root/libexec/qnx-mac/vm-run.pl" stop "${helper_args[@]}" </dev/null >/dev/null 2>&1 6>&- 7>&- || true
+    run_fail "qnx-mac's helper vm-run.pl stopped without a result (status $status); the program was stopped on QNX"
+  fi
   return "$status"
 }
 
@@ -897,22 +1076,60 @@ vm_ensure_key() {
   chmod 600 "$VM_KEY" "$VM_KEY.pub"
 }
 
-# The recipe for the persistent VM's image, as text that goes into the fingerprint: what mkqnximage is
-# told, what is added to the image, and what sshd is started with. mkqnximage builds an sshd that needs
-# sshd-auth, but leaves that helper out of the image, so it is added from the user's SDP.
+# The persistent VM's image: what mkqnximage is told, and the snippets added to it. mkqnximage builds
+# an sshd that needs sshd-auth, but leaves that helper out of the image, so it is added from the
+# user's SDP.
 VM_DATA_SIZE=256
 # QEMU's user network gives the guest this address over DHCP; a static one saves the seconds DHCP
 # takes, during which SSH can't answer.
 VM_GUEST_IP=10.0.2.15
-VM_RECIPE="version 4; --type=qemu --arch=aarch64le --noprompt --hostname=qnx-mac --data-size=$VM_DATA_SIZE --ip=$VM_GUEST_IP; sshd-auth; MaxStartups=64:30:128 PerSourcePenalties=no"
+VM_MKQNXIMAGE_OPTIONS=(--type=qemu --arch=aarch64le --noprompt --hostname=qnx-mac
+  "--data-size=$VM_DATA_SIZE" "--ip=$VM_GUEST_IP")
+VM_SNIPPETS=(system_files.custom post_start.custom)
 
-# A fingerprint of everything the image depends on: the recipe, the SSH key, the tools image and
-# volume names, and the target files (each file's name, size and modification time, so a resync of
-# the SDP is noticed; hidden files are skipped, since qnx-mac editor writes .clangd there).
+# Prints one of the image's snippets; vm_build_image writes them and vm_fingerprint hashes them.
+# sshd lets in root with this VM's key and nothing else: mkqnximage's image also has a qnxuser
+# account with a known password, and anyone on the Mac can reach the forwarded port. Local TCP
+# forwarding stays on, for qnx-mac debug. Usage: vm_snippet <name from VM_SNIPPETS>
+vm_snippet() {
+  case "$1" in
+    system_files.custom)
+      printf '[perms=755] bin/sshd-auth=usr/libexec/sshd-auth\n' ;;
+    post_start.custom)
+      cat <<'EOF'
+# Written by qnx-mac: the SDP's sshd needs the sshd-auth helper added to the image. Logins are
+# root's, with the VM's key only. Under emulation a connection takes a while to authenticate, so the
+# limits for ones still unauthenticated are raised (and penalties, which would refuse every
+# connection from 127.0.0.1) so that runs at once don't fail. mkqnximage joins lines that end in a
+# backslash wrongly, so the command is one line.
+/system/bin/sshd -f /system/etc/ssh/sshd_config -o SshdAuthPath=/system/bin/sshd-auth -o AuthenticationMethods=publickey -o PubkeyAuthentication=yes -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o AllowUsers=root -o PermitRootLogin=prohibit-password -o AllowTcpForwarding=local -o AllowAgentForwarding=no -o AllowStreamLocalForwarding=no -o PermitTunnel=no -o X11Forwarding=no -o MaxStartups=64:30:128 -o PerSourcePenalties=no
+EOF
+      ;;
+  esac
+}
+
+# The tools image's ID, or, when docker can't say (it isn't running), the one the image was built
+# with: the image can't be rebuilt without docker anyway.
+vm_tools_image_id() {
+  local id
+  id="$(docker image inspect --format '{{.Id}}' "$QNX_MAC_IMAGE" 2>/dev/null || true)"
+  [[ -n "$id" ]] || id="$(cat "$VM_P/image-tools-id" 2>/dev/null || true)"
+  printf '%s\n' "$id"
+}
+
+# A fingerprint of everything the image depends on: mkqnximage's options and the snippets, the SSH
+# key, the tools image (its name and ID, so that a rebuilt one is noticed), the volume name, and the
+# target files (each file's name, size and modification time, so a resync of the SDP is noticed;
+# hidden files are skipped, since qnx-mac editor writes .clangd there).
+# Usage: vm_fingerprint [<tools image ID>]
 vm_fingerprint() {
-  local sysroot="$QNX_MAC_SYSROOT"
+  local sysroot="$QNX_MAC_SYSROOT" snippet
   {
-    printf '%s\n%s %s\n' "$VM_RECIPE" "$QNX_MAC_IMAGE" "$QNX_MAC_VOLUME"
+    printf 'mkqnximage %s\n' "${VM_MKQNXIMAGE_OPTIONS[*]}"
+    printf 'tools %s %s volume %s\n' "$QNX_MAC_IMAGE" "${1:-$(vm_tools_image_id)}" "$QNX_MAC_VOLUME"
+    for snippet in "${VM_SNIPPETS[@]}"; do
+      vm_snippet "$snippet" | sed "s|^|snippet $snippet: |"
+    done
     cat "$VM_KEY.pub" 2>/dev/null || true
     if [[ -d "$sysroot" ]]; then
       (cd "$sysroot" && find . -mindepth 1 -name '.*' -prune -o -type f -print0 | xargs -0 stat -f '%N %z %m')
@@ -924,8 +1141,9 @@ vm_fingerprint() {
 # Reports failures through vm_fail.
 vm_build_image() {
   VM_IMAGE_BUILT=false
-  local fingerprint recorded
-  fingerprint="$(vm_fingerprint)"
+  local fingerprint recorded tools_id
+  tools_id="$(vm_tools_image_id)"
+  fingerprint="$(vm_fingerprint "$tools_id")"
   recorded="$(cat "$VM_P/image-fingerprint" 2>/dev/null || true)"
   if [[ -f "$VM_P/image/output/ifs.bin" && -f "$VM_P/image/output/disk-qemu.vmdk" && "$fingerprint" == "$recorded" ]]; then
     return 0
@@ -942,27 +1160,28 @@ vm_build_image() {
   [[ $status == 0 ]] || vm_fail "couldn't check the SDP in volume $QNX_MAC_VOLUME for sshd-auth (docker exit status $status)"
 
   mkdir -p "$VM_P/image/local/snippets"
-  printf '[perms=755] bin/sshd-auth=usr/libexec/sshd-auth\n' > "$VM_P/image/local/snippets/system_files.custom"
-  cat > "$VM_P/image/local/snippets/post_start.custom" <<'EOF'
-# Written by qnx-mac: the SDP's sshd needs the sshd-auth helper added to the image. Under emulation a
-# connection takes a while to authenticate, so the limits for ones still unauthenticated are raised
-# (and penalties, which would refuse every connection from 127.0.0.1) so that runs at once don't fail.
-/system/bin/sshd -f /system/etc/ssh/sshd_config -o SshdAuthPath=/system/bin/sshd-auth -o MaxStartups=64:30:128 -o PerSourcePenalties=no
-EOF
+  local snippet
+  for snippet in "${VM_SNIPPETS[@]}"; do
+    vm_snippet "$snippet" > "$VM_P/image/local/snippets/$snippet"
+  done
   local force=()
   [[ -f "$VM_P/image/local/options" ]] || force=(--force)
   # docker waits in the background so that vm start's traps can interrupt it; see run_program.
   local build_status=0 build_pid
-  # shellcheck disable=SC2016  # expanded in the container
-  in_container --init -e TINI_KILL_PROCESS_GROUP=1 --mount "$(bind_mount "$VM_HOME" "$VM_HOME")" -w "$VM_P/image" -- bash -c \
-    'source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null; exec mkqnximage "$@"' _ \
-    --type=qemu --arch=aarch64le --noprompt --ssh-ident="$VM_KEY.pub" --hostname=qnx-mac \
-    --data-size="$VM_DATA_SIZE" --ip="$VM_GUEST_IP" ${force[@]+"${force[@]}"} --build \
-    </dev/null >"$VM_P/image-build.log" 2>&1 9>&- &
+  # The redirections are inside the subshell: on the function call, bash would keep copies of the
+  # descriptors they replace (the VM lock among them), which docker would inherit.
+  (
+    exec </dev/null >"$VM_P/image-build.log" 2>&1 6>&- 7>&- 9>&-
+    in_container --init -e TINI_KILL_PROCESS_GROUP=1 --mount "$(bind_mount "$VM_HOME" "$VM_HOME")" -w "$VM_P/image" -- bash -c \
+      "$VM_BUILD_SCRIPT" _ "$VM_HOME" \
+      "${VM_MKQNXIMAGE_OPTIONS[@]}" --ssh-ident="$CONTAINER_VM/persistent/id_ed25519.pub" ${force[@]+"${force[@]}"} --build
+  ) &
   build_pid=$!
+  VM_BUILD_PID=$build_pid
   wait "$build_pid" || build_status=$?
+  VM_BUILD_PID=""
   if [[ $build_status == 130 ]]; then
-    vm_interrupted
+    vm_interrupted 130
   elif [[ $build_status != 0 ]]; then
     [[ "${VM_JSON:-0}" == 1 ]] || tail -20 "$VM_P/image-build.log" >&2
     vm_fail "building the persistent VM's image failed; the log is $VM_P/image-build.log"
@@ -970,6 +1189,7 @@ EOF
   [[ -f "$VM_P/image/output/ifs.bin" && -f "$VM_P/image/output/disk-qemu.vmdk" ]] ||
     vm_fail "the image build finished but left no bootable image; the log is $VM_P/image-build.log"
   echo "$fingerprint" > "$VM_P/image-fingerprint"
+  echo "$tools_id" > "$VM_P/image-tools-id"
   VM_IMAGE_BUILT=true
 }
 
@@ -1024,18 +1244,24 @@ vm_fail() {
   exit 1
 }
 
+# Ends vm start after a signal: 130 (SIGINT), 143 (SIGTERM) or 129 (SIGHUP). Usage: vm_interrupted <status>
 vm_interrupted() {
   VM_RESULT=1
   if [[ "${VM_JSON:-0}" == 1 ]]; then
-    printf '{"ok":false,"error":"interrupted"}\n'
+    printf '{"ok":false,"error":"interrupted"}\n' >&6
   fi
-  exit 130
+  exit "$1"
 }
 
 # The EXIT trap of vm start: a start that didn't finish leaves no QEMU behind. The lock goes with the
 # QEMU; nothing here may fail.
 vm_start_cleanup() {
   local status=$?
+  # An image build still running: docker passes SIGTERM on to the container.
+  if [[ -n "${VM_BUILD_PID:-}" ]]; then
+    pkill -TERM -P "$VM_BUILD_PID" 2>/dev/null || true
+    kill -TERM "$VM_BUILD_PID" 2>/dev/null || true
+  fi
   if [[ "${VM_STARTED:-0}" != 1 && -n "${VM_QEMU_PID:-}" ]]; then
     kill "$VM_QEMU_PID" 2>/dev/null || true
     sleep 0.2
@@ -1043,10 +1269,14 @@ vm_start_cleanup() {
   fi
   if [[ "${VM_STARTED:-0}" != 1 ]]; then
     rm -f "$VM_STATE" || true
+    # A command killed by Ctrl-C makes set -e end vm start with its status before the INT trap runs.
     if [[ "${VM_RESULT:-0}" != 1 && "${VM_JSON:-0}" == 1 && $status != 0 ]]; then
-      printf '{"ok":false,"error":%s}\n' "$(json_string "vm start stopped unexpectedly; see its standard error")" || true
+      case "$status" in
+        130 | 143 | 129) printf '{"ok":false,"error":"interrupted"}\n' >&6 || true ;;
+        *) printf '{"ok":false,"error":%s}\n' "$(json_string "vm start stopped unexpectedly; see its standard error")" >&6 || true ;;
+      esac
     fi
-    [[ $status == 130 ]] || status=1
+    [[ $status == 130 || $status == 143 || $status == 129 ]] || status=1
   fi
   exit "$status"
 }
@@ -1118,6 +1348,7 @@ vm_start() {
   mkdir -p "$VM_P"
 
   # A previous start that didn't finish: if its starter has died the VM is stale; start over.
+  vm_clear_stale
   local health
   health="$(vm_health)"
   case "$health" in
@@ -1128,9 +1359,14 @@ vm_start() {
       vm_fail "another qnx-mac vm start is still booting the VM (process $(state_get owner))" ;;
   esac
 
-  VM_STARTED=0 VM_QEMU_PID="" VM_RESULT=0
+  VM_STARTED=0 VM_QEMU_PID="" VM_RESULT=0 VM_BUILD_PID=""
   trap vm_start_cleanup EXIT
-  trap 'vm_interrupted' INT TERM
+  # The traps can run while a command's output is redirected (to /dev/null, while SSH is polled), so
+  # they write to copies of vm start's standard output. QEMU and the image build don't get them.
+  exec 6>&1 7>&2
+  trap 'vm_interrupted 130' INT
+  trap 'vm_interrupted 143' TERM
+  trap 'vm_interrupted 129' HUP
 
   if ! vm_lock_take; then
     if [[ "$health" == unhealthy ]]; then
@@ -1146,12 +1382,14 @@ vm_start() {
         vm_kill_qemu "$orphan" 0
         vm_lock_retake 10 || vm_fail "the virtual machine lock wasn't released after stopping the old VM"
       else
-        holder="$(cat "$vm/vm.lock.owner" 2>/dev/null || true)"
-        vm_fail "a qnx-mac run${holder:+ (process $holder)} is using the virtual machine; wait for it to finish, then run qnx-mac vm start again"
+        holder="$(vm_lock_holder)"
+        [[ "$holder" != *"vm start"* ]] ||
+          vm_fail "$holder is starting the VM; wait for it to finish"
+        vm_fail "${holder/#another /a } is using the virtual machine; wait for it to finish, then run qnx-mac vm start again"
       fi
     fi
   fi
-  echo $$ > "$vm/vm.lock.owner"
+  vm_lock_note vm-start
   # The kernel lock is ours from here on. Anything left in the state file is stale, as is a QEMU
   # left over from a killed one-shot run.
   stop_orphan_qemu
@@ -1181,6 +1419,9 @@ vm_start() {
     vm_fail "SSH on the persistent VM didn't answer within ${timeout}s; the console log is $VM_P/console.log"
   done
 
+  # What runs and debug sessions left in /tmp, which is on the persistent disk, when they ended with
+  # an earlier VM (stopped or killed while they ran): nothing can be using it yet.
+  vm_ssh 'rm -rf /tmp/qnx-mac-*' </dev/null >/dev/null 2>&1 || true
   vm_state_write state=running "pid=$VM_QEMU_PID" "started=$VM_STARTED_AT" "ssh_port=$port" \
     "ssh_user=$VM_USER" "ssh_key=$VM_KEY" "known_hosts=$VM_KNOWN_HOSTS" "image=$VM_P/image" \
     "console=$VM_P/console.log"
@@ -1188,18 +1429,24 @@ vm_start() {
   local seconds
   seconds="$(perl -MTime::HiRes=time -e "printf '%.1f', time - $begin")"
   vm_print_status running "$json" "$VM_IMAGE_BUILT" false "$seconds"
-  trap - EXIT INT TERM
+  trap - EXIT INT TERM HUP
 }
 
-# Starts QEMU in the background and records it. QEMU inherits file descriptor 9, the VM lock.
+# Starts QEMU in the background and records it, with the disk read as raw (see run_program). QEMU
+# inherits file descriptor 9, the VM lock. It
+# runs in a session of its own, so that the VM outlives the terminal it was started from, and Ctrl-C
+# or a hangup meant for vm start, or for a script that ran it, doesn't reach it: QEMU stops on
+# SIGINT and SIGHUP even when they are ignored. vm stop, and vm start's own cleanup, stop it by pid.
 vm_start_qemu() {
   local port="$1"
   rm -f "$VM_P/console.log"
   (
-    trap '' HUP  # the VM outlives the terminal it was started from
-    exec qemu-system-aarch64 -machine virt-8.2 -cpu cortex-a710 -accel tcg -smp 2 -m 1G \
+    # Closed by an exec of their own: bash 3.2 moves descriptors that an exec with a command closes
+    # to others, which the command then inherits.
+    exec 6>&- 7>&-
+    exec perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV or exit 127' qemu-system-aarch64 -machine virt-8.2 -cpu cortex-a710 -accel tcg -smp 2 -m 1G \
       -no-reboot -display none -monitor none \
-      -drive file="$VM_P/image/output/disk-qemu.vmdk",if=none,id=drv0 -device virtio-blk-device,drive=drv0 \
+      -drive file="$VM_P/image/output/disk-qemu",format=raw,if=none,id=drv0 -device virtio-blk-device,drive=drv0 \
       -netdev "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:$port-:22" -device virtio-net-device,netdev=net0 \
       -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-device,rng=rng0 \
       -kernel "$VM_P/image/output/ifs.bin" -serial file:"$VM_P/console.log" </dev/null >"$VM_P/qemu.log" 2>&1
@@ -1207,7 +1454,8 @@ vm_start_qemu() {
   VM_QEMU_PID=$!
   disown
   VM_STARTED_AT="$(started_at "$VM_QEMU_PID")"
-  vm_state_write state=starting "pid=$VM_QEMU_PID" "started=$VM_STARTED_AT" "owner=$$" "ssh_port=$port" \
+  vm_state_write state=starting "pid=$VM_QEMU_PID" "started=$VM_STARTED_AT" "owner=$$" \
+    "owner_started=$(started_at $$)" "ssh_port=$port" \
     "ssh_user=$VM_USER" "ssh_key=$VM_KEY" "known_hosts=$VM_KNOWN_HOSTS" "image=$VM_P/image" \
     "console=$VM_P/console.log"
   # Only QEMU holds the lock from now on; if vm start is killed, the VM keeps its lock until it is
@@ -1242,12 +1490,26 @@ vm_stop() {
   local json=0 timeout=0
   VM_JSON=0
   vm_parse_options "$@"
-  local pid clean=1 was_running=false
+  local pid clean=1 was_running=false active=0
   pid="$(vm_find_qemu)"
   if [[ -n "$pid" ]]; then
     was_running=true
-    # shellcheck disable=SC2015  # either way the QEMU is then killed
-    vm_ssh_answers && clean=1 || clean=0
+    # Runs in progress take the VM's going away for QEMU stopping (125), and new ones don't start.
+    if [[ -f "$VM_STATE" ]]; then
+      sed 's/^state=.*/state=stopping/' "$VM_STATE" > "$VM_STATE.$$" && mv -f "$VM_STATE.$$" "$VM_STATE"
+    fi
+    # Each run or debug session in progress has its directory in /tmp (vm start removed older ones).
+    if active="$(vm_ssh 'ls -d /tmp/qnx-mac-* 2>/dev/null | wc -l' </dev/null 2>/dev/null)"; then
+      active="$(printf '%s' "$active" | tr -dc 0-9)"
+      active="${active:-0}"
+    else
+      active=0 clean=0
+    fi
+    if [[ "$json" != 1 && "$active" == 1 ]]; then
+      echo "qnx-mac: ending the run or debug session in progress in the VM" >&2
+    elif [[ "$json" != 1 && "$active" != 0 ]]; then
+      echo "qnx-mac: ending $active runs or debug sessions in progress in the VM" >&2
+    fi
     vm_kill_qemu "$pid" "$clean"
     if kill -0 "$pid" 2>/dev/null; then
       vm_fail "couldn't stop the VM's QEMU (process $pid)"
@@ -1255,7 +1517,7 @@ vm_stop() {
   fi
   rm -f "$VM_STATE" "$VM_KNOWN_HOSTS"
   if [[ "$json" == 1 ]]; then
-    printf '{"ok":true,"was_running":%s}\n' "$was_running"
+    printf '{"ok":true,"was_running":%s,"active_sessions":%d}\n' "$was_running" "$active"
   else
     [[ "$was_running" == true ]] && echo "qnx-mac: the persistent VM has been stopped" >&2 || echo "qnx-mac: no persistent VM is running" >&2
   fi
@@ -1265,6 +1527,7 @@ vm_status() {
   local json=0 timeout=0 health
   VM_JSON=0
   vm_parse_options "$@"
+  vm_clear_stale
   health="$(vm_health)"
   vm_print_status "$health" "$json"
   [[ "$health" == running ]]
@@ -1308,9 +1571,11 @@ vm_command() {
 # LLDB can't do this: pdebug speaks QNX's own protocol. Nothing about the session outlives it:
 #   - a directory on QNX with the program and its files (/tmp/qnx-mac-<token>), removed afterwards;
 #   - pdebug on QNX, on a free guest port, killed afterwards along with the program;
-#   - an SSH forward from 127.0.0.1 on the Mac to that guest port, which the container reaches at the
-#     host name gdb-session.sh finds; QEMU's restrict=on stays in place, since the traffic is SSH's;
 #   - a named container for GDB, killed afterwards, because `docker kill` works whatever the client does.
+#     GDB reaches pdebug through an ssh that it runs itself in the container (`target qnx | ssh -W`), with
+#     the VM's key mounted read-only, so pdebug's port is never open on the Mac: pdebug takes the first
+#     client that connects, with root's rights on QNX, and that must be this session's GDB. QEMU's
+#     restrict=on stays in place, since the traffic is SSH's.
 # Every session has its own directory, port and container, so two can run at once. Teardown runs from
 # the EXIT trap, and from a watchdog if this script alone is killed outright. On QNX, a shell started
 # through an SSH connection that this script keeps open cleans up when the connection closes, so
@@ -1322,6 +1587,8 @@ vm_command() {
 
 # The path of the program in the container for a DAP client, which can't be given one with a space.
 DEBUG_DAP_PROGRAM=/opt/qnx-mac-debug/program
+# Where the VM's SSH key and known_hosts are mounted in the container.
+DEBUG_SSH_DIR=/opt/qnx-mac-debug/ssh
 DEBUG_GUEST_PORT_FIRST=40000
 DEBUG_GUEST_PORT_RANGE=16000
 
@@ -1332,6 +1599,30 @@ debug_fail() {
 
 debug_say() {
   [[ -n "$DEBUG_INTERPRETER" ]] || printf 'qnx-mac: %s\n' "$*" >&2
+}
+
+# Refuses a value with a control character in it, such as a newline: GDB reads its commands a line at
+# a time, so a newline would end one command and start another. A tab reaches a program's argument
+# intact, so "tab" as the third word allows one. Usage: debug_no_control <what it is> <value> [tab]
+debug_no_control() {
+  local value="$2"
+  [[ "${3:-}" != tab ]] || value="${value//$'\t'/ }"
+  if [[ "$value" == *[[:cntrl:]]* ]]; then
+    debug_fail "$1 has a control character in it, such as a newline: $(printf '%q' "$2"). GDB reads its commands a line at a time, so qnx-mac debug can't pass it on"
+  fi
+}
+
+# Refuses an argument that GDB's QNX target can't pass to the program as it is, quoted or not: it drops
+# an empty argument and every one after it, and takes one that starts with <, > or 2> for a
+# redirection of the program's input or output (>> and 2>&1 too). qnx-mac run passes both.
+debug_passable_argument() {
+  if [[ -z "$1" ]]; then
+    debug_fail "an argument is empty: GDB's QNX target would drop it and every argument after it, so qnx-mac debug can't pass it (qnx-mac run can)"
+  fi
+  case "$1" in
+    "<"* | ">"* | "2>"*)
+      debug_fail "the argument $1 starts with <, > or 2>, which GDB's QNX target takes for a redirection of the program's input or output, quoted or not, so qnx-mac debug can't pass it (qnx-mac run can)" ;;
+  esac
 }
 
 # Quotes a string for GDB's own command-line parser (double quotes; only \ and " are special).
@@ -1358,6 +1649,27 @@ debug_remote_cleanup() {
   printf '%s' "$remote"
 }
 
+# Removes what is left on the Mac of sessions whose qnx-mac is gone: their directory and their container.
+# The watchdog does that after a kill -9 of qnx-mac alone, but not when its whole process group is
+# killed. A session's directory records its owner, by process id and start time, as soon as it is
+# made; one with no owner yet is only removed once it is old, since its session may be starting.
+debug_remove_stale() {
+  local dir owner pid started container
+  for dir in "$VM_P"/debug.*; do
+    [[ -d "$dir" ]] || continue
+    owner="$(head -1 "$dir/owner" 2>/dev/null || true)"
+    if [[ -z "$owner" ]]; then
+      [[ -n "$(find "$dir" -maxdepth 0 -mmin +10 2>/dev/null)" ]] || continue
+    else
+      pid="${owner%% *}" started="${owner#* }"
+      [[ "$(started_at "$pid")" != "$started" ]] || continue
+      container="$(sed -n 2p "$dir/owner" 2>/dev/null || true)"
+      [[ "$container" != qnx-mac-debug-* ]] || docker kill "$container" >/dev/null 2>&1 || true
+    fi
+    rm -rf "$dir" 2>/dev/null || true
+  done
+}
+
 # Starts the shell on QNX that cleans up when its standard input closes. Its input is a pipe that only
 # this script writes to (descriptor 8), so it ends when the script does, however that happens.
 debug_hold_session() {
@@ -1372,9 +1684,6 @@ debug_hold_session() {
 debug_teardown() {
   if [[ -n "${DEBUG_CONTAINER:-}" ]]; then
     docker kill "$DEBUG_CONTAINER" >/dev/null 2>&1 || true
-  fi
-  if [[ -n "${DEBUG_FORWARD_PID:-}" ]]; then
-    kill "$DEBUG_FORWARD_PID" 2>/dev/null || true
   fi
   if [[ -n "${DEBUG_INPUT_PID:-}" ]]; then
     kill "$DEBUG_INPUT_PID" 2>/dev/null || true
@@ -1412,7 +1721,8 @@ debug_cleanup() {
 debug_signal() {
   DEBUG_GOT_SIGNAL=1
   if [[ "$1" == INT && -n "$DEBUG_INTERPRETER" && -n "$DEBUG_RUNNING" ]]; then
-    docker kill -s INT "$DEBUG_CONTAINER" >/dev/null 2>&1 || true
+    # debug-input.pl signals GDB, and knows the stop that follows is the pause asked for.
+    kill -USR1 "$DEBUG_INPUT_PID" 2>/dev/null || docker kill -s INT "$DEBUG_CONTAINER" >/dev/null 2>&1 || true
     return 0
   fi
   case "$1" in
@@ -1467,32 +1777,6 @@ debug_start_pdebug() {
   return 1
 }
 
-# Forwards a free local port to pdebug and sets DEBUG_LOCAL_PORT and DEBUG_FORWARD_PID. A port taken
-# between finding it and binding it makes ssh exit, so that is tried again.
-debug_start_forward() {
-  local attempt forwarded forward_pid i ready
-  for attempt in 1 2 3; do
-    forwarded="$(vm_forward_port "$DEBUG_GUEST_PORT")" || continue
-    read -r DEBUG_LOCAL_PORT forward_pid <<< "$forwarded"
-    DEBUG_FORWARD_PID="$forward_pid"
-    # The forward is ready when ssh is listening; ssh exits at once if it couldn't bind. This must not
-    # connect to it: pdebug takes a connection for a session, and restarts after one that closes at once.
-    ready=false
-    for ((i = 0; i < 150; i++)); do
-      if [[ -n "$(lsof -nP -t -iTCP:"$DEBUG_LOCAL_PORT" -sTCP:LISTEN 2>/dev/null || true)" ]]; then
-        ready=true
-        break
-      fi
-      kill -0 "$DEBUG_FORWARD_PID" 2>/dev/null || break
-      sleep 0.2
-    done
-    [[ "$ready" == false ]] || return 0
-    kill "$DEBUG_FORWARD_PID" 2>/dev/null || true
-    DEBUG_FORWARD_PID=""
-  done
-  return 1
-}
-
 # The docker --mount options that show a Mac path in the container at the same path, read-only.
 # Usage: debug_mount <path>
 debug_mount() {
@@ -1501,7 +1785,9 @@ debug_mount() {
 
 # Mounts what GDB needs at the same absolute paths as on the Mac: the program, --file files, the
 # target files (the program's DWARF has their paths, so that a header in them opens in the editor) and
-# the program's sources, from the paths in its debug information.
+# the program's sources, from the paths in its debug information. Those paths are the program's to
+# choose, so debug-sources.pl mounts whole directories only inside the program's directory or the
+# current directory, and never anything in a dot-directory or ~/Library.
 debug_prepare_mounts() {
   local sysroot sysroot_real elf file line
   sysroot="$(cd "$QNX_MAC_SYSROOT" && pwd)"
@@ -1517,7 +1803,8 @@ debug_prepare_mounts() {
   done < <(
     for elf in "$DEBUG_PROGRAM" ${files[@]+"${files[@]}"}; do
       "$QNX_MAC_LLVM/bin/llvm-dwarfdump" --show-sources "$elf" 2>/dev/null || true
-    done | LC_ALL=C sort -u | perl "$root/libexec/qnx-mac/debug-sources.pl" "$HOME" "$sysroot" "$sysroot_real"
+    done | LC_ALL=C sort -u |
+      perl "$root/libexec/qnx-mac/debug-sources.pl" "$HOME" "$(dirname "$DEBUG_PROGRAM")" "$PWD" "$sysroot" "$sysroot_real"
   )
   [[ "$found_source" == true ]] ||
     debug_say "warning: no source files found for $DEBUG_PROGRAM; build it with -g to see sources and variables"
@@ -1530,6 +1817,20 @@ debug_prepare_mounts() {
   for file in ${files[@]+"${files[@]}"}; do
     debug_mount "$file"
   done
+}
+
+# GDB commands that end the session with status 126 unless GDB is connected to pdebug. The qnx target
+# reports a failed connection without stopping the commands that follow, and GDB would go on to a
+# prompt with nothing to debug. The message goes straight to standard error, never to the protocol.
+debug_connected_check() {
+  cat <<'GDB'
+python
+import os
+if gdb.selected_inferior().connection is None:
+    os.write(2, b"qnx-mac: GDB couldn't connect to pdebug on QNX; see GDB's message above\n")
+    gdb.execute("quit 126")
+end
+GDB
 }
 
 # Writes the GDB commands for the session.
@@ -1555,7 +1856,12 @@ debug_write_session() {
         echo "set nto-cwd $DEBUG_REMOTE_DIR"
         echo "set nto-executable $DEBUG_REMOTE_DIR/$(basename "$DEBUG_PROGRAM")"
       fi
-      echo "target qnx @HOST@:$DEBUG_LOCAL_PORT"
+      # gdb-session.sh puts the ssh command that reaches pdebug in place of @TARGET@.
+      echo "target qnx @TARGET@"
+      debug_connected_check
+      # At GDB's own prompt, a line on what to type when GDB leaves the program stopped as a thread
+      # ends (see gdb-hint.py). With --interpreter, debug-input.pl resumes the program itself (MI).
+      [[ -n "$DEBUG_INTERPRETER" ]] || echo "source /opt/qnx-mac/gdb-hint.py"
       if [[ -n "$DEBUG_ATTACH" ]]; then
         echo "attach $DEBUG_ATTACH"
       else
@@ -1573,11 +1879,13 @@ debug_write_session() {
       fi
     fi
   } > "$session"
+  # Also run after the session's commands, in case an error stopped them before the check above.
+  [[ -n "$DEBUG_CORE" ]] || debug_connected_check > "$DEBUG_WORK/session/connected.gdb"
 }
 
 debug_command() {
   DEBUG_INTERPRETER="" DEBUG_ATTACH="" DEBUG_CORE="" DEBUG_RUNNING=""
-  DEBUG_CONTAINER="" DEBUG_FORWARD_PID="" DEBUG_REMOTE_DIR="" DEBUG_PDEBUG_PID="" DEBUG_WORK="" DEBUG_WATCHDOG=""
+  DEBUG_CONTAINER="" DEBUG_REMOTE_DIR="" DEBUG_PDEBUG_PID="" DEBUG_WORK="" DEBUG_WATCHDOG=""
   DEBUG_HOLD_PID="" DEBUG_INPUT_PID=""
   DEBUG_GOT_SIGNAL=0
   local files=()
@@ -1607,6 +1915,16 @@ debug_command() {
   if [[ -n "$DEBUG_ATTACH$DEBUG_CORE" && $# -gt 0 ]]; then
     debug_fail "arguments can't be given with --attach or --core: there is no program to start"
   fi
+  local arg file
+  for arg in ${DEBUG_ARGS[@]+"${DEBUG_ARGS[@]}"}; do
+    debug_no_control "an argument" "$arg" tab
+    debug_passable_argument "$arg"
+  done
+  debug_no_control "the program's path" "$DEBUG_PROGRAM"
+  for file in ${files[@]+"${files[@]}"}; do
+    debug_no_control "the --file path" "$file"
+  done
+  [[ -z "$DEBUG_CORE" ]] || debug_no_control "the --core path" "$DEBUG_CORE"
 
   [[ -f "$DEBUG_PROGRAM" ]] || debug_fail "program not found: $DEBUG_PROGRAM"
   local headers
@@ -1615,7 +1933,7 @@ debug_command() {
     debug_fail "$DEBUG_PROGRAM isn't a QNX aarch64le program; build one with qnx-mac build"
   fi
   DEBUG_PROGRAM="$(cd "$(dirname "$DEBUG_PROGRAM")" && pwd)/$(basename "$DEBUG_PROGRAM")"
-  local file base seen=$'\n' absolute=()
+  local base seen=$'\n' absolute=()
   for file in "$DEBUG_PROGRAM" ${files[@]+"${files[@]}"}; do
     [[ -f "$file" ]] || debug_fail "file not found: $file"
     base="$(basename "$file")"
@@ -1624,6 +1942,8 @@ debug_command() {
     [[ "$seen" != *$'\n'"$base"$'\n'* ]] || debug_fail "two of the files to install are named $base"
     seen+="$base"$'\n'
     absolute+=("$(cd "$(dirname "$file")" && pwd)/$base")
+    # Made absolute from the current directory, which needs the same check.
+    debug_no_control "the path of $base" "${absolute[${#absolute[@]} - 1]}"
   done
   files=(${absolute[@]+"${absolute[@]:1}"})
 
@@ -1636,6 +1956,7 @@ debug_command() {
   if [[ -n "$DEBUG_CORE" ]]; then
     if [[ -f "$DEBUG_CORE" ]]; then
       DEBUG_CORE="$(cd "$(dirname "$DEBUG_CORE")" && pwd)/$(basename "$DEBUG_CORE")"
+      debug_no_control "the --core path" "$DEBUG_CORE"
     elif [[ "$DEBUG_CORE" == /* ]]; then
       core_on_vm=true
     else
@@ -1659,10 +1980,12 @@ debug_command() {
   fi
 
   mkdir -p "$VM_P"
+  debug_remove_stale
   DEBUG_WORK="$(mktemp -d "$VM_P/debug.XXXXXX")"
+  DEBUG_CONTAINER="qnx-mac-debug-$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+  printf '%s %s\n%s\n' "$$" "$(started_at $$)" "$DEBUG_CONTAINER" > "$DEBUG_WORK/owner"
   mkdir -p "$DEBUG_WORK/deploy" "$DEBUG_WORK/session"
   chmod 755 "$DEBUG_WORK/session"
-  DEBUG_CONTAINER="qnx-mac-debug-$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 
   # From here on, anything left behind is removed by the EXIT trap. A failing step ends with 126, like
   # the failures above; a signal ends with its own status.
@@ -1679,15 +2002,16 @@ debug_command() {
   if [[ -n "$DEBUG_CORE" ]]; then
     if [[ "$core_on_vm" == true ]]; then
       debug_say "copying the core file from QNX"
-      vm_ssh_options
-      if ! scp -O -q -P "$(state_get ssh_port)" "${VM_SSH_OPTIONS[@]}" "$VM_USER@127.0.0.1:$DEBUG_CORE" "$DEBUG_WORK/session/core" </dev/null 2>"$DEBUG_WORK/scp.err"; then
-        debug_fail "couldn't copy the core file $DEBUG_CORE from QNX: $(tail -1 "$DEBUG_WORK/scp.err")"
+      # Read by cat, with the path quoted for QNX's shell: scp would leave the quoting to it too.
+      if ! vm_ssh "cat $(shell_quote "$DEBUG_CORE")" </dev/null >"$DEBUG_WORK/session/core" 2>"$DEBUG_WORK/core.err"; then
+        debug_fail "couldn't copy the core file $DEBUG_CORE from QNX: $(tail -1 "$DEBUG_WORK/core.err")"
       fi
       DEBUG_CORE="$DEBUG_WORK/session/core"
+      debug_no_control "the directory for the session's files" "$DEBUG_CORE"
     else
       debug_mount "$DEBUG_CORE"
     fi
-    DEBUG_LOCAL_PORT=""
+    DEBUG_GUEST_PORT=""
   else
     if [[ -z "$DEBUG_ATTACH" ]]; then
       debug_say "copying the program to QNX"
@@ -1700,19 +2024,25 @@ debug_command() {
       vm_copy_dir "$DEBUG_WORK/deploy" "$DEBUG_REMOTE_DIR" || debug_fail "couldn't copy the program to the VM"
     fi
     debug_start_pdebug || debug_fail "couldn't start pdebug on QNX; see the VM's console log: $VM_P/console.log"
-    debug_start_forward || debug_fail "couldn't forward a port to the VM over SSH"
     debug_hold_session
   fi
   debug_write_session
-  chmod 644 "$DEBUG_WORK/session/session.gdb"
+  chmod 644 "$DEBUG_WORK/session/"*.gdb
 
   local docker_args=(
     --name "$DEBUG_CONTAINER" --detach-keys ctrl-@ -w /tmp
     --add-host=host.docker.internal:host-gateway
-    -e "QNX_MAC_DEBUG_PORT=$DEBUG_LOCAL_PORT"
-    -e "QNX_MAC_DEBUG_PROBE_PORT=$(state_get ssh_port)"
+    -e "QNX_MAC_DEBUG_GUEST_PORT=$DEBUG_GUEST_PORT"
+    -e "QNX_MAC_DEBUG_SSH_PORT=$(state_get ssh_port)"
+    -e "QNX_MAC_DEBUG_SSH_USER=$VM_USER"
+    -e "QNX_MAC_DEBUG_SSH_DIR=$DEBUG_SSH_DIR"
     -e "QNX_MAC_DEBUG_HOST=${QNX_MAC_DEBUG_HOST:-}"
   )
+  if [[ -n "$DEBUG_GUEST_PORT" ]]; then
+    # For the ssh that GDB runs: the VM's key and host key, read-only, never in the image.
+    docker_args+=(--mount "$(bind_mount "$VM_KEY" "$DEBUG_SSH_DIR/id_ed25519" readonly)")
+    docker_args+=(--mount "$(bind_mount "$VM_KNOWN_HOSTS" "$DEBUG_SSH_DIR/known_hosts" readonly)")
+  fi
   docker_args+=("${DEBUG_MOUNTS[@]}")
   # GDB is PID 1 in the container and handles SIGINT itself, so no init process is needed.
   local gdb_args=()
@@ -1729,13 +2059,16 @@ debug_command() {
   # background command /dev/null otherwise.
   DEBUG_RUNNING=1
   if [[ -n "$DEBUG_INTERPRETER" ]]; then
-    # GDB can't read input while a program runs; this watches the editor's requests and interrupts it.
-    # The FIFO's other end is opened by docker just below, and each waits for the other.
-    local input="$DEBUG_WORK/input"
-    mkfifo "$input"
-    perl "$root/libexec/qnx-mac/debug-input.pl" "$DEBUG_INTERPRETER" "$DEBUG_CONTAINER" <&0 >"$input" 8>&- &
+    # GDB can't read input while a program runs; debug-input.pl watches the editor's requests and
+    # interrupts it, and passes GDB's replies back. The FIFOs' other ends are opened by docker just
+    # below, and each waits for the other.
+    local input="$DEBUG_WORK/input" output="$DEBUG_WORK/output"
+    mkfifo "$input" "$output"
+    perl "$root/libexec/qnx-mac/debug-input.pl" "$DEBUG_INTERPRETER" "$DEBUG_CONTAINER" "$output" \
+      -- ${DEBUG_ARGS[@]+"${DEBUG_ARGS[@]}"} <&0 3>&1 >"$input" 8>&- &
     DEBUG_INPUT_PID=$!
-    in_container "${docker_args[@]}" -- bash /opt/qnx-mac/gdb-session.sh "$DEBUG_WORK/session/session.gdb" "${gdb_args[@]}" <"$input" 8>&- &
+    disown "$DEBUG_INPUT_PID"  # no "Terminated" notice when the teardown stops it
+    in_container "${docker_args[@]}" -- bash /opt/qnx-mac/gdb-session.sh "$DEBUG_WORK/session/session.gdb" "${gdb_args[@]}" <"$input" >"$output" 8>&- &
     DEBUG_GDB_PID=$!
   else
     in_container "${docker_args[@]}" -- bash /opt/qnx-mac/gdb-session.sh "$DEBUG_WORK/session/session.gdb" "${gdb_args[@]}" <&0 8>&- &
@@ -1933,16 +2266,24 @@ vscode_extensions() {
 # .vscode/launch.json: debug a QNX program from VS Code through qnx-mac debug. VS Code asks for the
 # program each time (a promptString input, used twice below). The Microsoft C/C++ extension starts the
 # bin/qnx-gdb wrapper as its GDB, which runs qnx-mac debug: GDB is already connected and has loaded
-# the program, so the extension's own launch steps are replaced by none. The miDebuggerServerAddress
-# is never connected to; naming one makes the extension ask GDB to pause with -exec-interrupt, rather
-# than by signalling the process id of a QNX program as if it were on the Mac.
+# the program, so the extension's own launch steps (which would load the program again and connect to
+# miDebuggerServerAddress) are replaced by one harmless command. The extension ignores an empty list
+# and runs its own steps anyway. The miDebuggerServerAddress is never connected to; naming one makes
+# the extension ask GDB to pause with -exec-interrupt, rather than by signalling the process id of a
+# QNX program as if it were on the Mac. With custom launch steps the extension doesn't pass VS Code's
+# "args" on, so the program's arguments go after it in miDebuggerArgs. Nor does it ask GDB for the
+# architecture, as its own steps do ("show architecture"): it takes targetArchitecture as given, and
+# without one it gives up at once ("Specified argument was out of the range of valid values.
+# (Parameter 'arch')"). arm64 is the program's architecture, QNX's aarch64le, not the Mac's.
 vscode_launch() {
   # shellcheck disable=SC2016  # VS Code's own variables
   local wrapper program='${workspaceFolder}/${input:qnxProgram}'
   wrapper="$(json_string "$root/bin/qnx-gdb")"
   printf '%s. Debugs a QNX program with qnx-mac debug: start the\n' "$VSCODE_MARK"
   printf '// persistent VM first (qnx-mac vm start), then choose "QNX: debug a program" and give the program'"'"'s\n'
-  printf '// path, relative to the project. To keep qnx-mac editor from rewriting this file, delete this comment.\n'
+  printf '// path, relative to the project. Program arguments go after the program in miDebuggerArgs, not in\n'
+  printf '// "args", which this configuration doesn'"'"'t use. To keep qnx-mac editor from rewriting this file,\n'
+  printf '// delete this comment.\n'
   cat <<EOF
 {
   "version": "0.2.0",
@@ -1957,7 +2298,8 @@ vscode_launch() {
       "miDebuggerPath": $wrapper,
       "miDebuggerArgs": "\"$program\"",
       "miDebuggerServerAddress": "qnx-mac",
-      "customLaunchSetupCommands": [],
+      "targetArchitecture": "arm64",
+      "customLaunchSetupCommands": [{"text": "-gdb-set confirm off"}],
       "launchCompleteCommand": "exec-run",
       "stopAtEntry": false
     }
@@ -1984,7 +2326,8 @@ zed_debug() {
   local wrapper
   wrapper="$(json_string "$root/bin/qnx-gdb")"
   printf '%s. Debugs a QNX program with qnx-mac debug: start the\n' "$ZED_MARK"
-  printf '// persistent VM first (qnx-mac vm start). Replace a.out in gdb_args with your program'"'"'s path.\n'
+  printf '// persistent VM first (qnx-mac vm start). Replace a.out in gdb_args with your program'"'"'s path,\n'
+  printf '// relative to the project, and put its arguments after it in gdb_args. Its output doesn'"'"'t reach Zed.\n'
   printf '// To keep qnx-mac editor from rewriting this file, delete this comment.\n'
   cat <<EOF
 [
@@ -2058,7 +2401,7 @@ write_zed() {
 }
 
 editor() {
-  local dir="" replace=false print=false headers="" vscode=false zed=false
+  local dir="" replace=false print=false headers="" vscode=false zed=false up_to_date=false
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --force) replace=true ;;
@@ -2135,11 +2478,21 @@ is. clangd's configuration must be a file: remove the directory and run qnx-mac 
   elif [[ -e "$file" && ! -f "$file" ]]; then
     die "$file isn't a regular file, so it was left as it is."
   elif [[ -e "$file" && "$replace" == false ]]; then
-    die "$file already exists, so it was left as it is. Run qnx-mac editor --force to replace it, \
+    # Adding an editor's files to a project set up before needs no --force: a .clangd with exactly
+    # what would be written is up to date. Any other is still someone's to replace.
+    if [[ ("$vscode" == true || "$zed" == true) && "$(cat "$file" 2>/dev/null || true)" == "$project" ]]; then
+      up_to_date=true
+    else
+      die "$file already exists, so it was left as it is. Run qnx-mac editor --force to replace it, \
 or qnx-mac editor --print to print the configuration and merge it in yourself."
+    fi
   fi
-  write_file "$file" "$project"
-  echo "qnx-mac: wrote $file: .c files get qnx-clang's flags, C++ files qnx-clang++'s, .h files are C${headers#c}$reason" >&2
+  if [[ "$up_to_date" == true ]]; then
+    echo "qnx-mac: $file is up to date" >&2
+  else
+    write_file "$file" "$project"
+    echo "qnx-mac: wrote $file: .c files get qnx-clang's flags, C++ files qnx-clang++'s, .h files are C${headers#c}$reason" >&2
+  fi
 
   write_sysroot_clangd
   if [[ -f "$dir/CMakeLists.txt" && ! -e "$dir/compile_commands.json" && ! -e "$dir/build/compile_commands.json" ]]; then

@@ -1,25 +1,39 @@
 #!/bin/bash
 # What an editor runs as its GDB: VS Code's miDebuggerPath, Zed's gdb_path. It turns the way an editor
 # starts GDB into a qnx-mac debug command: the protocol option becomes --interpreter, and the rest of
-# the command line is qnx-mac debug's own, normally the program and its arguments.
+# the command line is qnx-mac debug's own: its options, the program and the program's arguments.
 #
-# Editors add options of their own: --interpreter=mi or -i=dap, and VS Code's -x <project>/.gdbinit, which
-# makes no sense for GDB in the container, so it is dropped.
+# Options are read only before the program; everything after it is the program's, so a program can
+# take -x or -i too. Editors add options of their own: --interpreter=mi or -i=dap before the rest, and
+# VS Code's C/C++ extension appends -x <cwd>/.gdbinit at the very end when that file exists, which
+# makes no sense for GDB in the container. Both -x before the program and that final -x are dropped.
 set -euo pipefail
 
 root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)"
 
 interpreter=""
 args=()
+# Options before the program; qnx-mac debug's own that take a value keep it.
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --interpreter=* | -i=*) interpreter="${1#*=}" ;;
     --interpreter | -i) interpreter="${2:-}"; [[ $# -lt 2 ]] || shift ;;
     -x) [[ $# -lt 2 ]] || shift ;;
-    *) args+=("$1") ;;
+    --file | --core | --attach)
+      args+=("$1")
+      [[ $# -lt 2 ]] || { args+=("$2"); shift; } ;;
+    --) args+=("$1"); shift; break ;;
+    -*) args+=("$1") ;;
+    *) break ;;
   esac
   shift
 done
+# The program and its arguments, without VS Code's -x <cwd>/.gdbinit at the end.
+rest=("$@")
+if [[ ${#rest[@]} -ge 3 && "${rest[${#rest[@]} - 2]}" == -x && "${rest[${#rest[@]} - 1]}" == */.gdbinit ]]; then
+  rest=("${rest[@]:0:${#rest[@]} - 2}")
+fi
+args+=(${rest[@]+"${rest[@]}"})
 
 case "$interpreter" in
   mi | mi1 | mi2 | mi3) interpreter=mi2 ;;

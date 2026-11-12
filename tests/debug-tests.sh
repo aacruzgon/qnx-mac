@@ -29,20 +29,35 @@ contains() {  # Usage: contains <name> <text> <file>
   fi
 }
 vm_quiet() { "$qnx_mac" vm shell -- /bin/sh -c "$1" 2>/dev/null; }
-# Waits for a session to have nothing left: no pdebug, no deploy directory, no container, no forward.
-# The watchdog after a kill -9 takes a moment to notice.
+vm_key="${QNX_MAC_HOME:-$HOME/.qnx-mac}/vm/persistent/id_ed25519"
+# Processes on the Mac that use this VM's key, such as a forward or the connection a session holds:
+# ssh with the key anywhere in its command line. The key's path is matched as fixed text.
+key_users() {
+  ps -axo pid=,command= | awk -v key="$vm_key" -v me="$$" 'index($0, key) && $1 != me && !/awk -v key/ { print }'
+}
+# TCP ports listening on the Mac that belong to a process using this VM's key: a forward to pdebug
+# would be one, and any local process could connect to it first.
+key_listeners() {
+  local pid
+  for pid in $(lsof -nP -t -iTCP -sTCP:LISTEN 2>/dev/null | sort -u); do
+    ps -p "$pid" -o command= 2>/dev/null | awk -v key="$vm_key" 'index($0, key) { found = 1 } END { exit !found }' &&
+      lsof -nP -a -p "$pid" -iTCP -sTCP:LISTEN 2>/dev/null | tail -n +2
+  done
+}
+# Waits for a session to have nothing left: no pdebug, no deploy directory, no container, and no
+# ssh with the VM's key on the Mac. The watchdog after a kill -9 takes a moment to notice.
 nothing_left() {  # Usage: nothing_left <name>
-  local i left="" containers="" forward=""
+  local i left="" containers="" ssh=""
   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
     left="$(vm_quiet 'pidin -F "%a %A" | grep -E "[p]debug|/tmp/[q]nx-mac-"; ls /tmp | grep qnx-mac-' || true)"
     containers="$(docker ps -a --format '{{.Names}}' | grep qnx-mac-debug || true)"
-    forward="$(pgrep -f "ssh -p.*-L 127.0.0.1:.*${QNX_MAC_HOME:-$HOME/.qnx-mac}/vm/persistent/id_ed25519" || true)"
-    [[ -z "$left$containers$forward" ]] && break
+    ssh="$(key_users)"
+    [[ -z "$left$containers$ssh" ]] && break
     sleep 1
   done
   check "$1: nothing left on QNX" "" "$left"
   check "$1: no container" "" "$containers"
-  check "$1: no forward" "" "$forward"
+  check "$1: no ssh with the VM's key on the Mac" "" "$ssh"
 }
 
 rm -rf "$out"
@@ -109,12 +124,24 @@ contains "session: the source is found, in a path with a space" "long value = id
 contains "session: the source path" "$space/threads.cpp" "$out/session.out"
 nothing_left "session"
 
-# Arguments with spaces and quotes reach the program.
+# Arguments reach the program exactly as qnx-mac run passes them: spaces, quotes, backslashes, a tab,
+# shell characters, UTF-8, and < or > inside a word or after a space or a digit other than 2.
 # The program's output comes through GDB, on its standard error when that isn't a terminal.
-"$qnx_mac" debug "$threads" args "two words" 'say "hi"' <<<$'continue\nquit' >"$out/args.out" 2>&1
+# shellcheck disable=SC2016,SC1003  # passed as they are
+args=("two words" 'say "hi"' 'a\b' 'c\\d' 'e\' $'t\tb' '$HOME' '`id`' '*' ';' 'é' 'x<y' '1>x' ' <c' "it's" '2')
+"$qnx_mac" debug "$threads" args "${args[@]}" <<<$'continue\nquit' >"$out/args.out" 2>&1
+"$qnx_mac" run "$threads" args "${args[@]}" >"$out/args-run.out" 2>&1
 contains "args: two words" 'arg 0 [two words]' "$out/args.out"
 contains "args: quotes" 'arg 1 [say "hi"]' "$out/args.out"
+# GDB gives the program a terminal, so its lines end in \r\n.
+check "args: all of them as qnx-mac run passes them" "$(grep '^arg ' "$out/args-run.out")" "$(grep '^arg ' "$out/args.out" | tr -d '\r')"
+check "args: all of them" "${#args[@]}" "$(grep -c '^arg ' "$out/args.out")"
 nothing_left "args"
+# An empty argument, and one that starts with <, > or 2>, can't be passed as they are: refused.
+for bad in "" "<in" ">out" "2>err"; do
+  "$qnx_mac" debug "$threads" args first "$bad" last </dev/null >"$out/args-bad.out" 2>&1
+  check "args: [$bad] is refused" 126 "$?"
+done
 
 # GDB's status is the session's status, whatever it is: quit with a code.
 "$qnx_mac" debug "$threads" <<<'quit 7' >/dev/null 2>"$out/status.err"
@@ -181,6 +208,9 @@ contains "core on the Mac: a backtrace" "main (argc=" "$out/mac-core.out"
 "$qnx_mac" debug --core /data/var/dumper/no-such "$threads" </dev/null >"$out/nocore.out" 2>"$out/nocore.err"
 check "a missing core file: exit 126" 126 "$?"
 contains "a missing core file: says so" "core file" "$out/nocore.err"
+# The VM's disk persists: leave no core file of this test's on it.
+[[ "$core" != /data/var/dumper/* ]] || vm_quiet "rm -f '$core'"
+check "core: the core file is removed from QNX" "" "$(vm_quiet "ls '$core' 2>/dev/null" || true)"
 
 # ---------------------------------------------------------------- MI and DAP, as an editor
 for mode in mi2 dap; do
@@ -190,6 +220,42 @@ for mode in mi2 dap; do
   check "$mode: nothing else on stdout" true "$(python3 -c 'import json,sys; print(str(json.load(open(sys.argv[1]))["clean"]).lower())' "$out/$mode.json")"
 done
 nothing_left "protocols"
+# Zed passes the program's arguments after it in gdb_args, and none in the launch request.
+QNX_MAC_TEST_ARGS='["count", "a", "two words", "say \"hi\"", "\u00e9"]' \
+  python3 "$root/tests/debug-protocol.py" dap "$qnx_mac" "$threads" "$space/threads.cpp" "$compute_line" >"$out/dap-args.json" 2>&1
+check "dap: arguments after the program reach it" 0 "$?"
+grep -q '"failures": \[\]' "$out/dap-args.json" || sed 's/^/    /' "$out/dap-args.json" | head -20
+# VS Code: what its C/C++ extension sends with the launch.json that qnx-mac editor --vscode writes, from
+# the project directory, which has a .gdbinit that the extension passes with -x after the program.
+"$qnx_mac" editor --print --vscode "$space" 2>/dev/null | awk '/^==> .vscode\/launch.json <==$/ { found = 1; next } found' >"$out/launch.json"
+printf 'echo a .gdbinit that is not for the container\n' >"$space/.gdbinit"
+QNX_MAC_TEST_LOG="$out/vscode.log" \
+  python3 "$root/tests/debug-protocol.py" vscode "$out/launch.json" "$threads" "$space/threads.cpp" "$compute_line" >"$out/vscode.json" 2>&1
+check "VS Code: the launch, a breakpoint, stack, locals, a watch, a step and the end" 0 "$?"
+if ! grep -q '"failures": \[\]' "$out/vscode.json"; then
+  sed 's/^/    /' "$out/vscode.json" | head -40
+  echo "    the last of what qnx-mac printed ($out/vscode.log):"
+  tail -15 "$out/vscode.log" | cut -c1-200 | sed 's/^/    /'
+fi
+# The extension reads each thread's id from its target-id, rather than making one up (-2, -3...).
+check "VS Code: the threads' ids are their QNX thread ids" "main and a worker, all read" \
+  "$(python3 -c '
+import json, sys
+ids = json.load(open(sys.argv[1])).get("thread_ids") or []
+read = all(tid is not None and target == f"Thread {tid}" for target, tid in ids)
+print(("main and a worker" if len(ids) >= 2 else f"{len(ids)} threads") + (", all read" if read else f": {ids}"))' "$out/vscode.json")"
+# GDB sometimes leaves the program stopped after a thread ends (see README); qnx-mac resumes it.
+echo "VS Code: resumed after a lost thread: $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("resumed_after_lost_thread"))' "$out/vscode.json") time(s)"
+# The replay fails as the extension does for a configuration without targetArchitecture.
+grep -v '"targetArchitecture"' "$out/launch.json" >"$out/launch-no-arch.json"
+python3 "$root/tests/debug-protocol.py" vscode "$out/launch-no-arch.json" "$threads" "$space/threads.cpp" "$compute_line" >"$out/vscode-no-arch.json" 2>&1
+check "VS Code: no targetArchitecture fails as the extension does" "1 Parameter 'arch'" \
+  "$? $(grep -o "Parameter 'arch'" "$out/vscode-no-arch.json")"
+QNX_MAC_TEST_PAUSE="wait" python3 "$root/tests/debug-protocol.py" vscode "$out/launch.json" "$threads" "$space/threads.cpp" "$compute_line" >"$out/pause-vscode.json" 2>&1
+check "VS Code: Pause, a breakpoint added while running, and Stop" 0 "$?"
+grep -q '"failures": \[\]' "$out/pause-vscode.json" || sed 's/^/    /' "$out/pause-vscode.json" | head -40
+rm -f "$space/.gdbinit"
+nothing_left "VS Code"
 for mode in mi2 dap; do
   QNX_MAC_TEST_PAUSE="wait" python3 "$root/tests/debug-protocol.py" "$mode" "$qnx_mac" "$threads" "$space/threads.cpp" 0 >"$out/pause-$mode.json" 2>&1
   check "$mode: a running program: Pause (mi2) and ending the session work" 0 "$?"
@@ -199,7 +265,7 @@ done
 
 # ---------------------------------------------------------------- the terminal
 python3 "$root/tests/debug-tty.py" "$qnx_mac" "$threads" >"$out/tty.out" 2>&1
-check "a terminal: stops at main, Ctrl-C stops the program, quit ends the session" 0 "$?"
+check "a terminal: stops at main, readline completes and recalls, Ctrl-C stops the program, the hint (simulated) appears once, quit ends the session" 0 "$?"
 grep -q '^EXIT: 0' "$out/tty.out" || sed 's/^/    /' "$out/tty.out" | tail -20
 nothing_left "terminal"
 
@@ -248,6 +314,38 @@ kill -9 "$session"
 wait "$session" 2>/dev/null
 end_session "$fifo"
 nothing_left "kill -9"
+# pdebug takes the first client that connects, with root's rights on QNX: nothing on the Mac may lead
+# to it. During a session at main, no port listening on the Mac belongs to an ssh with the VM's key.
+# (QEMU forwards only the VM's SSH port to the Mac.)
+begin_session "$fifo" "pdebug out of reach"
+pdebug_port="$(vm_quiet 'pidin -F "%A" | grep "^pdebug -f"' | awk '{ print $3 }' | head -1)"
+check "pdebug out of reach: pdebug runs on a port of its own" yes "$([[ "$pdebug_port" =~ ^[0-9]+$ ]] && echo yes || echo no)"
+check "pdebug out of reach: no port on the Mac leads to it" "" "$(key_listeners)"
+echo quit >&7
+end_session "$fifo"
+nothing_left "pdebug out of reach"
+
+# A GDB that can't connect to pdebug ends the session with 126 and says why, rather than going on to a
+# prompt with nothing to debug: the container script and qnx-mac's check, with pdebug's port closed.
+(
+  # shellcheck source=../bin/qnx-mac
+  source "$qnx_mac"
+  set +e
+  work="$out/no-pdebug"
+  mkdir -p "$work"
+  { echo "target qnx @TARGET@"; debug_connected_check; printf 'echo not-reached\\n\n'; } > "$work/session.gdb"
+  debug_connected_check > "$work/connected.gdb"
+  in_container -e QNX_MAC_DEBUG_GUEST_PORT=1 -e "QNX_MAC_DEBUG_SSH_PORT=$(state_get ssh_port)" -e QNX_MAC_DEBUG_SSH_USER=root \
+    -e "QNX_MAC_DEBUG_SSH_DIR=$DEBUG_SSH_DIR" --mount "$(bind_mount "$work" "$work" readonly)" \
+    --mount "$(bind_mount "$VM_KEY" "$DEBUG_SSH_DIR/id_ed25519" readonly)" \
+    --mount "$(bind_mount "$VM_KNOWN_HOSTS" "$DEBUG_SSH_DIR/known_hosts" readonly)" \
+    -- bash /opt/qnx-mac/gdb-session.sh "$work/session.gdb" --interpreter=mi2 </dev/null >"$work/out" 2>"$work/err"
+  echo "status=$?"
+) >"$out/no-pdebug.status"
+check "no pdebug to connect to: 126" "status=126" "$(cat "$out/no-pdebug.status")"
+contains "no pdebug to connect to: says so" "couldn't connect to pdebug" "$out/no-pdebug/err"
+check "no pdebug to connect to: stops there" "" "$(grep not-reached "$out/no-pdebug/out" || true)"
+
 check "the VM stays up through it all" 0 "$("$qnx_mac" vm status >/dev/null; echo $?)"
 
 if [[ $failures -gt 0 ]]; then

@@ -137,22 +137,23 @@ same status as `exit_code`, so `$?` works in scripts too.
 | Field | Meaning |
 | --- | --- |
 | `ok` | true only when the program exited 0 |
-| `exit_code` | The program's exit status, or 124, 125 or 126 below |
+| `exit_code` | The program's exit status, or 124, 125, 126 or an interrupt's status below |
 | `signal` | For a status of 128 plus a signal number, the signal it probably was (`"SIGSEGV"` for 139), else null |
 | `vm` | Where it ran: `"persistent"` (deployed into a running VM from `qnx-mac vm start`) or `"one-shot"` (booted for this run) |
 | `boot_seconds`, `run_seconds` | Time to boot QNX (0 in a persistent VM) and time the program ran; null if it didn't get that far |
-| `output` | The program's stdout and stderr, interleaved, with `\r\n` turned into `\n` |
+| `output` | The program's stdout and stderr, interleaved, as it wrote them (a one-shot run removes only the `\r` QNX's console adds before each `\n`) |
 | `stdout`, `stderr` | The two streams separately; invalid UTF-8 becomes U+FFFD |
 | `deploy_seconds` | Persistent VM only: time to copy the program in |
-| `error` | Only on 124, 125 or 126: what went wrong |
+| `error` | Only on 124, 125, 126 or an interrupt: what went wrong |
 | `console_tail` | Only when QNX didn't finish booting: its last console lines, to see how far it got |
 
 | Exit status | Meaning | What to do |
 | --- | --- | --- |
 | The program's | It ran and exited with that status | Read `output` |
 | 124 | The timeout passed, counted from the start of the image build | Look for a hang or deadlock in the program; raise `--timeout` only if it's slow on purpose |
-| 125 | QEMU stopped before the program finished | Read `error` and `console_tail`; the program may have shut down or rebooted QNX |
+| 125 | QEMU stopped before the program finished, or `qnx-mac vm stop` stopped the persistent VM during the run | Read `error` and `console_tail`; the program may have shut down or rebooted QNX |
 | 126 | qnx-mac couldn't run it: bad option, VM busy, Docker not running, image build failed | Read `error`; for "another qnx-mac run ... is using the virtual machine", wait and retry, don't kill it |
+| 130, 143, 129 | qnx-mac got SIGINT, SIGTERM or SIGHUP (your tool's timeout, say); the program was stopped, on QNX too | Run it again, with a longer timeout in your tool if that is what stopped it |
 
 How a run works, and what it means for testing:
 
@@ -161,7 +162,9 @@ How a run works, and what it means for testing:
   any failed, rather than running many small programs.
 - With a persistent VM up (`qnx-mac vm start`, which takes seconds), `qnx-mac run` deploys into it
   over SSH in about 0.7 seconds, and the JSON says `"vm":"persistent"`. Prefer this for a long
-  build-test-fix loop: start the VM once, stop it with `qnx-mac vm stop` when you finish.
+  build-test-fix loop: start the VM once, stop it with `qnx-mac vm stop` when you finish. `vm stop`
+  ends runs and debug sessions in progress (a run it ends exits 125), so don't stop a VM that
+  another task may be using.
 - One virtual machine at a time: one-shot `qnx-mac run`s run one after another, never in parallel;
   runs into a persistent VM can overlap. `qnx-mac vm start` during a one-shot run, or a one-shot
   run during `vm start`, fails with a clear message: wait and retry, don't kill anything.
@@ -175,10 +178,15 @@ How a run works, and what it means for testing:
   letters, digits and `. _ + -`. To find a data file in both modes, open `<dirname of argv[0]>/<name>`.
   That directory is on `LD_LIBRARY_PATH` in both modes, so shared libraries installed with `--file`
   are found, by `dlopen` too.
-- In a persistent VM, stdout is a pipe, so `stdio` buffers it: call `fflush` or `setvbuf` before a
-  crash you want to see output from. A timeout kills the program but keeps the VM running.
+- In a persistent VM, stdout is a pipe, not a terminal, so `stdio` buffers it in blocks: output not
+  yet flushed when the program crashes is lost. Call `fflush`, or `setvbuf(stdout, NULL, _IOLBF, 0)`
+  at the start, when you need output from before a crash. `argv[0]` is under `/tmp/qnx-mac-<unique>/`
+  there; the environment is the same as in a one-shot run. A timeout kills the program but keeps
+  the VM running. Files written outside the run's directory stay on the VM's disk across restarts.
 - Output is collected until the program exits. Output from a background process it started is
-  lost after that, so wait for children before returning.
+  lost after that, so wait for children before returning. In a persistent VM, children still
+  running in the program's process group are then killed; a daemon that called `setsid` escapes
+  and runs until `qnx-mac vm stop`.
 - QEMU emulates the CPU, so time measured inside QNX doesn't reflect real hardware. Don't treat
   timings as benchmarks.
 - If the tool you run commands with has a timeout, make it longer than `--timeout` (default 300
@@ -196,11 +204,21 @@ qnx-mac debug --interpreter mi2 <program>   # MI on stdin and stdout, for a prog
 ```
 
 Build with `-g -O0`. GDB reads commands from standard input, so a script can feed it: pipe in `break
-main.cpp:10`, `continue`, `bt`, `info locals`, then `quit`, and read the replies. `--file <file>`
-installs a library next to the program, as `qnx-mac run` does, and finds its symbols. With no VM
+main.cpp:10`, `continue`, `bt`, `info locals`, then `quit`, and read the replies. Always give it a
+time limit (your tool's timeout, or `perl -e 'alarm 120; exec @ARGV' qnx-mac debug ...`): while the
+program runs GDB reads nothing, not even the end of its input, so a program that never reaches a
+breakpoint keeps the session open. The session leaves nothing behind when the limit kills it. `--file <file>`
+installs a library next to the program, as `qnx-mac run` does, and finds its symbols. Arguments
+reach the program as with `qnx-mac run`, except an empty one or one that starts with `<`, `>` or
+`2>`, and any control character such as a newline: those are refused with 126. With no VM
 running it exits 126 naming `qnx-mac vm start`: start one, don't work around it. The exit status is
-GDB's; 126 means the session couldn't start. Everything the session started on QNX and in the
-container goes away when it ends, and the VM stays up.
+GDB's; 126 means the session couldn't start. In a program with several threads, if `continue` or
+`next` prints `PC register is not available` and returns to the prompt, GDB lost a thread that had
+just ended (a GDB and `pdebug` fault), and a line starting `qnx-mac:` follows that names a thread
+that is alive: send `thread <that number>`, then `continue` (or the step again). If the line says no
+thread is left, end the session. With `--interpreter mi2`, qnx-mac does that itself, and names threads
+`Thread T` (the QNX thread id) in `target-id`. Everything the session started on QNX and in the
+container goes away when it ends, and the VM stays up; don't run `qnx-mac vm stop` during a session.
 
 ## Example loop
 

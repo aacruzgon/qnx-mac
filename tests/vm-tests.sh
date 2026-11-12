@@ -31,6 +31,12 @@ run() {  # Runs and leaves the JSON in $result, the status in $status.
   status=$?
 }
 result="$out/vm-tests.json"
+# The deploy directories in QNX's /tmp, or why they couldn't be listed (ls is in /proc/boot).
+deploy_dirs() {
+  local listing
+  listing="$("$qnx_mac" vm shell -- /proc/boot/ls /tmp 2>&1)" || { echo "couldn't list /tmp: $listing"; return; }
+  grep qnx-mac- <<< "$listing" || true
+}
 
 "$qnx_mac" build -std=gnu17 -O2 -Wall -Wextra "$root/tests/vm-probe.c" -o "$out/vm-probe" || exit 1
 probe="$out/vm-probe"
@@ -49,7 +55,7 @@ if [[ "$before" == *'"state":"running"'* || "$before" == *'"state":"starting"'* 
   echo "vm-tests: a persistent VM is already running; stop it first (qnx-mac vm stop)" >&2
   exit 2
 fi
-trap '"$qnx_mac" vm stop >/dev/null 2>&1' EXIT
+trap '"$qnx_mac" vm stop >/dev/null 2>&1; QNX_MAC_HOME="$out/home with space" "$qnx_mac" vm stop >/dev/null 2>&1' EXIT
 
 # shellcheck disable=SC2012  # only compared with itself
 ssh_before="$(ls -l "$HOME/.ssh" 2>/dev/null | shasum)"
@@ -67,6 +73,32 @@ check "vm status: healthy" true "$(json "$result" healthy)"
 
 "$qnx_mac" vm start --json >"$result" 2>/dev/null
 check "a second vm start is a no-op" true "$(json "$result" already_running)"
+
+# Only root can log in, and only with the VM's key: mkqnximage's image has a qnxuser account whose
+# password is qnxuser, and anyone on the Mac can reach the port. Prints logged-in, refused or the
+# reason it couldn't tell. Usage: password_login <user> <password|keyboard-interactive>
+password_login() {
+  # shellcheck disable=SC2016  # Tcl variables
+  LOGIN_PORT="$port" LOGIN_USER="$1" LOGIN_METHOD="$2" expect -c 'set timeout 60
+    spawn ssh -F /dev/null -p $env(LOGIN_PORT) -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -o PubkeyAuthentication=no -o PreferredAuthentications=$env(LOGIN_METHOD) -o NumberOfPasswordPrompts=1 \
+      -o IdentityAgent=none $env(LOGIN_USER)@127.0.0.1 id
+    expect {
+      -nocase "password:" { sleep 0.5; send "qnxuser\r"; exp_continue }
+      "uid=" { puts "\nRESULT logged-in"; exit 0 }
+      "Permission denied" { puts "\nRESULT refused"; exit 0 }
+      timeout { puts "\nRESULT timeout"; exit 0 }
+      eof { puts "\nRESULT closed"; exit 0 }
+    }' 2>&1 | sed -n 's/^RESULT //p' | tr -d '\r'
+}
+if command -v expect >/dev/null; then
+  for method in keyboard-interactive password; do
+    check "no $method login as qnxuser" refused "$(password_login qnxuser "$method")"
+    check "no $method login as root" refused "$(password_login root "$method")"
+  done
+else
+  echo "skipped: password logins (needs expect)"
+fi
 
 # The kernel lock stays with the VM's QEMU: nothing else may take the VM.
 check "the VM lock is held by QEMU" "held" "$(perl -MFcntl=:flock -e 'open(my $f, ">>", $ARGV[0]) or die; print flock($f, LOCK_EX|LOCK_NB) ? "free" : "held"' "${QNX_MAC_HOME:-$HOME/.qnx-mac}/vm/vm.lock")"
@@ -102,6 +134,16 @@ check "run: invalid UTF-8 and control characters give valid JSON" valid "$(valid
 run "$probe" stdin
 check "run: stdin is empty" "stdin was empty" "$(json "$result" stdout)"
 
+# The same output and environment as in a one-shot run (checked again below): carriage returns kept,
+# and none of the variables sshd adds.
+cr_output="$(printf 'a\r\nb\rc\n\r\nd\r')"
+run "$probe" cr
+check "run: carriage returns are kept" "$cr_output" "$(json "$result" stdout)"
+run "$probe" env
+check "run: no variables from sshd" "" "$(json "$result" stdout | grep -E '^(SSH_[A-Z_]*|USER|LOGNAME|SHELL|MAIL)=' || true)"
+check "run: QNX's library path after the run's directory" 1 \
+  "$(json "$result" stdout | grep -cE '^LD_LIBRARY_PATH=/tmp/qnx-mac-[0-9a-f]+:/proc/boot:/system/lib:/system/lib/dll$')"
+
 run "$probe" abort
 check "run: a crash gives 128+signal" 134 "$status"
 check "run: the signal is named" SIGABRT "$(json "$result" signal)"
@@ -123,11 +165,41 @@ sleep 1
 check "timeout: nothing left running on QNX" "" "$(grep -E 'vm-probe' "$out/vm-tests.pidin" || true)"
 check "timeout: the VM stays up" 0 "$("$qnx_mac" vm status >/dev/null; echo $?)"
 
-# Deploy directories don't pile up.
+# A child the program leaves running in its process group is killed when the program exits. One that
+# moved to a session of its own (setsid) escapes, as documented; vm stop ends it.
+run "$probe" orphan
+check "a child left running: the run's status" 0 "$status"
+sleep 1
+"$qnx_mac" vm shell -- /proc/boot/pidin -f an >"$out/vm-tests.pidin" 2>&1
+check "a child left running is killed" "" "$(grep -E 'vm-probe' "$out/vm-tests.pidin" || true)"
+
+# Ctrl-C (SIGINT to the process group, as a terminal sends it) and SIGTERM to qnx-mac alone, as a
+# harness that kills its child sends it: the program and its child are killed on QNX, the run's
+# directory is removed, and exactly one JSON result comes out with the signal's status.
+for case in "INT group 130" "TERM process 143"; do
+  read -r signal target code <<< "$case"
+  perl -e 'setpgrp(0, 0); exec @ARGV' "$qnx_mac" run --json "$probe" sleep >"$result" 2>"$out/vm-tests.err" &
+  runner=$!
+  sleep 4  # the deploy takes under a second
+  if [[ "$target" == group ]]; then kill -"$signal" -- "-$runner"; else kill -"$signal" "$runner"; fi
+  wait "$runner"
+  check "SIG$signal during a run: status $code" "$code" "$?"
+  sleep 1
+  check "SIG$signal during a run: one JSON result" "valid 1" "$(valid_json "$result") $(grep -c . "$result")"
+  "$qnx_mac" vm shell -- /proc/boot/pidin -f an >"$out/vm-tests.pidin" 2>&1
+  check "SIG$signal during a run: nothing left running on QNX" "" "$(grep -E 'vm-probe' "$out/vm-tests.pidin" || true)"
+  check "SIG$signal during a run: its directory is removed" "" "$(deploy_dirs)"
+done
+
+# The working directory is the deploy directory, argv[0]'s: /tmp/qnx-mac-<unique>, which getcwd
+# gives as /data/var/tmp/qnx-mac-<unique>, since /tmp is a link to it.
 run "$probe" whereami
-check "run: the program's working directory is its deploy directory" "$(json "$result" stdout)" "$(json "$result" stdout)"
-"$qnx_mac" vm shell -- /bin/ls /tmp >"$out/vm-tests.ls" 2>&1
-check "run: no deploy directory is left" "" "$(grep qnx-mac- "$out/vm-tests.ls" || true)"
+argv0="$(json "$result" stdout | sed -n 1p)"
+deploy_dir="${argv0%/*}"
+check "run: argv[0] is in a deploy directory" yes "$([[ "$deploy_dir" == /tmp/qnx-mac-* ]] && echo yes || echo "no: $argv0")"
+check "run: the program's working directory is its deploy directory" "/data/var$deploy_dir" "$(json "$result" stdout | sed -n 2p)"
+# Deploy directories don't pile up.
+check "run: no deploy directory is left" "" "$(deploy_dirs)"
 
 # Runs at once don't interfere.
 pids=()
@@ -146,8 +218,7 @@ for i in 1 2 3 4 5 6; do
   [[ "$got" == "$want" ]] || parallel="$parallel $i"
 done
 check "concurrent runs: each gets its own result" "" "$parallel"
-"$qnx_mac" vm shell -- /bin/ls /tmp >"$out/vm-tests.ls" 2>&1
-check "concurrent runs: no deploy directory is left" "" "$(grep qnx-mac- "$out/vm-tests.ls" || true)"
+check "concurrent runs: no deploy directory is left" "" "$(deploy_dirs)"
 
 # vm shell: one command, its status and exact arguments.
 "$qnx_mac" vm shell -- /bin/sh -c 'exit 9'
@@ -161,8 +232,17 @@ check "the user's .ssh directory is unchanged" "$ssh_before" "$(ls -l "$HOME/.ss
 check "the VM's port is on 127.0.0.1 only" "" "$(lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null | grep -v '127.0.0.1' | grep LISTEN || true)"
 check "the key is private" 600 "$(stat -f %Lp "${QNX_MAC_HOME:-$HOME/.qnx-mac}/vm/persistent/id_ed25519")"
 
-# vm stop leaves no QEMU behind.
+# vm stop leaves no QEMU behind. A run in progress then ends with 125, as when QEMU stops during
+# a one-shot run.
+"$qnx_mac" run --json "$probe" sleep >"$out/vm-tests.stopped.json" 2>/dev/null &
+runner=$!
+sleep 3
 "$qnx_mac" vm stop --json >"$result"
+wait "$runner"
+check "vm stop during a run: the run gives 125" 125 "$?"
+check "vm stop during a run: one session ended" 1 "$(json "$result" active_sessions)"
+check "vm stop during a run: says so" "the persistent VM was stopped (qnx-mac vm stop) before the program finished" \
+  "$(json "$out/vm-tests.stopped.json" error)"
 check "vm stop: was running" true "$(json "$result" was_running)"
 check "vm stop: QEMU is gone" gone "$(kill -0 "$qemu" 2>/dev/null && echo running || echo gone)"
 "$qnx_mac" vm status --json >"$result"
@@ -170,7 +250,14 @@ check "vm status: exit non-zero when stopped" 1 "$?"
 check "vm status: state" stopped "$(json "$result" state)"
 
 # A killed QEMU leaves stale state, which status and start recover from. No rebuild of the image.
+# Booting doesn't change the image's files: QEMU would grow a .vmdk descriptor it boots from by a
+# line each time, until it breaks.
+image_files="$(shasum "${QNX_MAC_HOME:-$HOME/.qnx-mac}/vm/persistent/image/output/"*.vmdk)"
 "$qnx_mac" vm start --json >"$result" 2>/dev/null
+# The run that vm stop ended left its directory in /tmp, which is on the persistent disk; vm start
+# removes it.
+check "vm start: removes directories that ended runs left" "" "$(deploy_dirs)"
+check "vm start again: the image's descriptor is unchanged" "$image_files" "$(shasum "${QNX_MAC_HOME:-$HOME/.qnx-mac}/vm/persistent/image/output/"*.vmdk)"
 check "vm start again: no image rebuild" false "$(json "$result" image_built)"
 qemu="$(json "$result" pid)"
 kill -9 "$qemu"
@@ -192,6 +279,24 @@ check "one-shot --json: shared library, one-shot VM" one-shot "$(json "$result" 
 run "$probe" streams
 check "one-shot: separate stderr" "to stderr" "$(json "$result" stderr)"
 check "one-shot: separate stdout" "to stdout" "$(json "$result" stdout)"
+run "$probe" cr
+check "one-shot: carriage returns are kept" "$cr_output" "$(json "$result" stdout)"
+run "$probe" abort
+check "one-shot: a crash gives 128+signal" 134 "$status"
+check "one-shot: the shell's message stays out" "" "$(json "$result" stderr)"
+
+# A space in QNX_MAC_HOME, with the real image builds: mkqnximage can't build in such a directory.
+spaced="$out/home with space"
+rm -rf "$spaced"
+mkdir -p "$spaced"
+QNX_MAC_HOME="$spaced" "$qnx_mac" run --json "$probe" exit 5 >"$result" 2>"$out/vm-tests.err"
+check "a space in QNX_MAC_HOME: a one-shot run" "5 one-shot" "$? $(json "$result" vm)"
+QNX_MAC_HOME="$spaced" "$qnx_mac" vm start --json >"$result" 2>"$out/vm-tests.err"
+check "a space in QNX_MAC_HOME: vm start" true "$(json "$result" ok)"
+QNX_MAC_HOME="$spaced" "$qnx_mac" run --json "$probe" exit 6 >"$result" 2>"$out/vm-tests.err"
+check "a space in QNX_MAC_HOME: a run in the persistent VM" "6 persistent" "$? $(json "$result" vm)"
+QNX_MAC_HOME="$spaced" "$qnx_mac" vm stop >/dev/null 2>&1
+rm -rf "$spaced"
 
 if [[ $failures -gt 0 ]]; then
   echo "vm-tests: $failures FAILED"

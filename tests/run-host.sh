@@ -26,7 +26,12 @@ printf '#include <stdio.h>\nint main(void) { puts("hi"); return 0; }\n' > "$tmp/
 mkdir "$tmp/bin"
 cat > "$tmp/bin/docker" <<'EOF'
 #!/bin/bash
-case "$1" in info | image) exit 0 ;; esac
+[[ "${FAKE_DOCKER_DOWN:-0}" == 0 ]] || exit 1
+case "$1" in
+  info) exit 0 ;;
+  # The tools image's ID, as docker image inspect --format '{{.Id}}' prints it.
+  image) [[ "$*" != *--format* ]] || echo "${FAKE_IMAGE_ID:-sha256:fake1}"; exit 0 ;;
+esac
 echo "$*" >> "$FAKE_DIR/docker-args"
 # qnx-mac vm start asks whether the SDP has sshd-auth, separately from the image build.
 if [[ "$*" == *sshd-auth* && "$*" != *mkqnximage* ]]; then
@@ -39,12 +44,13 @@ if [[ "$status" == 0 && "$*" == *mkqnximage* ]]; then
   while [[ $# -gt 0 && "$1" != -w ]]; do shift; done
   mkdir -p "$2/output"
   echo fake-image > "$2/output/ifs.bin"
-  echo fake-disk > "$2/output/disk-qemu.vmdk"
+  echo fake-disk > "$2/output/disk-qemu"
+  echo fake-descriptor > "$2/output/disk-qemu.vmdk"
 fi
 exit "$status"
 EOF
 # FAKE_QEMU: die (the default) stops at once; hang never prints; exit:<n> prints the run's markers around some
-# output, as QNX would, with the program exiting n. Like QEMU on macOS, SIGTERM kills it.
+# output, as QNX would, with the program exiting n.
 cat > "$tmp/bin/qemu-system-aarch64" <<'EOF'
 #!/bin/bash
 echo $$ > "$FAKE_DIR/qemu-pid"
@@ -55,12 +61,11 @@ if [[ "$FAKE_QEMU" == exit:* ]]; then
   for arg in "$@"; do [[ "$arg" == file:* ]] && console="${arg#file:}"; done
   token="$(sed -n 's/^echo "\(qnx-mac-[0-9a-f]*\) start"$/\1/p' \
     "$QNX_MAC_HOME/vm/image/local/snippets/post_start.custom")"
-  printf 'booting\r\n%s start\r\na\rb\r\n\xff\xfe\r\n%s err from stderr\r\n%s exit %s\r\n' \
+  printf 'booting\r\n%s start\r\na\rb\r\n\xff\xfe\r\nc\r\r\n%s err from stderr\r\n%s exit %s\r\n' \
     "$token" "$token" "$token" "${FAKE_QEMU#exit:}" > "$console"
 fi
-# wait, unlike sleep, is cut short by SIGTERM. The child doesn't get descriptor 9, the VM lock, which
-# would outlive this process for a moment.
-while :; do sleep 0.1 9>&- & wait $!; done
+# Like QEMU, it stops on SIGTERM, SIGINT and SIGHUP even if they were ignored when it started.
+exec -a qemu-system-aarch64 perl -e '$SIG{$_} = sub { exit 1 } for qw(INT HUP TERM); sleep 1 while 1'
 EOF
 # Fakes of ssh and scp for the persistent VM: they run the remote commands on the Mac, with deploy
 # directories under $FAKE_DIR/remote instead of QNX's /tmp. FAKE_SSH=down makes every connection fail,
@@ -81,6 +86,8 @@ done
 remote="${args[*]:1}"
 echo "ssh ${args[0]:-} $remote" >> "$FAKE_DIR/ssh-log"
 if [[ "${FAKE_SSH:-up}" == down ]]; then
+  # A booting VM takes a while to fail a connection.
+  sleep "${FAKE_SSH_DELAY:-0}"
   echo "ssh: connect to host 127.0.0.1 port 22: Connection refused" >&2
   exit 255
 fi
@@ -99,7 +106,26 @@ case "$remote" in
     exit 255 ;;
 esac
 remote="${remote//\/tmp\/qnx-mac-/$FAKE_DIR/remote/qnx-mac-}"
-exec perl -MPOSIX -e 'POSIX::setsid(); exec "/bin/sh", "-c", $ARGV[0]' "$remote"
+# The remote command runs in a session of its own, as under sshd. Like ssh, the fake can be killed
+# without that stopping the remote command, and when the VM (QEMU) stops, the session goes with it
+# and the connection closes.
+exec perl -MPOSIX -e '
+  my ($command, $qemu) = @ARGV;
+  my $session = fork();
+  if ($session == 0) { POSIX::setsid(); exec "/bin/sh", "-c", $command; }
+  while (1) {
+    if (waitpid($session, POSIX::WNOHANG()) == $session) { exit(($? & 127) ? 255 : $? >> 8) }
+    if ($qemu && !kill(0, $qemu)) {
+      my %children;
+      for (`ps -axo pid=,ppid=`) { my ($p, $pp) = split; push @{$children{$pp}}, $p }
+      my @gone = ($session);
+      for (my $i = 0; $i < @gone; $i++) { push @gone, @{$children{$gone[$i]} || []} }
+      kill "KILL", @gone;
+      print STDERR "Connection to 127.0.0.1 closed by remote host.\r\n";
+      exit 255;
+    }
+    select(undef, undef, undef, 0.05);
+  }' "$remote" "$(cat "$FAKE_DIR/qemu-pid" 2>/dev/null)"
 EOF
 cat > "$tmp/bin/scp" <<'EOF'
 #!/bin/bash
@@ -137,6 +163,9 @@ case "${FAKE_PROG:-exit:0}" in
   sleep) echo "$$" > "$FAKE_DIR/fake-prog-pid"; echo waiting; sleep 120 ;;
   cwd) pwd ;;
   libpath) printf '%s\n%s\n' "$PWD" "$LD_LIBRARY_PATH" ;;
+  env) env ;;
+  orphan) sleep 60 & echo "$!" > "$FAKE_DIR/fake-orphan-pid"; echo left ;;
+  big) head -c "${FAKE_BIG_BYTES:-3000000}" /dev/zero | tr '\0' x; echo; echo done >&2 ;;
 esac
 EOF
 chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog"
@@ -163,6 +192,8 @@ qemu_left() {
 valid_json() {
   perl -MJSON::PP -e 'local $/; JSON::PP->new->utf8->decode(<STDIN>); print "valid"' < "$1" 2>/dev/null
 }
+# The peak memory /usr/bin/time -l reported, in MB. Usage: peak_rss <its output>
+peak_rss() { awk '/maximum resident set size/ { printf "%d", $1 / 1048576 }' "$1"; }
 json_field() {
   perl -MJSON::PP -e 'local $/; my $r = JSON::PP->new->utf8->decode(<STDIN>);
     my $v = $r->{$ARGV[0]}; print defined $v ? (JSON::PP::is_bool($v) ? ($v ? "true" : "false") : $v) : "null"' \
@@ -192,9 +223,9 @@ check "the lock is removed after the run" removed "$(lock)"
 FAKE_QEMU=exit:139 run --json "$tmp/prog"
 check "invalid UTF-8 output: valid JSON" valid "$(valid_json "$tmp/out")"
 check "JSON signal" SIGSEGV "$(json_field signal)"
-check "JSON stdout" "$(printf 'a\rb\n\xef\xbf\xbd\xef\xbf\xbd')" "$(json_field stdout)"
+check "JSON stdout" "$(printf 'a\rb\n\xef\xbf\xbd\xef\xbf\xbd\nc\r')" "$(json_field stdout)"
 check "JSON stderr" "from stderr" "$(json_field stderr)"
-check "JSON output has both" "$(printf 'a\rb\n\xef\xbf\xbd\xef\xbf\xbd\nfrom stderr')" "$(json_field output)"
+check "JSON output has both" "$(printf 'a\rb\n\xef\xbf\xbd\xef\xbf\xbd\nc\r\nfrom stderr')" "$(json_field output)"
 check "JSON vm field" one-shot "$(json_field vm)"
 check "with --json too, the install directory is on the library path" /system/qnx-mac \
   "$(env -u LD_LIBRARY_PATH /bin/sh -c "$(sed -n '2,3p' "$home/vm/payload/.qnx-mac-run"); printf %s \"\$LD_LIBRARY_PATH\"")"
@@ -206,6 +237,8 @@ check "JSON signal for exit 1" null "$(json_field signal)"
 devices="$(grep -E '^virtio-(blk|net|rng)-device' "$tmp/qemu-args" | sed 's/,.*//')"
 check "devices in slot order" "$(printf '%s\n' virtio-blk-device virtio-net-device virtio-rng-device)" "$devices"
 check "the network is isolated" 1 "$(grep -c '^user,id=net0,restrict=on$' "$tmp/qemu-args")"
+# QEMU rewrites a .vmdk descriptor on every boot; the flat disk it points at is read as raw instead.
+check "the disk is read as raw" 1 "$(grep -c "^file=$home/vm/image/output/disk-qemu,format=raw," "$tmp/qemu-args")"
 check "no -nic none" "" "$(grep -x -- '-nic' "$tmp/qemu-args")"
 
 # The payload: its own directory, and arguments that the C preprocessor or $(...) would change.
@@ -213,10 +246,10 @@ check "no -nic none" "" "$(grep -x -- '-nic' "$tmp/qemu-args")"
 args=("it's __BIN_PATH__" $'cont\\\nnext' $'line1\n#define FOO bar' $'trail\n' '' '$HOME `x` *')
 FAKE_QEMU=exit:0 run "$tmp/prog" "${args[@]}"
 snippets="$home/vm/image/local/snippets"
-check "the program goes in /system/qnx-mac" 1 "$(grep -c "^\[perms=755\] qnx-mac/prog=" "$snippets/system_files.custom")"
+check "the program goes in /system/qnx-mac" 1 "$(grep -c "^\[perms=755\] qnx-mac/prog=/tmp/qnx-mac-vm/payload/prog$" "$snippets/system_files.custom")"
 check "no arguments in the preprocessed snippet" "" "$(grep -e BIN_PATH -e define "$snippets/post_start.custom")"
 check "arguments reach the command line verbatim" "$(printf '[%s]\n' /system/qnx-mac/prog "${args[@]}")" \
-  "$(sed -e '1,3d' -e "s/^exec /printf '[%s]\\\\n' /" "$home/vm/payload/.qnx-mac-run" | /bin/sh)"
+  "$(sed -e '1,6d' -e '$d' -e "s/^exec /printf '[%s]\\\\n' /" "$home/vm/payload/.qnx-mac-run" | /bin/sh)"
 # A library installed with --file is next to the program, where QNX's loader doesn't look.
 check "the install directory goes on the library path" /system/qnx-mac:/other \
   "$(LD_LIBRARY_PATH=/other /bin/sh -c "$(sed -n '2,3p' "$home/vm/payload/.qnx-mac-run"); printf %s \"\$LD_LIBRARY_PATH\"")"
@@ -232,6 +265,14 @@ check "duplicate names: 126" 126 "$status"
 check "duplicate names: message" 1 "$(grep -c 'two of the files to install are named prog' "$tmp/err")"
 run "$tmp/my prog"
 check "a space in a name: 126" 126 "$status"
+
+# A program or file whose name starts with a dash, given after --.
+cp "$tmp/prog" "$tmp/-prog"
+cp "$tmp/prog" "$tmp/-lib"
+(cd "$tmp" && FAKE_QEMU=exit:0 QNX_MAC_HOME="$home" "$root/bin/qnx-mac" run --json --file -lib -- -prog >"$tmp/out" 2>"$tmp/err")
+check "a program named -prog: runs" 0 "$?"
+check "a program named -prog: installed" 1 "$(grep -c "^\[perms=755\] qnx-mac/-prog=" "$snippets/system_files.custom")"
+check "a file named -lib: installed" 1 "$(grep -c "^\[perms=755\] qnx-mac/-lib=" "$snippets/system_files.custom")"
 
 # qnx-mac's own errors: 126, and JSON with --json, even when --json comes after the bad option.
 run --bogus --json "$tmp/prog"
@@ -305,6 +346,16 @@ check "an interrupted --json: 130" 130 "$status"
 check "an interrupted --json: one JSON result" valid "$(valid_json "$tmp/out")"
 check "an interrupted --json: message" interrupted "$(json_field error)"
 
+# The console watcher keeps a one-shot run's output in files too: 10 MB of console output.
+perl -e 'print "boot\r\nT start\r\n"; for my $i (0 .. 163839) { printf(($i % 10 == 9 ? "T err " : "") . "%010d %052d\r\n", $i, 0) }
+  print "T exit 0\r\n"' > "$tmp/big-console.log"
+mkdir -p "$tmp/spool"
+/usr/bin/time -l perl "$root/libexec/qnx-mac/watch-console.pl" "$tmp/big-console.log" T $$ 60 0 1 "" "$tmp/mark" "$tmp/spool" \
+  >"$tmp/out" 2>"$tmp/time"
+check "one-shot: 10 MB of output, all of it" "147456 16384" \
+  "$(json_field stdout | grep -c .) $(json_field stderr | grep -c .)"
+check "one-shot: 10 MB of output in under 50 MB of memory" yes "$([[ "$(peak_rss "$tmp/time")" -lt 50 ]] && echo yes || echo "no: $(peak_rss "$tmp/time") MB")"
+
 # Many runs at once: exactly one result each, in valid JSON, and never more than one QEMU at a time.
 rm -rf "$home/vm"
 runs=40
@@ -338,19 +389,73 @@ check "timeout: QEMU stopped" stopped "$(qemu_left)"
 check "timeout: lock removed" removed "$(lock)"
 check "timeout: no job message from bash" "" "$(grep -i terminated "$tmp/err")"
 
+# A one-shot run interrupted while booting, or while the image is built: one JSON result with the
+# signal's status, and QEMU stopped. Usage: interrupt_oneshot <signal> group|process|watcher <seconds> [run options...]
+interrupt_oneshot() {
+  local signal="$1" target="$2" delay="$3"
+  shift 3
+  rm -f "$tmp/qemu-pid"
+  perl -e 'setpgrp(0, 0); exec @ARGV' /bin/bash -c 'QNX_MAC_HOME="$1" exec "${@:2}"' _ "$home" \
+    "$root/bin/qnx-mac" run "$@" "$tmp/prog" >"$tmp/out" 2>"$tmp/err" &
+  local runner=$!
+  sleep "$delay"
+  case "$target" in
+    group) kill -"$signal" -- "-$runner" ;;
+    watcher) pkill -"$signal" -f "watch-console.pl $home/" ;;
+    *) kill -"$signal" "$runner" ;;
+  esac
+  wait "$runner" 2>/dev/null
+  status=$?
+}
+for case in "INT group 130" "TERM process 143" "HUP process 129"; do
+  read -r signal target code <<< "$case"
+  FAKE_QEMU=hang interrupt_oneshot "$signal" "$target" 1 --json
+  check "one-shot, SIG$signal while booting: status $code" "$code" "$status"
+  check "one-shot, SIG$signal while booting: one JSON result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
+  check "one-shot, SIG$signal while booting: QEMU stopped" stopped "$(qemu_left)"
+  check "one-shot, SIG$signal while booting: lock removed" removed "$(lock)"
+done
+FAKE_DOCKER_SLEEP=5 FAKE_QEMU=hang interrupt_oneshot TERM process 1 --json
+check "one-shot, SIGTERM during the image build: 143" 143 "$status"
+check "one-shot, SIGTERM during the image build: one JSON result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
+check "one-shot, SIGTERM during the image build: no boot" "not started" "$(qemu_left)"
+check "one-shot, SIGTERM during the image build: lock removed" removed "$(lock)"
+FAKE_QEMU=hang interrupt_oneshot KILL watcher 1 --json
+check "one-shot, kill -9 of watch-console.pl: 126" 126 "$status"
+check "one-shot, kill -9 of watch-console.pl: one JSON result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
+check "one-shot, kill -9 of watch-console.pl: says so" 1 "$(grep -c 'watch-console.pl stopped' "$tmp/out")"
+check "one-shot, kill -9 of watch-console.pl: QEMU stopped" stopped "$(qemu_left)"
+sleep 0.3
+check "one-shot, SIGTERM during the image build: the build is stopped" "" "$(pgrep -f "$tmp/bin/docker .*mkqnximage")"
+
 # ------------------------------------------------------------------------------------- persistent VM
 vm="$home/vm/persistent"
 qemu() { QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot" "$root/bin/qnx-mac" "$@"; }
 vm_cmd() { qemu vm "$@" >"$tmp/out" 2>"$tmp/err"; status=$?; }
 vm_field() { json_field "$1"; }
 vm_stop_all() { qemu vm stop >/dev/null 2>&1; rm -rf "$home"; }
+# Runs qnx-mac's internal functions, by sourcing it: usage: helper <command> [args...]
+helper() { (
+  export QNX_MAC_HOME="$home"
+  # shellcheck source=/dev/null
+  source "$root/bin/qnx-mac"
+  "$@"
+) }
 mkdir -p "$tmp/sysroot"
 echo target > "$tmp/sysroot/libc.so"
-export QNX_MAC_SYSROOT="$tmp/sysroot"
+export QNX_MAC_SYSROOT="$tmp/sysroot"  # for helper too
 rm -rf "$home"
 qemu_left2() { local p; p="$1"; kill -0 "$p" 2>/dev/null && echo running || echo stopped; }
 
-# Port forwarding, restrict and the key.
+# Port forwarding, restrict and the key. vm start's output is a pipe here, as in vm start | jq: QEMU
+# must not keep a copy of it, or the pipe never ends.
+FAKE_QEMU=hang qemu vm start --json 2>"$tmp/err" | cat >"$tmp/out" &
+for _ in $(seq 1 50); do [[ -s "$tmp/out" ]] && break; sleep 0.1; done
+check "QEMU keeps no copy of vm start's output" "" "$(lsof -p "$(cat "$tmp/qemu-pid")" 2>/dev/null | awk '$5 == "PIPE"')"
+qemu vm stop >/dev/null 2>&1
+wait
+rm -rf "$home"
+: > "$tmp/docker-args"
 FAKE_QEMU=hang vm_cmd start --json
 check "vm start succeeds" 0 "$status"
 check "vm start: valid JSON" valid "$(valid_json "$tmp/out")"
@@ -362,10 +467,20 @@ check "SSH is forwarded on 127.0.0.1 only, to the port in the state" 1 \
   "$(grep -c "^user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:$port-:22$" "$tmp/qemu-args")"
 check "the state file records the port" "$port" "$(sed -n 's/^ssh_port=//p' "$vm/state")"
 check "the private key is mode 600" 600 "$(stat -f %Lp "$vm/id_ed25519")"
+check "the VM's disk is read as raw" 1 "$(grep -c "^file=$vm/image/output/disk-qemu,format=raw," "$tmp/qemu-args")"
 check "the public key is mode 600" 600 "$(stat -f %Lp "$vm/id_ed25519.pub")"
-check "the image build has this VM's key" 1 "$(grep -c -- "--ssh-ident=$vm/id_ed25519.pub" "$tmp/docker-args")"
+# The container reaches the VM's directory through a link with no space in its path (see below).
+check "the image build has this VM's key" 1 "$(grep -c -- "_ $home/vm .*--ssh-ident=/tmp/qnx-mac-vm/persistent/id_ed25519.pub" "$tmp/docker-args")"
 check "the image build names sshd-auth" 1 "$(grep -c 'sshd-auth' "$tmp/docker-args" | head -1)"
 check "sshd-auth comes from the SDP" 1 "$(grep -c 'usr/libexec/sshd-auth' "$vm/image/local/snippets/system_files.custom")"
+# Only root, with the VM's key: the image also has a qnxuser account with a known password.
+sshd_line="$(grep '^/system/bin/sshd ' "$vm/image/local/snippets/post_start.custom") "
+# mkqnximage runs snippets through the C preprocessor, which mangles lines ending in a backslash.
+check "no continued lines in the image's snippets" "" "$(grep '\\$' "$vm/image/local/snippets/post_start.custom")"
+for option in AuthenticationMethods=publickey PasswordAuthentication=no KbdInteractiveAuthentication=no \
+  AllowUsers=root AllowTcpForwarding=local AllowAgentForwarding=no; do
+  check "sshd: $option" yes "$([[ "$sshd_line" == *"-o $option "* ]] && echo yes || echo no)"
+done
 
 # vm start again does nothing, and vm status tells the truth.
 : > "$tmp/docker-args"
@@ -402,13 +517,38 @@ rm -f "$tmp/ssh-log" "$tmp/refused"
 FAKE_SSH_REFUSE=2 FAKE_PROG=exit:0 run --json "$tmp/prog"
 check "run: survives connections refused under load" 0 "$status"
 
+# The program runs in its deploy directory.
+FAKE_PROG=cwd run --json "$tmp/prog"
+check "run: the working directory is the deploy directory" yes \
+  "$([[ "$(json_field stdout)" == "$tmp/remote/qnx-mac-"* ]] && echo yes || echo "no: $(json_field stdout)")"
+
 # The deploy directory goes first on the library path, as /system/qnx-mac does in a one-shot run.
-FAKE_PROG=libpath run --json "$tmp/prog"
+env -u LD_LIBRARY_PATH FAKE_PROG=libpath QNX_MAC_HOME="$home" "$root/bin/qnx-mac" run --json "$tmp/prog" >"$tmp/out" 2>"$tmp/err"
 deployed="$(json_field stdout | sed -n 1p)"
-check "run: the deploy directory is on the library path" "$deployed" "$(json_field stdout | sed -n 2p)"
+check "run: the deploy directory is on QNX's library path" "$deployed:/proc/boot:/system/lib:/system/lib/dll" \
+  "$(json_field stdout | sed -n 2p)"
+# The program's environment is a one-shot run's, without the variables sshd adds.
+SSH_CLIENT=x SSH_CONNECTION=x USER=x LOGNAME=x SHELL=/bin/sh FAKE_PROG=env run --json "$tmp/prog"
+check "run: no variables from sshd" "" "$(json_field stdout | grep -E '^(SSH_[A-Z_]*|USER|LOGNAME|SHELL|MAIL)=')"
 LD_LIBRARY_PATH=/other FAKE_PROG=libpath run --json "$tmp/prog"
 deployed="$(json_field stdout | sed -n 1p)"
 check "run: the existing library path is kept after it" "$deployed:/other" "$(json_field stdout | sed -n 2p)"
+
+# What the program leaves running in its process group is killed when it exits.
+rm -f "$tmp/fake-orphan-pid"
+FAKE_PROG=orphan run --json "$tmp/prog"
+check "run: a child left running: the run's status" 0 "$status"
+sleep 0.3
+check "run: a child left running is killed" stopped "$(qemu_left2 "$(cat "$tmp/fake-orphan-pid")")"
+# All of standard output arrives, although the status comes first on standard error.
+FAKE_PROG=big run --json "$tmp/prog"
+check "run: 3 MB of output, all of it" 3000000 "$(json_field stdout | wc -c | tr -d ' ')"
+# With --json, the output is kept in files, not in memory: 10 MB of output (three times over, in
+# output, stdout and stderr) took 150 MB.
+FAKE_PROG=big FAKE_BIG_BYTES=10485760 QNX_MAC_HOME="$home" /usr/bin/time -l "$root/bin/qnx-mac" run --json "$tmp/prog" \
+  >"$tmp/out" 2>"$tmp/time"
+check "run: 10 MB of output, all of it" 10485760 "$(json_field stdout | wc -c | tr -d ' ')"
+check "run: 10 MB of output in under 50 MB of memory" yes "$([[ "$(peak_rss "$tmp/time")" -lt 50 ]] && echo yes || echo "no: $(peak_rss "$tmp/time") MB")"
 
 # A crash keeps its status; a timeout kills the program on the VM and leaves the VM up.
 FAKE_PROG=exit:134 run --json "$tmp/prog"
@@ -423,6 +563,76 @@ check "timeout: its directory is removed" "" "$(ls "$tmp/remote")"
 FAKE_QEMU=hang vm_cmd status
 check "timeout: the VM is still up" 0 "$status"
 rm -f "$tmp/refused"
+
+# Ctrl-C (SIGINT to the process group, as a terminal sends it), SIGTERM and SIGHUP to qnx-mac alone,
+# as a harness that kills its child sends them: the program and what it started are killed on QNX,
+# its directory is removed, one JSON result comes out with the signal's status, and no helper is
+# left to print another one later. Usage: interrupt <signal> group|process|helper [run options...]
+interrupt() {
+  local signal="$1" target="$2" i
+  shift 2
+  rm -f "$tmp/fake-prog-pid"
+  perl -e 'setpgrp(0, 0); exec @ARGV' /bin/bash -c 'QNX_MAC_HOME="$1" FAKE_PROG=sleep exec "${@:2}"' _ "$home" \
+    "$root/bin/qnx-mac" run "$@" "$tmp/prog" >"$tmp/out" 2>"$tmp/err" &
+  local runner=$!
+  for i in $(seq 1 50); do [[ -s "$tmp/fake-prog-pid" ]] && break; sleep 0.1; done
+  case "$target" in
+    group) kill -"$signal" -- "-$runner" ;;
+    helper) pkill -"$signal" -f "vm-run.pl .*$vm/" ;;
+    *) kill -"$signal" "$runner" ;;
+  esac
+  wait "$runner" 2>/dev/null
+  status=$?
+  sleep 0.5
+}
+leftovers() {  # what a run left: the program, its directory, helpers on the Mac
+  local left=""
+  kill -0 "$(cat "$tmp/fake-prog-pid" 2>/dev/null)" 2>/dev/null && left+=" program"
+  [[ -z "$(ls "$tmp/remote")" ]] || left+=" directory"
+  pgrep -f "vm-run.pl .*$vm/" >/dev/null && left+=" vm-run.pl"
+  pgrep -f "$vm/run\." >/dev/null && left+=" ssh"
+  ls -d "$vm"/run.* >/dev/null 2>&1 && left+=" staging"
+  echo "${left# }"
+}
+for case in "INT group 130 interrupted" "TERM process 143 interrupted_by_SIGTERM" "HUP process 129 interrupted_by_SIGHUP"; do
+  read -r signal target code error <<< "$case"
+  interrupt "$signal" "$target" --json
+  check "SIG$signal during a run: status $code" "$code" "$status"
+  check "SIG$signal during a run: one JSON result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
+  check "SIG$signal during a run: error" "${error//_/ }" "$(json_field error)"
+  check "SIG$signal during a run: the output so far" waiting "$(json_field stdout)"
+  check "SIG$signal during a run: nothing left" "" "$(leftovers)"
+done
+interrupt TERM process
+check "SIGTERM without --json: 143" 143 "$status"
+check "SIGTERM without --json: says so" 1 "$(grep -c 'qnx-mac: interrupted by SIGTERM' "$tmp/err")"
+check "SIGTERM without --json: nothing left" "" "$(leftovers)"
+interrupt INT group --json --timeout 5
+sleep 5
+check "Ctrl-C: still one JSON result after the timeout would have passed" 1 "$(grep -c . "$tmp/out")"
+# kill -9 of qnx-mac: the helper notices that its parent is gone, stops the program and leaves.
+interrupt KILL process --json
+sleep 1
+check "kill -9 of qnx-mac: no result from a leftover helper" "" "$(cat "$tmp/out")"
+check "kill -9 of qnx-mac: nothing left" "" "$(leftovers)"
+# kill -9 of the whole group, qnx-mac and its helper at once, leaves the staging directory on the
+# Mac: the next run removes it, but not one whose run is still going.
+interrupt KILL group --json
+check "kill -9 of the group: the staging directory is left" yes "$(ls -d "$vm"/run.* >/dev/null 2>&1 && echo yes || echo no)"
+mkdir "$vm/run.$$.live"
+FAKE_PROG=exit:0 run --json "$tmp/prog"
+check "the next run removes a dead run's staging directory" "$vm/run.$$.live" "$(ls -d "$vm"/run.*)"
+rmdir "$vm/run.$$.live"
+# Nothing was left to stop the program on QNX: vm start removes such directories (see below).
+kill "$(cat "$tmp/fake-prog-pid")" 2>/dev/null
+rm -rf "$tmp"/remote/*
+# kill -9 of the helper alone: qnx-mac reports its own failure, not a program killed by SIGKILL,
+# and stops the program on QNX.
+interrupt KILL helper --json
+check "kill -9 of vm-run.pl: 126" 126 "$status"
+check "kill -9 of vm-run.pl: one JSON result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
+check "kill -9 of vm-run.pl: says so" 1 "$(grep -c 'vm-run.pl stopped' "$tmp/out")"
+check "kill -9 of vm-run.pl: nothing left" "" "$(leftovers)"
 
 # Runs at once don't interfere: each gets its own deploy directory, and its own status.
 pids=()
@@ -441,6 +651,26 @@ done
 check "concurrent runs: each gets its own status" "" "$mixed"
 check "concurrent runs: no directory left" "" "$(ls "$tmp/remote")"
 
+# The VM going away during a run gives 125, as QEMU stopping does in a one-shot run: vm stop, or
+# QEMU killed. ssh's notice that the connection closed isn't taken for the program's stderr.
+for how in stop kill; do
+  rm -f "$tmp/fake-prog-pid"
+  sed -n 's/^pid=//p' "$vm/state" > "$tmp/qemu-pid"  # the VM's, for the fake ssh
+  QNX_MAC_HOME="$home" FAKE_PROG=sleep "$root/bin/qnx-mac" run --json "$tmp/prog" >"$tmp/out" 2>"$tmp/err" &
+  runner=$!
+  for _ in $(seq 1 50); do [[ -s "$tmp/fake-prog-pid" ]] && break; sleep 0.1; done
+  if [[ "$how" == stop ]]; then vm_cmd stop; else kill -9 "$(cat "$tmp/qemu-pid")"; fi
+  wait "$runner"
+  status=$?
+  check "VM $how during a run: 125" 125 "$status"
+  check "VM $how during a run: one JSON result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
+  check "VM $how during a run: no ssh notice in stderr" "" "$(json_field stderr)"
+  check "VM $how during a run: the output so far" waiting "$(json_field stdout)"
+  [[ "$how" == kill ]] || check "vm stop during a run: says so" 1 "$(grep -c 'qnx-mac vm stop' "$tmp/out")"
+  vm_cmd stop
+  FAKE_QEMU=hang vm_cmd start
+done
+
 # vm shell: runs one command, keeps its arguments and status; a dead VM is reported.
 rm -f "$tmp/ssh-log"
 FAKE_QEMU=hang qemu vm shell -- /bin/sh -c 'exit 5' >"$tmp/out" 2>"$tmp/err"
@@ -454,13 +684,7 @@ check "ssh ignores the user's config" no "$(grep -qv -- '-F /dev/null' "$tmp/ssh
 check "ssh uses only the VM's key" no "$(grep -qv -- 'IdentitiesOnly=yes' "$tmp/ssh-raw" && echo yes || echo no)"
 check "ssh uses the VM's known hosts" no "$(grep -qv -- "UserKnownHostsFile=\"$vm/known_hosts\"" "$tmp/ssh-raw" && echo yes || echo no)"
 
-# The internal helpers a later qnx-mac debug needs, called by sourcing qnx-mac.
-helper() { (
-  export QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot"
-  # shellcheck source=/dev/null
-  source "$root/bin/qnx-mac"
-  "$@"
-) }
+# The internal helpers a later qnx-mac debug needs, called by sourcing qnx-mac (helper).
 : > "$tmp/ssh-raw"
 line="$(helper vm_forward_port 8000)"
 read -r fwd_port fwd_pid <<< "$line"
@@ -472,6 +696,22 @@ check "vm_start_program: sends the command" 1 "$(grep -c '/proc/boot/foo a </dev
 
 # A running VM keeps its lock across commands, so a one-shot run can't get in.
 check "the lock is held for the VM's life" left "$(lock)"
+
+# vm stop says how many runs and debug sessions it ends (their directories on QNX), and vm start
+# removes what runs and sessions that ended with an earlier VM left in /tmp, which is on the
+# persistent disk.
+mkdir -p "$tmp/remote/qnx-mac-1111" "$tmp/remote/qnx-mac-2222" "$tmp/remote/other"
+vm_cmd stop
+check "vm stop: says it ends runs in progress" 1 "$(grep -c 'ending 2 runs or debug sessions' "$tmp/err")"
+FAKE_QEMU=hang vm_cmd start
+check "vm start: removes directories left in /tmp" other "$(ls "$tmp/remote")"
+rm -rf "$tmp/remote/other"
+mkdir -p "$tmp/remote/qnx-mac-3333"
+vm_cmd stop --json
+check "vm stop --json: active_sessions" 1 "$(json_field active_sessions)"
+rm -rf "$tmp/remote/qnx-mac-3333"
+FAKE_QEMU=hang vm_cmd start
+pid="$(cat "$tmp/qemu-pid")"
 
 # vm stop: the QEMU is gone, even when the guest ignores the shutdown request.
 vm_cmd stop --json
@@ -503,6 +743,28 @@ vm_cmd stop
 FAKE_QEMU=hang QNX_MAC_VOLUME=other-volume vm_cmd start --json
 check "a changed setting: rebuilt" true "$(json_field image_built)"
 vm_cmd stop
+# A rebuilt tools image is noticed by its ID; with docker down, the image it was built with counts.
+FAKE_QEMU=hang vm_cmd start --json
+vm_cmd stop
+FAKE_IMAGE_ID=sha256:fake2 FAKE_QEMU=hang vm_cmd start --json
+check "a rebuilt tools image: rebuilt" true "$(json_field image_built)"
+vm_cmd stop
+FAKE_IMAGE_ID=sha256:fake2 FAKE_QEMU=hang vm_cmd status --json
+check "a rebuilt tools image: not stale afterwards" false "$(json_field image_stale)"
+FAKE_IMAGE_ID=sha256:fake3 FAKE_QEMU=hang vm_cmd status --json
+check "another tools image: stale" true "$(json_field image_stale)"
+FAKE_DOCKER_DOWN=1 FAKE_QEMU=hang vm_cmd start --json
+check "docker down: the built image is used" true "$(json_field ok)"
+check "docker down: no rebuild" false "$(json_field image_built)"
+vm_cmd stop
+# The snippets, sshd's options among them, are part of the fingerprint.
+two_fingerprints() {
+  vm_fingerprint sha256:x
+  eval "$(declare -f vm_snippet | sed 's/PasswordAuthentication=no/PasswordAuthentication=yes/')"
+  vm_fingerprint sha256:x
+}
+fingerprints="$(helper two_fingerprints | sort -u | grep -c .)"
+check "a changed sshd option changes the fingerprint" 2 "$fingerprints"
 
 # A build error, or no sshd-auth in the SDP, is reported clearly and leaves no VM.
 rm -rf "$vm/image"
@@ -551,18 +813,42 @@ FAKE_QEMU=hang vm_cmd start --json
 check "after a reboot: vm start works" running "$(vm_field state)"
 pid="$(cat "$tmp/qemu-pid")"
 vm_cmd stop
-# The starter died during boot: QEMU is alive, nobody finished starting it. Status isn't "running".
-FAKE_QEMU=hang qemu vm start >/dev/null 2>&1
-pid="$(cat "$tmp/qemu-pid")"
-state_started="$(ps -p "$pid" -o lstart=)"
-(exit 0) &
-dead_owner=$!
-wait "$dead_owner"
-{ echo state=starting; echo "pid=$pid"; echo "started=$state_started"; echo "owner=$dead_owner"; echo "ssh_port=$port"; } > "$vm/state"
+# The starter died during boot (kill -9): QEMU is alive, nobody will finish starting it. status,
+# start and run all take it for stale, whether SSH answers or not, and stop the leftover QEMU. So
+# does an owner whose process id now belongs to another process.
+stale_start() {  # Usage: stale_start dead|reused
+  FAKE_QEMU=hang qemu vm start >/dev/null 2>&1
+  pid="$(cat "$tmp/qemu-pid")"
+  local owner owner_started
+  if [[ $1 == dead ]]; then
+    (exit 0) &
+    owner=$!
+    wait "$owner"
+    owner_started=""
+  else
+    owner=$$ owner_started="Mon Jan  1 00:00:00 2024"
+  fi
+  sed -i '' -e 's/^state=running/state=starting/' "$vm/state"
+  printf 'owner=%s\nowner_started=%s\n' "$owner" "$owner_started" >> "$vm/state"
+}
+stale_start dead
+vm_cmd status --json
+check "a dead starter: status says stopped" stopped "$(vm_field state)"
+check "a dead starter: status exits 1" 1 "$status"
+check "a dead starter: status stops the leftover VM" stopped "$(qemu_left2 "$pid")"
+stale_start dead
 FAKE_SSH=down vm_cmd status --json
-check "a dead starter: not running" unhealthy "$(vm_field state)"
-FAKE_QEMU=hang FAKE_SSH=down vm_cmd start --timeout 1
+check "a dead starter, SSH down: status says stopped" stopped "$(vm_field state)"
+stale_start dead
+FAKE_QEMU=hang vm_cmd start --json
+check "a dead starter: vm start starts a VM" false "$(vm_field already_running)"
 check "a dead starter: vm start stops the leftover VM" stopped "$(qemu_left2 "$pid")"
+vm_cmd stop
+stale_start reused
+FAKE_QEMU=exit:0 run --json "$tmp/prog"
+check "a reused owner pid: run boots a one-shot VM" one-shot "$(json_field vm)"
+check "a reused owner pid: run succeeds" 0 "$status"
+check "a reused owner pid: run stops the leftover VM" stopped "$(qemu_left2 "$pid")"
 vm_stop_all
 
 # Ctrl-C during vm start leaves no QEMU, no state and no lock. A background process ignores SIGINT
@@ -590,6 +876,52 @@ check "Ctrl-C while booting: QEMU stopped" stopped "$(qemu_left2 "$pid")"
 check "Ctrl-C while booting: state gone" no "$([[ -e "$vm/state" ]] && echo yes || echo no)"
 sleep 0.1
 check "Ctrl-C while booting: lock free" removed "$(lock)"
+# SIGTERM during the image build stops the build too.
+rm -rf "$vm/image"
+FAKE_DOCKER_SLEEP=5 FAKE_QEMU=hang QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot" "$root/bin/qnx-mac" vm start --json >"$tmp/out" 2>"$tmp/err" &
+starter=$!
+sleep 1
+kill -TERM "$starter"
+wait "$starter"
+check "SIGTERM during vm start's image build: 143" 143 "$?"
+check "SIGTERM during vm start's image build: one result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
+sleep 0.3
+check "SIGTERM during vm start's image build: the build is stopped" "" "$(pgrep -f "$tmp/bin/docker .*mkqnximage")"
+check "SIGTERM during vm start's image build: lock free" removed "$(lock)"
+# With --json, each interrupt gives one JSON result, at any moment of the boot; SIGTERM and SIGHUP too.
+# vm start polls SSH with its output sent to /dev/null; a signal then must still give a result.
+for case in "INT 130 0.2" "INT 130 0.5" "INT 130 0.9" "TERM 143 0.5" "HUP 129 0.5"; do
+  read -r signal code delay <<< "$case"
+  rm -f "$tmp/qemu-pid"
+  # In a process group of its own, which gets the signal as a terminal's foreground group does.
+  FAKE_SSH=down FAKE_SSH_DELAY=0.6 FAKE_QEMU=hang QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot" perl -e '$SIG{INT} = "DEFAULT";
+    setpgrp(0, 0); exec @ARGV' "$root/bin/qnx-mac" vm start --json >"$tmp/out" 2>"$tmp/err" &
+  starter=$!
+  for _ in $(seq 1 30); do [[ -e "$tmp/qemu-pid" && -e "$vm/state" ]] && break; sleep 0.1; done
+  sleep "$delay"
+  pid="$(cat "$tmp/qemu-pid")"
+  kill -"$signal" -- "-$starter"
+  wait "$starter" 2>/dev/null
+  check "SIG$signal while booting (after ${delay}s), --json: $code" "$code" "$?"
+  check "SIG$signal while booting (after ${delay}s), --json: one result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
+  check "SIG$signal while booting (after ${delay}s): QEMU stopped" stopped "$(sleep 0.3; qemu_left2 "$pid")"
+done
+
+# QEMU runs in a session of its own: Ctrl-C or a hangup meant for the terminal, or for a script that
+# ran vm start earlier, doesn't reach the VM.
+perl -e 'setpgrp(0, 0); exec @ARGV' /bin/bash -c '
+  trap "" INT HUP; QNX_MAC_HOME="$1" FAKE_QEMU=hang "$2" vm start >/dev/null 2>&1; sleep 30' _ "$home" "$root/bin/qnx-mac" &
+script=$!
+for _ in $(seq 1 50); do [[ -e "$vm/state" && "$(sed -n 's/^state=//p' "$vm/state")" == running ]] && break; sleep 0.1; done
+pid="$(cat "$tmp/qemu-pid")"
+check "QEMU leads its own process group" "$pid" "$(ps -o pgid= -p "$pid" | tr -d ' ')"
+kill -INT -- "-$script"
+kill -HUP -- "-$script"
+sleep 0.3
+check "Ctrl-C and a hangup in the script's group don't stop the VM" running "$(qemu_left2 "$pid")"
+kill "$script" 2>/dev/null
+vm_cmd stop
+check "vm stop still stops a QEMU in its own session" stopped "$(qemu_left2 "$pid")"
 
 # A failed start leaves nothing, with one JSON result.
 FAKE_SSH=down FAKE_QEMU=hang vm_cmd start --json --timeout 1
@@ -606,6 +938,20 @@ check "vm start while a run holds the VM: fails" 1 "$status"
 check "vm start while a run holds the VM: says who" 1 "$(grep -c 'process 777' "$tmp/out")"
 kill "$holder" 2>/dev/null
 wait "$holder" 2>/dev/null
+# Two vm starts at once: the second one says the first is starting the VM, not that a run has it.
+rm -rf "$vm/image"
+(FAKE_DOCKER_SLEEP=3 FAKE_QEMU=hang qemu vm start --json >"$tmp/first.out" 2>&1) &
+first=$!
+for _ in $(seq 1 30); do [[ "$(lock)" == left ]] && break; sleep 0.1; done
+FAKE_QEMU=hang vm_cmd start --json
+check "two vm starts: the second fails" 1 "$status"
+check "two vm starts: the second names vm start" 1 "$(grep -c 'another qnx-mac vm start (process [0-9]*) is starting the VM' "$tmp/out")"
+FAKE_QEMU=exit:0 run --json "$tmp/prog"
+check "a run during vm start's image build: 126" 126 "$status"
+check "a run during vm start's image build: says starting" 1 "$(grep -c 'still starting' "$tmp/out")"
+wait "$first"
+check "two vm starts: the first succeeds" 0 "$?"
+vm_cmd stop
 FAKE_QEMU=hang vm_cmd start
 pid="$(cat "$tmp/qemu-pid")"
 # The persistent VM is up: a run goes into it, but a vm start in progress or an unhealthy VM makes a

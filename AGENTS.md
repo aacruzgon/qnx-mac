@@ -24,10 +24,11 @@ runs QNX.
 | `share/qnx-mac/qnx-mac.toolchain.cmake` | CMake toolchain file; `qnx-mac env` prints its path |
 | `container/` | The tools image (`Dockerfile`), the SDP install (`install-sdp.sh`) and the target-file copy (`sync-target.sh`) |
 | `libexec/qnx-mac/vm-run.pl` | Deploys into the persistent VM over SSH during `qnx-mac run` and prints the result |
-| `libexec/qnx-mac/debug-sources.pl` | Chooses what to mount in the GDB container for a program's sources; never the home directory |
-| `libexec/qnx-mac/debug-input.pl` | Passes an editor's requests to GDB, interrupting it when it can't read them because the program is running |
+| `libexec/qnx-mac/debug-sources.pl` | Chooses what to mount in the GDB container for a program's sources: whole directories only in the project, never a dot-directory, `~/Library` or the home directory |
+| `libexec/qnx-mac/debug-input.pl` | Passes an editor's requests to GDB, interrupting it when it can't read them because the program is running, and GDB's replies back, with a pause reported as SIGINT |
 | `container/gdb-session.sh` | Runs GDB in the container for `qnx-mac debug`, after finding the host name that reaches the Mac |
-| `libexec/qnx-mac/RunResult.pm` | JSON and signal-name code shared by the two `run` back ends |
+| `container/gdb-hint.py` | GDB's Python at GDB's own prompt: after the program was resumed and GDB gave the prompt back with no stop, a `qnx-mac:` line on which thread to select when a thread ended |
+| `libexec/qnx-mac/RunResult.pm` | Code shared by the two `run` back ends: JSON escaping, signal names, and the files that hold a program's output until the result is printed |
 | `tests/` | Test scripts, the programs that run on QNX (`gonogo.c`, `gonogo.cpp`, `gonogo-shared.*`, `gonogo-atomic.c`, `sockets.c`, `vm-probe.c`, `debug/`), and `fake-docker` |
 | `tests/editor/` | Programs that `tests/editor.sh` checks with clangd: a pulse, a resource manager, ABI checks |
 | `tests/cmake/` | The project `tests/cmake.sh` builds with the toolchain file |
@@ -106,15 +107,22 @@ bug gets a case in the matching test script. Check that the case fails without t
   control characters.
 - `qnx-mac run` exits with the program's status, or 124 (timeout), 125 (QEMU stopped) or 126
   (qnx-mac couldn't run the program), in a one-shot boot and in a persistent VM alike. Keep those
-  three meanings.
-- The persistent VM's state is `$QNX_MAC_HOME/vm/persistent/state`, one `key=value` per line (`state`,
-  `pid`, `started`, `ssh_port`, `ssh_user`, `ssh_key`, `known_hosts`, `image`, `console`). `vm_forward_port`
+  three meanings. SIGINT, SIGTERM and SIGHUP give 130, 143 and 129, after the program has been
+  stopped (on QNX too), with exactly one JSON result. The helpers run in the background so that
+  the traps run at once (`run_wait`); don't put redirections on a function call whose command may
+  outlive it, since bash 3.2 lets the command inherit the descriptors they replace.
+- The persistent VM's state is `$QNX_MAC_HOME/vm/persistent/state`, one `key=value` per line (`state`:
+  `starting`, `running` or `stopping`; `pid`, `started`, `owner` and `owner_started` while starting,
+  `ssh_port`, `ssh_user`, `ssh_key`, `known_hosts`, `image`, `console`). A `starting` state whose
+  owner is gone is stale. `vm_forward_port`
   and `vm_start_program` in `bin/qnx-mac` forward a port and start a program in the VM, for a later
   `qnx-mac debug`. Sourcing `bin/qnx-mac` defines its functions without running a command, which
   the tests use.
 - `qnx-mac debug` exits with GDB's status, or 126 if the session couldn't start. It must leave nothing
-  behind however it ends: the program and `pdebug` on QNX, the forward and the container, while the
+  behind however it ends: the program and `pdebug` on QNX, the container and its ssh, while the
   VM stays up. Under `--interpreter`, standard output belongs to the protocol: no progress on it.
+  `pdebug` gives the first client root on QNX, so its port is never opened on the Mac: GDB reaches it
+  with `target qnx | ssh -W` from its own container, with the VM's key mounted read-only.
 - `qnx-mac editor` takes the compile flags from `qnx-clang --print-compile-flags`, so a flag added to
   the driver reaches editors without other changes; users run `qnx-mac editor --force` again to
   pick it up. Keep that mode printing every flag the driver compiles with.
