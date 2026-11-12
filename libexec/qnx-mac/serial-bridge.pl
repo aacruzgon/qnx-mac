@@ -413,6 +413,9 @@ sub bridge_loop {
     my %stats = (device_state => 'open', map { $_ => 0 } @COUNTERS);
     $stats{last_error} = '';
     my ($to_vm, $to_device) = ('', '');
+    # For the recording's events (isb_ifdrop): how many packets, chunks read from one side, were
+    # dropped in whole or in part, and how many chunks are waiting for the device.
+    my ($dropped_packets, $to_device_chunks) = (0, 0);
     my (%clients, %client_buffer);
     my ($next_stats, $next_reopen) = (0, 0);
     my $rec = $b->{rec};
@@ -428,8 +431,9 @@ sub bridge_loop {
         $stats{device_state} = 'waiting';
         $stats{last_error} = "device gone: $reason";
         $stats{dropped_to_device} += length $to_device;
-        $to_device = '';
-        $rec->event('device gone', $stats{dropped_to_vm} + $stats{dropped_to_device}) if $rec;
+        $dropped_packets += $to_device_chunks;
+        ($to_device, $to_device_chunks) = ('', 0);
+        $rec->event('device gone', $dropped_packets) if $rec;
         print STDOUT iso_time(), " $device gone: $reason; waiting for it to come back\n";
         $write_stats->();
     };
@@ -466,6 +470,7 @@ sub bridge_loop {
                 $rec->packet('in', $data) if $rec;
                 my $room = $TO_VM_LIMIT - length $to_vm;
                 if ($got > $room) {
+                    $dropped_packets++;
                     $stats{dropped_to_vm} += $got - ($room > 0 ? $room : 0);
                     $data = $room > 0 ? substr($data, 0, $room) : '';
                 }
@@ -481,8 +486,10 @@ sub bridge_loop {
                 $rec->packet('out', $data) if $rec;
                 if ($dev) {
                     $to_device .= $data;
+                    $to_device_chunks++;
                 } else {
                     $stats{dropped_to_device} += $got;
+                    $dropped_packets++;
                 }
             } elsif (!defined $got && ($! == EAGAIN || $! == EWOULDBLOCK || $! == EINTR)) {
             } else {
@@ -504,6 +511,7 @@ sub bridge_loop {
             my $w = syswrite($dev, $to_device);
             if ($w) {
                 substr($to_device, 0, $w, '');
+                $to_device_chunks = 0 unless length $to_device;
                 $stats{bytes_to_device} += $w;
             } elsif (!defined $w && $! != EAGAIN && $! != EWOULDBLOCK && $! != EINTR) {
                 $gone->("$!");
@@ -531,7 +539,7 @@ sub bridge_loop {
                 if (!$dev) {
                     ctl_reply($c, obj(ok => JSON::PP::false, error => "$device is unplugged: it can't be reset until it is back"));
                 } elsif (eval { SerialDevice::reset_board($dev, $device); 1 }) {
-                    $rec->event('reset', $stats{dropped_to_vm} + $stats{dropped_to_device}) if $rec;
+                    $rec->event('reset', $dropped_packets) if $rec;
                     print STDOUT iso_time(), " reset $device\n";
                     ctl_reply($c, obj(ok => JSON::PP::true));
                 } else {
@@ -551,7 +559,7 @@ sub bridge_loop {
                     $stats{device_state} = 'open';
                     $stats{reopens}++;
                     $stats{last_error} = '';
-                    $rec->event('device back', $stats{dropped_to_vm} + $stats{dropped_to_device}) if $rec;
+                    $rec->event('device back', $dropped_packets) if $rec;
                     print STDOUT iso_time(), " $device back\n";
                     $write_stats->();
                 } else {
@@ -574,7 +582,7 @@ sub bridge_loop {
         alarm 0;
     }
     close $dev if $dev;
-    $rec->close('recording stopped', $stats{dropped_to_vm} + $stats{dropped_to_device}) if $rec;
+    $rec->close('recording stopped', $dropped_packets) if $rec;
     $stats{device_state} = 'closed';
     write_kv("$port.stats", %stats, updated => iso_time(), ended => $why);
     print STDOUT iso_time(), " bridge on port $port ended: $why\n";

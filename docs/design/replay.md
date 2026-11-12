@@ -60,7 +60,7 @@ Labels as in [serial-bridge.md](serial-bridge.md): **[tested]** (run on 2026-11-
 | Section Header Block | `shb_userappl` = `qnx-mac <version>`, `shb_hardware`/`shb_os` = the Mac, `opt_comment` = the command line that recorded it |
 | Interface Description Block, one per device | link type `LINKTYPE_USER0` (147), snap length 262144, `if_name` = the device path, `if_description` = the user's label (`--label`), `if_tsresol` = 9 (nanoseconds), `if_speed` = the baud rate |
 | Enhanced Packet Block, one per chunk | the bytes as read from or written to the device, the time, `epb_flags` direction: 1 inbound (from the device), 2 outbound (to the device) |
-| Interface Statistics Block | an event on that interface: `opt_comment` = `device gone`, `device back`, `recording stopped`; `isb_ifdrop` = the bytes dropped so far |
+| Interface Statistics Block | an event on that interface: `opt_comment` = `device gone`, `device back`, `recording stopped`; `isb_ifdrop` = the packets dropped so far, as the specification defines it: chunks read from the device or the VM that the bridge couldn't pass on, in whole or in part (the bytes are in `vm serial list`'s counters) |
 
 ### Why pcapng
 

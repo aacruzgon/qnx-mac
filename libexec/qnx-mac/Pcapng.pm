@@ -6,8 +6,9 @@
 # if_description its label, if_speed the baud rate, nanosecond timestamps); one Enhanced Packet
 # Block per chunk, its direction in epb_flags (1 from the device, 2 to it); events ("device gone",
 # "device back", "reset", "recording stopped") as Interface Statistics Blocks with a comment and the
-# bytes dropped so far. Every block is written whole with one write, so a recording that was cut off
-# reads up to its last complete block.
+# packets dropped so far (isb_ifdrop: chunks the bridge couldn't pass on in whole or in part). Every
+# block is written whole with one write, so a recording that was cut off reads up to its last
+# complete block.
 package Pcapng;
 
 use strict;
@@ -190,7 +191,7 @@ sub flush {
     $self->flush_all if grep { $now - $_->{t} >= $self->{merge_ns} } values %{$self->{pending}};
 }
 
-# An event on an interface, with the bytes dropped so far, now or at a time in nanoseconds.
+# An event on an interface, with the packets dropped so far, now or at a time in nanoseconds.
 sub event {
     my ($self, $if, $comment, $dropped, $t) = @_;
     $self->flush_all;

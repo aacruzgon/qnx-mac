@@ -329,6 +329,20 @@ check "detach: names the recording" "$recording" "$(perl -MJSON::PP -e 'local $/
 check "the recording: the device, its label and rate, both directions, the events in order" \
   "interface 0 $tmp/devs/a0 A0 460800|packet 0 in board says hi|packet 0 out qnx answers|event 0 device gone 0|event 0 device back 0|event 0 recording stopped 0" \
   "$(blocks "$recording" | paste -sd'|' -)"
+# The events' drop count (isb_ifdrop) counts packets, as pcapng defines it: here the guest's two
+# writes while the board is unplugged (4 and 6 bytes).
+attach "$tmp/devs/a0" --record rec-drops.pcapng
+touch "$tmp/devs/a0.d/unplug"
+wait_field 3 device_state waiting
+guest_send 3 "lost"
+wait_field 3 dropped_to_device 4
+guest_send 3 "again!"
+wait_field 3 dropped_to_device 10
+rm "$tmp/devs/a0.d/unplug"
+wait_field 3 device_state open
+"$qnx_mac" vm serial detach 3 --json >"$result"
+check "the events count dropped packets, not bytes" "event 0 device gone 0|event 0 device back 2|event 0 recording stopped 2" \
+  "$(blocks "$home/recordings/rec-drops.pcapng" | grep '^event' | paste -sd'|' -)"
 attach "$tmp/devs/a0" --record rec1.pcapng
 check "attach --record to an existing file: refused" "1 $recording already exists: give the recording another name, or remove it" "$status $(json "$result" error)"
 check "a refused attach leaves the port free" false "$(port_field 3 attached)"

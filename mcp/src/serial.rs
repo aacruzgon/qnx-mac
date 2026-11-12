@@ -462,7 +462,9 @@ pub struct RecordingEvent {
     pub seconds: f64,
     /// `device gone`, `device back`, `reset` or `recording stopped`.
     pub event: Option<String>,
-    /// Bytes dropped so far on the interface.
+    /// Packets dropped so far on the interface (`isb_ifdrop`): chunks read from the device or the
+    /// VM that the bridge couldn't pass on, in whole or in part. Recordings made before qnx-mac
+    /// counted packets here hold bytes.
     pub dropped: Option<u64>,
 }
 
