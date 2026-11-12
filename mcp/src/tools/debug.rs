@@ -1072,8 +1072,7 @@ impl Server {
     }
 
     /// Shows a frame's arguments and locals in the stopped program, with their types. libc++ has no
-    /// pretty printers in the SDP, so a `std::string` shows its internal fields; evaluate
-    /// `name.c_str()` with `qnx_debug_evaluate` to read it.
+    /// pretty printers in the SDP, so a `std::string` shows its internal fields.
     #[tool(
         name = "qnx_debug_variables",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false),
@@ -1119,7 +1118,7 @@ impl Server {
 
     /// Evaluates a C or C++ expression in the stopped program, in a thread and frame, and returns
     /// its value (at most 16 KiB), in natural, hex, decimal, octal or binary format. It may call
-    /// functions in the program. For a `std::string`, evaluate `name.c_str()`.
+    /// functions in the program, unless they were inlined.
     #[tool(
         name = "qnx_debug_evaluate",
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false),

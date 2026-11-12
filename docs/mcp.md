@@ -582,8 +582,11 @@ the 32 most recent are kept; after that `qnx_job_wait` says the job is unknown a
 
 Three kinds, chosen by who can act on them:
 
-1. **Protocol errors** (JSON-RPC errors): an unknown tool, or arguments that don't match the schema
-   at all. rmcp produces them. Parameters that deserialize but break a rule are not protocol errors.
+1. **Protocol errors** (JSON-RPC errors): an unknown tool, and requests that aren't valid MCP. rmcp
+   produces them. Arguments that don't match a tool's input schema (an unknown field, a wrong type)
+   are not: they come back as an `isError` result naming the problem ("unknown field `verbose`"),
+   as the 2025-11-25 specification asks, so that the model can correct the call. Parameters that
+   deserialize but break a rule are refusals (below).
 2. **Refusals** (`isError: true`, text only): the server won't or can't start the operation: a path
    outside the roots, a build argument not on the allowlist, a limit reached, an unknown session or
    job, no VM running, a debug command while the program runs. The text is a full sentence that says
@@ -845,7 +848,8 @@ queue behind each other, because Claude Code calls read-only tools in parallel.
   `/data/var/dumper/app.core`);
 - `breakpoints` (launch: at most 32 locations, inserted before the program starts);
 - `stop_at` (launch): `main` (default, a temporary breakpoint at `main`) or `first_breakpoint` (run
-  until one of `breakpoints`, or the end);
+  until one of `breakpoints`, or the end); `first_breakpoint` without `breakpoints` is refused, since
+  the program would run to its end without a stop;
 - `wait_seconds` (default 40).
 
 Refused before anything starts: no VM running (except a core file on the Mac), the session limit,
@@ -925,17 +929,17 @@ next stop like `qnx_debug_start`. Inspection commands take optional `thread` (GD
 | `qnx_debug_wait` | `wait_seconds` (1 to 45, default 40) | none: reads the state | the state; returns at once unless `starting` or `running` |
 | `qnx_debug_resume` | `action`: `continue`, `next`, `step`, `finish`, `until`, `next_instruction`, `step_instruction`; `location` (for `until`); `thread` | `-exec-continue`, `-exec-next`, `-exec-step`, `-exec-finish`, `-exec-until [loc]`, `-exec-next-instruction`, `-exec-step-instruction` | the state; `finish` adds `return_value` |
 | `qnx_debug_interrupt` | `wait_seconds` (1 to 20, default 10) | `-exec-interrupt` (debug-input.pl signals GDB) | the state, stopped with `SIGINT`; a program that isn't running is returned as it is; still `running` after `wait_seconds`, a failed operation with a `note` |
-| `qnx_debug_breakpoint` | `action`: `insert`, `delete`, `enable`, `disable`, `list`; `location` (insert); `kind`: `breakpoint` or `watchpoint`; `watch`: `write`, `read`, `access`; `condition`; `ignore_count` (0 to 1,000,000); `lifetime`: `permanent` or `temporary`; `thread`; `number` (delete, enable, disable) | `-break-insert [-t] [-f] [-c] [-i] [-p] loc`, `-break-watch [-r\|-a] expr` then `-break-condition` and `-break-after` for its condition and ignore count (a watchpoint whose condition GDB refuses is deleted again; a watchpoint can't be temporary or per thread), `-break-delete`, `-break-enable`, `-break-disable`, `-break-list` | `{breakpoints: [{number, kind, enabled, location, function?, file?, line?, address?, condition?, hits, ignore_count?, temporary, pending}]}`, the whole list after the change; `kind` is GDB's type (`breakpoint`, `hw watchpoint`, `read watchpoint`, `acc watchpoint`) |
+| `qnx_debug_breakpoint` | `action`: `insert`, `delete`, `enable`, `disable`, `list`; `location` (insert); `kind`: `breakpoint` or `watchpoint`; `watch`: `write`, `read`, `access`; `condition`; `ignore_count` (0 to 1,000,000); `lifetime`: `permanent` or `temporary`; `thread`; `number` (delete, enable, disable) | `-break-insert [-t] [-f] [-c] [-i] [-p] loc`, `-break-watch [-r\|-a] expr` then `-break-condition` and `-break-after` for its condition and ignore count (a watchpoint whose condition GDB refuses is deleted again; a watchpoint can't be temporary or per thread), `-break-delete`, `-break-enable`, `-break-disable` (each after a `-break-list`: GDB on QNX answered `^done` for a number that isn't there, so the server refuses one itself, "There is no breakpoint 99"), `-break-list` | `{breakpoints: [{number, kind, enabled, location, function?, file?, line?, address?, condition?, hits, ignore_count?, temporary, pending}]}`, the whole list after the change; `kind` is GDB's type (`breakpoint`, `hw watchpoint`, `read watchpoint`, `acc watchpoint`) |
 | `qnx_debug_stack` | `threads`: `current` or `all`; `thread`; `max_frames` (1 to 256, default 32) | `-thread-info`, `-stack-list-frames --thread N 0 <max-1>` | `{current_thread, threads: [{id, name?, state, frames: [frame]}], omitted_frames}` |
 | `qnx_debug_variables` | `thread`, `frame`, `max_value_bytes` (64 to 16,384, default 1,024) | `-stack-list-variables --thread N --frame N --simple-values` for the types, then `--all-values` | `{thread, frame, arguments: [{name, type?, value, truncated}], locals: [...], omitted_arguments, omitted_locals}`, values cut with `…`, at most 200 of each |
 | `qnx_debug_evaluate` | `expression` (at most 4,096 bytes), `thread`, `frame`, `format`: `natural`, `hex`, `decimal`, `octal`, `binary` | `-data-evaluate-expression [--thread N --frame N] "expr"` (format via `-var-create` and `-var-set-format` for non-natural, then `-var-delete`) | `{value, truncated}`, at most 16 KiB |
-| `qnx_debug_memory` | `address` (an expression), `bytes` (1 to 4,096, default 256) | `-data-read-memory-bytes -- "addr" N` | `{memory: {address, hex, ascii, bytes}}` (`.` for non-printable; `bytes` is fewer than asked when the rest isn't readable) |
+| `qnx_debug_memory` | `address` (an expression), `bytes` (1 to 4,096, default 256) | `-data-read-memory-bytes -- "addr" N` | `{memory: {address, hex, ascii, bytes}}` (`.` for non-printable; `bytes` is fewer than asked when the rest isn't readable: on QNX, 4,096 bytes from 100 before the end of a mapping gave the 100 **[tested]**; an address with nothing readable is GDB's error, "Unable to read memory") |
 | `qnx_debug_stop` | none | see [Stopping](#stopping-a-session) | `{session, program: killed\|detached\|none, cleanup: clean\|forced, exit_status, program_output, program_output_omitted_bytes}` |
 | `qnx_debug_console` (opt-in: `--allow-gdb-console`) | `command` (one line, at most 4,096 bytes) | `-interpreter-exec console "cmd"` | `{output, error?}`: the console stream during the command |
 
 Libc++ has no pretty printers in the SDP, so a `std::string` shows its internal fields; the
-descriptions of `qnx_debug_variables` and `qnx_debug_evaluate` say so, and that `.c_str()` works in
-an expression.
+description of `qnx_debug_variables` says so. The descriptions no longer suggest `name.c_str()`: on
+QNX, GDB couldn't call it, since the function "may be inlined".
 
 ### Timeouts
 
@@ -1028,7 +1032,7 @@ session ended: ..." rather than "unknown session".
 | What | Limit | Why |
 | --- | --- | --- |
 | A tool call, whatever it waits on | 44 s, its own waits 42 s (`limits::CALL_DEADLINE`, `CALL_REPLY_MARGIN`) | Codex's, Zed's and Claude Desktop's 60-second limits |
-| Run output returned | 16 KiB per stream by default, 256 KiB at most: the first quarter and the last three quarters, cut at line ends, with `omitted_bytes` and a marker line where the gap is | Claude Code's 25,000-token default |
+| Run output returned | 16 KiB per stream by default, 256 KiB at most: the first quarter and the last three quarters, cut at line ends, with `omitted_bytes` and a marker line where the gap is, the marker within the limit (also when the server cuts again, after invalid UTF-8 has grown as it was replaced: the audit saw 1,078 bytes for 1,024) | Claude Code's 25,000-token default |
 | qnx-mac's JSON line read | 64 MiB, else the job fails "the program's output was too large" | a qnx-mac without `--max-output` prints all output in that line (see [Changes](#changes-to-binqnx-mac)); with it, the line is at most three times `max_output_bytes` and some |
 | Build diagnostics | 64 KiB | |
 | MI line | 1 MiB | |
