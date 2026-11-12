@@ -1,0 +1,14 @@
+{
+   "already_running" : true,
+   "console" : "/tmp/qnx-mac-golden/home/vm/persistent/console.log",
+   "healthy" : true,
+   "image_built" : false,
+   "image_stale" : false,
+   "known_hosts" : "/tmp/qnx-mac-golden/home/vm/persistent/known_hosts",
+   "ok" : true,
+   "pid" : 4242,
+   "ssh_key" : "/tmp/qnx-mac-golden/home/vm/persistent/id_ed25519",
+   "ssh_port" : 2222,
+   "ssh_user" : "root",
+   "state" : "running"
+}

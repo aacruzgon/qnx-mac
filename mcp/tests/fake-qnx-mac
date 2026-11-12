@@ -1,0 +1,551 @@
+#!/usr/bin/perl
+# A stand-in for bin/qnx-mac in the MCP server's tests: doctor, vm, build, run, debug and mcp serve,
+# each printing what the real script prints with --json, so the server can be tested without QNX,
+# docker or QEMU. debug --interpreter mi2 answers GDB/MI as GDB does through qnx-mac's
+# debug-input.pl, from a script of a two-thread program (tests/debug/threads.cpp).
+#
+# Every call is appended to $FAKE_DIR/calls as a JSON array of its arguments. Behaviour is chosen
+# with environment variables:
+#   FAKE_DOCTOR=fail             doctor reports a failed check
+#   FAKE_VM_START_SECONDS=<s>    vm start takes this long
+#   FAKE_VM_STOP_SECONDS=<s>     vm stop takes this long, then touches vm-stop-done
+#   FAKE_DEBUG_SLOW=<s>          -thread-info and -stack-list-frames each answer after this long
+#   FAKE_BUILD_SECONDS=<s>       build takes this long
+#   FAKE_RUN=exit:<n>|sleep:<s>|bytes:<n>|fail:<125|126>
+#                                run's program exits n, sleeps s seconds, prints n bytes, or
+#                                qnx-mac fails with 125 or 126 (default exit:0)
+#   FAKE_SHELL_STATUS=<n>        vm shell's command exits n
+#   FAKE_DEBUG_FAIL=1            debug fails before GDB starts, as with no VM (126)
+#   FAKE_DEBUG_PROMPT_SECONDS=<s> debug takes this long to reach GDB's prompt (default 0.2)
+#   FAKE_DEBUG_GUARD=fail        GDB refuses the $_shell guard
+#   FAKE_DEBUG_CONTINUE=<list>   what each -exec-continue does, in turn: stop (at compute, the
+#                                default), exit (the program ends), run (no stop) or lost (what GDB
+#                                wrote on real QNX when the VM's QEMU was killed under the program;
+#                                every command after it fails as it did there)
+#   FAKE_DEBUG_IGNORE_TERM=1     debug ignores SIGTERM, so the server has to kill it
+#   FAKE_DEBUG_HANG_EXIT=1       debug doesn't exit at -gdb-exit or at the end of its input
+#   An attach to pid 999999 fails as on QNX: "Failed to attach" before the prompt, no threads.
+#   FAKE_DEBUG_INTERRUPT=ignore  -exec-interrupt is answered but the program never stops, as GDB on
+#                                QNX has been seen to do
+# Markers in $FAKE_DIR: run-got-term, shell-got-term, and debug.log, with one "<pid> <event>" line
+# per debug event: start, guard, interrupt, detach, gdb-exit, eof, term.
+use strict;
+use warnings;
+use Cwd qw(abs_path);
+use IO::Select;
+use JSON::PP;
+use POSIX ();
+use Time::HiRes qw(time sleep);
+
+# A client configuration carries only QNX_MAC_* settings, so without FAKE_DIR the fake's files go in
+# $QNX_MAC_HOME/fake.
+my $dir = $ENV{FAKE_DIR} // (defined $ENV{QNX_MAC_HOME} ? "$ENV{QNX_MAC_HOME}/fake" : undef)
+    // die "fake-qnx-mac: FAKE_DIR or QNX_MAC_HOME is needed\n";
+mkdir($dir) unless -d $dir;
+my $json = JSON::PP->new->canonical;
+$| = 1;
+
+sub append {
+    my ($file, $text) = @_;
+    open(my $fh, '>>', "$dir/$file") or die "fake-qnx-mac: $file: $!\n";
+    print $fh $text;
+    close($fh);
+}
+
+sub touch { append($_[0], '') }
+
+append('calls', $json->encode([@ARGV]) . "\n");
+my $command = shift(@ARGV) // '';
+
+sub vm_running { -e "$dir/vm-state" }
+
+sub vm_status_json {
+    my %extra = @_;
+    my $running = vm_running();
+    my %status = (
+        ok => JSON::PP::true, state => $running ? 'running' : 'stopped',
+        healthy => $running ? JSON::PP::true : JSON::PP::false,
+        pid => $running ? 4242 : undef, ssh_port => $running ? 2222 : undef, ssh_user => 'root',
+        ssh_key => "$dir/id_ed25519", known_hosts => "$dir/known_hosts", console => "$dir/console.log",
+        image_stale => JSON::PP::false, %extra,
+    );
+    return $json->encode(\%status);
+}
+
+# Interruptible sleep: SIGTERM's handler runs at once.
+sub nap {
+    my ($seconds) = @_;
+    my $end = time + $seconds;
+    sleep(0.05) while time < $end;
+}
+
+if ($command eq 'doctor') {
+    my @checks = ({ name => 'host', status => 'ok', detail => 'macOS 26 on Apple Silicon' });
+    if (($ENV{FAKE_DOCTOR} // '') eq 'fail') {
+        push @checks, { name => 'container-runtime', status => 'fail', detail => 'docker is installed but not running', fix => 'start OrbStack or Docker Desktop' };
+    } else {
+        push @checks, { name => 'container-runtime', status => 'ok', detail => 'docker context fake' };
+    }
+    my $ok = !grep { $_->{status} eq 'fail' } @checks;
+    print $json->encode({ ok => $ok ? JSON::PP::true : JSON::PP::false, checks => \@checks }), "\n";
+    exit($ok ? 0 : 1);
+}
+
+if ($command eq 'vm') {
+    my $sub = shift(@ARGV) // '';
+    if ($sub eq 'status') {
+        print vm_status_json(), "\n";
+        exit(vm_running() ? 0 : 1);
+    }
+    if ($sub eq 'start') {
+        my $already = vm_running();
+        nap($ENV{FAKE_VM_START_SECONDS} // 0) unless $already;
+        touch('vm-state');
+        # The state file the server reads to choose a run's limit; the server itself stands in
+        # for QEMU, as a process that is alive.
+        my $home = $ENV{QNX_MAC_HOME} // "$dir/home";
+        system('mkdir', '-p', "$home/vm/persistent");
+        open(my $fh, '>', "$home/vm/persistent/state") or die;
+        print $fh "state=running\npid=" . getppid() . "\nssh_port=2222\n";
+        close($fh);
+        print vm_status_json(image_built => JSON::PP::false, already_running => $already ? JSON::PP::true : JSON::PP::false, seconds => 0.1), "\n";
+        exit 0;
+    }
+    if ($sub eq 'stop') {
+        my $was = vm_running();
+        nap($ENV{FAKE_VM_STOP_SECONDS} // 0);
+        unlink("$dir/vm-state");
+        unlink(($ENV{QNX_MAC_HOME} // "$dir/home") . "/vm/persistent/state");
+        print $json->encode({ ok => JSON::PP::true, was_running => $was ? JSON::PP::true : JSON::PP::false, active_sessions => $was ? ($ENV{FAKE_VM_ACTIVE} // 0) + 0 : 0 }), "\n";
+        touch('vm-stop-done');
+        exit 0;
+    }
+    if ($sub eq 'shell') {
+        shift(@ARGV) if ($ARGV[0] // '') eq '--';
+        if (!vm_running()) {
+            print STDERR "qnx-mac: the persistent VM isn't running; start it with: qnx-mac vm start\n";
+            exit 1;
+        }
+        my $program = $ARGV[0] // '';
+        if ($program eq 'pidin') {
+            print "     pid Arguments\n       1 procnto-smp-instr\n    4097 devc-virtio\n  245782 /tmp/qnx-mac-1a2b/threads wait\n";
+            exit 0;
+        }
+        if ($program eq 'sleep') {
+            append('shell-pid', "$$\n");
+            $SIG{TERM} = sub { touch('shell-got-term'); exit 143 };
+            print "sleeping\n";
+            nap($ARGV[1] // 60);
+            exit 0;
+        }
+        print "[$_]\n" for @ARGV;
+        print STDERR "to stderr\n";
+        exit($ENV{FAKE_SHELL_STATUS} // 0);
+    }
+    print STDERR "fake-qnx-mac: unknown vm command $sub\n";
+    exit 2;
+}
+
+if ($command eq 'build') {
+    shift(@ARGV) if ($ARGV[0] // '') eq '--json';
+    nap($ENV{FAKE_BUILD_SECONDS} // 0);
+    my ($output, $error);
+    for my $i (0 .. $#ARGV) {
+        $output = $ARGV[$i + 1] if $ARGV[$i] eq '-o';
+        $error = 1 if $ARGV[$i] =~ /error\.c$/;
+    }
+    if ($error) {
+        print $json->encode({ ok => JSON::PP::false, exit_code => 1, seconds => 0.1, output => undef,
+            diagnostics => "error.c:1:5: error: expected ';' after top level declarator\n1 error generated." }), "\n";
+        exit 1;
+    }
+    my %result = (ok => JSON::PP::true, exit_code => 0, seconds => 0.2, output => $output, diagnostics => '');
+    if (defined $output) {
+        open(my $fh, '>', $output) or die "fake-qnx-mac: $output: $!\n";
+        print $fh "\x7fELF fake\n";
+        close($fh);
+        %result = (%result, machine => 'AArch64', interpreter => '/usr/lib/ldqnx-64.so.2', needed => ['libc.so.6'], bytes => 10);
+    }
+    print $json->encode(\%result), "\n";
+    exit 0;
+}
+
+if ($command eq 'run') {
+    my ($max, @files);
+    while (@ARGV && $ARGV[0] =~ /^--/) {
+        my $option = shift(@ARGV);
+        if ($option eq '--max-output') { $max = shift(@ARGV) }
+        elsif ($option eq '--timeout') { shift(@ARGV) }
+        elsif ($option eq '--file') { push @files, shift(@ARGV) }
+    }
+    my ($program, @args) = @ARGV;
+    my $vm = vm_running() ? 'persistent' : 'one-shot';
+    append('run-pid', "$$\n");
+    my $partial = "started\n";
+    $SIG{TERM} = sub {
+        touch('run-got-term');
+        print $json->encode({ ok => JSON::PP::false, exit_code => 143, signal => 'SIGTERM', vm => $vm, boot_seconds => 0.0,
+            run_seconds => 0.1, output => $partial, stdout => $partial, stderr => '', error => 'interrupted by SIGTERM' }), "\n";
+        exit 143;
+    };
+    my ($kind, $value) = split(/:/, $ENV{FAKE_RUN} // 'exit:0', 2);
+    if ($kind eq 'fail') {
+        print $json->encode({ ok => JSON::PP::false, exit_code => $value + 0, vm => $vm,
+            error => $value == 125 ? 'QEMU stopped before QNX finished booting' : "couldn't copy the program to the VM" }), "\n";
+        exit $value;
+    }
+    nap($value) if $kind eq 'sleep';
+    my $stdout = "hello from QNX\n" . join('', map { "[$_]\n" } @args);
+    $stdout = ("x" x 99 . "\n") x int($value / 100) if $kind eq 'bytes';
+    my %result = (ok => JSON::PP::true, exit_code => 0, signal => undef, vm => $vm, boot_seconds => 0.0, run_seconds => 0.2,
+        deploy_seconds => 0.5, stdout => $stdout, stderr => '');
+    if ($kind eq 'exit') {
+        $result{exit_code} = $value + 0;
+        $result{ok} = $value == 0 ? JSON::PP::true : JSON::PP::false;
+        $result{signal} = 'SIGSEGV' if $value == 139;
+    }
+    # What run --max-output does: keep the first max bytes of each stream, and count the rest.
+    if (defined $max && length($result{stdout}) > $max) {
+        $result{stdout_omitted_bytes} = length($result{stdout}) - $max;
+        $result{output_omitted_bytes} = $result{stdout_omitted_bytes};
+        $result{stdout} = substr($result{stdout}, 0, $max);
+    }
+    $result{output} = $result{stdout};
+    print $json->encode(\%result), "\n";
+    exit $result{exit_code};
+}
+
+if ($command eq 'mcp' && ($ARGV[0] // '') eq 'serve') {
+    shift(@ARGV);
+    my $server = $ENV{QNX_MAC_MCP_BINARY} or die "fake-qnx-mac: QNX_MAC_MCP_BINARY is needed for mcp serve\n";
+    exec($server, 'serve', '--qnx-mac', abs_path($0), @ARGV) or die "fake-qnx-mac: $server: $!\n";
+}
+
+if ($command ne 'debug') {
+    print STDERR "fake-qnx-mac: unknown command $command\n";
+    exit 2;
+}
+
+# ------------------------------------------------------------------------------------------- debug
+
+my ($mode, @files) = ('launch');
+my ($attach, $no_process) = (0, 0);
+my $interpreter;
+while (@ARGV && $ARGV[0] =~ /^--/) {
+    my $option = shift(@ARGV);
+    if ($option eq '--interpreter') { $interpreter = shift(@ARGV) }
+    elsif ($option eq '--attach') { $mode = 'attach'; $attach = shift(@ARGV) }
+    elsif ($option eq '--core') { $mode = 'core'; shift(@ARGV) }
+    elsif ($option eq '--file') { push @files, shift(@ARGV) }
+}
+my ($program) = @ARGV;
+sub event { append('debug.log', "$$ $_[0]\n") }
+event("start $mode");
+if ($ENV{FAKE_DEBUG_FAIL}) {
+    print STDERR "qnx-mac: no persistent VM is running; start one with: qnx-mac vm start\n";
+    exit 126;
+}
+$SIG{TERM} = $ENV{FAKE_DEBUG_IGNORE_TERM} ? 'IGNORE' : sub { event('term'); exit 143 };
+$SIG{INT} = 'IGNORE';
+$SIG{PIPE} = 'IGNORE';
+
+my $source = $ENV{FAKE_SOURCE} // '/nonexistent/threads.cpp';
+my @continue = split(/,/, $ENV{FAKE_DEBUG_CONTINUE} // '');
+my (@breakpoints, @events);
+my ($next_number, $running, $line, $lost) = (1, 0, 40, 0);
+
+sub say { syswrite(STDOUT, "$_[0]\n") }
+
+sub c_string {
+    my ($text) = @_;
+    $text =~ s/(["\\])/\\$1/g;
+    $text =~ s/\n/\\n/g;
+    return qq("$text");
+}
+
+sub frame {
+    my ($func, $line) = @_;
+    return qq(frame={level="0",addr="0x0000000000401234",func="$func",args=[],file="threads.cpp",fullname=) . c_string($source) . qq(,line="$line",arch="aarch64"});
+}
+
+sub later {
+    my ($seconds, $action) = @_;
+    push @events, [time + $seconds, $action];
+}
+
+sub stop_at {
+    my ($reason, $func, $at, $extra) = @_;
+    $running = 0;
+    $line = $at;
+    say(qq(*stopped,reason="$reason",) . ($extra // '') . frame($func, $at) . qq(,thread-id="1",stopped-threads="all",core="0"));
+    say('(gdb) ');
+}
+
+sub exited {
+    $running = 0;
+    say(q(@"grand_total=600\n"));
+    say('*stopped,reason="exited-normally"');
+    say('(gdb) ');
+}
+
+sub resume {
+    my ($token) = @_;
+    $running = 1;
+    say("$token^running");
+    say('*running,thread-id="all"');
+    say('(gdb) ');
+}
+
+# MI arguments: words, and c-strings with their escapes undone.
+sub words {
+    my ($text) = @_;
+    my @words;
+    while ($text =~ /\G\s*(?:"((?:[^"\\]|\\.)*)"|(\S+))/gc) {
+        if (defined $1) {
+            (my $word = $1) =~ s/\\(.)/$1 eq 'n' ? "\n" : $1/ge;
+            push @words, $word;
+        } else {
+            push @words, $2;
+        }
+    }
+    return @words;
+}
+
+sub breakpoint_tuple {
+    my ($bp) = @_;
+    my $kind = $bp->{watch} ? 'hw watchpoint' : 'breakpoint';
+    my $where = $bp->{pending} ? q(addr="<PENDING>",pending=) . c_string($bp->{location})
+        : qq(addr="0x0000000000401234",func="compute",file="threads.cpp",fullname=) . c_string($source) . q(,line="22");
+    return qq(bkpt={number="$bp->{number}",type="$kind",disp=") . ($bp->{temporary} ? 'del' : 'keep')
+        . qq(",enabled=") . ($bp->{enabled} ? 'y' : 'n') . qq(",$where,times="0",original-location=) . c_string($bp->{location}) . '}';
+}
+
+sub answer {
+    my ($token, $operation, @args) = @_;
+    my $rest = join(' ', @args);
+    event('interrupt') if $operation eq 'exec-interrupt';
+    if ($lost && $operation ne 'gdb-exit') {
+        return say(qq($token^error,msg="putpkt: write failed: Broken pipe."));
+    }
+    # As GDB's mi_getopt for these: options up to "--", so that text starting with "-" without it
+    # is an unknown option, as QNX's GDB said for -data-read-memory-bytes "-8+(char*)&x" 4.
+    if ($operation =~ /^(?:break-insert|break-watch|data-read-memory-bytes)$/) {
+        my @rest = @args;
+        while (@rest && $rest[0] =~ /^-/) {
+            my $option = shift(@rest);
+            last if $option eq '--';
+            if ($option =~ /^-(?:-thread|-frame|c|i|p)$/) { shift(@rest); next }
+            next if $option =~ /^-[ftra]$/;
+            (my $name = $option) =~ s/^-//;
+            return say(qq($token^error,msg=) . c_string("-$operation: Unknown option ``$name''"));
+        }
+    }
+    # As GDB: a frame means nothing without its thread.
+    if (grep({ $_ eq '--frame' } @args) && !grep({ $_ eq '--thread' } @args)) {
+        return say(qq($token^error,msg="Cannot specify --frame without --thread."));
+    }
+    if ($operation eq 'interpreter-exec') {
+        my $text = $args[1] // '';
+        if ($text =~ /^python exec\(/) {
+            if (($ENV{FAKE_DEBUG_GUARD} // '') eq 'fail') {
+                return say(qq($token^error,msg="Python scripting is not supported in this copy of GDB."));
+            }
+            event('guard');
+            return say("$token^done");
+        }
+        if ($text eq 'info sharedlibrary') {
+            say(q(~"From                To                  Syms Read   Shared Object Library\n"));
+            say(q(~"0x0000000000500000  0x0000000000600000  Yes         /usr/lib/libc.so.6\n"));
+            return say("$token^done");
+        }
+        return say(qq($token^error,msg=) . c_string(qq(Undefined command: "$text".  Try "help".)));
+    }
+    return say("$token^done") if $operation eq 'gdb-set';
+    if ($operation eq 'break-insert') {
+        my %bp = (number => $next_number++, enabled => 1);
+        my @rest = @args;
+        while (@rest && $rest[0] =~ /^-/) {
+            my $flag = shift(@rest);
+            $bp{temporary} = 1 if $flag eq '-t';
+            shift(@rest) if $flag eq '-c' || $flag eq '-i' || $flag eq '-p';
+        }
+        $bp{location} = $rest[-1] // '';
+        if ($bp{location} =~ /bad/) {
+            $next_number--;
+            return say(qq($token^error,msg=) . c_string(qq(Function "$bp{location}" not defined.)));
+        }
+        $bp{pending} = 1 if $bp{location} =~ /^lib/;
+        push @breakpoints, \%bp;
+        return say("$token^done," . breakpoint_tuple(\%bp));
+    }
+    if ($operation eq 'break-watch') {
+        my %bp = (number => $next_number++, enabled => 1, watch => 1, location => $args[-1]);
+        push @breakpoints, \%bp;
+        return say(qq($token^done,hw-awpt={number="$bp{number}",exp=) . c_string($bp{location}) . '}');
+    }
+    if ($operation =~ /^break-(delete|enable|disable|condition|after)$/) {
+        my $number = $args[0];
+        @breakpoints = grep { $_->{number} != $number } @breakpoints if $1 eq 'delete';
+        for (grep { $_->{number} == $number } @breakpoints) { $_->{enabled} = $1 eq 'enable' ? 1 : $1 eq 'disable' ? 0 : $_->{enabled} }
+        return say("$token^done");
+    }
+    if ($operation eq 'break-list') {
+        my $body = join(',', map { breakpoint_tuple($_) } @breakpoints);
+        return say(qq($token^done,BreakpointTable={nr_rows=") . scalar(@breakpoints) . qq(",nr_cols="6",hdr=[],body=[$body]}));
+    }
+    if ($operation eq 'exec-run') {
+        resume($token);
+        my ($main) = grep { $_->{location} eq 'main' && $_->{temporary} } @breakpoints;
+        if ($main) {
+            @breakpoints = grep { $_ != $main } @breakpoints;
+            later(0.2, sub { stop_at('breakpoint-hit', 'main', 40, qq(disp="del",bkptno="$main->{number}",)) });
+        } elsif (@breakpoints) {
+            later(0.2, sub { stop_at('breakpoint-hit', 'compute', 22, qq(disp="keep",bkptno="$breakpoints[0]{number}",)) });
+        } else {
+            later(0.2, \&exited);
+        }
+        return;
+    }
+    if ($operation eq 'exec-continue') {
+        resume($token);
+        my $what = shift(@continue) // 'stop';
+        if ($what eq 'exit') { later(0.2, \&exited) }
+        elsif ($what eq 'lost') {
+            later(0.2, sub {
+                $lost = 1;
+                say(q(&"Connection to host.docker.internal closed by remote host.\r\n"));
+                say('=thread-exited,id="1",group-id="i1"');
+                say('=thread-group-exited,id="i1"');
+                say(q(&"Remote connection closed\n"));
+                say('(gdb) ');
+            });
+        }
+        elsif ($what eq 'stop') {
+            say(q(@"started\n"));
+            later(0.2, sub { stop_at('breakpoint-hit', 'compute', 22, q(disp="keep",bkptno="2",)) });
+        }
+        return;
+    }
+    if ($operation =~ /^exec-(next|step|until|next-instruction|step-instruction)$/) {
+        resume($token);
+        my $reason = $operation eq 'exec-until' && @args ? 'location-reached' : 'end-stepping-range';
+        later(0.1, sub { stop_at($reason, 'compute', $line + 1) });
+        return;
+    }
+    if ($operation eq 'exec-finish') {
+        resume($token);
+        later(0.1, sub { stop_at('function-finished', 'worker', 31, q(gdb-result-var="$1",return-value="200",)) });
+        return;
+    }
+    if ($operation eq 'exec-interrupt') {
+        # What debug-input.pl does: a SIGINT to GDB, a rewritten stop, and ^done under the token.
+        if ($running && ($ENV{FAKE_DEBUG_INTERRUPT} // '') ne 'ignore') {
+            @events = ();
+            $running = 0;
+            say('*stopped,reason="signal-received",signal-name="SIGINT",signal-meaning="Interrupt",' . frame('nanosleep', 0) . ',thread-id="1",stopped-threads="all"');
+        }
+        return say("$token^done");
+    }
+    if ($ENV{FAKE_DEBUG_SLOW} && $operation =~ /^(?:thread-info|stack-list-frames)$/ && !$ENV{FAKE_DEBUG_SLOWED}) {
+        # Answered later, as the same command, without slowing the setup's own -thread-info.
+        my @again = ($token, $operation, @args);
+        local $ENV{FAKE_DEBUG_SLOWED} = 1;
+        later($ENV{FAKE_DEBUG_SLOW}, sub { local $ENV{FAKE_DEBUG_SLOWED} = 1; answer(@again) });
+        return;
+    }
+    if ($operation eq 'thread-info' && $no_process) {
+        say(q(&"No inferior.\n"));
+        return say("$token^done,threads=[]");
+    }
+    if ($operation eq 'thread-info') {
+        my ($func, $at) = $mode eq 'attach' ? ('nanosleep', 0) : $mode eq 'core' ? ('raise', 0) : ('compute', $line);
+        return say(qq($token^done,threads=[{id="1",target-id="Thread 1",) . frame($func, $at)
+            . qq(,state="stopped",core="0"},{id="2",target-id="Thread 2",name="worker",) . frame('worker', 30)
+            . q(,state="stopped",core="1"}],current-thread-id="1"));
+    }
+    if ($operation eq 'stack-list-frames') {
+        my ($high) = $rest =~ /(\d+)\s*$/;
+        my @frames = map { qq(frame={level="$_->[0]",addr="0x40123$_->[0]",func="$_->[1]",file="threads.cpp",fullname=) . c_string($source) . qq(,line="$_->[2]"}) }
+            ([0, 'compute', $line], [1, 'worker', 30], [2, 'start_thread', 0]);
+        @frames = @frames[0 .. $high] if defined $high && $high < $#frames;
+        return say("$token^done,stack=[" . join(',', @frames) . ']');
+    }
+    return say(qq($token^done,depth="3")) if $operation eq 'stack-info-depth';
+    if ($operation eq 'stack-list-variables') {
+        my $typed = $rest =~ /--simple-values/;
+        my @vars = (['id', 1, 'int', '1'], ['step', 1, 'int', '0'], ['value', 0, 'long', '100']);
+        my $list = join(',', map { qq({name="$_->[0]") . ($_->[1] ? ',arg="1"' : '') . ($typed ? qq(,type="$_->[2]") : '') . qq(,value="$_->[3]"}) } @vars);
+        return say("$token^done,variables=[$list]");
+    }
+    if ($operation eq 'data-evaluate-expression') {
+        my $expression = $args[-1] // '';
+        if ($expression eq 'die') {
+            print STDERR "Segmentation fault (core dumped)\n";
+            event('died');
+            POSIX::_exit(139);
+        }
+        return if $expression eq 'hang';
+        if ($expression eq 'slow') {
+            later(1, sub { say(qq($token^done,value="slow")) });
+            return;
+        }
+        my $value = $expression eq 'value * 3' ? '300' : $expression eq 'long' ? 'x' x 20000 : '42';
+        return say(qq($token^done,value=) . c_string($value));
+    }
+    return say(qq($token^done,name="var1",numchild="0",value="200",type="long",has_more="0")) if $operation eq 'var-create';
+    return say(qq($token^done,format="hexadecimal",value="0xc8")) if $operation eq 'var-set-format';
+    return say(qq($token^done,ndeleted="1")) if $operation eq 'var-delete';
+    if ($operation eq 'data-read-memory-bytes') {
+        my $count = $args[-1] // 16;
+        my $contents = substr('c80000000000000048690a00' x 200, 0, 2 * $count);
+        return say(qq($token^done,memory=[{begin="0x0000000000412010",offset="0x0000000000000000",end="0x0000000000412020",contents="$contents"}]));
+    }
+    if ($operation eq 'target-detach') {
+        event('detach');
+        return say("$token^done");
+    }
+    if ($operation eq 'gdb-exit') {
+        event('gdb-exit');
+        return if $ENV{FAKE_DEBUG_HANG_EXIT};
+        say("$token^exit");
+        exit 0;
+    }
+    return say(qq($token^error,msg="Undefined MI command: $operation"));
+}
+
+nap($ENV{FAKE_DEBUG_PROMPT_SECONDS} // 0.2);
+say(q(~"Reading symbols from ) . ($program // 'program') . q(...\n"));
+say(q(&"set confirm off\n"));
+$no_process = $mode eq 'attach' && $attach == 999999;
+if ($no_process) {
+    say(q(&"/tmp/tmp.fake:9: Error in sourced command file:\n"));
+    say(q(&"Failed to attach\n"));
+}
+say('(gdb) ');
+
+my $select = IO::Select->new(\*STDIN);
+my $buffer = '';
+while (1) {
+    my ($next) = sort { $a <=> $b } map { $_->[0] } @events;
+    my $wait = defined $next ? ($next > time ? $next - time : 0) : undef;
+    if ($select->can_read($wait)) {
+        my $n = sysread(STDIN, my $chunk, 65536);
+        if (!$n) {
+            # What debug-input.pl does at end of input: interrupt, and GDB exits.
+            event('eof');
+            exit 0 unless $ENV{FAKE_DEBUG_HANG_EXIT};
+            $select->remove(\*STDIN);
+            sleep 1 while 1;
+        }
+        $buffer .= $chunk;
+        while ($buffer =~ s/\A([^\n]*)\n//) {
+            my $line = $1;
+            next unless $line =~ /^(\d*)-(\S+)\s*(.*)$/;
+            answer($1, $2, words($3));
+        }
+    }
+    my $now = time;
+    my @due = grep { $_->[0] <= $now } @events;
+    @events = grep { $_->[0] > $now } @events;
+    $_->[1]->() for @due;
+}

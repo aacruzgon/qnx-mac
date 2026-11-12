@@ -25,6 +25,8 @@ x86-64 container.
 - A Docker-compatible container runtime that runs `linux/amd64` images, such as
   [OrbStack](https://orbstack.dev) or Docker Desktop.
 - QEMU to run programs in a QNX virtual machine: `brew install qemu`.
+- For the [MCP server](#the-mcp-server) only: Rust 1.92 or later (`brew install rust`, or
+  [rustup](https://rustup.rs)), to build it from this checkout.
 
 Tested with QNX SDP 8.0.0, Homebrew LLVM 23.1.5, QEMU 11.1.3, OrbStack and macOS 27.2.
 
@@ -72,11 +74,12 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac doctor [--json]` | Checks the host, LLVM, the container runtime, the installed SDP, your license, the target files and QEMU, and says how to fix anything missing. |
 | `qnx-mac setup` | Builds the tools image, installs SDP 8.0 into the `qnx-mac-sdp` volume, and copies the target files to `~/.qnx-mac/qnx800`. Run again to recopy. `--installer <file>` picks the installer, `--package <id>[,<id>...]` adds SDP packages, `--sync-only` only recopies. |
 | `qnx-mac build [--json] <args>` | Compiles and links with `qnx-clang`, or `qnx-clang++` when there is a C++ source file or `-x c++`, then reports the binary's architecture, size and libraries. `--json` gives a machine-readable result, with the compiler's output, for scripts and coding agents. To link C++ object files with no C++ source on the command line, run `qnx-clang++` directly. |
-| `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, and `--json` prints one result object for scripts and coding agents. |
+| `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, and `--json` prints one result object for scripts and coding agents. With `--json`, `--max-output <bytes>` (at least 256) keeps at most that many bytes of each of `output`, `stdout` and `stderr`: the first quarter and the last three quarters, with a line where the rest was left out, and `output_omitted_bytes`, `stdout_omitted_bytes` and `stderr_omitted_bytes` say how much. |
 | `qnx-mac vm start\|stop\|status\|shell` | Runs a persistent QNX VM, so that `qnx-mac run` deploys into it in under a second instead of booting. See [The persistent VM](#the-persistent-vm). |
 | `qnx-mac debug [options] <program> [args...]` | Debugs a program running on QNX in the persistent VM with the SDP's GDB, stopped at `main`; also `--attach <pid>`, `--core <file>` and `--interpreter mi2\|dap` for editors. Exits with GDB's status, or 126 if the session couldn't start, which includes arguments GDB can't pass as given. See [Debugging](#debugging). |
 | `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces an existing `.clangd`, `--headers c\|c++` says how to read `.h` files, `--print` prints the configuration and writes nothing, `--vscode` also writes VS Code's settings for it (see [VS Code](#vs-code)), and `--zed` writes a Zed debug configuration (see [Debugging](#debugging)). |
 | `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
+| `qnx-mac mcp build\|serve\|install` | Builds the [MCP server](#the-mcp-server) for coding agents, runs it on standard input and output as MCP clients do, or adds it to a client's configuration (`install --client claude-code\|codex\|claude-desktop\|vscode\|zed`, building it first if needed). |
 | `qnx-mac env` | Prints exports for `PATH`, `CC`, `CXX`, `AR`, `RANLIB`, `STRIP`, `NM` and `QNX_MAC_CMAKE_TOOLCHAIN` (the [CMake toolchain file](#cmake)): `eval "$(bin/qnx-mac env)"`. |
 
 ### Compiler drivers
@@ -460,6 +463,65 @@ Run these from the qnx-mac checkout, after creating the skills folder if it does
 For agents that change qnx-mac itself, [AGENTS.md](AGENTS.md) has the project's rules and checks.
 Claude Code reads it through [CLAUDE.md](CLAUDE.md), which imports it.
 
+### The MCP server
+
+For clients that speak the [Model Context Protocol](https://modelcontextprotocol.io) rather than run
+shell commands, `qnx-mac mcp` serves qnx-mac's commands as MCP tools: `qnx_doctor`, `qnx_status`,
+`qnx_vm_start`, `qnx_vm_stop`, `qnx_vm_processes`, `qnx_build`, `qnx_run`, `qnx_job_wait`,
+`qnx_job_cancel`, and debugging with GDB across tool calls: `qnx_debug_start`, `qnx_debug_wait`,
+`qnx_debug_resume`, `qnx_debug_interrupt`, `qnx_debug_breakpoint`, `qnx_debug_stack`,
+`qnx_debug_variables`, `qnx_debug_evaluate`, `qnx_debug_memory` and `qnx_debug_stop`. Two more are
+listed only if you turn them on: `qnx_vm_shell` (`--allow-vm-shell`) runs commands as root on QNX,
+and `qnx_debug_console` (`--allow-gdb-console`) runs any GDB command.
+
+```sh
+bin/qnx-mac mcp install --client claude-code     # or codex, claude-desktop, vscode, zed
+```
+
+`install` builds the server the first time (`qnx-mac mcp build`, about a minute), then writes the
+client's configuration: an entry named `qnx-mac` that runs this checkout's `bin/qnx-mac mcp serve`
+with a `PATH` that has docker, QEMU and ssh, which apps started from the Dock don't. `--root <dir>`
+names the directories its tools may read programs from and build into (default: the current
+directory, if it is a project); paths outside them, and in your home directory's dot-directories
+and `~/Library`, are refused. `--scope project` writes the project's configuration instead,
+`--print` shows what would be written, and `--force` replaces an entry named `qnx-mac` that
+something else wrote. Its design, every tool and what was tested are in [docs/mcp.md](docs/mcp.md).
+
+No tool call lasts more than 45 seconds, since Codex and Zed end a call after 60: a boot, a run or a
+VM start that takes longer becomes a job that the agent waits on with `qnx_job_wait`, and a debug
+session waits with `qnx_debug_wait`. Start the persistent VM with `qnx_vm_start` once; runs then
+take about a second, and debugging needs it. The VM keeps running when the client exits; debug
+sessions and runs don't.
+
+**Supported now:**
+
+- **Claude Desktop** (macOS). `install --client claude-desktop --root <your project>` merges
+  `mcpServers.qnx-mac` into `~/Library/Application Support/Claude/claude_desktop_config.json`,
+  keeping your other servers and a backup of the file; then quit Claude and open it again from the
+  Dock. It needs `--root`, since it has no project directory, and asks before each tool's first use.
+  Tested by starting what install writes as Claude Desktop starts it, from `/` with launchd's
+  environment; [docs/mcp.md](docs/mcp.md#trying-it-in-claude-desktop) has the steps to try it in
+  the app.
+- **Claude Code**. `install --client claude-code` adds it to your user configuration with
+  `claude mcp add-json`, or `--scope project` writes `.mcp.json`. Output over 25,000 tokens is cut,
+  so runs return 16 KiB per stream by default (`max_output_bytes`, up to 256 KiB). Tested with
+  `claude -p`.
+- **Codex** (CLI). `install --client codex` runs `codex mcp add`, which writes
+  `~/.codex/config.toml`; for a project it prints the table for `.codex/config.toml`. Codex ends a
+  tool call after 60 seconds and gives a server 10 seconds to start; the server answers within both.
+  Tested with `codex mcp list` and `codex exec`.
+- **VS Code with GitHub Copilot**. `install --client vscode` writes `~/.copilot/mcp-config.json`
+  (or `.mcp.json` with `--scope project`); reload the window and Copilot's agent mode lists the
+  tools. Tested by hand.
+- **Zed**. Zed's settings have comments, so `install --client zed` prints a `context_servers` entry,
+  with Zed's 60-second timeout, to paste into them. Tested by hand.
+
+**Future support:** Cursor (an `install --client cursor` that writes `~/.cursor/mcp.json`, within
+the 40 tools Cursor sends to its model); a Claude Desktop extension bundle (`.mcpb`) for a
+double-click install, which needs a signed release binary; GitHub Copilot CLI, which reads the same
+file as VS Code's agent and may already work; and other stdio clients, each of which needs an
+`install` entry and a check of its time limit.
+
 ## How it works
 
 Clang doesn't accept QNX target triples yet
@@ -569,6 +631,7 @@ qnx-mac exits with the program's exit status, or with one of its own:
 | 125 | QEMU stopped before the program finished. If QNX didn't finish booting, qnx-mac also shows the last console lines. In a persistent VM, also when `qnx-mac vm stop` shut it down during the run. |
 | 124 (persistent VM) | The timeout passed; it counts from the start of the deploy. The program is killed on QNX and the VM stays up. |
 | 126 | qnx-mac couldn't run the program: a bad option, a busy virtual machine, Docker not running, a failed image build, and so on. With `--json`, it prints `{"ok":false,"exit_code":126,"error":"..."}`. |
+| 141 | qnx-mac's standard output was closed: whatever read it is gone (`qnx-mac run prog \| head -1`). Without `--json` the run stops at the first line that can't be written, and the program is stopped, on QNX too; with `--json` the program runs to its end and the result can't be printed. |
 | 130, 143, 129 | qnx-mac was interrupted by SIGINT (Ctrl-C), SIGTERM or SIGHUP. The program and everything in its process group are stopped, on QNX too, and its directory in a persistent VM is removed. With `--json`, the one result says `"error":"interrupted"` (or `"interrupted by SIGTERM"`, `"interrupted by SIGHUP"`) and has the output so far. |
 
 QNX's shell gives a program killed by a signal the status 128 plus the signal number, so a segfault
@@ -659,6 +722,13 @@ the VM and a second one at the same time fails as busy. It is off unless you set
   scp, including the lock, stale state and Ctrl-C. `tests/vm-tests.sh` tests the persistent VM on
   real QNX: deploy, statuses, timeouts, concurrent runs, shared libraries, `vm shell` and recovery
   after `kill -9`.
+- `mcp/` has the MCP server's own tests (`cargo test`): its GDB/MI parser with property tests, its
+  debug-session state machine without processes, its path and build-argument checks, and the built
+  server driven with rmcp's client against a fake `qnx-mac`, in both protocol versions, including
+  every cancellation, shutdown on end of input, `SIGTERM` and a killed process group, and Claude
+  Desktop's launch. `tests/mcp-golden.sh` writes the JSON the real `qnx-mac` prints, which the
+  server's types must parse; `tests/mcp-cli.sh` tests `qnx-mac mcp`. `cargo test --test e2e`, with
+  `QNX_MAC_MCP_E2E=1`, runs the server against real QNX.
 - `tests/debug-host.sh` tests `qnx-mac debug` on the Mac with fake docker, ssh and QEMU: argument
   handling, the mounts, the protocol stream, exit statuses and cleanup. Two copies can run at once.
   `tests/debug-tests.sh` tests it on real QNX: a two-thread C++ program, a shared library, attach, core
@@ -671,7 +741,7 @@ the VM and a second one at the same time fails as busy. It is off unless you set
 Working: setup, doctor, native compiling and linking of C and C++ executables and shared libraries
 for QNX 8.0 aarch64le, running them on QNX in QEMU (one-shot or in a persistent VM with fast deploys
 over SSH), source-level debugging with GDB, from a terminal and from VS Code or Zed, CMake projects
-with the toolchain file, and editor support through clangd.
+with the toolchain file, editor support through clangd, and an MCP server for coding agents.
 
 Not yet:
 

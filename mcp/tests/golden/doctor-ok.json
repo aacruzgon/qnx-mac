@@ -1,0 +1,50 @@
+{
+   "checks" : [
+      {
+         "detail" : "macOS 26.0 on Apple Silicon",
+         "name" : "host",
+         "status" : "ok"
+      },
+      {
+         "detail" : "Homebrew clang version 99.0.0",
+         "name" : "clang",
+         "status" : "ok"
+      },
+      {
+         "detail" : "Homebrew LLD 99.0.0 (compatible with GNU linkers)",
+         "name" : "lld",
+         "status" : "ok"
+      },
+      {
+         "detail" : "docker context fake",
+         "name" : "container-runtime",
+         "status" : "ok"
+      },
+      {
+         "detail" : "qnx-mac-tools:8.0",
+         "name" : "tools-image",
+         "status" : "ok"
+      },
+      {
+         "detail" : "QNX SDP 8.0.0 in volume qnx-mac-sdp",
+         "name" : "sdp",
+         "status" : "ok"
+      },
+      {
+         "detail" : "activated in volume qnx-mac-sdp",
+         "name" : "license",
+         "status" : "ok"
+      },
+      {
+         "detail" : "/tmp/qnx-mac-golden/doctor/sysroot",
+         "name" : "target-files",
+         "status" : "ok"
+      },
+      {
+         "detail" : "QEMU emulator version 99.0.0",
+         "name" : "qemu",
+         "status" : "ok"
+      }
+   ],
+   "ok" : true
+}

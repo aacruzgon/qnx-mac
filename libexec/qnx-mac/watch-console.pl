@@ -10,8 +10,11 @@
 #   Just before it gives its result, it creates the file <result mark>, so that qnx-mac can tell
 #   when it was killed before that. With json 1, the program's output is kept in files in <spool
 #   directory> (a temporary one if none is given) until the result is printed, not in memory.
+#   QNX_MAC_RUN_MAX_OUTPUT, if set, bounds each output field (qnx-mac run --max-output).
 # Exit status: the program's, or 124 on timeout, or 125 if QEMU stopped before the program finished,
-# or 130, 143 or 129 if interrupted by SIGINT, SIGTERM or SIGHUP (qnx-mac then stops QEMU). If the
+# or 130, 143 or 129 if interrupted by SIGINT, SIGTERM or SIGHUP (qnx-mac then stops QEMU), or 141
+# if standard output was closed (its reader gone: the run stops at the first write that fails, or
+# the result couldn't be printed). If the
 # process that started it dies, it stops QEMU and exits without a result, since nobody is left to
 # read one.
 use strict;
@@ -25,7 +28,8 @@ use File::Temp ();
 my ($log, $token, $qemu_pid, $timeout, $console, $json, $start, $result_mark, $spool_dir) = @ARGV;
 $| = 1;
 
-my %signal_status = (INT => 130, TERM => 143, HUP => 129);
+# SIGPIPE, from a write to a standard output whose reader is gone, is taken as an interrupt too.
+my %signal_status = (INT => 130, TERM => 143, HUP => 129, PIPE => 141);
 my $interrupted;
 for my $name (keys %signal_status) {
     $SIG{$name} = sub { $interrupted //= $name };
@@ -49,7 +53,7 @@ my @recent;
 my $spool;
 if ($json) {
     $spool_dir = File::Temp::tempdir(CLEANUP => 1) unless defined $spool_dir && $spool_dir ne '';
-    $spool = RunResult::Spool->new($spool_dir);
+    $spool = RunResult::Spool->new($spool_dir, RunResult::max_output());
 }
 sub program_line {
     my ($stream, $line) = @_;
@@ -92,6 +96,8 @@ sub handle_line {
     # each line (see the run script in bin/qnx-mac).
     my $mark = index($line, "$token err ");
     if ($mark >= 0) {
+        # Standard output with no newline yet, which the marked line followed on the console.
+        $spool->add('stdout', substr($line, 0, $mark)) if $spool && $mark > 0;
         program_line('stderr', substr($line, $mark + length("$token err ")));
         return;
     }
@@ -123,7 +129,9 @@ while (!defined $status) {
     }
     if (defined $interrupted) {
         handle_line($buffer) if defined $booted_at && $buffer ne '';
-        $failure = $interrupted eq 'INT' ? 'interrupted' : "interrupted by SIG$interrupted";
+        $failure = $interrupted eq 'INT'  ? 'interrupted'
+                 : $interrupted eq 'PIPE' ? 'standard output was closed, so the run was stopped'
+                 :                          "interrupted by SIG$interrupted";
         $status = $signal_status{$interrupted};
         last;
     }
@@ -182,4 +190,7 @@ if ($json) {
     printf STDERR "qnx-mac: exit status %d%s after %.1fs\n", $status,
         defined $signal ? " (probably $signal)" : '', $end - $booted_at;
 }
-exit $status;
+# A result its reader didn't take (gone before it was printed) is 141, as SIGPIPE gives, unless
+# the run was interrupted first.
+close(STDOUT) or !$!{EPIPE} or $interrupted //= 'PIPE';
+exit(($interrupted // '') eq 'PIPE' ? $signal_status{PIPE} : $status);

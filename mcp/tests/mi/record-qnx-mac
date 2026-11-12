@@ -1,0 +1,67 @@
+#!/usr/bin/perl
+# Stands in for bin/qnx-mac when the end-to-end test records MI transcripts
+# (QNX_MAC_MCP_E2E_RECORD=<directory>): every command but debug runs the real qnx-mac
+# (QNX_MAC_REAL) as it is; for debug, it passes the server's lines to qnx-mac and qnx-mac's back, and
+# writes both, in the order it sees them, to <directory>/<nn>.mi: "> " for a line the server sent,
+# "< " for one GDB (through qnx-mac) wrote. Paths of the Mac are replaced (the repository by /repo,
+# QNX_MAC_HOME by /qnx-mac-home, the home directory by /home/user), so that the files can be kept
+# as fixtures in mcp/tests/mi/.
+#
+# Signals for the session reach qnx-mac directly, since the server signals the process group; this
+# relay ignores them and ends when qnx-mac's output does, with its status.
+use strict;
+use warnings;
+use IO::Select;
+use POSIX ();
+
+my $real = $ENV{QNX_MAC_REAL} or die "record-qnx-mac: QNX_MAC_REAL is needed\n";
+exec($real, @ARGV) or die "record-qnx-mac: $real: $!\n" if ($ARGV[0] // '') ne 'debug';
+my $dir = $ENV{QNX_MAC_MCP_E2E_RECORD} or die "record-qnx-mac: QNX_MAC_MCP_E2E_RECORD is needed\n";
+
+my @replace = grep { defined $_->[0] && $_->[0] ne '' } (
+    [$ENV{QNX_MAC_RECORD_REPOSITORY}, '/repo'],
+    [$ENV{QNX_MAC_HOME}, '/qnx-mac-home'],
+    [$ENV{HOME}, '/home/user'],
+);
+my $n = 1;
+$n++ while -e sprintf('%s/%02d.mi', $dir, $n);
+open(my $log, '>', sprintf('%s/%02d.mi', $dir, $n)) or die "record-qnx-mac: $dir: $!\n";
+$log->autoflush(1);
+sub record {
+    my ($prefix, $line) = @_;
+    for my $pair (@replace) { $line =~ s/\Q$pair->[0]\E/$pair->[1]/g }
+    print $log "$prefix $line\n";
+}
+
+pipe(my $child_in, my $to_child) or die "record-qnx-mac: pipe: $!\n";
+pipe(my $from_child, my $child_out) or die "record-qnx-mac: pipe: $!\n";
+my $pid = fork() // die "record-qnx-mac: fork: $!\n";
+if ($pid == 0) {
+    open(STDIN, '<&', $child_in) or die;
+    open(STDOUT, '>&', $child_out) or die;
+    close($_) for $child_in, $to_child, $from_child, $child_out;
+    exec($real, @ARGV) or die "record-qnx-mac: $real: $!\n";
+}
+close($_) for $child_in, $child_out;
+$SIG{$_} = 'IGNORE' for qw(INT TERM HUP PIPE);
+
+my $select = IO::Select->new(\*STDIN, $from_child);
+my %partial = (in => '', out => '');
+while ($select->count) {
+    for my $handle ($select->can_read) {
+        my $from_server = $handle == \*STDIN;
+        my $got = sysread($handle, my $bytes, 65536);
+        if (!$got) {
+            $select->remove($handle);
+            if ($from_server) { close($to_child) } else { $select->remove(\*STDIN) }
+            next;
+        }
+        my $key = $from_server ? 'in' : 'out';
+        $partial{$key} .= $bytes;
+        while ($partial{$key} =~ s/\A([^\n]*)\n//) { record($from_server ? '>' : '<', $1) }
+        if ($from_server) { syswrite($to_child, $bytes) } else { syswrite(STDOUT, $bytes) }
+    }
+}
+record('<', $partial{out}) if $partial{out} ne '';
+waitpid($pid, 0);
+exit(POSIX::WIFSIGNALED($?) ? 128 + POSIX::WTERMSIG($?) : POSIX::WEXITSTATUS($?));

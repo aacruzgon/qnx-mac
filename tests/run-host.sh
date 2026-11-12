@@ -50,22 +50,30 @@ fi
 exit "$status"
 EOF
 # FAKE_QEMU: die (the default) stops at once; hang never prints; exit:<n> prints the run's markers around some
-# output, as QNX would, with the program exiting n.
+# output, as QNX would, with the program exiting n; unterminated prints what QNX's console showed for a
+# program whose standard output had no newline before its standard error and before its end.
 cat > "$tmp/bin/qemu-system-aarch64" <<'EOF'
 #!/bin/bash
 echo $$ > "$FAKE_DIR/qemu-pid"
 printf '%s\n' "$@" > "$FAKE_DIR/qemu-args"
 [[ "$FAKE_QEMU" == die ]] && exit 1
 trap 'trap - TERM; kill -TERM $$' TERM
-if [[ "$FAKE_QEMU" == exit:* ]]; then
+if [[ "$FAKE_QEMU" == exit:* || "$FAKE_QEMU" == unterminated ]]; then
   for arg in "$@"; do [[ "$arg" == file:* ]] && console="${arg#file:}"; done
   token="$(sed -n 's/^echo "\(qnx-mac-[0-9a-f]*\) start"$/\1/p' \
     "$QNX_MAC_HOME/vm/image/local/snippets/post_start.custom")"
-  printf 'booting\r\n%s start\r\na\rb\r\n\xff\xfe\r\nc\r\r\n%s err from stderr\r\n%s exit %s\r\n' \
-    "$token" "$token" "$token" "${FAKE_QEMU#exit:}" > "$console"
+  if [[ "$FAKE_QEMU" == unterminated ]]; then
+    printf 'booting\r\n%s start\r\nabc%s err E\r\ndef%s exit 0\r\n' "$token" "$token" "$token" > "$console"
+  else
+    printf 'booting\r\n%s start\r\na\rb\r\n\xff\xfe\r\nc\r\r\n%s err from stderr\r\n%s exit %s\r\n' \
+      "$token" "$token" "$token" "${FAKE_QEMU#exit:}" > "$console"
+  fi
 fi
-# Like QEMU, it stops on SIGTERM, SIGINT and SIGHUP even if they were ignored when it started.
-exec -a qemu-system-aarch64 perl -e '$SIG{$_} = sub { exit 1 } for qw(INT HUP TERM); sleep 1 while 1'
+# Like QEMU, it stops on SIGTERM, SIGINT and SIGHUP even if they were ignored when it started. A VM
+# outlives qnx-mac but not this script: its arguments name $tmp/, for the EXIT trap's pkill, and it
+# ends by itself once the script is gone (killed with SIGKILL, say), so that none is left orphaned.
+exec -a qemu-system-aarch64 perl -e '$SIG{$_} = sub { exit 1 } for qw(INT HUP TERM);
+  sleep 1 while kill(0, $ARGV[0])' "$FAKE_TEST_PID" "$FAKE_DIR/"
 EOF
 # Fakes of ssh and scp for the persistent VM: they run the remote commands on the Mac, with deploy
 # directories under $FAKE_DIR/remote instead of QNX's /tmp. FAKE_SSH=down makes every connection fail,
@@ -169,13 +177,26 @@ case "${FAKE_PROG:-exit:0}" in
 esac
 EOF
 chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog"
+# Runs a command with its standard output a pipe whose reader has gone, as when a client that ran
+# qnx-mac exits. Usage: $tmp/closed-stdout <command> [args...]
+cat > "$tmp/closed-stdout" <<'EOF'
+#!/usr/bin/perl
+pipe(my $r, my $w) or die; close $r; open(STDOUT, '>&', $w) or die; close $w; exec @ARGV or die "$ARGV[0]: $!\n";
+EOF
+chmod +x "$tmp/closed-stdout"
 mkdir -p "$tmp/remote"
-export PATH="$tmp/bin:$PATH" FAKE_DIR="$tmp" FAKE_QEMU=die
+export PATH="$tmp/bin:$PATH" FAKE_DIR="$tmp" FAKE_QEMU=die FAKE_TEST_PID=$$
 
 home="$tmp/home"
 run() {
   rm -f "$tmp/qemu-pid" "$tmp/docker-args"
   QNX_MAC_HOME="$home" "$root/bin/qnx-mac" run "$@" >"$tmp/out" 2>"$tmp/err"
+  status=$?
+}
+# run, with standard output a pipe whose reader has gone (qnx-mac run --json prog | true).
+run_closed() {
+  rm -f "$tmp/qemu-pid" "$tmp/docker-args"
+  QNX_MAC_HOME="$home" "$tmp/closed-stdout" "$root/bin/qnx-mac" run "$@" 2>"$tmp/err"
   status=$?
 }
 # The kernel lock is held while a run is in progress, so this checks it's free.
@@ -198,6 +219,25 @@ json_field() {
   perl -MJSON::PP -e 'local $/; my $r = JSON::PP->new->utf8->decode(<STDIN>);
     my $v = $r->{$ARGV[0]}; print defined $v ? (JSON::PP::is_bool($v) ? ($v ? "true" : "false") : $v) : "null"' \
     "$1" < "$tmp/out" 2>/dev/null
+}
+# How a field of $tmp/out was cut by --max-output: "ok" if it is at most <max> bytes, has one marker
+# line whose count is <field>_omitted_bytes, and keeps the rest of the original's <total> bytes,
+# else what is wrong. Usage: cut_check <field> <max> <total>
+cut_check() {
+  perl -MJSON::PP -e 'local $/; my $r = JSON::PP->new->utf8->decode(<STDIN>); my ($field, $max, $total) = @ARGV;
+    my $text = $r->{$field}; utf8::encode($text);
+    my $omitted = $r->{"${field}_omitted_bytes"};
+    my @markers = $text =~ /^\[\xe2\x80\xa6 (\d+) bytes left out by qnx-mac run --max-output \xe2\x80\xa6\]\n/mg;
+    # The line end before the marker may be one it added.
+    my $added = $text =~ /\n\[\xe2\x80\xa6 \d+ bytes left out/ ? 1 : 0;
+    (my $kept = $text) =~ s/^\[\xe2\x80\xa6 \d+ bytes left out by qnx-mac run --max-output \xe2\x80\xa6\]\n//m;
+    my @wrong;
+    push @wrong, length($text) . " bytes" if length($text) > $max;
+    push @wrong, scalar(@markers) . " markers" if @markers != 1;
+    push @wrong, "marker says $markers[0], ${field}_omitted_bytes $omitted" if @markers && $markers[0] != ($omitted // -1);
+    my $sum = length($kept) + ($omitted // 0);
+    push @wrong, "kept " . length($kept) . " + omitted $omitted" if $sum != $total && $sum - $added != $total;
+    print @wrong ? join(", ", @wrong) : "ok"' "$1" "$2" "$3" < "$tmp/out" 2>&1
 }
 
 # QEMU stops early: 125 and the lock removed, also with a quote in QNX_MAC_HOME.
@@ -231,6 +271,33 @@ check "with --json too, the install directory is on the library path" /system/qn
   "$(env -u LD_LIBRARY_PATH /bin/sh -c "$(sed -n '2,3p' "$home/vm/payload/.qnx-mac-run"); printf %s \"\$LD_LIBRARY_PATH\"")"
 FAKE_QEMU=exit:1 run --json "$tmp/prog"
 check "JSON signal for exit 1" null "$(json_field signal)"
+# Standard output with no newline, then standard error, then more output with no newline at the end:
+# on the console the error's marked line and the exit marker follow the output on its own line.
+FAKE_QEMU=unterminated run --json "$tmp/prog"
+check "unterminated output: stdout" abcdef "$(json_field stdout)"
+check "unterminated output: stderr" E "$(json_field stderr)"
+check "unterminated output: output in order" "$(printf 'abcE\ndef')" "$(json_field output)"
+
+# A program that succeeds, with no reader left for the result: 141, as SIGPIPE gives, with nothing
+# on standard error but what the run printed, and nothing left behind.
+for mode in --json ""; do
+  FAKE_QEMU=exit:0 run_closed $mode "$tmp/prog"
+  check "one-shot ${mode:-plain}, stdout closed, the program succeeds: 141" 141 "$status"
+  check "one-shot ${mode:-plain}, stdout closed: no Perl complaint" "" "$(grep -i 'flush\|broken pipe' "$tmp/err")"
+  check "one-shot ${mode:-plain}, stdout closed: QEMU stopped" stopped "$(qemu_left)"
+  check "one-shot ${mode:-plain}, stdout closed: lock removed" removed "$(lock)"
+done
+check "without --max-output, no *_omitted_bytes" null "$(json_field stdout_omitted_bytes)"
+# --max-output reaches the console watcher; output within it is whole, and says nothing was left out.
+FAKE_QEMU=exit:0 run --json --max-output 256 "$tmp/prog"
+check "one-shot --max-output: the run's status" 0 "$status"
+check "one-shot --max-output: short output is whole" "$(printf 'a\rb\n\xef\xbf\xbd\xef\xbf\xbd\nc\r')" "$(json_field stdout)"
+check "one-shot --max-output: nothing omitted" "0 0 0" \
+  "$(json_field output_omitted_bytes) $(json_field stdout_omitted_bytes) $(json_field stderr_omitted_bytes)"
+for bad in 255 0 abc 1e9 9999999999999999; do
+  run --json --max-output "$bad" "$tmp/prog"
+  check "--max-output $bad: refused" "126 --max-output needs a whole number of bytes, at least 256" "$status $(json_field error)"
+done
 
 # The virtual devices: QEMU hands out the virtio slots in reverse order, and the image's fixed
 # addresses need the disk, the network and the random number generator in that order.
@@ -355,6 +422,29 @@ mkdir -p "$tmp/spool"
 check "one-shot: 10 MB of output, all of it" "147456 16384" \
   "$(json_field stdout | grep -c .) $(json_field stderr | grep -c .)"
 check "one-shot: 10 MB of output in under 50 MB of memory" yes "$([[ "$(peak_rss "$tmp/time")" -lt 50 ]] && echo yes || echo "no: $(peak_rss "$tmp/time") MB")"
+# --max-output keeps the first quarter and the last three quarters of a longer field, at line ends,
+# with a marker line where the rest was, and still reads the output from files.
+QNX_MAC_RUN_MAX_OUTPUT=65536 /usr/bin/time -l perl "$root/libexec/qnx-mac/watch-console.pl" "$tmp/big-console.log" T $$ 60 0 1 "" \
+  "$tmp/mark" "$tmp/spool" >"$tmp/out" 2>"$tmp/time"
+check "one-shot --max-output: stdout cut" ok "$(cut_check stdout 65536 $((147456 * 64 - 1)))"
+check "one-shot --max-output: stderr cut" ok "$(cut_check stderr 65536 $((16384 * 64 - 1)))"
+check "one-shot --max-output: output cut" ok "$(cut_check output 65536 $((163840 * 64 - 1)))"
+check "one-shot --max-output: whole lines, the first and the last" "0 0000000000 0000163838" \
+  "$(json_field stdout | grep -cv -e '^[0-9]\{10\} 0\{52\}$' -e '^\[… [0-9]* bytes left out by qnx-mac run --max-output …\]$') $(json_field stdout | head -1 | cut -c1-10) $(json_field stdout | tail -1 | cut -c1-10)"
+check "one-shot --max-output: the head is a quarter" yes \
+  "$(n="$(json_field stdout | sed -n '/^\[… /q;p' | wc -c)"; [[ $n -gt 12000 && $n -le 16384 ]] && echo yes || echo "no: $n")"
+check "one-shot --max-output: in under 50 MB of memory" yes "$([[ "$(peak_rss "$tmp/time")" -lt 50 ]] && echo yes || echo "no: $(peak_rss "$tmp/time") MB")"
+# A cut never splits a UTF-8 character: 2- and 4-byte ones, without line ends to cut at, with each
+# head and tail size modulo 4.
+for char in 'é' '😀'; do
+  perl -e 'print $ARGV[0] x 3000' "$char" > "$tmp/utf8"
+  for max in 300 301 302 303 304 305 306 307; do
+    perl -I"$root/libexec/qnx-mac" -MRunResult=print_json_file -e 'print "{\"stdout\":"; print_json_file(\*STDOUT, @ARGV); print "}"' \
+      "$tmp/utf8" "$max" > "$tmp/out"
+    check "--max-output $max: $char isn't split" "$char" \
+      "$(json_field stdout | grep -v '^\[… ' | perl -CS -0777 -ne 's/\n//g; my %c = map { $_ => 1 } split //; print sort keys %c')"
+  done
+done
 
 # Many runs at once: exactly one result each, in valid JSON, and never more than one QEMU at a time.
 rm -rf "$home/vm"
@@ -395,8 +485,11 @@ interrupt_oneshot() {
   local signal="$1" target="$2" delay="$3"
   shift 3
   rm -f "$tmp/qemu-pid"
+  # INTERRUPT_STDOUT=closed runs it with its standard output closed.
+  local wrap=()
+  [[ "${INTERRUPT_STDOUT:-}" != closed ]] || wrap=("$tmp/closed-stdout")
   perl -e 'setpgrp(0, 0); exec @ARGV' /bin/bash -c 'QNX_MAC_HOME="$1" exec "${@:2}"' _ "$home" \
-    "$root/bin/qnx-mac" run "$@" "$tmp/prog" >"$tmp/out" 2>"$tmp/err" &
+    ${wrap[@]+"${wrap[@]}"} "$root/bin/qnx-mac" run "$@" "$tmp/prog" >"$tmp/out" 2>"$tmp/err" &
   local runner=$!
   sleep "$delay"
   case "$target" in
@@ -425,6 +518,15 @@ check "one-shot, kill -9 of watch-console.pl: 126" 126 "$status"
 check "one-shot, kill -9 of watch-console.pl: one JSON result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
 check "one-shot, kill -9 of watch-console.pl: says so" 1 "$(grep -c 'watch-console.pl stopped' "$tmp/out")"
 check "one-shot, kill -9 of watch-console.pl: QEMU stopped" stopped "$(qemu_left)"
+# With its standard output closed, an interrupted run still cleans up and exits with the signal's
+# status: the result it can't write ends neither qnx-mac's EXIT trap nor the watcher with SIGPIPE.
+FAKE_DOCKER_SLEEP=5 FAKE_QEMU=hang INTERRUPT_STDOUT=closed interrupt_oneshot TERM process 1 --json
+check "one-shot, stdout closed, SIGTERM during the image build: 143" 143 "$status"
+check "one-shot, stdout closed, SIGTERM during the image build: lock removed" removed "$(lock)"
+FAKE_QEMU=hang INTERRUPT_STDOUT=closed interrupt_oneshot TERM process 1 --json
+check "one-shot, stdout closed, SIGTERM while booting: 143" 143 "$status"
+check "one-shot, stdout closed, SIGTERM while booting: QEMU stopped" stopped "$(qemu_left)"
+check "one-shot, stdout closed, SIGTERM while booting: lock removed" removed "$(lock)"
 sleep 0.3
 check "one-shot, SIGTERM during the image build: the build is stopped" "" "$(pgrep -f "$tmp/bin/docker .*mkqnximage")"
 
@@ -549,6 +651,14 @@ FAKE_PROG=big FAKE_BIG_BYTES=10485760 QNX_MAC_HOME="$home" /usr/bin/time -l "$ro
   >"$tmp/out" 2>"$tmp/time"
 check "run: 10 MB of output, all of it" 10485760 "$(json_field stdout | wc -c | tr -d ' ')"
 check "run: 10 MB of output in under 50 MB of memory" yes "$([[ "$(peak_rss "$tmp/time")" -lt 50 ]] && echo yes || echo "no: $(peak_rss "$tmp/time") MB")"
+# --max-output in the VM: one 10 MB line is cut at character boundaries, still from files.
+FAKE_PROG=big FAKE_BIG_BYTES=10485760 QNX_MAC_HOME="$home" /usr/bin/time -l "$root/bin/qnx-mac" run --json --max-output 65536 \
+  "$tmp/prog" >"$tmp/out" 2>"$tmp/time"
+check "run --max-output: the run's status" 0 "$(json_field exit_code)"
+check "run --max-output: stdout cut" ok "$(cut_check stdout 65536 10485760)"
+check "run --max-output: output cut" ok "$(cut_check output 65536 10485765)"
+check "run --max-output: short stderr is whole" "done 0" "$(json_field stderr) $(json_field stderr_omitted_bytes)"
+check "run --max-output: in under 50 MB of memory" yes "$([[ "$(peak_rss "$tmp/time")" -lt 50 ]] && echo yes || echo "no: $(peak_rss "$tmp/time") MB")"
 
 # A crash keeps its status; a timeout kills the program on the VM and leaves the VM up.
 FAKE_PROG=exit:134 run --json "$tmp/prog"
@@ -572,8 +682,10 @@ interrupt() {
   local signal="$1" target="$2" i
   shift 2
   rm -f "$tmp/fake-prog-pid"
+  local wrap=()    # as in interrupt_oneshot
+  [[ "${INTERRUPT_STDOUT:-}" != closed ]] || wrap=("$tmp/closed-stdout")
   perl -e 'setpgrp(0, 0); exec @ARGV' /bin/bash -c 'QNX_MAC_HOME="$1" FAKE_PROG=sleep exec "${@:2}"' _ "$home" \
-    "$root/bin/qnx-mac" run "$@" "$tmp/prog" >"$tmp/out" 2>"$tmp/err" &
+    ${wrap[@]+"${wrap[@]}"} "$root/bin/qnx-mac" run "$@" "$tmp/prog" >"$tmp/out" 2>"$tmp/err" &
   local runner=$!
   for i in $(seq 1 50); do [[ -s "$tmp/fake-prog-pid" ]] && break; sleep 0.1; done
   case "$target" in
@@ -603,6 +715,24 @@ for case in "INT group 130 interrupted" "TERM process 143 interrupted_by_SIGTERM
   check "SIG$signal during a run: the output so far" waiting "$(json_field stdout)"
   check "SIG$signal during a run: nothing left" "" "$(leftovers)"
 done
+INTERRUPT_STDOUT=closed interrupt TERM process --json
+check "stdout closed, SIGTERM during a run: 143" 143 "$status"
+check "stdout closed, SIGTERM during a run: nothing left" "" "$(leftovers)"
+for mode in --json ""; do
+  FAKE_PROG=cwd run_closed $mode "$tmp/prog"
+  check "persistent ${mode:-plain}, stdout closed, the program succeeds: 141" 141 "$status"
+  check "persistent ${mode:-plain}, stdout closed: no Perl complaint" "" "$(grep -i 'flush\|broken pipe' "$tmp/err")"
+  check "persistent ${mode:-plain}, stdout closed: nothing left" "" "$(leftovers)"
+done
+# Without --json the program's output is written as it comes: the run stops at the first write
+# that fails, rather than at the program's end (120 s here).
+SECONDS=0
+FAKE_PROG="sleep" run_closed --timeout 60 "$tmp/prog"
+check "persistent plain, stdout closed, a long program: 141" 141 "$status"
+check "persistent plain, stdout closed, a long program: stopped at once" yes "$([[ $SECONDS -lt 15 ]] && echo yes || echo "no, ${SECONDS}s")"
+check "persistent plain, stdout closed, a long program: says why" 1 "$(grep -c 'standard output was closed' "$tmp/err")"
+sleep 0.5
+check "persistent plain, stdout closed, a long program: nothing left" "" "$(leftovers)"
 interrupt TERM process
 check "SIGTERM without --json: 143" 143 "$status"
 check "SIGTERM without --json: says so" 1 "$(grep -c 'qnx-mac: interrupted by SIGTERM' "$tmp/err")"
@@ -906,6 +1036,19 @@ for case in "INT 130 0.2" "INT 130 0.5" "INT 130 0.9" "TERM 143 0.5" "HUP 129 0.
   check "SIG$signal while booting (after ${delay}s), --json: one result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
   check "SIG$signal while booting (after ${delay}s): QEMU stopped" stopped "$(sleep 0.3; qemu_left2 "$pid")"
 done
+# The same with standard output closed: vm start's signal trap writes the result, then exits.
+rm -f "$tmp/qemu-pid"
+FAKE_SSH=down FAKE_QEMU=hang QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot" "$tmp/closed-stdout" \
+  "$root/bin/qnx-mac" vm start --json 2>"$tmp/err" &
+starter=$!
+for _ in $(seq 1 30); do [[ -e "$tmp/qemu-pid" && -e "$vm/state" ]] && break; sleep 0.1; done
+sleep 0.5
+pid="$(cat "$tmp/qemu-pid")"
+kill -TERM "$starter"
+wait "$starter" 2>/dev/null
+check "stdout closed, SIGTERM while booting: 143" 143 "$?"
+check "stdout closed, SIGTERM while booting: QEMU stopped" stopped "$(sleep 0.3; qemu_left2 "$pid")"
+check "stdout closed, SIGTERM while booting: state gone" no "$([[ -e "$vm/state" ]] && echo yes || echo no)"
 
 # QEMU runs in a session of its own: Ctrl-C or a hangup meant for the terminal, or for a script that
 # ran vm start earlier, doesn't reach the VM.

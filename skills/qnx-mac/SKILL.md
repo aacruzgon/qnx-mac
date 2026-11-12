@@ -122,7 +122,7 @@ unless you add `-DCMAKE_CROSSCOMPILING_EMULATOR="$(command -v qnx-mac);run"`, wh
 ## 4. Run on QNX
 
 ```sh
-qnx-mac run --json [--file <file>]... [--timeout <seconds>] <program> [args...]
+qnx-mac run --json [--file <file>]... [--timeout <seconds>] [--max-output <bytes>] <program> [args...]
 qnx-mac vm start|stop|status [--json]   # optional: a VM that stays running makes runs fast
 qnx-mac vm shell [-- <command> [args...]]
 ```
@@ -146,6 +146,7 @@ same status as `exit_code`, so `$?` works in scripts too.
 | `deploy_seconds` | Persistent VM only: time to copy the program in |
 | `error` | Only on 124, 125, 126 or an interrupt: what went wrong |
 | `console_tail` | Only when QNX didn't finish booting: its last console lines, to see how far it got |
+| `output_omitted_bytes`, `stdout_omitted_bytes`, `stderr_omitted_bytes` | Only with `--max-output <bytes>` (at least 256): the bytes left out of each field. A longer field keeps its first quarter and last three quarters, with a line `[… <n> bytes left out by qnx-mac run --max-output …]` where the rest was, in at most that many bytes. Use it for a program that may print a lot |
 
 | Exit status | Meaning | What to do |
 | --- | --- | --- |
@@ -153,6 +154,7 @@ same status as `exit_code`, so `$?` works in scripts too.
 | 124 | The timeout passed, counted from the start of the image build | Look for a hang or deadlock in the program; raise `--timeout` only if it's slow on purpose |
 | 125 | QEMU stopped before the program finished, or `qnx-mac vm stop` stopped the persistent VM during the run | Read `error` and `console_tail`; the program may have shut down or rebooted QNX |
 | 126 | qnx-mac couldn't run it: bad option, VM busy, Docker not running, image build failed | Read `error`; for "another qnx-mac run ... is using the virtual machine", wait and retry, don't kill it |
+| 141 | qnx-mac's standard output was closed before it was done (its reader exited) | Don't pipe `run` into a command that exits early; read the whole output |
 | 130, 143, 129 | qnx-mac got SIGINT, SIGTERM or SIGHUP (your tool's timeout, say); the program was stopped, on QNX too | Run it again, with a longer timeout in your tool if that is what stopped it |
 
 How a run works, and what it means for testing:
@@ -219,6 +221,16 @@ that is alive: send `thread <that number>`, then `continue` (or the step again).
 thread is left, end the session. With `--interpreter mi2`, qnx-mac does that itself, and names threads
 `Thread T` (the QNX thread id) in `target-id`. Everything the session started on QNX and in the
 container goes away when it ends, and the VM stays up; don't run `qnx-mac vm stop` during a session.
+
+## 6. Through MCP instead
+
+If your client has qnx-mac's MCP server (tools named `qnx_doctor`, `qnx_build`, `qnx_run`,
+`qnx_debug_start` and so on), you can use those instead of the CLI: they take the same programs and
+return the same JSON fields. A call that would take longer than 45 seconds returns a job or session
+id with `"state": "running"`; call `qnx_job_wait` or `qnx_debug_wait` with it until it is done. Paths
+must be inside the server's root directories (`qnx_status` lists them). The person adds the server
+with `qnx-mac mcp install --client <client>`; see the README's "The MCP server" section. Don't
+install it yourself unless they ask.
 
 ## Example loop
 

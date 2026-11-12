@@ -1,0 +1,11 @@
+{
+   "bytes" : 9999,
+   "diagnostics" : "",
+   "exit_code" : 0,
+   "interpreter" : "",
+   "machine" : "AArch64",
+   "needed" : [],
+   "ok" : true,
+   "output" : "prog.o",
+   "seconds" : 1.5
+}

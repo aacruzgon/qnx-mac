@@ -1,0 +1,14 @@
+{
+   "boot_seconds" : 0,
+   "exit_code" : 0,
+   "ok" : true,
+   "output" : "a\rb\n��\nfrom stderr",
+   "output_omitted_bytes" : 0,
+   "run_seconds" : 0,
+   "signal" : null,
+   "stderr" : "from stderr",
+   "stderr_omitted_bytes" : 0,
+   "stdout" : "a\rb\n��",
+   "stdout_omitted_bytes" : 0,
+   "vm" : "one-shot"
+}

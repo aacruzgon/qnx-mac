@@ -1,0 +1,301 @@
+#!/bin/bash
+# Writes mcp/tests/golden/: the JSON that the real bin/qnx-mac prints with --json for doctor, build,
+# run and vm, which the MCP server's Rust types parse (docs/rust-style.md, rule 30; mcp/tests/golden.rs
+# checks that they keep every field). Like tests/cli.sh and tests/run-host.sh, it runs qnx-mac with
+# fake docker, QEMU, ssh and scp, so nothing boots; the build cases and the program the run cases
+# use need LLVM and the target files. Values that differ between runs and Macs (times, process ids,
+# ports, sizes, temporary paths, compiler messages) are replaced with fixed ones.
+#
+# Usage: tests/mcp-golden.sh. Writes the files, then exits 1 if they differ from what git has, so
+# that a change to qnx-mac's JSON is seen and committed with the change to the server.
+set -uo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+qnx_mac="$root/bin/qnx-mac"
+golden="$root/mcp/tests/golden"
+tmp="$(mktemp -d)"
+trap 'pkill -f "$tmp/" 2>/dev/null; rm -rf "$tmp"' EXIT
+mkdir -p "$golden"
+written=()
+
+# write <name> <file>: normalises a JSON result and writes it as mcp/tests/golden/<name>.json.
+write() {
+  local name="$1" file="$2"
+  if ! perl -MJSON::PP -e 'local $/; JSON::PP->new->utf8->decode(<STDIN>)' < "$file" 2>/dev/null; then
+    echo "FAIL: $name: not one JSON result:"
+    sed 's/^/    /' "$file"
+    exit 1
+  fi
+  perl -MJSON::PP -e '
+    my ($tmp) = @ARGV;
+    local $/;
+    my $json = JSON::PP->new->utf8->canonical->pretty;
+    my $value = $json->decode(<STDIN>);
+    my %fixed = (seconds => 1.5, boot_seconds => 1.5, run_seconds => 0.5, deploy_seconds => 0.25,
+                 pid => 4242, ssh_port => 2222, bytes => 9999);
+    sub walk {
+        my ($v) = @_;
+        if (ref $v eq "HASH") {
+            for my $k (keys %$v) {
+                if (exists $fixed{$k} && defined $v->{$k} && !ref $v->{$k} && $v->{$k} != 0) { $v->{$k} = $fixed{$k} }
+                elsif ($k eq "diagnostics" && $v->{$k} ne "") { $v->{$k} = "(the compiler\x27s messages)" }
+                else { $v->{$k} = walk($v->{$k}) }
+            }
+            return $v;
+        }
+        return [map { walk($_) } @$v] if ref $v eq "ARRAY";
+        $v =~ s/\Q$tmp\E/\/tmp\/qnx-mac-golden/g if defined $v && !ref $v;
+        return $v;
+    }
+    print $json->encode(walk($value));
+  ' "$tmp" < "$file" > "$golden/$name.json"
+  written+=("$name.json")
+  echo "wrote $name.json"
+}
+
+# ------------------------------------------------------------------------------------------- doctor
+
+# Everything in place, with fakes for each tool, so that the details are the same on every Mac.
+mkdir -p "$tmp/doctor/bin" "$tmp/doctor/llvm/bin" "$tmp/doctor/lld/bin" "$tmp/doctor/fake"
+ln -s "$root/tests/fake-docker" "$tmp/doctor/bin/docker"
+printf '#!/bin/sh\necho 26.0\n' > "$tmp/doctor/bin/sw_vers"
+printf '#!/bin/sh\necho "QEMU emulator version 99.0.0"\n' > "$tmp/doctor/bin/qemu-system-aarch64"
+printf '#!/bin/sh\necho "Homebrew clang version 99.0.0"\n' > "$tmp/doctor/llvm/bin/clang"
+printf '#!/bin/sh\necho "Homebrew LLD 99.0.0 (compatible with GNU linkers)"\n' > "$tmp/doctor/lld/bin/ld.lld"
+chmod +x "$tmp/doctor/bin/sw_vers" "$tmp/doctor/bin/qemu-system-aarch64" "$tmp/doctor/llvm/bin/clang" "$tmp/doctor/lld/bin/ld.lld"
+for file in target/qnx/usr/include/sys/neutrino.h target/qnx/usr/include/c++/v1/vector \
+  target/qnx/aarch64le/lib/crt1.o target/qnx/aarch64le/lib/libc.so \
+  target/qnx/aarch64le/usr/lib/libc++.so gcc/crtbegin.o gcc/libgcc_eh.a; do
+  mkdir -p "$tmp/doctor/sysroot/$(dirname "$file")" && : > "$tmp/doctor/sysroot/$file"
+done
+doctor() {
+  env PATH="$tmp/doctor/bin:/usr/bin:/bin" FAKE_DIR="$tmp/doctor/fake" QNX_MAC_HOME="$tmp/doctor/home" \
+    QNX_MAC_LLVM="$tmp/doctor/llvm" QNX_MAC_LLD="$tmp/doctor/lld" QNX_MAC_SYSROOT="$tmp/doctor/sysroot" \
+    "$qnx_mac" doctor --json > "$tmp/out" 2>/dev/null
+}
+doctor
+write doctor-ok "$tmp/out"
+rm "$tmp/doctor/bin/docker" "$tmp/doctor/bin/qemu-system-aarch64" "$tmp/doctor/sysroot/gcc/crtbegin.o"
+doctor
+write doctor-fail "$tmp/out"
+
+# -------------------------------------------------------------------------------------------- build
+
+printf '#include <stdio.h>\nint main(void) { puts("hi"); return 0; }\n' > "$tmp/prog.c"
+printf 'int main(void) { return x; }\n' > "$tmp/error.c"
+(cd "$tmp" && "$qnx_mac" build --json prog.c -o prog > "$tmp/out" 2>/dev/null)
+write build-program "$tmp/out"
+(cd "$tmp" && "$qnx_mac" build --json -c prog.c -o prog.o > "$tmp/out" 2>/dev/null)
+write build-object "$tmp/out"
+(cd "$tmp" && "$qnx_mac" build --json error.c -o error > "$tmp/out" 2>/dev/null)
+write build-error "$tmp/out"
+[[ -x "$tmp/prog" ]] || { echo "FAIL: the program for the run cases didn't build"; exit 1; }
+
+# ------------------------------------------------------------------------- run and vm (fakes from
+# tests/run-host.sh: FAKE_QEMU=die|hang|exit:<n>, FAKE_SSH=down, FAKE_PROG for the persistent VM)
+
+mkdir -p "$tmp/bin"
+cat > "$tmp/bin/docker" <<'EOF'
+#!/bin/bash
+case "$1" in info | image) exit 0 ;; esac
+echo "$*" >> "$FAKE_DIR/docker-args"
+# qnx-mac vm start asks whether the SDP has sshd-auth, separately from the image build.
+if [[ "$*" == *sshd-auth* && "$*" != *mkqnximage* ]]; then
+  exit "${FAKE_SSHD_AUTH:-0}"
+fi
+sleep "${FAKE_DOCKER_SLEEP:-0}"
+status="${FAKE_DOCKER_STATUS:-0}"
+if [[ "$status" == 0 && "$*" == *mkqnximage* ]]; then
+  # An image build leaves the files that a boot needs, in the working directory it was given.
+  while [[ $# -gt 0 && "$1" != -w ]]; do shift; done
+  mkdir -p "$2/output"
+  echo fake-image > "$2/output/ifs.bin"
+  echo fake-disk > "$2/output/disk-qemu.vmdk"
+fi
+exit "$status"
+EOF
+# FAKE_QEMU: die (the default) stops at once; hang never prints; exit:<n> prints the run's markers around some
+# output, as QNX would, with the program exiting n, and FAKE_QEMU_LINES more numbered lines on standard
+# output. Like QEMU on macOS, SIGTERM kills it.
+cat > "$tmp/bin/qemu-system-aarch64" <<'EOF'
+#!/bin/bash
+echo $$ > "$FAKE_DIR/qemu-pid"
+printf '%s\n' "$@" > "$FAKE_DIR/qemu-args"
+[[ "$FAKE_QEMU" == die ]] && exit 1
+trap 'trap - TERM; kill -TERM $$' TERM
+if [[ "$FAKE_QEMU" == exit:* ]]; then
+  for arg in "$@"; do [[ "$arg" == file:* ]] && console="${arg#file:}"; done
+  token="$(sed -n 's/^echo "\(qnx-mac-[0-9a-f]*\) start"$/\1/p' \
+    "$QNX_MAC_HOME/vm/image/local/snippets/post_start.custom")"
+  lines=""
+  for ((i = 1; i <= ${FAKE_QEMU_LINES:-0}; i++)); do lines+="line $i\r\n"; done
+  printf 'booting\r\n%s start\r\na\rb\r\n\xff\xfe\r\n%b%s err from stderr\r\n%s exit %s\r\n' \
+    "$token" "$lines" "$token" "$token" "${FAKE_QEMU#exit:}" > "$console"
+fi
+# wait, unlike sleep, is cut short by SIGTERM. The child doesn't get descriptor 9, the VM lock, which
+# would outlive this process for a moment. It ends by itself once this script is gone (killed with
+# SIGKILL, say), so that none is left orphaned.
+while kill -0 "$FAKE_TEST_PID" 2>/dev/null; do sleep 0.1 9>&- & wait $!; done
+EOF
+# Fakes of ssh and scp for the persistent VM: they run the remote commands on the Mac, with deploy
+# directories under $FAKE_DIR/remote instead of QNX's /tmp. FAKE_SSH=down makes every connection fail,
+# FAKE_SSH_REFUSE=<n> makes the first n connections fail as an overloaded sshd does, and a deployed
+# file named prog becomes $FAKE_DIR/fake-prog, a script standing in for the QNX program.
+cat > "$tmp/bin/ssh" <<'EOF'
+#!/bin/bash
+echo "$*" >> "$FAKE_DIR/ssh-raw"
+args=() forward=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -p | -i | -o | -F | -L) shift 2 ;;
+    -N) forward=1; shift ;;
+    -T | -t | -tt | -n) shift ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+remote="${args[*]:1}"
+echo "ssh ${args[0]:-} $remote" >> "$FAKE_DIR/ssh-log"
+if [[ "${FAKE_SSH:-up}" == down ]]; then
+  echo "ssh: connect to host 127.0.0.1 port 22: Connection refused" >&2
+  exit 255
+fi
+refused="$(cat "$FAKE_DIR/refused" 2>/dev/null || echo 0)"
+if [[ "$refused" -lt "${FAKE_SSH_REFUSE:-0}" ]]; then
+  echo $((refused + 1)) > "$FAKE_DIR/refused"
+  echo "kex_exchange_identification: read: Connection reset by peer" >&2
+  exit 255
+fi
+[[ "$forward" == 0 ]] || { trap 'exit 0' TERM; while :; do sleep 0.05 & wait $!; done; }
+[[ "$remote" == true || -z "$remote" ]] && exit 0
+case "$remote" in
+  *"shutdown -S reboot"*)
+    [[ "${FAKE_SHUTDOWN_HANGS:-0}" == 1 ]] || kill "$(cat "$FAKE_DIR/qemu-pid")" 2>/dev/null
+    echo "Connection to 127.0.0.1 closed by remote host." >&2
+    exit 255 ;;
+esac
+remote="${remote//\/tmp\/qnx-mac-/$FAKE_DIR/remote/qnx-mac-}"
+exec perl -MPOSIX -e 'POSIX::setsid(); exec "/bin/sh", "-c", $ARGV[0]' "$remote"
+EOF
+cat > "$tmp/bin/scp" <<'EOF'
+#!/bin/bash
+files=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -P | -i | -o | -F) shift 2 ;;
+    -O | -q | -r | -p) shift ;;
+    *) files+=("$1"); shift ;;
+  esac
+done
+echo "scp ${files[*]}" >> "$FAKE_DIR/ssh-log"
+if [[ "${FAKE_SSH:-up}" == down ]]; then echo "lost connection" >&2; exit 255; fi
+refused="$(cat "$FAKE_DIR/refused" 2>/dev/null || echo 0)"
+if [[ "$refused" -lt "${FAKE_SSH_REFUSE:-0}" ]]; then
+  echo $((refused + 1)) > "$FAKE_DIR/refused"
+  echo "kex_exchange_identification: read: Connection reset by peer" >&2
+  exit 255
+fi
+src="${files[0]}"
+dest="${files[1]#*:}"
+dest="${dest/#\/tmp\/qnx-mac-/$FAKE_DIR/remote/qnx-mac-}"
+mkdir -p "$(dirname "$dest")"
+cp -R "$src" "$dest"
+if [[ -f "$dest/prog" ]]; then cp "$FAKE_DIR/fake-prog" "$dest/prog"; chmod 755 "$dest/prog"; fi
+EOF
+cat > "$tmp/fake-prog" <<'EOF'
+#!/bin/bash
+# FAKE_PROG: args, exit:<n>, streams, bytes, sleep, cwd, lines
+case "${FAKE_PROG:-exit:0}" in
+  args) for a in "$@"; do printf '[%s]\n' "$a"; done ;;
+  exit:*) exit "${FAKE_PROG#exit:}" ;;
+  streams) echo "to stdout"; echo "to stderr" >&2; exit 3 ;;
+  bytes) printf 'a\377\001b\n' ;;
+  sleep) echo "$$" > "$FAKE_DIR/fake-prog-pid"; echo waiting; sleep 120 ;;
+  cwd) pwd ;;
+  libpath) printf '%s\n%s\n' "$PWD" "$LD_LIBRARY_PATH" ;;
+  lines) for ((i = 1; i <= 400; i++)); do echo "line $i"; done ;;
+esac
+EOF
+chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog"
+
+mkdir -p "$tmp/remote" "$tmp/sysroot"
+echo target > "$tmp/sysroot/libc.so"
+export PATH="$tmp/bin:$PATH" FAKE_DIR="$tmp" FAKE_QEMU=die FAKE_TEST_PID=$$
+home="$tmp/home"
+qm() { QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot" "$qnx_mac" "$@" > "$tmp/out" 2>/dev/null; }
+
+# interrupted <signal> <name> <file|pgrep:<pattern>> <qnx-mac arguments...>: runs qnx-mac in the
+# background, sends it the signal once the file exists or a process matches, and writes its result. SIGINT
+# needs perl to undo the SIG_IGN that bash gives a background command.
+interrupted() {
+  local signal="$1" name="$2" ready="$3"
+  shift 3
+  QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot" perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' \
+    "$qnx_mac" "$@" > "$tmp/out" 2>/dev/null &
+  local pid=$!
+  for _ in $(seq 1 100); do
+    if [[ "$ready" == pgrep:* ]]; then pgrep -f "${ready#pgrep:}" >/dev/null && break; else [[ -e "$ready" ]] && break; fi
+    sleep 0.1
+  done
+  sleep 0.5
+  kill -"$signal" "$pid"
+  wait "$pid"
+  write "$name" "$tmp/out"
+}
+
+FAKE_QEMU=exit:0 qm run --json "$tmp/prog" one "two words"
+write run-one-shot-exit "$tmp/out"
+FAKE_QEMU=exit:139 qm run --json "$tmp/prog"
+write run-one-shot-signal "$tmp/out"
+FAKE_QEMU=die qm run --json "$tmp/prog"
+write run-one-shot-qemu-stopped "$tmp/out"
+FAKE_QEMU=hang qm run --json --timeout 1 "$tmp/prog"
+write run-one-shot-timeout "$tmp/out"
+qm run --json --bogus "$tmp/prog"
+write run-refused "$tmp/out"
+# --max-output: short output whole, then 200 lines cut to 512 bytes.
+FAKE_QEMU=exit:0 qm run --json --max-output 256 "$tmp/prog"
+write run-one-shot-max-output-whole "$tmp/out"
+FAKE_QEMU=exit:0 FAKE_QEMU_LINES=200 qm run --json --max-output 512 "$tmp/prog"
+write run-one-shot-max-output-cut "$tmp/out"
+FAKE_QEMU=hang interrupted TERM run-one-shot-interrupted "pgrep:watch-console.pl $home/" run --json "$tmp/prog"
+
+qm vm status --json
+write vm-status-stopped "$tmp/out"
+qm vm stop --json
+write vm-stop-not-running "$tmp/out"
+FAKE_QEMU=hang FAKE_SSH=down interrupted TERM vm-start-interrupted "$home/vm/persistent/state" vm start --json
+rm -rf "$home/vm/persistent"    # so that the next start builds the image again
+FAKE_QEMU=hang qm vm start --json
+write vm-start "$tmp/out"
+FAKE_QEMU=hang qm vm start --json
+write vm-start-already-running "$tmp/out"
+FAKE_SSH=up qm vm status --json
+write vm-status-running "$tmp/out"
+FAKE_SSH=down qm vm status --json
+write vm-status-unhealthy "$tmp/out"
+FAKE_PROG=streams qm run --json "$tmp/prog"
+write run-persistent-exit "$tmp/out"
+FAKE_PROG="sleep" qm run --json --timeout 1 "$tmp/prog"
+write run-persistent-timeout "$tmp/out"
+FAKE_PROG=lines qm run --json --max-output 1024 "$tmp/prog"
+write run-persistent-max-output "$tmp/out"
+rm -f "$tmp/fake-prog-pid"
+FAKE_PROG="sleep" interrupted INT run-persistent-interrupted "$tmp/fake-prog-pid" run --json "$tmp/prog"
+rm -f "$tmp/fake-prog-pid"
+FAKE_PROG="sleep" interrupted HUP run-persistent-hangup "$tmp/fake-prog-pid" run --json "$tmp/prog"
+FAKE_SHUTDOWN_HANGS=0 qm vm stop --json
+write vm-stop "$tmp/out"
+PATH="/usr/bin:/bin" qm vm start --json
+write vm-start-failed "$tmp/out"
+
+# Every file here is one this script writes: a golden left from an old case is a mistake.
+for file in "$golden"/*.json; do
+  name="$(basename "$file")"
+  [[ " ${written[*]} " == *" $name "* ]] || { echo "FAIL: $name isn't written by this script any more; remove it"; exit 1; }
+done
+if [[ -n "$(cd "$root" && git status --porcelain -- mcp/tests/golden)" ]]; then
+  echo "FAIL: the goldens differ from what git has; check the change and commit them with it:"
+  (cd "$root" && git status --short -- mcp/tests/golden && git diff --stat -- mcp/tests/golden)
+  exit 1
+fi
+echo "all ${#written[@]} goldens match"

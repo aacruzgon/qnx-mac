@@ -11,9 +11,11 @@
 # error, write its own process id to <remote dir>/.qnx-mac-shell and the program's, which leads a
 # process group of its own, to <remote dir>/.qnx-mac-pid. Just before it gives its result,
 # vm-run.pl creates <run dir>/result, so that qnx-mac can tell when it was killed before that.
+# With json 1, QNX_MAC_RUN_MAX_OUTPUT, if set, bounds each output field (qnx-mac run --max-output).
 # Exit status: the program's, or 124 (timeout: the program is killed, the VM stays up), 125 (QEMU
 # stopped), 126 (qnx-mac couldn't run the program), or 130, 143 or 129 (interrupted by SIGINT,
-# SIGTERM or SIGHUP: the program is killed). If the process that started it dies, it kills the
+# SIGTERM or SIGHUP: the program is killed), or 141 (standard output closed, its reader gone: the
+# run stops at the first write that fails, or the result couldn't be printed). If the process that started it dies, it kills the
 # program and exits without a result, since nobody is left to read one.
 use strict;
 use warnings;
@@ -40,7 +42,9 @@ $SIG{__DIE__} = sub {
 };
 
 # A signal is only noted here; the loops below then stop the program on QNX and report it.
-my %signal_status = (INT => 130, TERM => 143, HUP => 129);
+# SIGPIPE, from a write to a standard output whose reader is gone, is taken as an interrupt too:
+# the run stops at the first write that fails, with 141.
+my %signal_status = (INT => 130, TERM => 143, HUP => 129, PIPE => 141);
 my $interrupted;
 for my $name (keys %signal_status) {
     $SIG{$name} = sub { $interrupted //= $name };
@@ -60,7 +64,9 @@ my $deploy_started = time;
 # Sets the result for a run cut short by a signal (or by the parent's death, which reports nothing).
 sub interrupted_failure {
     $status = $signal_status{$interrupted // 'TERM'};
-    $failure = !defined $interrupted || $interrupted eq 'INT' ? 'interrupted' : "interrupted by SIG$interrupted";
+    $failure = !defined $interrupted || $interrupted eq 'INT' ? 'interrupted'
+             : $interrupted eq 'PIPE' ? 'standard output was closed, so the run was stopped'
+             : "interrupted by SIG$interrupted";
 }
 
 sub ssh_argv { return ('ssh', '-p', $port, '-T', @ssh_options, $host, @_); }
@@ -321,7 +327,7 @@ if ($mode eq 'stop') {
     stop_remote_program();
     exit 0;
 }
-$spool = RunResult::Spool->new($run_dir) if $json;
+$spool = RunResult::Spool->new($run_dir, RunResult::max_output()) if $json;
 if (deploy()) {
     run_program();
 } elsif (!defined $status) {
@@ -366,4 +372,7 @@ if ($json) {
     printf STDERR "qnx-mac: exit status %d%s after %.1fs\n", $status,
         defined $signal ? " (probably $signal)" : '', $end - $program_started;
 }
-exit $status;
+# A result its reader didn't take (gone before it was printed) is 141, as SIGPIPE gives, unless
+# the run was interrupted first.
+close(STDOUT) or !$!{EPIPE} or $interrupted //= 'PIPE';
+exit(($interrupted // '') eq 'PIPE' ? $signal_status{PIPE} : $status);

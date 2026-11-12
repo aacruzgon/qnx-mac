@@ -13,7 +13,7 @@ runs QNX.
 
 | Path | What it is |
 | --- | --- |
-| `bin/qnx-mac` | The CLI: `doctor`, `setup`, `build`, `run`, `vm`, `debug`, `editor`, `container`, `env` |
+| `bin/qnx-mac` | The CLI: `doctor`, `setup`, `build`, `run`, `vm`, `debug`, `editor`, `mcp`, `container`, `env` |
 | `bin/qnx-gdb` | Symlink to `libexec/qnx-mac/qnx-gdb`, what an editor runs as GDB; it runs `qnx-mac debug --interpreter` |
 | `bin/qnx-clang`, `bin/qnx-clang++` | Symlinks to `libexec/qnx-mac/qnx-clang`, the gcc-style compiler driver (mode from the name) |
 | `bin/qnx-{ar,ranlib,strip,nm,objcopy,objdump,readelf}` | Symlinks to `libexec/qnx-mac/qnx-llvm-tool`, which runs the LLVM tool |
@@ -29,11 +29,15 @@ runs QNX.
 | `container/gdb-session.sh` | Runs GDB in the container for `qnx-mac debug`, after finding the host name that reaches the Mac |
 | `container/gdb-hint.py` | GDB's Python at GDB's own prompt: after the program was resumed and GDB gave the prompt back with no stop, a `qnx-mac:` line on which thread to select when a thread ended |
 | `libexec/qnx-mac/RunResult.pm` | Code shared by the two `run` back ends: JSON escaping, signal names, and the files that hold a program's output until the result is printed |
+| `tests/mcp-golden.sh`, `tests/mcp-cli.sh` | Write `mcp/tests/golden/` from the real `bin/qnx-mac` with fakes; test `qnx-mac mcp` with a fake cargo |
 | `tests/` | Test scripts, the programs that run on QNX (`gonogo.c`, `gonogo.cpp`, `gonogo-shared.*`, `gonogo-atomic.c`, `sockets.c`, `vm-probe.c`, `debug/`), and `fake-docker` |
 | `tests/editor/` | Programs that `tests/editor.sh` checks with clangd: a pulse, a resource manager, ABI checks |
 | `tests/cmake/` | The project `tests/cmake.sh` builds with the toolchain file |
 | `examples/hello/` | A small program and Makefile |
 | `skills/qnx-mac/` | The Agent Skill for using qnx-mac; `.claude/skills/` and `.agents/skills/` link to it |
+| `mcp/` | The MCP server (`qnx-mac-mcp`), a Rust crate that `qnx-mac mcp` builds and runs; `mcp/tests/fake-qnx-mac` is the stand-in its tests drive it with, `mcp/tests/golden/` the JSON of the real `bin/qnx-mac` |
+| `docs/mcp.md` | The MCP server's design: protocol, clients, tools, debug sessions, tests |
+| `docs/rust-style.md` | The house style for Rust code, with the crate's lint table and checks |
 
 For clangd in your editor while working on this repository, run `bin/qnx-mac editor` at its root
 once. The `.clangd` it writes holds paths to your target files, so `.gitignore` keeps it out.
@@ -67,17 +71,21 @@ Run these before you finish a change. All take a few seconds except `target-test
 
 ```sh
 shellcheck bin/qnx-mac libexec/qnx-mac/qnx-clang libexec/qnx-mac/qnx-llvm-tool libexec/qnx-mac/qnx-gdb \
-  libexec/qnx-mac/config.sh container/*.sh tests/*.sh
+  libexec/qnx-mac/config.sh container/*.sh tests/*.sh mcp/tests/clients/*.sh
 perl -c libexec/qnx-mac/watch-console.pl
 perl -c libexec/qnx-mac/vm-run.pl
 perl -c libexec/qnx-mac/debug-sources.pl
 perl -c libexec/qnx-mac/debug-input.pl
+perl -c mcp/tests/fake-qnx-mac
+perl -c mcp/tests/mi/record-qnx-mac
 /bin/bash tests/driver-args.sh   # driver argument handling; needs LLVM and the target files
 /bin/bash tests/cli.sh           # setup, build, container with a fake docker
 /bin/bash tests/run-host.sh      # qnx-mac run and vm with fake docker, QEMU, ssh and scp
 /bin/bash tests/editor.sh        # qnx-mac editor: clangd --check finds no errors; needs the target files
 /bin/bash tests/debug-host.sh    # qnx-mac debug with fake docker, QEMU and ssh; needs LLVM and the target files
 /bin/bash tests/cmake.sh         # the CMake toolchain file; skipped if cmake isn't installed
+/bin/bash tests/mcp-cli.sh       # qnx-mac mcp build, serve and install, with a fake cargo
+/bin/bash tests/mcp-golden.sh    # qnx-mac's JSON for the MCP server: fails if mcp/tests/golden changed; needs LLVM and the target files
 ```
 
 These need the installed SDP (`bin/qnx-mac doctor` shows all `ok`). Run them when you change the
@@ -89,6 +97,24 @@ drivers, `qnx-mac run`, the container or the image:
 /bin/bash tests/vm-tests.sh      # the persistent VM on real QNX: deploys, timeouts, vm shell; a minute or two
 /bin/bash tests/debug-tests.sh   # qnx-mac debug on real QNX: GDB, attach, core, MI and DAP, cleanup; a few minutes
 make -C examples/hello && bin/qnx-mac run examples/hello/hello
+```
+
+For the Rust code in `mcp/`, run these in `mcp/` whenever you change it; the
+reasons are in [docs/rust-style.md](docs/rust-style.md#checks). None of them needs
+QNX.
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets --all-features --locked -- -D warnings
+cargo test --locked                          # unit tests, fake qnx-mac, MCP client test
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
+cargo +1.92 check --all-targets --locked     # the oldest supported Rust; skip if not installed
+```
+
+With the installed SDP, when you change `mcp/` or anything it calls (`run`, `vm`, `debug`):
+
+```sh
+QNX_MAC_MCP_E2E=1 cargo test --locked --test e2e -- --test-threads=1   # in mcp/; a few minutes, one VM
 ```
 
 Only one QNX virtual machine runs at a time, per `QNX_MAC_HOME`. If `qnx-mac run` says the VM is
@@ -108,7 +134,9 @@ bug gets a case in the matching test script. Check that the case fails without t
 - `qnx-mac run` exits with the program's status, or 124 (timeout), 125 (QEMU stopped) or 126
   (qnx-mac couldn't run the program), in a one-shot boot and in a persistent VM alike. Keep those
   three meanings. SIGINT, SIGTERM and SIGHUP give 130, 143 and 129, after the program has been
-  stopped (on QNX too), with exactly one JSON result. The helpers run in the background so that
+  stopped (on QNX too), with exactly one JSON result. A standard output whose reader is gone gives
+  141, as SIGPIPE would: at the first write that fails without `--json` (the program is stopped),
+  or when the result can't be printed with it. The helpers run in the background so that
   the traps run at once (`run_wait`); don't put redirections on a function call whose command may
   outlive it, since bash 3.2 lets the command inherit the descriptors they replace.
 - The persistent VM's state is `$QNX_MAC_HOME/vm/persistent/state`, one `key=value` per line (`state`:
@@ -123,6 +151,10 @@ bug gets a case in the matching test script. Check that the case fails without t
   VM stays up. Under `--interpreter`, standard output belongs to the protocol: no progress on it.
   `pdebug` gives the first client root on QNX, so its port is never opened on the Mac: GDB reaches it
   with `target qnx | ssh -W` from its own container, with the VM's key mounted read-only.
+- The MCP server's tool names, parameters and output fields are an interface, like `--json`: add
+  rather than rename or remove, and update [docs/mcp.md](docs/mcp.md) in the same change. The server
+  reads `bin/qnx-mac`'s `--json` output, so a change to that output updates the golden files in
+  `mcp/tests/golden/` too.
 - `qnx-mac editor` takes the compile flags from `qnx-clang --print-compile-flags`, so a flag added to
   the driver reaches editors without other changes; users run `qnx-mac editor --force` again to
   pick it up. Keep that mode printing every flag the driver compiles with.
