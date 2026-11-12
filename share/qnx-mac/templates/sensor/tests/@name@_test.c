@@ -1,0 +1,149 @@
+// The test of the @name@ server, run on QNX by ctest (through qnx-mac run). It needs no hardware:
+// it opens a pseudo-terminal, a pair of devices in which what is written to one end (the "master")
+// arrives at the other as if a serial device had sent it, and has the server read the other end.
+// Then it writes lines the way a board would and reads /dev/@name@-test-<pid> as a client would.
+// It prints one "ok" or "not ok" line per check and exits with the number of failures.
+//
+//   qnx-mac run --file build/@name@ build/@name@_test
+#include <devctl.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <libgen.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "@name@.h"
+
+extern char **environ;
+static int failures;
+static char path[64];
+static int board;  // the pseudo-terminal's master: what the test writes here, the server reads
+static size_t sent;
+
+static void check(int ok, const char *what) {
+    printf("%s - %s\n", ok ? "ok" : "not ok", what);
+    if (!ok) failures++;
+}
+
+static void sleep_ms(long ms) {
+    struct timespec t = {ms / 1000, (ms % 1000) * 1000000L};
+    nanosleep(&t, NULL);
+}
+
+// Sends bytes as the board would.
+static void board_sends(const char *text) {
+    size_t n = strlen(text);
+    if (write(board, text, n) == (ssize_t)n) sent += n;
+}
+
+// What one open() and read() of the device give, as a string.
+static const char *reading(void) {
+    static char buf[512];
+    buf[0] = '\0';
+    int fd = open(path, O_RDONLY);
+    if (fd == -1) return "(open failed)";
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    buf[n > 0 ? n : 0] = '\0';
+    return buf;
+}
+
+// Waits up to five seconds for the device to serve the reading expected.
+static int serves(const char *expected) {
+    for (int i = 0; i < 100; i++) {
+        if (strcmp(reading(), expected) == 0) return 1;
+        sleep_ms(50);
+    }
+    fprintf(stderr, "@name@_test: expected \"%s\", the device serves \"%s\"\n", expected, reading());
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    (void)argc;
+    snprintf(path, sizeof path, "/dev/@name@-test-%d", (int)getpid());
+    char self[1024], server[1100];
+    snprintf(self, sizeof self, "%s", argv[0]);
+    snprintf(server, sizeof server, "%s/@name@", dirname(self));
+
+    board = posix_openpt(O_RDWR | O_NOCTTY);
+    char *port = board == -1 || grantpt(board) == -1 || unlockpt(board) == -1 ? NULL : ptsname(board);
+    check(port != NULL, "a pseudo-terminal stands in for the board");
+    if (port == NULL) return 1;
+
+    // A line the board sent before the server started: the server must drop it, not serve it. The
+    // test holds the other end open meanwhile, as a serial port's driver would: with no one there, a
+    // write to the master would wait.
+    int held = open(port, O_RDWR | O_NOCTTY);
+    const char *stale = "t=-99.9\n";
+    if (held == -1 || write(board, stale, strlen(stale)) != (ssize_t)strlen(stale)) perror("@name@_test: a stale line");
+
+    pid_t pid;
+    char *server_argv[] = {server, "-d", port, "-p", path, NULL};
+    int e = posix_spawn(&pid, server, NULL, NULL, server_argv, environ);
+    check(e == 0, "the server starts");
+    if (e != 0) {
+        fprintf(stderr, "@name@_test: %s: %s\n", server, strerror(e));
+        return 1;
+    }
+    struct stat st;
+    int up = 0;
+    for (int i = 0; i < 100 && !(up = stat(path, &st) == 0); i++) sleep_ms(50);
+    check(up, "the device appears");
+    sleep_ms(200);
+    check(strcmp(reading(), "") == 0, "with no reading yet it reads as empty: what came before is dropped");
+
+    board_sends("t=21.5\r\n");
+    check(serves("t=21.5\n"), "a line becomes the reading, without its \\r");
+
+    board_sends("t=21.6\nt=21");
+    check(serves("t=21.6\n"), "the last complete line is the reading");
+    sleep_ms(200);
+    check(strcmp(reading(), "t=21.6\n") == 0, "half a line isn't a reading");
+    board_sends(".7\n");
+    check(serves("t=21.7\n"), "a line that arrives in parts is put together");
+
+    char longline[@NAME_C@_LINE_MAX + 50];
+    memset(longline, 'x', sizeof longline - 2);
+    longline[sizeof longline - 2] = '\n';
+    longline[sizeof longline - 1] = '\0';
+    board_sends(longline);
+    board_sends("\r\n\n");
+    board_sends("t=22.0\n");
+    check(serves("t=22.0\n"), "a line too long and blank lines are skipped");
+
+    int fd = open(path, O_RDONLY);
+    char buf[64];
+    ssize_t first = fd == -1 ? -1 : read(fd, buf, sizeof buf);
+    ssize_t second = fd == -1 ? -1 : read(fd, buf, sizeof buf);
+    check(first == 7 && second == 0, "each open() reads one reading, then end of file");
+    struct @name_c@_stats stats;
+    e = fd == -1 ? -1 : devctl(fd, DCMD_@NAME_C@_GET_STATS, &stats, sizeof stats, NULL);
+    check(e == EOK && stats.lines == 4 && stats.dropped == 1 && stats.bytes == sent,
+          "DCMD_@NAME_C@_GET_STATS counts lines, dropped lines and bytes");
+    if (e == EOK) {
+        printf("# lines %u, dropped %u, bytes %llu (sent %zu), reopens %u\n", stats.lines, stats.dropped,
+               (unsigned long long)stats.bytes, sent, stats.reopens);
+    }
+    check(fd != -1 && devctl(fd, __DION(_DCMD_MISC, 0x7f), NULL, 0, NULL) == ENOTTY, "an unknown command gives ENOTTY");
+    if (fd != -1) close(fd);
+
+    kill(pid, SIGTERM);
+    int status;
+    check(waitpid(pid, &status, 0) == pid, "the server stops");
+    // The process manager takes the path away once the server has ended, which can be a moment
+    // after waitpid() returns.
+    int gone = 0;
+    for (int i = 0; i < 100 && !(gone = stat(path, &st) == -1 && errno == ENOENT); i++) sleep_ms(50);
+    check(gone, "the device goes away with its server");
+    close(board);
+    if (held != -1) close(held);
+    printf("@name@_test: %d failure%s\n", failures, failures == 1 ? "" : "s");
+    return failures;
+}
