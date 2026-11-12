@@ -500,15 +500,26 @@ echo "     pid Arguments"
 [ -z "$FAKE_DUMPER" ] || echo "  $(cat "$FAKE_DIR/old-dumper-pid") $FAKE_DUMPER "
 echo "  4242 sshd -f x "
 EOF2
-# shellcheck disable=SC2016  # expanded by the stand-in
-printf '#!/bin/sh\necho "$*" > "$FAKE_DIR/new-dumper"\n' > "$tmp/dumper-bin/dumper"
-printf '#!/bin/sh\nexit 0\n' > "$tmp/dumper-bin/waitfor"
+# The stand-in dumper records its options, and starts (/proc/dumper appears) unless FAKE_DUMPER_REJECT
+# says to refuse -H, as a dumper that doesn't know it would.
+cat > "$tmp/dumper-bin/dumper" <<'EOF2'
+#!/bin/sh
+echo "$*" >> "$FAKE_DIR/new-dumper"
+case " $* " in (*" -H "*) [ -z "$FAKE_DUMPER_REJECT" ] || exit 1 ;; esac
+touch "$FAKE_DIR/dumper-up"
+EOF2
+cat > "$tmp/dumper-bin/waitfor" <<'EOF2'
+#!/bin/sh
+i=0
+while [ ! -e "$FAKE_DIR/dumper-up" ] && [ $i -lt 10 ]; do sleep 0.1; i=$((i + 1)); done
+[ -e "$FAKE_DIR/dumper-up" ]
+EOF2
 chmod +x "$tmp/dumper-bin/"*
 dumper_restart() {
-  rm -f "$tmp/new-dumper"
+  rm -f "$tmp/new-dumper" "$tmp/dumper-up"
   # Not a job of this shell's, which would report it killed.
   (sleep 30 >/dev/null 2>&1 & echo $! > "$tmp/old-dumper-pid")
-  FAKE_DUMPER="$1" PATH="$tmp/dumper-bin:$PATH" /bin/sh "$home/vm/image-files/dumper.sh"
+  FAKE_DUMPER="$1" PATH="$tmp/dumper-bin:$PATH" /bin/sh "$home/vm/image-files/dumper.sh" 2>"$tmp/dumper-err"
   sleep 0.2
   local old
   old="$(cat "$tmp/old-dumper-pid")"
@@ -524,6 +535,10 @@ check "dumper restart: a missing -d is added" "-U 30:30 -d /data/var/dumper -I -
   "$(dumper_restart "dumper -U 30:30")"
 check "dumper restart: no dumper running starts one" "-U 30:30 -d /data/var/dumper -M 1000 -D cores -I -H 128M" \
   "$(dumper_restart "" | grep -v 'old dumper')"
+# A dumper that refuses the options: the image's own dumper runs again, and the console says why.
+check "dumper restart refused: the image's options again" "$(printf '%s\n' "-U 30:30 -d /data/var/dumper -I -H 128M" "-U 30:30 -d /data/var/dumper")" \
+  "$(FAKE_DUMPER_REJECT=1 dumper_restart "dumper -U 30:30 -d /data/var/dumper")"
+check "dumper restart refused: the console says so" 1 "$(grep -c "^qnx-mac: dumper didn't start with -U 30:30 -d /data/var/dumper -I -H 128M; it runs with the image's own options again" "$tmp/dumper-err")"
 
 # --env: the variables reach the program as given, whatever the characters, and change nothing for the
 # shell that reports its status. The scripts run here with a stand-in that prints them.

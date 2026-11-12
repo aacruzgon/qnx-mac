@@ -638,6 +638,7 @@ found=\$(pidin -p dumper -F '%a %A' 2>/dev/null | while read -r pid command opti
 done)
 pid=\${found%% *}
 options=\${found#* }
+image_options=\$options
 [ -n "\$found" ] || options='-U 30:30 -d $VM_CORE_DIR -M 1000 -D cores'
 case " \$options " in (*" -d"*) ;; (*) options="\$options -d $VM_CORE_DIR" ;; esac
 case " \$options " in (*" -I "*) ;; (*) options="\$options -I" ;; esac
@@ -648,7 +649,16 @@ if [ -n "\$found" ]; then
   while kill -0 "\$pid" 2>/dev/null && [ \$i -lt 50 ]; do sleep 0.1; i=\$((i + 1)); done
 fi
 dumper \$options </dev/null >/dev/null 2>&1 &
-waitfor /proc/dumper 5 >/dev/null 2>&1
+waitfor /proc/dumper 5 >/dev/null 2>&1 && exit 0
+# A dumper that refuses the options (a later SDP's, say) mustn't leave QNX with none: the image's own
+# starts again, and the console says so.
+if [ -n "\$found" ]; then
+  echo "qnx-mac: dumper didn't start with \$options; it runs with the image's own options again, so qnx-mac can't find crashes' core files" >&2
+  dumper \$image_options </dev/null >/dev/null 2>&1 &
+  waitfor /proc/dumper 5 >/dev/null 2>&1 && exit 0
+fi
+echo "qnx-mac: dumper isn't running: crashes leave no core files" >&2
+exit 1
 EOF
 }
 
