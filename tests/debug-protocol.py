@@ -9,10 +9,12 @@ Usage: debug-protocol.py <mi2|dap> <qnx-mac> <program> <source file> <line> [qnx
 vscode replays what VS Code's C/C++ extension sends with the configuration in launch.json, as
 qnx-mac editor --vscode writes it: it starts the miDebuggerPath (bin/qnx-gdb) with the arguments MIEngine
 gives it and sends MIEngine's launch commands, which depend on that configuration. They are taken from
-MIEngine's source, github.com/microsoft/MIEngine at commit 79558558 (2026-10-23, version 18.10):
-LocalTransport.cs and LaunchOptions.cs (the command line), DebuggedProcess.cs GetInitializeCommands
-and ResumeFromLaunch (the launch steps), Debugger.cs CmdBreakInternal and CmdTerminate (pause and stop),
-and MICommandFactory.cs (the commands after a stop). The program is ${workspaceFolder}/${input:qnxProgram}.
+MIEngine's source, github.com/microsoft/MIEngine at commit d8bfd113 (2026-09-22), the one built into
+version 18.10.10922.1, which C/C++ extension 1.35.6 ships: LocalTransport.cs and LaunchOptions.cs (the
+command line and the architecture), DebuggedProcess.cs GetInitializeCommands and ResumeFromLaunch (the
+launch steps), Debugger.cs SetTargetArch, CmdBreakInternal and CmdTerminate (the architecture, pause and
+stop) and MICommandFactory.cs (the commands after a stop). The program is
+${workspaceFolder}/${input:qnxProgram}.
 """
 import json
 import os
@@ -97,6 +99,18 @@ if mode == "vscode":
     if os.path.exists(os.path.join(cwd, ".gdbinit")):
         command_line += ["-x", os.path.join(cwd, ".gdbinit")]
     result["command_line"] = command_line[1:]
+    # LaunchOptions.ConvertTargetArchitectureAttribute: the names targetArchitecture may have. Any other
+    # fails the launch before GDB starts; none leaves the architecture unknown.
+    ARCHITECTURES = {"x86": "X86", "arm": "ARM", "mips": "Mips", "x64": "X64", "x86_64": "X64", "amd64": "X64", "arm64": "ARM64"}
+    architecture = config.get("targetArchitecture")
+    if architecture is not None and not architecture.strip():
+        architecture = None
+    if architecture is not None:
+        architecture = ARCHITECTURES.get(architecture.lower())
+        if architecture is None:
+            print(json.dumps({"mode": mode, "failures": [f"Unknown target architecture '{config['targetArchitecture']}'"]}, indent=2))
+            sys.exit(1)
+    result["architecture"] = architecture
 else:
     command_line = [qnx_mac, "debug", "--interpreter", mode, *extra, program, *([pause_arg] if pause_arg else []), *extra_args]
 
@@ -278,7 +292,18 @@ if mode in ("mi2", "vscode"):
         # GdbMICommandFactory.EnableTargetAsyncOption.
         if "^error" in mi("-gdb-set mi-async on", ignore=True):
             mi("-gdb-set target-async on", ignore=True)
-        # DebuggedProcess.GetInitializeCommands, for GDB.
+        # DebuggedProcess.GetInitializeCommands, for GDB. It makes the whole list before sending any of
+        # it, and with custom launch steps it doesn't ask GDB for the architecture ("show architecture")
+        # but calls Debugger.SetTargetArch with the configuration's, which throws for none: the extension
+        # ends the session here, as VS Code 1.145 did with "ERROR: Unable to start debugging. Specified
+        # argument was out of the range of valid values. (Parameter 'arch')".
+        if config.get("customLaunchSetupCommands"):
+            if architecture is None:
+                fail("no targetArchitecture: MIEngine fails the launch: Specified argument was out of the range of valid values. (Parameter 'arch')")
+                finish()
+            if architecture != "ARM64":
+                # It would read instructions and pointers with the wrong sizes.
+                fail(f"targetArchitecture is {architecture}, not QNX's aarch64le (arm64)")
         for entry in config.get("setupCommands", []):
             launch_command(entry)
         mi('-interpreter-exec console "set pagination off"')

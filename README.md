@@ -364,11 +364,24 @@ Breakpoints, stepping, variables, watches and Stop work. The path you give is pa
 in `miDebuggerArgs`, for example `"\"${workspaceFolder}/${input:qnxProgram}\" one two"`; VS Code's
 `args` key isn't used, because the extension's own launch steps, which would pass it, are replaced
 by one harmless command (`customLaunchSetupCommands`): GDB is already connected and has the program
-loaded. The extension may warn that the debugger `qnx-gdb` isn't signed; it is a shell script,
-and the note is harmless. The Pause button stops the program, and a breakpoint added while the
-program runs takes effect without leaving it stopped. (GDB reports a program it stopped as having
-received signal 0, because of how `pdebug` reports it; the extension would take that for a signal
-the program got, so `qnx-mac debug` reports it as `SIGINT`, the pause the extension asked for.)
+loaded. The configuration names `"targetArchitecture": "arm64"`, the program's architecture
+(QNX's aarch64le, not the Mac's): without its own launch steps the extension doesn't ask GDB, and
+without that key it stops at once with "Unable to start debugging. Specified argument was out of
+the range of valid values. (Parameter 'arch')". Run `qnx-mac editor --vscode` again to update a
+`launch.json` it wrote before; add the key yourself to a configuration of your own.
+
+On macOS the extension checks that the GDB it starts is code-signed (`codesign --display`), and
+`qnx-gdb` is a shell script, so the Debug Console starts with "WARNING: Debugger executable
+'…/bin/qnx-gdb' is not signed. As a result, debugging may not work properly." It is only a message:
+no dialog, and nothing is blocked. It is meant for a GDB that debugs Mac programs, which macOS
+allows only when signed; this GDB runs in a container and debugs a program on QNX. If the launch
+fails for another reason, the extension shows the warning with that error, so read past it to the
+error.
+
+The Pause button stops the program, and a breakpoint added while the program runs takes effect
+without leaving it stopped. (GDB reports a program it stopped as having received signal 0, because
+of how `pdebug` reports it; the extension would take that for a signal the program got, so
+`qnx-mac debug` reports it as `SIGINT`, the pause the extension asked for.)
 
 **Zed**: `qnx-mac editor --zed` writes `.zed/debug.json`, using Zed's GDB adapter. Replace `a.out` in
 `gdb_args` with your program's path; Zed has no prompt for that. Your program's arguments go after

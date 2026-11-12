@@ -232,6 +232,11 @@ printf 'echo a .gdbinit that is not for the container\n' >"$space/.gdbinit"
 python3 "$root/tests/debug-protocol.py" vscode "$out/launch.json" "$threads" "$space/threads.cpp" "$compute_line" >"$out/vscode.json" 2>&1
 check "VS Code: the launch, a breakpoint, stack, locals, a watch, a step and the end" 0 "$?"
 grep -q '"failures": \[\]' "$out/vscode.json" || sed 's/^/    /' "$out/vscode.json" | head -40
+# The replay fails as the extension does for a configuration without targetArchitecture.
+grep -v '"targetArchitecture"' "$out/launch.json" >"$out/launch-no-arch.json"
+python3 "$root/tests/debug-protocol.py" vscode "$out/launch-no-arch.json" "$threads" "$space/threads.cpp" "$compute_line" >"$out/vscode-no-arch.json" 2>&1
+check "VS Code: no targetArchitecture fails as the extension does" "1 Parameter 'arch'" \
+  "$? $(grep -o "Parameter 'arch'" "$out/vscode-no-arch.json")"
 QNX_MAC_TEST_PAUSE="wait" python3 "$root/tests/debug-protocol.py" vscode "$out/launch.json" "$threads" "$space/threads.cpp" "$compute_line" >"$out/pause-vscode.json" 2>&1
 check "VS Code: Pause, a breakpoint added while running, and Stop" 0 "$?"
 grep -q '"failures": \[\]' "$out/pause-vscode.json" || sed 's/^/    /' "$out/pause-vscode.json" | head -40

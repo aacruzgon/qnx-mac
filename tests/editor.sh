@@ -350,7 +350,8 @@ vscode_writes() {
 check "--vscode writes .vscode/settings.json and extensions.json" vscode_writes
 # The launch configuration: valid JSON with comments, the extension's debugger, the wrapper as GDB, the
 # program asked for at launch, and no launch steps of the extension's own: the custom launch steps
-# replace them, and must not be empty, since the extension ignores an empty list.
+# replace them, and must not be empty, since the extension ignores an empty list. With them, the extension
+# takes the architecture from targetArchitecture alone and won't start without it: QNX's aarch64le.
 vscode_launch_file() {
   # shellcheck disable=SC2016  # VS Code's own variables
   local program='${workspaceFolder}/${input:qnxProgram}' cfg
@@ -361,8 +362,8 @@ d = json.load(sys.stdin)
 c = d["configurations"][0]
 steps = c["customLaunchSetupCommands"]
 harmless = bool(steps) and all(s["text"].startswith("-gdb-set ") for s in steps)
-print(c["type"], c["request"], c["MIMode"], c["miDebuggerPath"], "custom-steps-" + ("harmless" if harmless else repr(steps)), c["stopAtEntry"], c["program"] , c["miDebuggerArgs"], c["miDebuggerServerAddress"], c["launchCompleteCommand"], [i["id"] for i in d["inputs"]])')"
-  [[ "$cfg" == "cppdbg launch gdb $root/bin/qnx-gdb custom-steps-harmless False $program \"$program\" qnx-mac exec-run ['qnxProgram']" ]] || { echo "configuration: $cfg"; return 1; }
+print(c["type"], c["request"], c["MIMode"], c["miDebuggerPath"], "custom-steps-" + ("harmless" if harmless else repr(steps)), c["stopAtEntry"], c["program"] , c["miDebuggerArgs"], c["miDebuggerServerAddress"], c["launchCompleteCommand"], c.get("targetArchitecture"), [i["id"] for i in d["inputs"]])')"
+  [[ "$cfg" == "cppdbg launch gdb $root/bin/qnx-gdb custom-steps-harmless False $program \"$program\" qnx-mac exec-run arm64 ['qnxProgram']" ]] || { echo "configuration: $cfg"; return 1; }
 }
 check "--vscode writes launch.json: cppdbg, the wrapper, the program prompted for" vscode_launch_file
 vscode_launch_settings_stay() {

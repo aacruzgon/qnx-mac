@@ -2268,7 +2268,10 @@ vscode_extensions() {
 # and runs its own steps anyway. The miDebuggerServerAddress is never connected to; naming one makes
 # the extension ask GDB to pause with -exec-interrupt, rather than by signalling the process id of a
 # QNX program as if it were on the Mac. With custom launch steps the extension doesn't pass VS Code's
-# "args" on, so the program's arguments go after it in miDebuggerArgs.
+# "args" on, so the program's arguments go after it in miDebuggerArgs. Nor does it ask GDB for the
+# architecture, as its own steps do ("show architecture"): it takes targetArchitecture as given, and
+# without one it gives up at once ("Specified argument was out of the range of valid values.
+# (Parameter 'arch')"). arm64 is the program's architecture, QNX's aarch64le, not the Mac's.
 vscode_launch() {
   # shellcheck disable=SC2016  # VS Code's own variables
   local wrapper program='${workspaceFolder}/${input:qnxProgram}'
@@ -2292,6 +2295,7 @@ vscode_launch() {
       "miDebuggerPath": $wrapper,
       "miDebuggerArgs": "\"$program\"",
       "miDebuggerServerAddress": "qnx-mac",
+      "targetArchitecture": "arm64",
       "customLaunchSetupCommands": [{"text": "-gdb-set confirm off"}],
       "launchCompleteCommand": "exec-run",
       "stopAtEntry": false
