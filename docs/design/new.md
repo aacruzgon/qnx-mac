@@ -1,6 +1,20 @@
 # `qnx-mac new`: project templates
 
-Status: design, with the resource manager template spiked end to end. Not implemented. Size:
+Status: **implemented**, with six templates (the five below and `sensor`, the owner's choice), the
+MCP tools and `tests/new.sh`; see README's "Starting a project". Where the implementation differs from
+this design:
+
+- No `CMakeUserPresets.json`: a user preset can't redefine the project's `qnx` preset, so the
+  preset's toolchain file is `cmake/qnx-mac.cmake`, which finds qnx-mac's from
+  `QNX_MAC_CMAKE_TOOLCHAIN`, from the ignored `cmake/qnx-mac.local.cmake` that `new` writes, or from
+  `qnx-mac` on `PATH`. The preset names no generator (CMake's default, or `CMAKE_GENERATOR`).
+- The `timer` template measures how late each tick arrives instead of `timer_getoverrun()`: QNX
+  queues pulses, so a timer that delivers them has no overruns (*Library: timer_getoverrun*).
+- `--list --json` and failures carry `ok`; a project's JSON adds `editor_error`.
+- The `sensor` template: a serial port read line by line, the latest line served by a resource
+  manager, tested through a pseudo-terminal.
+
+The design as written before the implementation follows. Size:
 **medium** (five templates, each with a test that runs on QNX, plus the command and its tests).
 
 `qnx-mac new <template> <name>` writes a small, working QNX project: CMake set up for qnx-mac, a

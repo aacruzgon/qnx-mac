@@ -82,6 +82,7 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac core list\|show\|debug\|pull\|rm\|export` | The core files that crashes left, kept on the Mac with the binary that crashed: where every thread was, GDB at the crash, and the store's upkeep. See [Crashes and core files](#crashes-and-core-files). |
 | `qnx-mac cargo [options] <cargo command> [args...]` | Runs cargo for Rust's `aarch64-unknown-qnx`: std built from the toolchain's `rust-src`, linked by `qnx-clang`, C code from the `cc` crate compiled by `qnx-clang`, and `cargo run`, `test` and `bench` running each program on QNX with `qnx-mac run`. `--json` prints one result, `--timeout`, `--env` and `--file` go to `qnx-mac run`, `--print-config` prints the same settings for plain cargo, and `--help` prints this command's usage. See [Rust](#rust). |
 | `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces an existing `.clangd`, `--headers c\|c++` says how to read `.h` files, `--print` prints the configuration and writes nothing, `--vscode` also writes VS Code's settings for it (see [VS Code](#vs-code)), and `--zed` writes a Zed debug configuration (see [Debugging](#debugging)). |
+| `qnx-mac new [options] <template> <name> [<dir>]` | Writes a QNX project from a template into `<dir>` (default `./<name>`): CMake with a `qnx` preset, clangd's and VS Code's files, a README, and tests that `ctest` runs on QNX. `--list` lists the templates; `--json` prints one result. See [Starting a project](#starting-a-project). |
 | `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
 | `qnx-mac mcp build\|serve\|install` | Builds the [MCP server](#the-mcp-server) for coding agents, runs it on standard input and output as MCP clients do, or adds it to a client's configuration (`install --client claude-code\|codex\|claude-desktop\|vscode\|zed`, building it first if needed). |
 | `qnx-mac env` | Prints exports for `PATH`, `CC`, `CXX`, `AR`, `RANLIB`, `STRIP`, `NM` and `QNX_MAC_CMAKE_TOOLCHAIN` (the [CMake toolchain file](#cmake)): `eval "$(bin/qnx-mac env)"`. |
@@ -158,6 +159,74 @@ in a CMake `SYSTEM` include directory, replaces the SDP's of the same name, as i
 
 `-lpthread`, `-lrt` and `-ldl` are accepted and dropped, because QNX's libc provides those
 functions and the libraries don't exist. Set `QNX_MAC_VERBOSE=1` to see the commands that run.
+
+## Starting a project
+
+`qnx-mac new` writes a small QNX project that builds, opens in an editor and tests on QNX at once:
+
+```sh
+qnx-mac new resmgr temp-logger      # into ./temp-logger
+cd temp-logger
+cmake --build --preset qnx          # qnx-mac new configured it once with cmake --preset qnx
+qnx-mac vm start                    # optional: each test then takes a second instead of a boot
+ctest --preset qnx                  # the tests run on QNX, through qnx-mac run
+```
+
+```text
+qnx-mac: wrote temp-logger/ from the resmgr template (version 1): 10 files
+qnx-mac: configured temp-logger/build with cmake --preset qnx
+qnx-mac: wrote .clangd and .vscode/ for clangd and VS Code
+qnx-mac: next: cd temp-logger && cmake --build --preset qnx && qnx-mac vm start && ctest --preset qnx
+```
+
+| Template | What it makes | Its test on QNX |
+| --- | --- | --- |
+| `resmgr` | A resource manager serving `/dev/<name>`: `read`, `write`, and `devctl()` commands in a header that clients include; one thread, with a note on when to use a pool | A client reads, writes and sends commands; an unknown one gives `ENOTTY`; the path goes with the server |
+| `msg` | A message-passing server (`name_attach()`, `MsgReceive()`, `MsgReply()`) and client (`name_open()`, `MsgSend()`, `MsgSendPulse()`), with typed messages in a shared header and the kernel's disconnect pulse handled | Replies, errors, the pulse and the disconnect, and the client program |
+| `timer` | A timer delivering pulses to a channel at an explicit priority, a `MsgReceivePulse()` loop, and a stop pulse that a signal handler may send | 50 ticks of 10 ms arrive, in order, never early, in about 500 ms; a stop ends a run |
+| `sensor` | Reads a serial port (`/dev/ser3`, where `vm serial attach` bridges a board) line by line and serves the latest line at `/dev/<name>` as a resource manager; nothing in it knows a device or a protocol | A pseudo-terminal stands in for the board: line endings, partial and long lines, one reading per open, stale input dropped |
+| `c`, `cpp` | A plain C11 or C++17 program with a small library | The library's test, and the program's output matched |
+
+The name is 1 to 32 characters: a lowercase letter, then lowercase letters, digits, `-` and `_`. It
+names the directory, the programs, `/dev/<name>` and the C identifiers (with `-` made `_`). Every
+project has the same pieces:
+
+- **CMake**: `CMakePresets.json` has a `qnx` preset for configure, build and test (Debug, into
+  `build/`, with `compile_commands.json`). Its toolchain file is `cmake/qnx-mac.cmake`, which finds
+  qnx-mac's [toolchain file](#cmake) from `QNX_MAC_CMAKE_TOOLCHAIN`, from the path `new` recorded in
+  `cmake/qnx-mac.local.cmake` (ignored by git), or from `qnx-mac` on `PATH`, so the project itself
+  names no path on your Mac. Tests run with `qnx-mac run`, which the toolchain file names as
+  `QNX_MAC_COMMAND`. The preset runs tests one at a time, since one-shot runs can't share the VM.
+- **Configure once**: when CMake is installed, `new` runs `cmake --preset qnx`, so clangd has the
+  project's own flags before the editor opens it. Without CMake, the project is still written, with
+  a warning.
+- **Editors**: `new` runs [`qnx-mac editor --vscode`](#vs-code), whose debug configuration offers the
+  project's program; `--zed` adds Zed's. Those files hold paths on this Mac, so `.gitignore` keeps
+  them out.
+- **A README** with the commands, how to try the program (a server runs with `qnx-mac run --timeout
+  3600` while `qnx-mac vm shell` uses it; the `sensor` README shows `vm serial attach` and `vm serial
+  replay`), and `.qnx-mac-template`, which records the template, its version and qnx-mac's commit.
+- **License**: the templates and what they generate are under [0BSD](share/qnx-mac/templates/LICENSE),
+  so a project can use any license, or none.
+
+`new` refuses an unknown template, a bad name, and a directory that exists and isn't empty (exit
+status 1); with `--force` it writes into such a directory, but never replaces a file that is there,
+and lists the ones it kept. 126 means the files couldn't be written. `--no-configure` and
+`--no-editor` skip those steps. `--json` prints one result:
+
+```json
+{"ok": true, "template": "resmgr", "template_version": 1, "name": "temp-logger",
+ "directory": "/Users/you/src/temp-logger",
+ "files": [".gitignore", ".qnx-mac-template", "CMakeLists.txt", "CMakePresets.json", "README.md",
+           "cmake/qnx-mac.cmake", "cmake/qnx-mac.local.cmake", "include/temp-logger.h",
+           "src/temp-logger.c", "tests/temp-logger_test.c"],
+ "kept": [], "configured": true, "configure_error": null,
+ "editor": {"clangd": true, "vscode": true, "zed": false}, "editor_error": null,
+ "next": ["cmake --build --preset qnx", "qnx-mac vm start", "ctest --preset qnx"]}
+```
+
+`qnx-mac new --list --json` gives `{"ok": true, "templates": [{"name", "version", "description",
+"programs", "tests"}]}`; a refusal is `{"ok": false, "error": "..."}`.
 
 ## Editors
 
@@ -1026,6 +1095,12 @@ so that `list` in a std frame shows its lines.
   with `qnx-mac run`, with or without a persistent VM; all pass on QNX 8.0.0 aarch64le in QEMU's
   `virt` board, as does the qcc build of `gonogo.cpp`. `tests/sockets.c` checks TCP and UDP over
   loopback and that the network stays closed.
+- `tests/new.sh` generates every `qnx-mac new` template into a path with a space and a `'`, checks
+  the files and their placeholders, configures and builds each with only CMake on `PATH` and no
+  warnings, and has clangd read every source with no errors; it also checks `--list`, `--json`, the
+  name rules, the refusals, `--force`, a missing CMake and how `cmake/qnx-mac.cmake` finds the
+  toolchain file. With `--target` (from `tests/target-tests.sh`) it runs every template's tests on
+  QNX, then breaks each template's code in one place and checks that its test fails.
 - `tests/run-host.sh` tests `qnx-mac run` and `qnx-mac vm` on the Mac with fake docker, QEMU, ssh and
   scp, including the lock, stale state and Ctrl-C, and cores: a crash's core kept in both kinds of
   run (the one-shot run script itself runs on the Mac, its console transfer decoded, cut short
@@ -1074,7 +1149,8 @@ Working: setup, doctor, native compiling and linking of C and C++ executables an
 for QNX 8.0 aarch64le, running them on QNX in QEMU (one-shot or in a persistent VM with fast deploys
 over SSH), source-level debugging with GDB, from a terminal and from VS Code or Zed, CMake projects
 with the toolchain file, Rust programs with `qnx-mac cargo`, editor support through clangd, serial
-devices on the Mac bridged into the VM, recorded and replayed, and an MCP server for coding agents.
+devices on the Mac bridged into the VM, recorded and replayed, project templates (`qnx-mac new`),
+and an MCP server for coding agents.
 
 Not yet:
 

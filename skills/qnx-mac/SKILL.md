@@ -1,6 +1,6 @@
 ---
 name: qnx-mac
-description: Build C, C++ and Rust programs for QNX 8.0 (aarch64le) natively on an Apple Silicon Mac and run them on QNX in QEMU with the qnx-mac CLI, reading JSON results. Use when asked to write, port, compile, link, test or debug a QNX program on a Mac; when a project uses qnx-clang, qnx-clang++, qnx-ar, `qnx-mac run` or `qnx-mac cargo` (Rust's aarch64-unknown-qnx); or when checking that code works on QNX (message passing, pulses, resource managers, threads, POSIX on QNX Neutrino); or when a QNX program must read a serial board plugged into the Mac, or a recording of one (`qnx-mac vm serial`). Not for installing the QNX SDP, which the person does themselves.
+description: Build C, C++ and Rust programs for QNX 8.0 (aarch64le) natively on an Apple Silicon Mac and run them on QNX in QEMU with the qnx-mac CLI, reading JSON results. Use when asked to write, port, compile, link, test or debug a QNX program on a Mac; when a project uses qnx-clang, qnx-clang++, qnx-ar, `qnx-mac run` or `qnx-mac cargo` (Rust's aarch64-unknown-qnx); or when checking that code works on QNX (message passing, pulses, resource managers, threads, POSIX on QNX Neutrino); or when a QNX program must read a serial board plugged into the Mac, or a recording of one (`qnx-mac vm serial`); or when starting a new QNX project from a template (`qnx-mac new`: resource manager, message passing, pulse timer, serial sensor, C, C++). Not for installing the QNX SDP, which the person does themselves.
 license: Apache-2.0
 compatibility: macOS on Apple Silicon with qnx-mac set up (QNX SDP 8.0 installed under the person's license), Homebrew LLVM and lld, QEMU and a Docker-compatible container runtime.
 ---
@@ -121,6 +121,44 @@ unless you add `-DCMAKE_CROSSCOMPILING_EMULATOR="$(command -v qnx-mac);run"`, wh
   Microsoft C/C++ extension's IntelliSense off) unless the person has one of their own.
 - `qnx-mac container qcc ...` runs QNX's own qcc in the x86-64 container (slow, emulated). Use it
   only to compare with qcc, not for normal builds.
+
+### Starting a project
+
+To start a new QNX program, generate it rather than writing the boilerplate: `qnx-mac new` writes a
+project that builds, opens in an editor and tests on QNX at once.
+
+```sh
+qnx-mac new --list                       # resmgr, msg, timer, sensor, c, cpp
+qnx-mac new --json resmgr temp-logger    # into ./temp-logger; a third argument names another directory
+cd temp-logger && cmake --build --preset qnx && qnx-mac vm start && ctest --preset qnx
+```
+
+| Template | What it makes |
+| --- | --- |
+| `resmgr` | A resource manager serving `/dev/<name>`: read, write, `devctl()` commands in a header |
+| `msg` | A `name_attach()` server and `name_open()` client: typed messages, a pulse, disconnects |
+| `timer` | A timer delivering pulses at an explicit priority, a `MsgReceivePulse()` loop, a clean stop |
+| `sensor` | Reads lines from a serial port (`/dev/ser3`, where `vm serial attach` puts a board) and serves the latest at `/dev/<name>` |
+| `c`, `cpp` | A plain C11 or C++17 program with a small library and its test |
+
+`--json` prints `{"ok":true,"template","template_version","name","directory","files":[...],"kept":[],
+"configured":true|false,"configure_error":null|"...","editor":{"clangd","vscode","zed"},"editor_error",
+"next":[...]}`, or `{"ok":false,"error":"..."}` with exit status 1 for a bad name (1 to 32
+characters: a lowercase letter, then lowercase letters, digits, `-` and `_`), an unknown template or
+a directory that exists and isn't empty, and 126 if the files couldn't be written. Run the commands
+in `next` in `directory`. `new --list --json` gives `{"ok":true,"templates":[{"name","version",
+"description","programs","tests"}]}`.
+
+- The project has a `qnx` CMake preset (`cmake --preset qnx`, `cmake --build --preset qnx`, `ctest
+  --preset qnx`); `new` configures it once when CMake is installed. Each test runs on QNX through
+  `qnx-mac run`, and prints `ok`/`not ok` lines; start the VM first so each takes a second.
+- Programs land in `build/`; run one with `qnx-mac run build/<name>`, debug with
+  `qnx-mac debug build/<name>`. A server that must keep running (`resmgr`, `msg`, `sensor`) runs with
+  `qnx-mac run --timeout 3600 build/<name>` while `qnx-mac vm shell` or another run uses it.
+- `.clangd` and `.vscode/` are already written (`--no-editor` skips them, `--no-configure` skips
+  CMake). Never pass `--force` unless the person asks: it writes into a directory with files, keeping
+  every file already there.
+- Generated code is under 0BSD: the person may use it under any license.
 
 ### Rust
 
@@ -334,6 +372,9 @@ info, replay, step) are there only if the person started the server with `--allo
 they reach their hardware; `qnx_serial_record` is a job like a run. After `qnx_run` reports a `core`,
 `qnx_core_show` with its `id` gives every thread's frames in one call, and `qnx_debug_start` with
 `mode` core and `core_id` opens it for variables; `qnx_core_list` and `qnx_core_delete` manage them.
+`qnx_project_templates` and `qnx_project_new` are `qnx-mac new --list` and `qnx-mac new` (into a
+directory that doesn't exist or is empty, never with `--force`); build and test the project with the
+CMake commands in `next`.
 
 ## Example loop
 
