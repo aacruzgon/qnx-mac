@@ -123,7 +123,7 @@ async fn wait_with_progress(
     context: &RequestContext<RoleServer>,
 ) -> Result<JobView, crate::jobs::LookupError> {
     let jobs = &server.context().jobs;
-    let deadline = tokio::time::Instant::now() + wait;
+    let deadline = tokio::time::Instant::now() + crate::deadline::budget(wait);
     loop {
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         let view = jobs.wait(id, left.min(limits::PROGRESS_INTERVAL)).await?;

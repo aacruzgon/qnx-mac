@@ -102,17 +102,27 @@ impl Handle {
 
     /// Sends a request and waits for its reply. If the call is dropped, the request still runs and
     /// its reply is dropped when it comes.
+    /// Inside a tool call, the wait ends before the call's deadline with
+    /// [`Refusal::StillWorking`], and the request goes on ([`crate::deadline`]).
     pub async fn request(&self, request: Request) -> Result<Outcome, Refusal> {
-        let (reply, answer) = oneshot::channel();
-        if self
-            .messages
-            .send(Message::Request(request, reply))
-            .await
-            .is_err()
-        {
-            return Err(self.ended_refusal());
+        let asked = async {
+            let (reply, answer) = oneshot::channel();
+            if self
+                .messages
+                .send(Message::Request(request, reply))
+                .await
+                .is_err()
+            {
+                return Err(self.ended_refusal());
+            }
+            answer.await.unwrap_or_else(|_| Err(self.ended_refusal()))
+        };
+        match crate::deadline::reply_by() {
+            Some(at) => tokio::time::timeout_at(at, asked)
+                .await
+                .unwrap_or(Err(Refusal::StillWorking)),
+            None => asked.await,
         }
-        answer.await.unwrap_or_else(|_| Err(self.ended_refusal()))
     }
 
     fn ended_refusal(&self) -> Refusal {

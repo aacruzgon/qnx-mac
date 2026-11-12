@@ -488,6 +488,10 @@ pub enum Refusal {
     /// GDB has no process or core to look at after an attach or a core file: GDB's messages.
     #[error("GDB has nothing to examine: {0}")]
     NothingToExamine(String),
+    /// GDB hadn't answered when the tool call had to return; the request goes on (or waits its
+    /// turn behind another), and its answer is dropped.
+    #[error("GDB is still working on the request")]
+    StillWorking,
     /// The VM's QEMU went away, and GDB lost the program: the session is ending.
     #[error(
         "the persistent VM went away (its QEMU crashed or was killed), so GDB lost the program"

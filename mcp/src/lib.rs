@@ -10,6 +10,7 @@
 
 pub mod build_args;
 pub mod cli;
+pub mod deadline;
 pub mod debug;
 pub mod ids;
 pub mod install;

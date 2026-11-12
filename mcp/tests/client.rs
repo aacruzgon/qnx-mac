@@ -1578,6 +1578,88 @@ async fn sigterm_exits_as_soon_as_the_cleanup_is_done() {
     );
 }
 
+/// The most a call may take: the server's 44-second deadline and a second for the round trip.
+const CALL_LIMIT: Duration = Duration::from_secs(45);
+
+/// A stack of every thread is one GDB command per thread, each with up to 25 seconds: here two of
+/// 19 seconds after a -thread-info of 19. The call returns within its deadline, saying GDB is still
+/// working, and the session answers again once GDB is done.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_inspection_longer_than_a_call_returns_in_time() {
+    let fixture = fixture();
+    fixture.vm_up();
+    let server = fixture.start(&[], &[("FAKE_DEBUG_SLOW", "19")]).await;
+    let id = session(
+        &server
+            .call("qnx_debug_start", json!({"program": "prog"}))
+            .await,
+    );
+    let started = Instant::now();
+    let stack = server
+        .call("qnx_debug_stack", json!({"session": id, "threads": "all"}))
+        .await;
+    let took = started.elapsed();
+    eprintln!("qnx_debug_stack returned after {took:?}");
+    assert!(took < CALL_LIMIT, "{took:?}");
+    assert!(is_error(&stack));
+    assert!(
+        text(&stack).contains("GDB hasn't answered"),
+        "{}",
+        text(&stack)
+    );
+    // GDB finishes the stack meanwhile; the session takes calls again.
+    tokio::time::sleep(Duration::from_secs(16)).await;
+    let list = server
+        .call(
+            "qnx_debug_breakpoint",
+            json!({"session": id, "action": "list"}),
+        )
+        .await;
+    assert!(!is_error(&list), "{}", text(&list));
+    server.close().await;
+}
+
+/// `qnx_vm_stop` stops sessions, then runs vm stop, which can take 40 seconds: the call returns
+/// within its deadline, and vm stop goes on to its end rather than being killed with the call.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vm_stop_longer_than_a_call_returns_in_time_and_finishes() {
+    let fixture = fixture();
+    fixture.vm_up();
+    // A session whose qnx-mac must be killed (about 20 seconds), then a vm stop of 30.
+    let server = fixture
+        .start(
+            &[],
+            &[
+                ("FAKE_VM_STOP_SECONDS", "30"),
+                ("FAKE_DEBUG_HANG_EXIT", "1"),
+                ("FAKE_DEBUG_IGNORE_TERM", "1"),
+            ],
+        )
+        .await;
+    let started = server
+        .call("qnx_debug_start", json!({"program": "prog"}))
+        .await;
+    assert_eq!(content(&started)["state"], "stopped", "{}", text(&started));
+    let started = Instant::now();
+    let stopped = server.call("qnx_vm_stop", json!({})).await;
+    let took = started.elapsed();
+    eprintln!("qnx_vm_stop returned after {took:?}");
+    assert!(took < CALL_LIMIT, "{took:?}");
+    assert!(is_error(&stopped));
+    assert!(
+        text(&stopped).contains("qnx_vm_stop is still working"),
+        "{}",
+        text(&stopped)
+    );
+    let done = fixture.fake_dir.join("vm-stop-done");
+    assert!(!done.exists());
+    assert!(
+        eventually(Duration::from_secs(20), || done.exists()).await,
+        "vm stop went on to its end"
+    );
+    server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn killing_the_server_s_group_leaves_the_children_to_clean_up() {
     let fixture = fixture();

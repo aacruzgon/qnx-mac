@@ -106,6 +106,21 @@ impl Server {
 
 #[tool_handler(router = self.router)]
 impl ServerHandler for Server {
+    /// Every tool runs in a task of its own, within the call deadline ([`crate::deadline`]).
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        let server = self.clone();
+        let tool = request.name.to_string();
+        crate::deadline::run(tool, async move {
+            let call = rmcp::handler::server::tool::ToolCallContext::new(&server, request, context);
+            server.router.call(call).await
+        })
+        .await
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("qnx-mac", VERSION))

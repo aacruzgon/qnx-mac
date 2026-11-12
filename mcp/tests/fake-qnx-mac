@@ -8,6 +8,8 @@
 # with environment variables:
 #   FAKE_DOCTOR=fail             doctor reports a failed check
 #   FAKE_VM_START_SECONDS=<s>    vm start takes this long
+#   FAKE_VM_STOP_SECONDS=<s>     vm stop takes this long, then touches vm-stop-done
+#   FAKE_DEBUG_SLOW=<s>          -thread-info and -stack-list-frames each answer after this long
 #   FAKE_BUILD_SECONDS=<s>       build takes this long
 #   FAKE_RUN=exit:<n>|sleep:<s>|bytes:<n>|fail:<125|126>
 #                                run's program exits n, sleeps s seconds, prints n bytes, or
@@ -21,6 +23,7 @@
 #                                wrote on real QNX when the VM's QEMU was killed under the program;
 #                                every command after it fails as it did there)
 #   FAKE_DEBUG_IGNORE_TERM=1     debug ignores SIGTERM, so the server has to kill it
+#   FAKE_DEBUG_HANG_EXIT=1       debug doesn't exit at -gdb-exit or at the end of its input
 #   An attach to pid 999999 fails as on QNX: "Failed to attach" before the prompt, no threads.
 #   FAKE_DEBUG_INTERRUPT=ignore  -exec-interrupt is answered but the program never stops, as GDB on
 #                                QNX has been seen to do
@@ -110,9 +113,11 @@ if ($command eq 'vm') {
     }
     if ($sub eq 'stop') {
         my $was = vm_running();
+        nap($ENV{FAKE_VM_STOP_SECONDS} // 0);
         unlink("$dir/vm-state");
         unlink(($ENV{QNX_MAC_HOME} // "$dir/home") . "/vm/persistent/state");
         print $json->encode({ ok => JSON::PP::true, was_running => $was ? JSON::PP::true : JSON::PP::false, active_sessions => $was ? ($ENV{FAKE_VM_ACTIVE} // 0) + 0 : 0 }), "\n";
+        touch('vm-stop-done');
         exit 0;
     }
     if ($sub eq 'shell') {
@@ -441,6 +446,13 @@ sub answer {
         }
         return say("$token^done");
     }
+    if ($ENV{FAKE_DEBUG_SLOW} && $operation =~ /^(?:thread-info|stack-list-frames)$/ && !$ENV{FAKE_DEBUG_SLOWED}) {
+        # Answered later, as the same command, without slowing the setup's own -thread-info.
+        my @again = ($token, $operation, @args);
+        local $ENV{FAKE_DEBUG_SLOWED} = 1;
+        later($ENV{FAKE_DEBUG_SLOW}, sub { local $ENV{FAKE_DEBUG_SLOWED} = 1; answer(@again) });
+        return;
+    }
     if ($operation eq 'thread-info' && $no_process) {
         say(q(&"No inferior.\n"));
         return say("$token^done,threads=[]");
@@ -494,6 +506,7 @@ sub answer {
     }
     if ($operation eq 'gdb-exit') {
         event('gdb-exit');
+        return if $ENV{FAKE_DEBUG_HANG_EXIT};
         say("$token^exit");
         exit 0;
     }
@@ -520,7 +533,9 @@ while (1) {
         if (!$n) {
             # What debug-input.pl does at end of input: interrupt, and GDB exits.
             event('eof');
-            exit 0;
+            exit 0 unless $ENV{FAKE_DEBUG_HANG_EXIT};
+            $select->remove(\*STDIN);
+            sleep 1 while 1;
         }
         $buffer .= $chunk;
         while ($buffer =~ s/\A([^\n]*)\n//) {

@@ -523,6 +523,12 @@ pub fn advice(refusal: &Refusal) -> String {
             "{}. Check the pid with qnx_vm_processes, or the core file's path, and start again.",
             message.trim_end_matches('.')
         ),
+        Refusal::StillWorking => format!(
+            "GDB hasn't answered within the {} seconds a call lasts. The request goes on in the session (or waits \
+             for its turn behind another), and its answer is dropped. Call qnx_debug_wait to see the session's \
+             state, then ask again; to give up on the session, call qnx_debug_stop.",
+            limits::CALL_DEADLINE.as_secs()
+        ),
         Refusal::VmGone => {
             "The persistent VM went away (its QEMU crashed or was killed), so GDB lost the program and the session is \
              ending. Start the VM again with qnx_vm_start, then a new session with qnx_debug_start."
@@ -682,7 +688,7 @@ async fn wait_with_progress(
     context: &RequestContext<RoleServer>,
     done: impl Fn(&Snapshot) -> bool + Copy,
 ) -> Snapshot {
-    let deadline = tokio::time::Instant::now() + budget;
+    let deadline = tokio::time::Instant::now() + crate::deadline::budget(budget);
     loop {
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         let snapshot = handle

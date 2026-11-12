@@ -51,6 +51,15 @@ bundled code (Claude Desktop 5.1231.2's, on 2026-11-11), and **[unverified]** me
   default **[source]**, and so does Claude Desktop **[read from the app, not tested]**. A run, a VM
   start, a build or a debug session that takes longer becomes a job or a session the model waits on
   with a second call. Progress notifications are sent while waiting, for clients that show them.
+  The rule holds for every tool, not only the ones that wait (`deadline.rs`). Each call runs in a
+  task of its own with a deadline 44 seconds after it starts. What the tool waits on itself (a
+  job, a session's stop, GDB's answer) ends 2 seconds before that, whatever `wait_seconds` says, so
+  that the reply can say what is going on. A request GDB hasn't answered by then, such as a stack
+  of many threads, gets a refusal saying GDB is still working: the request goes on in the session,
+  its answer is dropped, and `qnx_debug_wait` shows the state. Anything else still working at the
+  deadline, such as `qnx_vm_stop`'s sessions' stops followed by `vm stop`, goes on in its task,
+  which nothing drops halfway, and the call returns a refusal that says to look with
+  `qnx_status`.
 - The server calls `bin/qnx-mac` for everything, reading its `--json` output, and reimplements
   nothing. The debugger is `qnx-mac debug --interpreter mi2`, one child process per session, driven
   by a GDB/MI parser and a sans-I/O state machine.
@@ -1018,7 +1027,7 @@ session ended: ..." rather than "unknown session".
 
 | What | Limit | Why |
 | --- | --- | --- |
-| A tool call's own wait | 45 s | Codex's and Zed's 60-second defaults |
+| A tool call, whatever it waits on | 44 s, its own waits 42 s (`limits::CALL_DEADLINE`, `CALL_REPLY_MARGIN`) | Codex's, Zed's and Claude Desktop's 60-second limits |
 | Run output returned | 16 KiB per stream by default, 256 KiB at most: the first quarter and the last three quarters, cut at line ends, with `omitted_bytes` and a marker line where the gap is | Claude Code's 25,000-token default |
 | qnx-mac's JSON line read | 64 MiB, else the job fails "the program's output was too large" | a qnx-mac without `--max-output` prints all output in that line (see [Changes](#changes-to-binqnx-mac)); with it, the line is at most three times `max_output_bytes` and some |
 | Build diagnostics | 64 KiB | |

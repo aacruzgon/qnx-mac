@@ -10,6 +10,13 @@ use std::time::Duration;
 /// The longest a tool call waits by itself, in seconds. Codex and Zed end a tool call after 60
 /// seconds by default, and progress notifications don't extend that.
 pub const WAIT_MAX_SECONDS: u64 = 45;
+
+/// The most a tool call lasts, whatever it waits on: under the 60 seconds after which Codex, Zed
+/// and Claude Desktop end a call ([`crate::deadline`]).
+pub const CALL_DEADLINE: Duration = Duration::from_secs(44);
+
+/// How long before [`CALL_DEADLINE`] a tool's own waits end, so that it can still build its reply.
+pub const CALL_REPLY_MARGIN: Duration = Duration::from_secs(2);
 /// How long a tool that starts a job waits for it unless told otherwise, in seconds.
 pub const WAIT_DEFAULT_SECONDS: u64 = 40;
 /// How long `qnx_debug_resume` waits for the next stop unless told otherwise, in seconds.
