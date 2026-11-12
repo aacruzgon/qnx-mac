@@ -180,6 +180,25 @@ sub resolve {
         . (@matches > 5 ? ', ...' : '') . "\n";
 }
 
+# A process id as a number, or undef for anything that isn't one (QNX's are below 2^31): a pulled
+# file's name may hold leading zeros or more digits. Usage: pid_number(<text>)
+sub pid_number {
+    my ($pid) = @_;
+    return undef unless defined $pid && $pid =~ /\A[0-9]{1,10}\z/ && $pid <= 2147483647;
+    return $pid + 0;
+}
+
+# The program's name as an id starts: at most 100 bytes, cut at a character, so that the id stays well
+# within macOS's 255 bytes for a file name, whatever the name (info.json keeps it whole).
+sub id_name {
+    my ($name) = @_;
+    return $name if length $name <= 100;
+    my $cut = substr($name, 0, 100);
+    # A UTF-8 character cut in two loses its start too.
+    $cut =~ s/[\xc0-\xff][\x80-\xbf]*\z// if $cut =~ /[\x80-\xff]\z/;
+    return $cut;
+}
+
 # Adds a core file. Arguments, as a hash:
 #   core       the core file, moved into the store
 #   name       the program's name on QNX
@@ -204,8 +223,10 @@ sub add {
     }
     my $now = Time::HiRes::time();
     my $stamp = POSIX::strftime('%Y%m%d-%H%M%S', localtime $now);
+    my $short = id_name($a{name});
+    $a{pid} = pid_number($a{pid});
     return $self->locked(sub {
-        my $base = defined $a{pid} ? "$a{name}-$stamp-$a{pid}" : "$a{name}-$stamp";
+        my $base = defined $a{pid} ? "$short-$stamp-$a{pid}" : "$short-$stamp";
         my ($id, $dir) = ($base);
         for my $n (1 .. 100) {
             $id = $n == 1 ? $base : "$base-$n";
@@ -266,13 +287,16 @@ sub add {
     });
 }
 
-# Removes the oldest entries beyond the limits, never <keep>. Call with the lock held.
+# Removes the oldest entries beyond the limits, never <keep>: going from the newest, the first entry
+# that would pass the count or the size is removed, and so is every entry older than it, even one
+# small enough to fit. Call with the lock held.
 sub retain {
     my ($self, $keep) = @_;
-    my ($count, $bytes, $limit, $max) = (0, 0, keep_count(), max_bytes());
+    my ($count, $bytes, $limit, $max, $full) = (0, 0, keep_count(), max_bytes(), 0);
     for my $entry ($self->entries) {
         my $size = entry_bytes($entry);
-        if ($entry->{id} ne $keep && ($count >= $limit || $bytes + $size > $max)) {
+        if ($entry->{id} ne $keep && ($full || $count >= $limit || $bytes + $size > $max)) {
+            $full = 1;
             File::Path::remove_tree($entry->{dir});
             next;
         }

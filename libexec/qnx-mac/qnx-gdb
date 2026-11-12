@@ -25,8 +25,9 @@ while [[ $# -gt 0 ]]; do
     --interpreter | -i) interpreter="${2:-}"; [[ $# -lt 2 ]] || shift ;;
     -x) [[ $# -lt 2 ]] || shift ;;
     --core)
-      # A file, or a path on QNX, as qnx-mac debug takes them; anything else is a kept core's id.
-      if [[ $# -ge 2 && ! -e "$2" && "$2" != */* ]]; then
+      # A path (with a slash: a file on the Mac, ./core, or one on QNX) as qnx-mac debug takes it;
+      # anything else is a kept core's id, even if a file of that name is in the current directory.
+      if [[ $# -ge 2 && "$2" != */* ]]; then
         core_id="$2"
       else
         args+=("$1")

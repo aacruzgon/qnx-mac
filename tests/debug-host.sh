@@ -532,6 +532,12 @@ FAKE_GDB=exit:0 "$root/bin/qnx-gdb" --interpreter=mi --core prog-2026 "$tmp/proj
 check "qnx-gdb --core <id>: a session" 0 "$?"
 contains "qnx-gdb --core <id>: the kept core" "core-file $store/prog-20261112-100000-42/core" "$tmp/session.gdb"
 check "qnx-gdb --core <id>: the kept binary" "$store/prog-20261112-100000-42/program/prog" "$(tail -1 "$tmp/docker-run")"
+# A file of the id's name in the current directory doesn't make it a path: a path has a slash.
+reset_logs
+(cd "$tmp/project" && : > prog-2026 && FAKE_GDB=exit:0 "$root/bin/qnx-gdb" --interpreter=mi --core prog-2026 "$tmp/project/crafted") \
+  </dev/null >"$tmp/out" 2>"$tmp/err"
+contains "qnx-gdb --core <id>, a file of that name here: still the kept core" "core-file $store/prog-20261112-100000-42/core" "$tmp/session.gdb"
+rm -f "$tmp/project/prog-2026"
 reset_logs
 FAKE_GDB=exit:0 "$root/bin/qnx-gdb" --interpreter=mi --core latest "$program" </dev/null >"$tmp/out" 2>"$tmp/err"
 check "qnx-gdb --core latest, pulled without a binary: a session" 0 "$?"

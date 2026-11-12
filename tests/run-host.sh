@@ -897,6 +897,14 @@ for i in 1 2 3; do QNX_MAC_CORE_KEEP=2 FAKE_PROG=crash run --json "$tmp/prog"; i
 check "retention: QNX_MAC_CORE_KEEP=2 keeps the two newest" "$(sorted_ids "${ids[2]}" "${ids[3]}")" "$(core_ids)"
 QNX_MAC_CORE_MAX_MB=0.01 FAKE_PROG=crash run --json "$tmp/prog"
 check "retention: QNX_MAC_CORE_MAX_MB keeps the newest, even alone over it" "$(core_field id) " "$(core_ids)"
+# The oldest go first: a small old core goes with the larger, newer one that passed the size, rather
+# than outliving it. Each entry is its core and a copy of the program.
+rm -rf "$home/cores"
+FAKE_CORE_BYTES=1000 FAKE_PROG=crash run --json "$tmp/prog"
+FAKE_CORE_BYTES=60000 FAKE_PROG=crash run --json "$tmp/prog"
+max="$(perl -e 'printf "%.6f", (2 * $ARGV[0] + 30000) / 1048576' "$(wc -c < "$tmp/prog")")"
+QNX_MAC_CORE_MAX_MB="$max" FAKE_CORE_BYTES=1000 FAKE_PROG=crash run --json "$tmp/prog"
+check "retention: past the size, everything older goes" "$(core_field id) " "$(core_ids)"
 # A store that can't be written: the run still gives the program's status, says why, and leaves the
 # core on QNX for core pull.
 rm -rf "$home/cores"
@@ -928,6 +936,26 @@ pull relative.core
 check "core pull: a relative path: 1" "1 1" "$status $(grep -c 'needs an absolute path' "$tmp/err")"
 pull
 check "core pull: nothing there" "0 1" "$status $(grep -c 'no core files in /data/var/dumper' "$tmp/err")"
+# Odd names: a pid with leading zeros is a number; more digits than a pid has stay in the name; a name
+# too long for a file name (macOS allows 255 bytes) gives an id with its first 100 bytes.
+rm -rf "$home/cores"
+long="$(printf 'M%.0s' $(seq 1 240))"
+echo d > "$tmp/dumper/zeros-0123.core"
+echo e > "$tmp/dumper/digits-99999999999.core"
+echo f > "$tmp/dumper/$long-4242.core"
+pull --json
+check "core pull, odd names: all kept" "0 3" "$status $(perl -MJSON::PP -e 'local $/; print scalar @{JSON::PP->new->decode(<STDIN>)->{pulled}}' < "$tmp/out")"
+QNX_MAC_HOME="$home" "$root/bin/qnx-mac" core list --json >"$tmp/out" 2>/dev/null
+list_pid() {  # The pid of the kept core whose id starts with <prefix>, as core list --json writes it.
+  perl -e 'local $/; $_ = <STDIN>; my ($p) = /\{"id":"\Q$ARGV[0]\E[^"]*"[^{}]*?"pid":(null|"[^"]*"|[0-9]+)/; print $p // "none"' "$1" < "$tmp/out"
+}
+check "core pull: leading zeros: the pid is a number" 123 "$(list_pid zeros-)"
+check "core pull: more digits than a pid: no pid" null "$(list_pid digits-)"
+check "core pull: more digits than a pid: kept in the name" yes "$([[ "$(core_ids)" == *digits-99999999999-* ]] && echo yes || echo "no: $(core_ids)")"
+check "core pull: a long name: its first 100 bytes in the id" yes \
+  "$([[ "$(core_ids)" =~ (^| )M{100}-[0-9]{8}-[0-9]{6}-4242\  ]] && echo yes || echo "no: $(core_ids)")"
+check "core pull: a long name: kept whole in info.json" "$long" "$(info_field "$(cd "$home/cores" && echo M*)" name)"
+check "core pull, odd names: removed from QNX" notes.txt "$(ls "$tmp/dumper")"
 rm -rf "$home/cores" "$tmp/dumper"
 FAKE_PROG=bytes run --json "$tmp/prog"
 check "run: bad UTF-8 and control characters: valid JSON" valid "$(valid_json "$tmp/out")"

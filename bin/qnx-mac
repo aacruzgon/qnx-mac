@@ -140,7 +140,8 @@ Usage:
                                    What crashed and where: the signal, the thread that got it and
                                    every thread's backtrace, from GDB in the container; needs no
                                    VM. An id may be shortened to any unique start of it, or be
-                                   latest; a core file on the Mac needs its program
+                                   latest; a core file on the Mac (a path with a /, such as ./core)
+                                   needs its program
       --json                       Print one JSON result
       --max-frames <n>             Frames per thread (1 to 200; default 50)
       --force                      Open a core file with a program whose build ID isn't the one
@@ -2769,13 +2770,14 @@ core_export() {
 }
 
 # A name for a core pulled from QNX, as the store's ids use: <program>-<pid>.core gives the program
-# and the pid, and characters other than letters, digits and . _ + - become _.
+# and the pid (a number below 2^31, its leading zeros gone; other digits stay in the name), and
+# characters other than letters, digits and . _ + - become _.
 # Usage: core_pull_name <path on QNX>: prints "<name> <pid or nothing>".
 core_pull_name() {
   local base="${1##*/}" pid=""
   base="${base%.core}"
-  if [[ "$base" =~ ^(.+)-([0-9]+)$ ]]; then
-    base="${BASH_REMATCH[1]}" pid="${BASH_REMATCH[2]}"
+  if [[ "$base" =~ ^(.+)-([0-9]{1,10})$ ]] && (( 10#${BASH_REMATCH[2]} <= 2147483647 )); then
+    base="${BASH_REMATCH[1]}" pid="$((10#${BASH_REMATCH[2]}))"
   fi
   base="$(printf '%s' "$base" | LC_ALL=C tr -c 'A-Za-z0-9._+-' '_')"
   base="${base#.}"

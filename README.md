@@ -489,7 +489,7 @@ GDB shows today's sources, and says when one is newer than the binary.
 | Command | What it does |
 | --- | --- |
 | `qnx-mac core list [--json]` | Lists the kept cores, newest first: id, time, signal, size and program. |
-| `qnx-mac core show [--json] [--max-frames <n>] [--force] <id \| core file> [<program>]` | Prints the signal, the thread that got it and every thread's backtrace (50 frames each, at most 200), read from GDB/MI. A core file on the Mac needs its program. |
+| `qnx-mac core show [--json] [--max-frames <n>] [--force] <id \| core file> [<program>]` | Prints the signal, the thread that got it and every thread's backtrace (50 frames each, at most 200), read from GDB/MI. A core file on the Mac, given as a path with a `/` (`./core`), needs its program; a word without one is an id. |
 | `qnx-mac core debug [--interpreter mi2\|dap] [--force] <id> [<program>]` | Opens GDB on a kept core with the binary that crashed, as `qnx-mac debug --core` does, and exits with GDB's status. A program is needed only for a core pulled from QNX. |
 | `qnx-mac core pull [--json] [<path on QNX>...]` | Copies cores from the persistent VM's `/data/var/dumper` (all of them by default) into the store and removes them from QNX: crashes of programs that `run` didn't start, such as one started with `vm shell`, or a child of a run's program. |
 | `qnx-mac core rm [--json] <id>... \| --all` | Removes kept cores; every id is checked before any is removed. |

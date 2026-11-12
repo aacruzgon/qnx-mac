@@ -858,10 +858,12 @@ background (a job), then `qnx_serial_step` and read the program's output after e
 
 ### Core files
 
-A crash in `qnx_run` leaves its core file in qnx-mac's core store (`$QNX_MAC_HOME/cores`), with a
-copy of the binary that crashed (README, "Crashes and core files"). The store is outside the roots,
-and the server reaches it only through ids: it never takes a path into it from the model, so it needs
-no path rule. The tools are quick commands, not jobs.
+A crash in `qnx_run` leaves its core file in qnx-mac's core store (`QNX_MAC_CORE_STORE`, by default
+`$QNX_MAC_HOME/cores`), with a copy of the binary that crashed (README, "Crashes and core files"). The
+store is outside the roots, and the server reaches it only through ids: it never takes a path into it
+from the model, so it needs no path rule. An id with a slash is refused before qnx-mac runs, since
+`qnx-mac core show` would take it as a core file's path (and so tell whether such a file exists). The
+tools are quick commands, not jobs.
 
 | Tool | Calls | Input | Output |
 | --- | --- | --- | --- |

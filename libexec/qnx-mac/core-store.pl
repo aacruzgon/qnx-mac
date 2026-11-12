@@ -73,7 +73,7 @@ if ($command eq 'list') {
             ok => JSON::PP::true(),
             cores => [map {
                 CoreStore::obj(id => str($_->{id}), created => $_->{created}, program => $_->{program},
-                    signal => $_->{signal}, bytes => $_->{bytes}, vm => $_->{vm}, pid => $_->{pid},
+                    signal => $_->{signal}, bytes => $_->{bytes}, vm => $_->{vm}, pid => CoreStore::pid_number($_->{pid}),
                     has_binary => defined $_->{program_copy} && -f $_->{program_copy} ? JSON::PP::true() : JSON::PP::false(),
                     core => "$_->{dir}/core",
                     binary => defined $_->{program_copy} && -f $_->{program_copy} ? $_->{program_copy} : undef,
@@ -180,7 +180,9 @@ if ($command eq 'show') {
     my @force = @rest && $rest[0] eq '--force' ? (shift @rest) : ();
     my ($target, $program) = @rest;
     my ($entry, @debug);
-    if (-f $target) {
+    # A path has a slash (./core); anything else is an id, even if a file of that name is here.
+    if (index($target, '/') >= 0) {
+        fail(1, "no core file at $target") unless -f $target;
         fail(1, "a core file needs its program: qnx-mac core show $target <program>") unless defined $program;
         @debug = ('--core', $target, $program);
     } else {

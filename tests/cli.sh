@@ -333,6 +333,15 @@ chmod +x "$work/broken-qnx-mac"
 show 1 50 "$work/broken-qnx-mac" latest >"$out" 2>&1
 [[ $? == 126 ]] && is_json && grep -q "container runtime isn't running" "$out"
 verdict "core show: qnx-mac debug's failure is the result, with 126"
+# A word without a slash is an id, even when a file of that name is in the current directory (the
+# program's own binary, say); a core file's path has a slash.
+(cd "$work" && echo binary > prog-20261112-100004 && show 1 50 "$work/fake-qnx-mac" prog-20261112-100004) >"$out" 2>&1 &&
+  is_json && [[ "$(json_field id)" == prog-20261112-100004-44 ]]
+verdict "core show: a word is an id, even with a file of that name here"
+rm -f "$work/prog-20261112-100004"
+show 1 50 "$work/fake-qnx-mac" "$work/nosuch.core" prog >"$out" 2>&1
+[[ $? == 1 ]] && grep -q 'no core file at' "$out"
+verdict "core show: a path to no file says so"
 core rm --all >"$out" 2>&1
 core list --json >"$out" 2>&1
 [[ "$(python3 -c 'import json,sys; r = json.load(sys.stdin); print(len(r["cores"]), r["bytes_total"])' <"$out")" == "0 0" ]]

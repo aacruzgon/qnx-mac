@@ -82,9 +82,15 @@ pub fn find<'a>(cores: &'a [CoreEntry], id: &str) -> Result<&'a CoreEntry, Strin
     }
 }
 
-/// An id as a word for `qnx-mac core`: never an option, never a control character.
+/// An id as a word for `qnx-mac core`: never an option, never a control character, and never a path
+/// (`qnx-mac core show` takes an argument with a slash as a core file's path).
 fn checked_id(id: &str) -> Result<String, String> {
-    if id.is_empty() || id.starts_with('-') || id.chars().any(char::is_control) || id.len() > 512 {
+    if id.is_empty()
+        || id.starts_with('-')
+        || id.contains('/')
+        || id.chars().any(char::is_control)
+        || id.len() > 512
+    {
         return Err(format!(
             "{id:?} isn't a core id: use one from qnx_run's core or qnx_core_list."
         ));
@@ -256,8 +262,10 @@ mod tests {
     }
 
     #[test]
-    fn ids_never_become_options() {
+    fn ids_never_become_options_or_paths() {
         assert!(checked_id("--all").is_err());
+        assert!(checked_id("/etc/hosts").is_err());
+        assert!(checked_id("./app-1").is_err());
         assert!(checked_id("a\nb").is_err());
         assert!(checked_id("").is_err());
         assert_eq!(checked_id("app-1").unwrap(), "app-1");
