@@ -697,7 +697,7 @@ mod tests {
 
     #[test]
     fn only_cu_devices_are_taken() {
-        assert_eq!(device_problem("/dev/cu.usbserial-030AE01D"), None);
+        assert_eq!(device_problem("/dev/cu.usbserial-01AB23CD"), None);
         for bad in [
             "/dev/tty.usbserial-1",
             "/dev/cu.",
