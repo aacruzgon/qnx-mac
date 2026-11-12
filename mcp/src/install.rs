@@ -795,14 +795,15 @@ pub async fn install_with(options: &InstallOptions, env: &InstallEnv) -> anyhow:
                 Scope::Project => env.cwd.join(".mcp.json"),
             };
             let next = "Reload VS Code's window (Developer: Reload Window); Copilot's agent mode lists qnx-mac's tools.";
-            merge_into(
-                &mut report,
-                &file,
-                "mcpServers",
-                entry.json(true),
-                options,
-                next,
-            )?;
+            // VS Code's portable format: "tools" names the tools to make available, ["*"] all of
+            // them, as in the docs' example (code.visualstudio.com/docs/copilot/reference/
+            // mcp-configuration#_portable-configuration). The editor's .vscode/mcp.json is the
+            // deprecated Local harness's format.
+            let mut json = entry.json(true);
+            if let Value::Object(map) = &mut json {
+                map.insert("tools".into(), serde_json::json!(["*"]));
+            }
+            merge_into(&mut report, &file, "mcpServers", json, options, next)?;
         }
         Client::Zed => {
             let file = match options.scope {
@@ -1361,6 +1362,11 @@ mod tests {
             read_json(&s.env.home.join(".copilot/mcp-config.json"))["mcpServers"]["qnx-mac"]
                 .clone();
         assert_eq!(entry["type"], "stdio");
+        assert_eq!(entry["tools"], serde_json::json!(["*"]));
+        assert!(
+            entry.get("cwd").is_none(),
+            "the workspace-root form has no cwd"
+        );
         let mut project = options(&s, Client::VsCode);
         project.scope = Scope::Project;
         install(&s, &project).unwrap();
@@ -1370,6 +1376,7 @@ mod tests {
             serde_json::json!(["mcp", "serve"]),
             "a project entry has no root"
         );
+        assert_eq!(entry["tools"], serde_json::json!(["*"]));
     }
 
     #[test]

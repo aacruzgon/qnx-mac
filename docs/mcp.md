@@ -248,8 +248,15 @@ groups survive.
 **VS Code with GitHub Copilot**. Its MCP support fits: Copilot's agent calls tools, and the server
 uses nothing else that Copilot leaves out (resources and prompts). *Configuration*:
 `qnx-mac mcp install --client vscode` writes `mcpServers.qnx-mac` into `~/.copilot/mcp-config.json`
-(or `./.mcp.json` with `--scope project`), the native Copilot file; not `.vscode/mcp.json`, which
-belongs to VS Code's deprecated Local harness **[docs]**. *Tested*: the install test checks the file;
+(or `./.mcp.json` with `--scope project`), the native Copilot file, in the portable format: `type`,
+`command`, `args`, `env` and `"tools": ["*"]`, as in the docs' example ("`["*"]` makes all server
+tools available"; no `cwd`, which the workspace-root form doesn't take). Not `.vscode/mcp.json` or
+the profile `mcp.json`: those use the `servers` format of VS Code's Local harness, which "is
+deprecated and will be removed in February 2027", and the docs say to use the native destinations
+for new configurations. The setting `chat.mcp.workspaceRootConfig.enabled` (experimental) only
+decides whether **MCP: Add Server** offers a root `.mcp.json`; "existing `.mcp.json` files remain
+available when this setting is off" **[docs: [MCP configuration reference](https://code.visualstudio.com/docs/copilot/reference/mcp-configuration),
+sections "Configuration file", "Portable configuration", "Settings", read 2026-11-11]**. *Tested*: the install test checks the file;
 the owner tries the agent by hand (it needs a Copilot sign-in). *Limits*: its protocol version and
 time limit aren't documented **[unverified]**; the 45-second waits make the second irrelevant unless
 it is shorter.
@@ -495,7 +502,7 @@ is `["mcp", "serve", ...options]`; `<path>` is the [PATH](#environment) computed
 | `claude-code` | `claude mcp add-json --scope user qnx-mac '{"type":"stdio","command":"<cmd>","args":<args>,"env":{"PATH":"<path>"}}'` | the same entry in `./.mcp.json` | runs the `claude` CLI; prints the command if it isn't on `PATH` |
 | `codex` | `codex mcp add qnx-mac --env PATH=<path> -- <cmd> <args...>`, which writes `[mcp_servers.qnx-mac]` with `command`, `args` and an `env` table to `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`) **[tested]** | not offered: `codex mcp add` writes only the user file, so install prints the `[mcp_servers.qnx-mac]` table for `.codex/config.toml` | runs the `codex` CLI; prints the TOML if it isn't on `PATH` |
 | `claude-desktop` | `mcpServers.qnx-mac` in `~/Library/Application Support/Claude/claude_desktop_config.json` | not offered | JSON merge; tells the user to quit and reopen Claude |
-| `vscode` | `mcpServers.qnx-mac` with `"type":"stdio"` in `~/.copilot/mcp-config.json` (or `$COPILOT_HOME/mcp-config.json`) | `./.mcp.json` | JSON merge |
+| `vscode` | `mcpServers.qnx-mac` with `"type":"stdio"` and `"tools":["*"]` in `~/.copilot/mcp-config.json` (or `$COPILOT_HOME/mcp-config.json`) | `./.mcp.json` | JSON merge |
 | `zed` | prints the `context_servers` entry, with `"timeout": 60`, to paste into Zed's settings | the same, for `.zed/settings.json` | Zed's settings are JSON with comments, which can't be rewritten without losing them, so nothing is written |
 
 Rules for every file it writes: parse it as strict JSON (with `serde_json`'s `preserve_order`, so
