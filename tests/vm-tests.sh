@@ -271,22 +271,32 @@ port_client() {
     }' "$1" "$2" "$3" "$4" "$out/serial.$1.back") &
 }
 # Every port carries data both ways, the device names included: a console on the wrong bus would
-# leave its port silent.
-serial_pids=()
+# leave its port silent. Each port is bridged to a fake board (a pseudo-terminal) with vm serial attach.
+devices="$out/serial-devices"
+rm -rf "$devices"
+mkdir -p "$devices"
+device_pids=()
 for n in 2 3 4 5 6 7 8; do
-  port_client "$n" "to-ser$n;" 8 60
-  serial_pids+=($!)
+  mkdir -p "$devices/b$n.d"
+  FAKE_TEST_PID=$$ "$root/tests/fake-serial-device" "$devices/b$n" "$devices/b$n.d" &
+  device_pids+=($!)
+done
+sleep 1
+for n in 2 3 4 5 6 7 8; do
+  "$qnx_mac" vm serial attach --json --port "$n" "$devices/b$n" >"$result" 2>"$out/vm-tests.err"
+  check "serial: attach a fake board to port $n" "0 /dev/ser$n" "$? $(json "$result" guest_device)"
+  printf 'to-ser%d;' "$n" > "$devices/b$n.d/out.tmp" && mv "$devices/b$n.d/out.tmp" "$devices/b$n.d/out"
 done
 for n in 2 3 4 5 6 7 8; do
   run "$sprobe" echo "/dev/ser$n" 8 20
-  check "serial: a program on /dev/ser$n reads the Mac's bytes and writes back" "0 echoed 8" "$status $(json "$result" stdout)"
+  check "serial: a program on /dev/ser$n reads the board's bytes and writes back" "0 echoed 8" "$status $(json "$result" stdout)"
 done
 sleep 1
-for pid in "${serial_pids[@]}"; do kill "$pid" 2>/dev/null; done
-wait "${serial_pids[@]}" 2>/dev/null
 for n in 2 3 4 5 6 7 8; do
-  check "serial: the Mac reads what the program wrote to /dev/ser$n" "to-ser$n;" "$(cat "$out/serial.$n.back" 2>/dev/null)"
+  check "serial: the board on port $n gets what the program wrote" "to-ser$n;" "$(cat "$devices/b$n.d/in" 2>/dev/null)"
 done
+"$qnx_mac" vm serial detach --all --json >"$result"
+check "serial: detach --all" 7 "$(perl -MJSON::PP -e 'local $/; print scalar @{decode_json(<STDIN>)->{detached}}' < "$result")"
 check "serial: /dev/ser3 links to the virtio port /dev/vcon3" "/dev/vcon3" \
   "$("$qnx_mac" vm shell -- /bin/sh -c 'readlink /dev/ser3' 2>&1)"
 # With nothing attached on the Mac, a write returns at once and the bytes are thrown away.
@@ -315,10 +325,17 @@ check "the key is private" 600 "$(stat -f %Lp "${QNX_MAC_HOME:-$HOME/.qnx-mac}/v
 
 # vm stop leaves no QEMU behind. A run in progress then ends with 125, as when QEMU stops during
 # a one-shot run.
+"$qnx_mac" vm serial attach --json "$devices/b3" >"$out/vm-tests.attach.json" 2>/dev/null
+bridge="$(json "$out/vm-tests.attach.json" pid)"
 "$qnx_mac" run --json "$probe" sleep >"$out/vm-tests.stopped.json" 2>/dev/null &
 runner=$!
 sleep 3
 "$qnx_mac" vm stop --json >"$result"
+check "vm stop: detaches the serial bridge" 1 "$(json "$result" serial_detached)"
+check "vm stop: no bridge is left" gone "$(kill -0 "$bridge" 2>/dev/null && echo running || echo gone)"
+check "vm stop: the serial directory is removed" gone \
+  "$([[ -e "${QNX_MAC_HOME:-$HOME/.qnx-mac}/vm/persistent/serial" ]] && echo there || echo gone)"
+kill "${device_pids[@]}" 2>/dev/null
 wait "$runner"
 check "vm stop during a run: the run gives 125" 125 "$?"
 check "vm stop during a run: one session ended" 1 "$(json "$result" active_sessions)"

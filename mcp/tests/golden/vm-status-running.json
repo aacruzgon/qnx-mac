@@ -5,6 +5,8 @@
    "known_hosts" : "/tmp/qnx-mac-golden/home/vm/persistent/known_hosts",
    "ok" : true,
    "pid" : 4242,
+   "serial_attached" : 0,
+   "serial_ports" : 7,
    "ssh_key" : "/tmp/qnx-mac-golden/home/vm/persistent/id_ed25519",
    "ssh_port" : 2222,
    "ssh_user" : "root",

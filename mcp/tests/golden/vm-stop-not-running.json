@@ -1,5 +1,6 @@
 {
    "active_sessions" : 0,
    "ok" : true,
+   "serial_detached" : 0,
    "was_running" : false
 }
