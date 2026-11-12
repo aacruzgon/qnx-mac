@@ -50,19 +50,24 @@ fi
 exit "$status"
 EOF
 # FAKE_QEMU: die (the default) stops at once; hang never prints; exit:<n> prints the run's markers around some
-# output, as QNX would, with the program exiting n.
+# output, as QNX would, with the program exiting n; unterminated prints what QNX's console showed for a
+# program whose standard output had no newline before its standard error and before its end.
 cat > "$tmp/bin/qemu-system-aarch64" <<'EOF'
 #!/bin/bash
 echo $$ > "$FAKE_DIR/qemu-pid"
 printf '%s\n' "$@" > "$FAKE_DIR/qemu-args"
 [[ "$FAKE_QEMU" == die ]] && exit 1
 trap 'trap - TERM; kill -TERM $$' TERM
-if [[ "$FAKE_QEMU" == exit:* ]]; then
+if [[ "$FAKE_QEMU" == exit:* || "$FAKE_QEMU" == unterminated ]]; then
   for arg in "$@"; do [[ "$arg" == file:* ]] && console="${arg#file:}"; done
   token="$(sed -n 's/^echo "\(qnx-mac-[0-9a-f]*\) start"$/\1/p' \
     "$QNX_MAC_HOME/vm/image/local/snippets/post_start.custom")"
-  printf 'booting\r\n%s start\r\na\rb\r\n\xff\xfe\r\nc\r\r\n%s err from stderr\r\n%s exit %s\r\n' \
-    "$token" "$token" "$token" "${FAKE_QEMU#exit:}" > "$console"
+  if [[ "$FAKE_QEMU" == unterminated ]]; then
+    printf 'booting\r\n%s start\r\nabc%s err E\r\ndef%s exit 0\r\n' "$token" "$token" "$token" > "$console"
+  else
+    printf 'booting\r\n%s start\r\na\rb\r\n\xff\xfe\r\nc\r\r\n%s err from stderr\r\n%s exit %s\r\n' \
+      "$token" "$token" "$token" "${FAKE_QEMU#exit:}" > "$console"
+  fi
 fi
 # Like QEMU, it stops on SIGTERM, SIGINT and SIGHUP even if they were ignored when it started. A VM
 # outlives qnx-mac but not this script: its arguments name $tmp/, for the EXIT trap's pkill, and it
@@ -266,6 +271,12 @@ check "with --json too, the install directory is on the library path" /system/qn
   "$(env -u LD_LIBRARY_PATH /bin/sh -c "$(sed -n '2,3p' "$home/vm/payload/.qnx-mac-run"); printf %s \"\$LD_LIBRARY_PATH\"")"
 FAKE_QEMU=exit:1 run --json "$tmp/prog"
 check "JSON signal for exit 1" null "$(json_field signal)"
+# Standard output with no newline, then standard error, then more output with no newline at the end:
+# on the console the error's marked line and the exit marker follow the output on its own line.
+FAKE_QEMU=unterminated run --json "$tmp/prog"
+check "unterminated output: stdout" abcdef "$(json_field stdout)"
+check "unterminated output: stderr" E "$(json_field stderr)"
+check "unterminated output: output in order" "$(printf 'abcE\ndef')" "$(json_field output)"
 
 # A program that succeeds, with no reader left for the result: 141, as SIGPIPE gives, with nothing
 # on standard error but what the run printed, and nothing left behind.

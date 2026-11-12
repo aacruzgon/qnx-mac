@@ -96,6 +96,8 @@ sub handle_line {
     # each line (see the run script in bin/qnx-mac).
     my $mark = index($line, "$token err ");
     if ($mark >= 0) {
+        # Standard output with no newline yet, which the marked line followed on the console.
+        $spool->add('stdout', substr($line, 0, $mark)) if $spool && $mark > 0;
         program_line('stderr', substr($line, $mark + length("$token err ")));
         return;
     }
