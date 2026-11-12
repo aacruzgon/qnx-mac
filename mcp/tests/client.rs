@@ -1410,14 +1410,17 @@ async fn killing_the_server_s_group_leaves_the_children_to_clean_up() {
 
 // ------------------------------------------------------------------------------- Claude Desktop
 
-/// What launchd gives an app started from the Dock.
+/// What Claude Desktop 5.1231.2 gives a server it starts from the Dock, read from the app (its MCP
+/// SDK's stdio transport): `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM` and `USER` from its own
+/// environment, which launchd set up (so `PATH` is launchd's, and an app has no `TERM`), and nothing
+/// else, so no `TMPDIR` or `LANG`; the entry's `env` comes on top.
 fn launchd_env(fixture: &Fixture) -> Vec<(String, String)> {
     vec![
         ("HOME".into(), fixture.home.display().to_string()),
-        ("USER".into(), "user".into()),
         ("LOGNAME".into(), "user".into()),
-        ("TMPDIR".into(), std::env::temp_dir().display().to_string()),
         ("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into()),
+        ("SHELL".into(), "/bin/zsh".into()),
+        ("USER".into(), "user".into()),
     ]
 }
 

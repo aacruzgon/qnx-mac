@@ -869,6 +869,75 @@ mod tests {
     }
 
     #[test]
+    fn a_desktop_file_with_the_apps_own_keys_keeps_them_all_in_order() {
+        // Shaped like the file Claude Desktop 5.1231.2 writes before any server is added: its own
+        // preferences, nested, with keys holding `.`, `/` and `-`, booleans, null, empty arrays,
+        // integers and a float, two-space indents and no final newline.
+        let s = scratch();
+        let file = desktop_file(&s);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let original = r#"{
+  "preferences": {
+    "sidebarMode": "chat",
+    "bypassPermissionsGateByAccount": {
+      "00000000-0000-4000-8000-000000000001": false
+    },
+    "epitaxyPrefs": {
+      "desktop-frame.paneStore.v1": {
+        "state": {
+          "rowSplit": 0.6180339887498949,
+          "draftNonce": 7,
+          "lastPrimaryCodeSession": null,
+          "colWeightsByMode": {}
+        },
+        "version": 1
+      },
+      "dframe-code-sections": {
+        "00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002": {
+          "migratedFrom": 2,
+          "prefsSeeded": true,
+          "sections": ["b", "a", "c"]
+        }
+      },
+      "starred-local-code-sessions": []
+    },
+    "coworkWebSearchEnabled": true,
+    "remoteToolsDeviceName": "A Mac"
+  },
+  "coworkUserFilesPath": "/Users/someone/Claude"
+}"#;
+        std::fs::write(&file, original).unwrap();
+        install(&s, &options(&s, Client::ClaudeDesktop)).unwrap();
+        let written = read_json(&file);
+        let keys: Vec<&String> = written.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["preferences", "coworkUserFilesPath", "mcpServers"]);
+        let mut without_ours = written.clone();
+        without_ours.as_object_mut().unwrap().remove("mcpServers");
+        let before: Value = serde_json::from_str(original).unwrap();
+        // The texts compare keys in order, which Value's equality doesn't.
+        assert_eq!(
+            serde_json::to_string(&without_ours).unwrap(),
+            serde_json::to_string(&before).unwrap()
+        );
+        assert_eq!(
+            written["preferences"]["epitaxyPrefs"]["desktop-frame.paneStore.v1"]["state"]
+                ["rowSplit"]
+                .as_f64(),
+            Some(0.618_033_988_749_894_9)
+        );
+        assert_eq!(
+            written["mcpServers"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            ["qnx-mac"]
+        );
+        let backup = PathBuf::from(format!("{}.qnx-mac-backup", file.display()));
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
+    }
+
+    #[test]
     fn a_foreign_entry_is_replaced_only_with_force() {
         let s = scratch();
         let file = desktop_file(&s);
