@@ -115,6 +115,12 @@ if [[ "$*" == *mkqnximage* ]]; then
   exit 0
 fi
 [[ "$*" != *sshd-auth* ]] || exit 0
+# The SDP's coreinfo -l on a core file: what $FAKE_DIR/coreinfo holds, nothing if there's no such file.
+if [[ "$*" == *"coreinfo -l"* ]]; then
+  printf '%s\n' "$@" > "$FAKE_DIR/coreinfo-run"
+  cat "$FAKE_DIR/coreinfo" 2>/dev/null
+  exit 0
+fi
 printf '%s\n' "$@" > "$FAKE_DIR/docker-run"
 name="" session=""
 args=("$@")
@@ -455,6 +461,81 @@ done
 reset_logs
 { sleep 3; } | FAKE_GDB=output "$root/bin/qnx-mac" debug --interpreter dap "$program" >"$tmp/out" 2>"$tmp/err"
 lacks "GDB gone before the editor: no Terminated notice on stderr" "Terminated" "$tmp/err"
+
+# --------------------------------------------------------------------------------- build IDs of cores
+# debug --core checks the program against the build IDs that coreinfo lists in the core: another
+# binary is refused unless --force, and QNX's libraries that differ from the Mac's copies are named.
+build_id() { "${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/llvm-readelf" -n "$1" | sed -n 's/^ *Build ID: *//p'; }
+# coreinfo_says <program's build id> [<libc.so.6's build id>]: what coreinfo -l prints for a core.
+coreinfo_says() {
+  printf '%s\n' "/tmp/qnx-mac-core:" "  0: load base: 0x0000002e428cc000" "        soname: PIE" \
+    "          path: /tmp/qnx-mac-0123/prog" "      build id: (GNU) $1" \
+    "  1: load base: 0x0000004989e8c000" "        soname: libc.so.6" "          path: /proc/boot/libc.so.6" \
+    "      build id: (GNU) ${2:-$(build_id "$tmp/project/libthing.so.1")}" > "$tmp/coreinfo"
+}
+mkdir -p "$tmp/sysroot/target/qnx/aarch64le/lib"
+cp "$tmp/project/libthing.so.1" "$tmp/sysroot/target/qnx/aarch64le/lib/libc.so.6"
+printf 'core' > "$tmp/checked.core"
+rm -f "$tmp/coreinfo-run"
+coreinfo_says "$(build_id "$program")"
+QNX_MAC_DEBUG_CORE_CHECK_FILE="$tmp/check" FAKE_GDB=exit:0 debug --core "$tmp/checked.core" "$program"
+check "core, the binary that crashed: GDB runs" 0 "$status"
+check "core, the binary that crashed: no warning" "" "$(grep warning "$tmp/err")"
+check "core, the binary that crashed: recorded as a match" match "$(cat "$tmp/check")"
+contains "core: coreinfo reads the core, read-only" "\"src=$tmp/checked.core\",\"dst=/tmp/qnx-mac-core\",readonly" "$tmp/coreinfo-run"
+coreinfo_says 5b3306fe0000000000000000000000ff
+QNX_MAC_DEBUG_CORE_CHECK_FILE="$tmp/check" FAKE_GDB=exit:0 debug --core "$tmp/checked.core" "$program"
+check "core, another binary: refused with 126" 126 "$status"
+contains "core, another binary: says which" "$program (build ID $(build_id "$program")) is not the binary that crashed (5b3306fe0000000000000000000000ff, /tmp/qnx-mac-0123/prog on QNX)" "$tmp/err"
+contains "core, another binary: says how to go on" "add --force" "$tmp/err"
+check "core, another binary: GDB doesn't run" "" "$(cat "$tmp/session.gdb" 2>/dev/null)"
+check "core, another binary: recorded as a mismatch" mismatch "$(cat "$tmp/check")"
+FAKE_GDB=exit:0 debug --force --core "$tmp/checked.core" "$program"
+check "core, another binary, --force: GDB runs" 0 "$status"
+contains "core, another binary, --force: a warning" "warning: $program (build ID" "$tmp/err"
+FAKE_GDB=exit:0 debug --interpreter mi2 --force --core "$tmp/checked.core" "$program"
+contains "core --interpreter: the warning on stderr" "is not the binary that crashed" "$tmp/err"
+lacks "core --interpreter: nothing of it on stdout" "build ID" "$tmp/out"
+coreinfo_says "$(build_id "$program")" 0000000000000000000000000000beef
+FAKE_GDB=exit:0 debug --core "$tmp/checked.core" "$program"
+check "core, a library that differs: GDB runs" 0 "$status"
+contains "core, a library that differs: named" "warning: QNX's libc.so.6 in the core differ from the Mac's copies" "$tmp/err"
+rm -f "$tmp/coreinfo"
+QNX_MAC_DEBUG_CORE_CHECK_FILE="$tmp/check" FAKE_GDB=exit:0 debug --core "$tmp/checked.core" "$program"
+check "core, coreinfo reads nothing: GDB runs" 0 "$status"
+contains "core, coreinfo reads nothing: a warning" "couldn't check that $program is the binary that crashed" "$tmp/err"
+check "core, coreinfo reads nothing: recorded as unknown" unknown "$(cat "$tmp/check")"
+coreinfo_says "$(build_id "$program")"
+debug --force "$program"
+check "--force without --core: 126" 126 "$status"
+contains "--force without --core: says so" "--force is for --core" "$tmp/err"
+# qnx-gdb, as VS Code's core configuration runs it, takes a kept core's id, or latest, for --core,
+# and opens the binary kept with it rather than the workspace's program; a core pulled from QNX,
+# with no kept binary, opens with the workspace's program.
+store="$home/cores"
+mkdir -p "$store/prog-20261112-100000-42/program" "$store/other-20261112-100001-7"
+cp "$program" "$store/prog-20261112-100000-42/program/prog"
+printf 'core' > "$store/prog-20261112-100000-42/core"
+printf 'core' > "$store/other-20261112-100001-7/core"
+printf '{"created_epoch":1,"name":"prog","program":"%s","program_copy":"%s","file_copies":[],"args":[]}\n' \
+  "$program" "$store/prog-20261112-100000-42/program/prog" > "$store/prog-20261112-100000-42/info.json"
+printf '{"created_epoch":2,"name":"other","program":null,"program_copy":null,"file_copies":[],"args":[]}\n' \
+  > "$store/other-20261112-100001-7/info.json"
+reset_logs
+FAKE_GDB=exit:0 "$root/bin/qnx-gdb" --interpreter=mi --core prog-2026 "$tmp/project/crafted" </dev/null >"$tmp/out" 2>"$tmp/err"
+check "qnx-gdb --core <id>: a session" 0 "$?"
+contains "qnx-gdb --core <id>: the kept core" "core-file $store/prog-20261112-100000-42/core" "$tmp/session.gdb"
+check "qnx-gdb --core <id>: the kept binary" "$store/prog-20261112-100000-42/program/prog" "$(tail -1 "$tmp/docker-run")"
+reset_logs
+FAKE_GDB=exit:0 "$root/bin/qnx-gdb" --interpreter=mi --core latest "$program" </dev/null >"$tmp/out" 2>"$tmp/err"
+check "qnx-gdb --core latest, pulled without a binary: a session" 0 "$?"
+contains "qnx-gdb --core latest: the newest core" "core-file $store/other-20261112-100001-7/core" "$tmp/session.gdb"
+check "qnx-gdb --core latest, pulled without a binary: the editor's program" "$program" "$(tail -1 "$tmp/docker-run")"
+reset_logs
+"$root/bin/qnx-gdb" --interpreter=mi --core nosuch "$program" </dev/null >"$tmp/out" 2>"$tmp/err"
+check "qnx-gdb --core <unknown id>: 126" 126 "$?"
+contains "qnx-gdb --core <unknown id>: says so" "no kept core file has the id nosuch" "$tmp/err"
+rm -rf "$store" "$tmp/coreinfo" "$tmp/sysroot/target"
 
 # --------------------------------------------------------------------------------- attach and core
 FAKE_GDB=exit:0 debug --attach 12345 "$program"

@@ -121,7 +121,10 @@ Usage:
                                    control characters such as a newline, in paths too
       --attach <pid> <program>     Debug a process already running on QNX, instead of starting one
       --core <core file> <program> Examine a core file, on the Mac or at a path on QNX
-                                   (/data/var/dumper/...); needs no VM if the file is on the Mac
+                                   (/data/var/dumper/...); needs no VM if the file is on the Mac.
+                                   A program whose build ID isn't the one in the core is refused
+                                   (qnx-mac core debug opens a kept core with its own binary)
+      --force                      With --core, open the core with that program anyway
       --file <file>                Also install a file next to the program, as qnx-mac run does,
                                    and find libraries in it (repeatable)
       --env <NAME>=<value>         Set an environment variable for the program, as qnx-mac run
@@ -140,7 +143,9 @@ Usage:
                                    latest; a core file on the Mac needs its program
       --json                       Print one JSON result
       --max-frames <n>             Frames per thread (1 to 200; default 50)
-  qnx-mac core debug [--interpreter mi2|dap] <id> [<program>]
+      --force                      Open a core file with a program whose build ID isn't the one
+                                   that crashed, as qnx-mac debug --force does
+  qnx-mac core debug [--interpreter mi2|dap] [--force] <id> [<program>]
                                    Open GDB at the crash with the binary that crashed, as qnx-mac
                                    debug --core does, and exit with its status. A program is
                                    needed only for a core pulled from QNX, which has no kept binary
@@ -2354,8 +2359,82 @@ debug_write_session() {
   [[ -n "$DEBUG_CORE" ]] || debug_connected_check > "$DEBUG_WORK/session/connected.gdb"
 }
 
+# The GNU build ID of an ELF file, or nothing. Usage: elf_build_id <file>
+elf_build_id() {
+  "$QNX_MAC_LLVM/bin/llvm-readelf" -n "$1" 2>/dev/null | sed -n 's/^ *Build ID: *//p' | head -1
+}
+
+# Checks that a core file and the program given for it belong together, before GDB opens them: GDB
+# itself only warns when the program is newer than the core, then shows a backtrace that may be
+# wrong. The SDP's coreinfo (in the container) lists the build IDs of the binaries the core's process
+# had loaded, the program first. A program with another build ID is an error, unless --force; one
+# without a build ID (another linker), or a core coreinfo can't read (its license check, a damaged
+# file), gives a warning. QNX's libraries in the core are compared with the --file files and the
+# Mac's target files of the same name, which GDB reads their symbols from: after an SDP update they
+# may differ, and frames in them would be wrong, so those are named in a warning. Writes match,
+# mismatch or unknown to $QNX_MAC_DEBUG_CORE_CHECK_FILE, if set, for qnx-mac core show. Warnings go to
+# standard error even with --interpreter: only standard output is the protocol.
+debug_check_core() {
+  local result=unknown program_id listing ids status=0
+  program_id="$(elf_build_id "$DEBUG_PROGRAM")"
+  # shellcheck disable=SC2016  # expanded in the container
+  listing="$(in_container --mount "$(bind_mount "$DEBUG_CORE" /tmp/qnx-mac-core readonly)" -- \
+    bash -c 'source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null 2>&1; coreinfo -l /tmp/qnx-mac-core' </dev/null 2>&1)" || status=$?
+  # Each binary: "path: <path on QNX>", then "build id: (GNU) <hex>".
+  ids="$(printf '%s\n' "$listing" | perl -ne 'if (/^\s*path:\s*(\S.*?)\s*$/) { $p = $1 } elsif (/^\s*build id:\s*\(GNU\)\s*([0-9a-f]+)/) { print "$1 ", $p // "", "\n"; undef $p }')"
+  if [[ -z "$ids" ]]; then
+    local why
+    # Its last line that isn't blank, if any.
+    # shellcheck disable=SC2016  # sed's own $
+    why="$(printf '%s\n' "$listing" | sed -n '/[^ ]/h; ${x;p;}')"
+    printf "qnx-mac: warning: couldn't check that %s is the binary that crashed: coreinfo read no build IDs from the core (%s)\n" \
+      "$DEBUG_PROGRAM" "${why:-status $status}" >&2
+  else
+    local core_id core_path
+    read -r core_id core_path <<< "$(printf '%s\n' "$ids" | head -1)"
+    if [[ -z "$program_id" ]]; then
+      printf "qnx-mac: warning: %s has no build ID (it wasn't linked by qnx-clang), so it couldn't be checked against the core\n" "$DEBUG_PROGRAM" >&2
+    elif [[ "$program_id" == "$core_id" ]]; then
+      result=match
+    else
+      result=mismatch
+      [[ -z "${QNX_MAC_DEBUG_CORE_CHECK_FILE:-}" ]] || echo "$result" > "$QNX_MAC_DEBUG_CORE_CHECK_FILE"
+      local message="$DEBUG_PROGRAM (build ID $program_id) is not the binary that crashed ($core_id, ${core_path:-the program} on QNX): the backtrace would be wrong"
+      [[ "$DEBUG_FORCE" == 1 ]] || debug_fail "$message. Give the binary that crashed, or add --force to open the core with this one anyway"
+      printf 'qnx-mac: warning: %s; opening it anyway (--force)\n' "$message" >&2
+    fi
+    debug_check_libraries "$(printf '%s\n' "$ids" | tail -n +2)"
+  fi
+  [[ -z "${QNX_MAC_DEBUG_CORE_CHECK_FILE:-}" ]] || echo "$result" > "$QNX_MAC_DEBUG_CORE_CHECK_FILE"
+}
+
+# Warns about QNX's libraries whose build ID in the core isn't that of the Mac's copy: a --file of
+# the same name first, else the target files'. Libraries with no copy on the Mac are left out.
+# Usage: debug_check_libraries <lines of "<build id> <path on QNX>">
+debug_check_libraries() {
+  [[ -n "$1" ]] || return 0
+  local sysroot="$QNX_MAC_SYSROOT/target/qnx/aarch64le" line id path base copy file differ=""
+  while read -r id path; do
+    [[ -n "$path" ]] || continue
+    base="${path##*/}"
+    copy=""
+    for file in ${files[@]+"${files[@]}"}; do
+      [[ "${file##*/}" != "$base" ]] || { copy="$file"; break; }
+    done
+    if [[ -z "$copy" ]]; then
+      for file in "$sysroot/lib/$base" "$sysroot/usr/lib/$base" "$sysroot/lib/dll/$base" "$sysroot/usr/lib/dll/$base"; do
+        [[ ! -f "$file" ]] || { copy="$file"; break; }
+      done
+    fi
+    [[ -n "$copy" ]] || continue
+    [[ "$(elf_build_id "$copy")" == "$id" ]] || differ+="${differ:+, }$base"
+  done <<< "$1"
+  [[ -z "$differ" ]] ||
+    printf "qnx-mac: warning: QNX's %s in the core differ from the Mac's copies, so frames in them may be wrong; after an SDP update, qnx-mac vm stop and vm start rebuild the VM's image\n" "$differ" >&2
+}
+
 debug_command() {
-  DEBUG_INTERPRETER="" DEBUG_ATTACH="" DEBUG_CORE="" DEBUG_RUNNING=""
+  DEBUG_INTERPRETER="" DEBUG_ATTACH="" DEBUG_CORE="" DEBUG_RUNNING="" DEBUG_FORCE=0
   DEBUG_CONTAINER="" DEBUG_REMOTE_DIR="" DEBUG_PDEBUG_PID="" DEBUG_WORK="" DEBUG_WATCHDOG=""
   DEBUG_HOLD_PID="" DEBUG_INPUT_PID=""
   DEBUG_GOT_SIGNAL=0 DEBUG_ENV=()
@@ -2365,6 +2444,7 @@ debug_command() {
       --env) [[ $# -ge 2 ]] || debug_fail "--env needs NAME=VALUE"; DEBUG_ENV+=("$2"); shift ;;
       --attach) [[ $# -ge 2 ]] || debug_fail "--attach needs a process id"; DEBUG_ATTACH="$2"; shift ;;
       --core) [[ $# -ge 2 ]] || debug_fail "--core needs a core file"; DEBUG_CORE="$2"; shift ;;
+      --force) DEBUG_FORCE=1 ;;
       --file) [[ $# -ge 2 ]] || debug_fail "--file needs a file"; files+=("$2"); shift ;;
       --interpreter) [[ $# -ge 2 ]] || debug_fail "--interpreter needs mi2 or dap"; DEBUG_INTERPRETER="$2"; shift ;;
       --interpreter=*) DEBUG_INTERPRETER="${1#*=}" ;;
@@ -2380,6 +2460,7 @@ debug_command() {
   esac
   [[ $# -gt 0 ]] || debug_fail "usage: qnx-mac debug [options] <program> [args...]"
   [[ -z "$DEBUG_ATTACH" || -z "$DEBUG_CORE" ]] || debug_fail "--attach and --core can't be used together"
+  [[ "$DEBUG_FORCE" == 0 || -n "$DEBUG_CORE" ]] || debug_fail "--force is for --core: it opens a core with a binary whose build ID isn't the one that crashed"
   [[ -z "$DEBUG_ATTACH" || "$DEBUG_ATTACH" =~ ^[1-9][0-9]*$ ]] || debug_fail "--attach needs a process id, a whole number above 0"
   DEBUG_PROGRAM="$1"
   shift
@@ -2492,6 +2573,7 @@ debug_command() {
     else
       debug_mount "$DEBUG_CORE"
     fi
+    debug_check_core
     DEBUG_GUEST_PORT=""
   else
     if [[ -z "$DEBUG_ATTACH" ]]; then
@@ -2944,6 +3026,9 @@ vscode_extensions() {
 # architecture, as its own steps do ("show architecture"): it takes targetArchitecture as given, and
 # without one it gives up at once ("Specified argument was out of the range of valid values.
 # (Parameter 'arch')"). arm64 is the program's architecture, QNX's aarch64le, not the Mac's.
+# The second configuration opens a core file: bin/qnx-gdb takes a kept core's id (or latest) for
+# --core and opens it with the binary kept with it, and nothing is run afterwards (no
+# launchCompleteCommand); the extension still wants an existing "program", which it reads locally.
 vscode_launch() {
   # shellcheck disable=SC2016  # VS Code's own variables
   local wrapper program='${workspaceFolder}/${input:qnxProgram}'
@@ -2951,8 +3036,10 @@ vscode_launch() {
   printf '%s. Debugs a QNX program with qnx-mac debug: start the\n' "$VSCODE_MARK"
   printf '// persistent VM first (qnx-mac vm start), then choose "QNX: debug a program" and give the program'"'"'s\n'
   printf '// path, relative to the project. Program arguments go after the program in miDebuggerArgs, not in\n'
-  printf '// "args", which this configuration doesn'"'"'t use. To keep qnx-mac editor from rewriting this file,\n'
-  printf '// delete this comment.\n'
+  printf '// "args", which this configuration doesn'"'"'t use. "QNX: open a core file" opens a crash'"'"'s core, needing no\n'
+  printf '// VM: give a core'"'"'s id from qnx-mac core list, or latest; it opens with the binary that crashed, and\n'
+  printf '// the program asked for is used only for a core pulled from QNX. To keep qnx-mac editor from\n'
+  printf '// rewriting this file, delete this comment.\n'
   cat <<EOF
 {
   "version": "0.2.0",
@@ -2971,6 +3058,20 @@ vscode_launch() {
       "customLaunchSetupCommands": [{"text": "-gdb-set confirm off"}],
       "launchCompleteCommand": "exec-run",
       "stopAtEntry": false
+    },
+    {
+      "name": "QNX: open a core file",
+      "type": "cppdbg",
+      "request": "launch",
+      "program": "$program",
+      "cwd": "\${workspaceFolder}",
+      "MIMode": "gdb",
+      "miDebuggerPath": $wrapper,
+      "miDebuggerArgs": "--core \"\${input:qnxCore}\" \"$program\"",
+      "targetArchitecture": "arm64",
+      "customLaunchSetupCommands": [{"text": "-gdb-set confirm off"}],
+      "launchCompleteCommand": "None",
+      "stopAtEntry": false
     }
   ],
   "inputs": [
@@ -2979,6 +3080,12 @@ vscode_launch() {
       "type": "promptString",
       "description": "QNX program to debug, relative to the project, built with -g",
       "default": "a.out"
+    },
+    {
+      "id": "qnxCore",
+      "type": "promptString",
+      "description": "Core to open: an id from qnx-mac core list (or the start of one), latest, or a core file's path",
+      "default": "latest"
     }
   ]
 }
