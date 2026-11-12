@@ -41,6 +41,11 @@ pub struct RunParams {
     /// it needs, data it reads. Paths inside a root, at most 32.
     #[serde(default)]
     pub files: Vec<String>,
+    /// Environment variables for the program on QNX, such as `{"RUST_BACKTRACE": "1"}`: names of
+    /// letters, digits and _, values passed exactly, at most 64. The Mac's environment is never
+    /// passed; `LD_LIBRARY_PATH` goes after the program's own directory.
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
     /// Give up after this many seconds, booting QNX included (1 to 3600). The program is then
     /// stopped and `exit_code` is 124.
     #[serde(default = "default_timeout")]
@@ -216,6 +221,10 @@ impl Server {
                 limits::FILES_MAX
             ));
         }
+        let env = match crate::program_env::args(&params.env) {
+            Ok(env) => env,
+            Err(error) => return refusal(advice::env(&error)),
+        };
         let roots = &self.context().roots;
         let program = match roots.check("the program", &params.program, None, Use::ExistingFile) {
             Ok(program) => program,
@@ -234,7 +243,7 @@ impl Server {
                 Err(error) => return refusal(advice::path(&error, roots)),
             }
         }
-        spawn = spawn.arg(&program).args(&params.args);
+        spawn = spawn.args(&env).arg(&program).args(&params.args);
         let persistent = self
             .context()
             .qnx_mac_home

@@ -5,6 +5,8 @@ use crate::build_args::BuildArgError;
 use crate::cli::CliError;
 use crate::jobs::{Forgotten, JobError, LookupError, StartError};
 use crate::paths::{PathError, Roots};
+use crate::program_env::EnvError;
+use crate::tools::cargo::CargoParamError;
 
 /// Starts a message with a capital, unless it starts with a name written in lowercase (qnx-mac,
 /// `qnx_run`, `$_shell`), and ends it with a period if it has no closing punctuation.
@@ -150,6 +152,31 @@ pub fn cli(error: &CliError) -> String {
 /// The persistent VM isn't running.
 pub const NO_VM: &str =
     "No persistent VM is running: start it with qnx_vm_start, then call this again.";
+
+/// An `env` that was refused.
+pub fn env(error: &EnvError) -> String {
+    match error {
+        EnvError::BadName(_) => sentence(format!(
+            "{error}: a name uses letters, digits and _, and doesn't start with a digit, such as RUST_BACKTRACE"
+        )),
+        EnvError::TooMany { .. } | EnvError::Nul(_) | EnvError::TooLong { .. } => {
+            sentence(error.to_string())
+        }
+    }
+}
+
+/// A `qnx_cargo_build` or `qnx_cargo_test` parameter that was refused.
+pub fn cargo_param(error: &CargoParamError) -> String {
+    match error {
+        CargoParamError::BadName { .. } | CargoParamError::BadFilter(_) => sentence(format!(
+            "{error}. The cargo tools take only these fields, never cargo options; a build that needs others is run \
+             with qnx-mac cargo in a terminal, outside MCP"
+        )),
+        CargoParamError::TooManyFeatures { .. } | CargoParamError::ReleaseAndProfile => {
+            sentence(error.to_string())
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

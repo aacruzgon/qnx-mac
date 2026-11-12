@@ -183,13 +183,39 @@ takes_value() {
   return 1
 }
 
-# Options that would change the target, in any mode.
-for arg in "$@"; do
-  case "$arg" in
-    -target | --target | --target=* | -arch)
-      die "$arg is not supported: $name always builds for QNX 8.0 aarch64le" ;;
+# Options that name a target, in any mode. Build tools that know Clang pass the target they want:
+# Rust's cc crate passes --target=aarch64-unknown-unknown (the LLVM target of Rust's
+# aarch64-unknown-qnx) and qcc's -Vgcc_ntoaarch64le_cxx. One that names what this driver builds anyway
+# is taken out, so the rest of the command line works; any other target is refused.
+same_target() {
+  case "$1" in
+    aarch64-unknown-unknown | aarch64-unknown-qnx | aarch64-unknown-nto-qnx800 | aarch64-unknown-nto-qnx8.0.0) return 0 ;;
   esac
+  return 1
+}
+refuse_target() {
+  die "$1 is not supported: $name always builds for QNX 8.0 aarch64le"
+}
+args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    # An option's value stays as it is: in `-MT -Vx`, -Vx is a name.
+    -o | -x | -D | -U | -I | -MF | -MT | -MQ | -Xlinker | -Xclang | -include | -isystem)
+      args+=("$1")
+      [[ $# -lt 2 ]] || { args+=("$2"); shift; } ;;
+    --target=*) same_target "${1#--target=}" || refuse_target "$1" ;;
+    -target)
+      [[ $# -ge 2 ]] || die "-target needs a target"
+      same_target "$2" || refuse_target "$1 $2"
+      shift ;;
+    --target | -arch) refuse_target "$1" ;;
+    # qcc's -V[version,]compiler: an aarch64le one is what this driver is.
+    -V?*) [[ "$1" == *_ntoaarch64le* ]] || refuse_target "$1" ;;
+    *) args+=("$1") ;;
+  esac
+  shift
 done
+set -- ${args[@]+"${args[@]}"}
 
 # Look for -shared and for the options that stop before linking, and take out the user's -isystem
 # directories. Skip option values: in `-Xlinker -E`, -E is for the linker, not a request to

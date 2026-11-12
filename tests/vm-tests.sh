@@ -143,6 +143,23 @@ run "$probe" env
 check "run: no variables from sshd" "" "$(json "$result" stdout | grep -E '^(SSH_[A-Z_]*|USER|LOGNAME|SHELL|MAIL)=' || true)"
 check "run: QNX's library path after the run's directory" 1 \
   "$(json "$result" stdout | grep -cE '^LD_LIBRARY_PATH=/tmp/qnx-mac-[0-9a-f]+:/proc/boot:/system/lib:/system/lib/dll$')"
+# --env: the variables reach the program intact, LD_LIBRARY_PATH's after the run's directory, and a PATH
+# of the program's own doesn't stop the run from reporting.
+# shellcheck disable=SC2016  # the $HOME must reach the program unexpanded
+env_args=(--env E1=1 --env 'E2=two words, "q" '"'"'s $HOME' --env $'E3=l1\nl2' --env LD_LIBRARY_PATH=/mine --env PATH=/nonexistent)
+# shellcheck disable=SC2016  # literal
+env_expected="$(printf '%s\n' E1=1 'E2=two words, "q" '"'"'s $HOME' E3=l1 l2 PATH=/nonexistent)"
+# The variables' lines in the program's environment, E3's second line included, sorted.
+env_lines() {
+  local stdout
+  stdout="$(json "$result" stdout)"
+  { grep -E '^(E[12]|PATH)=' <<< "$stdout"; grep -A1 '^E3=' <<< "$stdout"; } | LC_ALL=C sort
+}
+run "${env_args[@]}" "$probe" env
+check "run --env: the program's status" 0 "$status"
+check "run --env: the variables reach the program intact" "$(LC_ALL=C sort <<< "$env_expected")" "$(env_lines)"
+check "run --env LD_LIBRARY_PATH: after the run's directory" 1 \
+  "$(json "$result" stdout | grep -cE '^LD_LIBRARY_PATH=/tmp/qnx-mac-[0-9a-f]+:/mine$')"
 
 run "$probe" abort
 check "run: a crash gives 128+signal" 134 "$status"
@@ -281,6 +298,11 @@ check "one-shot: separate stderr" "to stderr" "$(json "$result" stderr)"
 check "one-shot: separate stdout" "to stdout" "$(json "$result" stdout)"
 run "$probe" cr
 check "one-shot: carriage returns are kept" "$cr_output" "$(json "$result" stdout)"
+run "${env_args[@]}" "$probe" env
+check "one-shot --env: the program's status" "0 one-shot" "$status $(json "$result" vm)"
+check "one-shot --env: the variables reach the program intact" "$(LC_ALL=C sort <<< "$env_expected")" "$(env_lines)"
+check "one-shot --env LD_LIBRARY_PATH: after the program's directory" 1 \
+  "$(json "$result" stdout | grep -cx 'LD_LIBRARY_PATH=/system/qnx-mac:/mine')"
 run "$probe" abort
 check "one-shot: a crash gives 128+signal" 134 "$status"
 check "one-shot: the shell's message stays out" "" "$(json "$result" stderr)"

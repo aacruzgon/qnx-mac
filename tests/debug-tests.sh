@@ -2,8 +2,8 @@
 # Checks qnx-mac debug on real QNX 8.0 in QEMU, with the SDP's GDB in the container. Starts its own persistent
 # VM (and won't run if one is up): a two-thread C++ program, breakpoints, backtraces, locals, stepping,
 # attach, a core file on QNX and on the Mac, a shared library, a source path with a space, MI and DAP
-# as an editor speaks them, two sessions at once, and that nothing is left behind however a session
-# ends. Needs the installed SDP. Takes a few minutes.
+# as an editor speaks them, two sessions at once, --env, a Rust program built with qnx-mac cargo, and
+# that nothing is left behind however a session ends. Needs the installed SDP. Takes a few minutes.
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -63,13 +63,14 @@ nothing_left() {  # Usage: nothing_left <name>
 rm -rf "$out"
 space="$out/debug sources"
 mkdir -p "$space"
-cp "$root/tests/debug/threads.cpp" "$root/tests/debug/shared-lib.c" "$root/tests/debug/shared-main.c" "$space/"
+cp "$root/tests/debug/threads.cpp" "$root/tests/debug/shared-lib.c" "$root/tests/debug/shared-main.c" "$root/tests/debug/env.c" "$space/"
 # Built in their own directory, so that DWARF records the path with the space in it.
 (
   cd "$space" || exit 1
   "$root/bin/qnx-clang++" -g -O0 threads.cpp -o threads || exit 1
   "$root/bin/qnx-clang" -g -O0 -fPIC -shared -Wl,-soname,libtwice.so.1 shared-lib.c -o libtwice.so.1 || exit 1
   "$root/bin/qnx-clang" -g -O0 shared-main.c libtwice.so.1 -o shared || exit 1
+  "$root/bin/qnx-clang" -g -O0 env.c -o env || exit 1
 ) || exit 1
 threads="$space/threads"
 compute_line=22
@@ -142,6 +143,19 @@ for bad in "" "<in" ">out" "2>err"; do
   "$qnx_mac" debug "$threads" args first "$bad" last </dev/null >"$out/args-bad.out" 2>&1
   check "args: [$bad] is refused" 126 "$?"
 done
+
+# --env: the variables reach the program through pdebug, intact, and GDB's own environment in the
+# container (QNX_HOST, which the SDP's script sets) doesn't.
+# shellcheck disable=SC2016  # passed as it is
+"$qnx_mac" debug --env E1=1 --env 'E2=two words, "q" $HOME' --env LD_LIBRARY_PATH=/mine "$space/env" E1 E2 QNX_HOST LD_LIBRARY_PATH \
+  <<<$'continue\nquit' >"$out/env.out" 2>&1
+check "--env: GDB's status" 0 "$?"
+contains "--env: a plain value" 'env E1 [1]' "$out/env.out"
+# shellcheck disable=SC2016  # literal
+contains "--env: a value with spaces, quotes and \$" 'env E2 [two words, "q" $HOME]' "$out/env.out"
+contains "--env: nothing from GDB's environment" 'env QNX_HOST [(unset)]' "$out/env.out"
+check "--env LD_LIBRARY_PATH: after the session's directory" 1 "$(tr -d '\r' < "$out/env.out" | grep -cE '^env LD_LIBRARY_PATH \[/tmp/qnx-mac-[0-9a-f]+:/mine\]$')"
+nothing_left "--env"
 
 # GDB's status is the session's status, whatever it is: quit with a code.
 "$qnx_mac" debug "$threads" <<<'quit 7' >/dev/null 2>"$out/status.err"
@@ -324,6 +338,43 @@ check "pdebug out of reach: no port on the Mac leads to it" "" "$(key_listeners)
 echo quit >&7
 end_session "$fifo"
 nothing_left "pdebug out of reach"
+
+# ---------------------------------------------------------------- Rust
+# The program in tests/rust, built with qnx-mac cargo: a breakpoint in a named thread's closure, the
+# threads, a symbolised backtrace into std (whose sources are shown), and a Vec printed by the
+# toolchain's pretty-printers. Skipped without a Rust toolchain that has rust-src.
+rust_target="$out/rust-target"
+if (cd "$root/tests/rust" && CARGO_TARGET_DIR="$rust_target" "$qnx_mac" cargo build --locked) >"$out/rust-build.log" 2>&1; then
+  rust_program="$rust_target/aarch64-unknown-qnx/debug/rust-check"
+  rust_line="$(grep -n '// breakpoint' "$root/tests/rust/src/main.rs" | cut -d: -f1)"
+  cat > "$out/rust.gdb" <<GDB
+show language
+break main.rs:$rust_line
+continue
+info threads
+bt 3
+print values
+up
+list
+info auto-load python-scripts
+continue
+quit
+GDB
+  "$qnx_mac" debug "$rust_program" vec <"$out/rust.gdb" >"$out/rust.out" 2>"$out/rust.err"
+  check "Rust: GDB's status" 0 "$?"
+  contains "Rust: a breakpoint in a named thread" 'Thread 2 "vec-worker" hit Breakpoint 2, rust_check::main::{closure' "$out/rust.out"
+  contains "Rust: info threads names the thread" '"vec-worker"' "$out/rust.out"
+  contains "Rust: a backtrace into std" "std::sys::backtrace::__rust_begin_short_backtrace" "$out/rust.out"
+  contains "Rust: std's sources are shown" "let result = f();" "$out/rust.out"
+  contains "Rust: the toolchain's pretty-printers are loaded" "Yes     gdb_load_rust_pretty_printers.py" "$out/rust.out"
+  contains "Rust: a Vec, pretty-printed" "Vec(size=3) = {10, 20, 30}" "$out/rust.out"
+  check "Rust: no warning of a missing script" "" "$(grep 'Missing auto-load script' "$out/rust.out" "$out/rust.err" || true)"
+  # The program's output comes through GDB, on its standard error when that isn't a terminal.
+  contains "Rust: the program ran on to its end" "vec: 60" "$out/rust.err"
+  nothing_left "Rust"
+else
+  echo "skipped: Rust (qnx-mac cargo build failed or there is no Rust toolchain with rust-src; see $out/rust-build.log)"
+fi
 
 # A GDB that can't connect to pdebug ends the session with 126 and says why, rather than going on to a
 # prompt with nothing to debug: the container script and qnx-mac's check, with pdebug's port closed.

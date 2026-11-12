@@ -31,6 +31,10 @@ Usage:
                                    or 141 (standard output closed: nobody read the result)
       --file <file>                Also install a file next to the program, on the library search
                                    path (repeatable)
+      --env <NAME>=<value>         Set an environment variable for the program on QNX, such as
+                                   RUST_BACKTRACE=1 (repeatable; the Mac's environment is never
+                                   passed). A name uses letters, digits and _; LD_LIBRARY_PATH's
+                                   value goes after the program's own directory
       --timeout <seconds>          Give up after this long, image build and boot included
                                    (default: 300)
       --console                    Also show QNX's boot messages
@@ -59,8 +63,27 @@ Usage:
                                    (/data/var/dumper/...); needs no VM if the file is on the Mac
       --file <file>                Also install a file next to the program, as qnx-mac run does,
                                    and find libraries in it (repeatable)
+      --env <NAME>=<value>         Set an environment variable for the program, as qnx-mac run
+                                   does (repeatable; not with --attach or --core)
       --interpreter mi2|dap        Speak GDB/MI or DAP on standard input and output, for an editor.
                                    Nothing else is written to standard output
+  qnx-mac cargo [options] <cargo command> [cargo arguments...]
+                                   Run cargo for QNX 8.0 aarch64le (aarch64-unknown-qnx): std built
+                                   from the toolchain's rust-src, linked by qnx-clang, C code from
+                                   the cc crate compiled by qnx-clang, and cargo run, test and bench
+                                   running programs on QNX with qnx-mac run. Uses the toolchain
+                                   rustup picks for the directory, with RUSTC_BOOTSTRAP=1 if it
+                                   isn't a nightly; +<toolchain> or QNX_MAC_RUST_TOOLCHAIN picks
+                                   another. Exits with cargo's status, or 126 (qnx-mac couldn't
+                                   run cargo: no toolchain, no rust-src, another target)
+      --json                       Print one JSON result when cargo ends: the programs built,
+                                   cargo's messages, and each run's and test binary's result
+      --timeout <seconds>, --env <NAME>=<value>, --file <file>
+                                   Passed to qnx-mac run for each program cargo runs on QNX
+      --max-output <bytes>         With --json, as for qnx-mac run, for each run's output
+      --print-config               Print the same settings as a .cargo/config.toml, for plain cargo
+      -h, --help                   Print this part of the usage; cargo's own help comes after the
+                                   cargo command, as in: qnx-mac cargo build --help
   qnx-mac editor [options] [<project directory>]
                                    Write a .clangd file in the project (default: the current
                                    directory), so that clangd-based editors read QNX code as
@@ -105,7 +128,7 @@ Usage:
 The compiler drivers bin/qnx-clang and bin/qnx-clang++ work like gcc and g++.
 Settings (environment): QNX_MAC_HOME, QNX_MAC_SYSROOT, QNX_MAC_LLVM, QNX_MAC_LLD,
 QNX_MAC_IMAGE, QNX_MAC_VOLUME, QNX_MAC_VERBOSE, QNX_MAC_DEBUG_HOST, QNX_MAC_MCP_TARGET,
-QNX_MAC_MCP_LOG.
+QNX_MAC_MCP_LOG, QNX_MAC_RUST_TOOLCHAIN.
 EOF
 }
 
@@ -501,6 +524,39 @@ shell_quote() {
   printf "'%s'" "${quoted%x}"
 }
 
+# Says why an --env value can't be passed to a program on QNX, or nothing if it can. A name must be
+# one the QNX shell can assign: letters, digits and _, not starting with a digit. The value may hold
+# anything, newlines and quotes included, since it is quoted for the shell. Usage: env_problem <NAME=VALUE>
+env_problem() {
+  local name="${1%%=*}"
+  if [[ "$1" != *=* ]]; then
+    printf -- '--env needs NAME=VALUE, such as --env RUST_BACKTRACE=1; got %s' "$(printf '%q' "$1")"
+  elif [[ -z "$name" ]]; then
+    printf -- '--env %s has no name before the =' "$(printf '%q' "$1")"
+  elif ! [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+    printf -- "--env %s: a variable's name can only use letters, digits and _, and can't start with a digit" \
+      "$(printf '%q' "$name")"
+  fi
+}
+
+# The --env values as words of shell text that assign them, each followed by a space, for the QNX shell:
+# NAME='value'. LD_LIBRARY_PATH keeps the directory the program was installed in first, so that the
+# libraries installed with it are still found: the value given goes after it.
+# Usage: env_assignments <the install directory, as shell text> [NAME=VALUE...]
+env_assignments() {
+  local dir="$1" pair name value
+  shift
+  for pair in "$@"; do
+    name="${pair%%=*}"
+    value="${pair#*=}"
+    if [[ "$name" == LD_LIBRARY_PATH ]]; then
+      printf '%s=%s%s ' "$name" "$dir" "${value:+:$(shell_quote "$value")}"
+    else
+      printf '%s=%s ' "$name" "$(shell_quote "$value")"
+    fi
+  done
+}
+
 # Takes the VM lock, and keeps it for as long as this shell's file descriptor 9 stays open. It is a
 # flock on a file, which the kernel releases when the last open descriptor closes: a run killed
 # outright, or a rebooted Mac, can't leave it behind, so nobody has to break a stale lock, and no
@@ -659,7 +715,7 @@ run_wait() {
 }
 
 run_program() {
-  local timeout=300 console=0 json=0 max_output="" files=() unknown=""
+  local timeout=300 console=0 json=0 max_output="" files=() envs=() unknown=""
   say() {
     [[ "$json" == 1 ]] || printf 'qnx-mac: %s\n' "$*" >&2
   }
@@ -681,6 +737,7 @@ run_program() {
       --max-output) [[ $# -ge 2 ]] || run_fail "--max-output needs a number of bytes"; max_output="$2"; shift ;;
       # A name that starts with a dash would read as an option to cp, basename and llvm-readelf.
       --file) [[ $# -ge 2 ]] || run_fail "--file needs a file"; files+=("${2/#-/./-}"); shift ;;
+      --env) [[ $# -ge 2 ]] || run_fail "--env needs NAME=VALUE"; envs+=("$2"); shift ;;
       --) shift; break ;;
       # Reported after the loop, so that a --json after it still applies.
       -*) unknown="${unknown:-$1}" ;;
@@ -690,6 +747,11 @@ run_program() {
   done
   [[ -z "$unknown" ]] || run_fail "unknown run option: $unknown"
   [[ $# -gt 0 ]] || run_fail "usage: qnx-mac run [options] <program> [args...]"
+  local pair problem
+  for pair in ${envs[@]+"${envs[@]}"}; do
+    problem="$(env_problem "$pair")"
+    [[ -z "$problem" ]] || run_fail "$problem"
+  done
   [[ "$timeout" =~ ^[1-9][0-9]*$ ]] || run_fail "--timeout needs a whole number of seconds above 0"
   if [[ -n "$max_output" ]] && ! [[ "$max_output" =~ ^[1-9][0-9]{0,14}$ && "$max_output" -ge 256 ]]; then
     run_fail "--max-output needs a whole number of bytes, at least 256"
@@ -764,6 +826,12 @@ run_program() {
   # the program and its --file files went to goes on it: a program finds the libraries installed with it.
   # shellcheck disable=SC2016  # expanded by the QNX shell
   local library_path='LD_LIBRARY_PATH="/system/qnx-mac${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"'
+  # The --env variables are exported in the program's own subshell, after the library path, so that
+  # they change nothing for the shell that reports the program's status.
+  local exports=""
+  if [[ ${#envs[@]} -gt 0 ]]; then
+    exports="export $(env_assignments /system/qnx-mac "${envs[@]}"); "
+  fi
   local token
   token="qnx-mac-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
   if [[ "$json" == 1 ]]; then
@@ -777,7 +845,7 @@ cd /tmp 2>/dev/null || cd /
 $library_path
 export LD_LIBRARY_PATH
 exec 3>&1
-( ( exec $command_line </dev/null 2>&4 4>&- ); echo \$? >/tmp/.qnx-mac-status ) 4>&1 1>&3 2>/dev/null 3>&- |
+( ( ${exports}exec $command_line </dev/null 2>&4 4>&- ); echo \$? >/tmp/.qnx-mac-status ) 4>&1 1>&3 2>/dev/null 3>&- |
   while IFS= read -r line || [ -n "\$line" ]; do printf '%s\n' "$token err \$line"; done
 status=\$(cat /tmp/.qnx-mac-status 2>/dev/null)
 rm -f /tmp/.qnx-mac-status
@@ -787,8 +855,8 @@ EOF
     # The same without the filter: the shell's message goes to /dev/null, and the program gets the
     # console as its standard error. The command is on lines of its own (an argument may hold a
     # newline), between "exec" and the closing parenthesis.
-    printf 'cd /tmp 2>/dev/null || cd /\n%s\nexport LD_LIBRARY_PATH\nexec 3>&2 2>/dev/null\n(\nexec </dev/null 2>&3 3>&-\nexec %s\n)\n' \
-      "$library_path" "$command_line" > "$vm/payload/.qnx-mac-run"
+    printf 'cd /tmp 2>/dev/null || cd /\n%s\nexport LD_LIBRARY_PATH\nexec 3>&2 2>/dev/null\n(\nexec </dev/null 2>&3 3>&-\n%sexec %s\n)\n' \
+      "$library_path" "$exports" "$command_line" > "$vm/payload/.qnx-mac-run"
   fi
 
   local entry
@@ -1079,7 +1147,9 @@ run_in_vm() {
   # with the program first on QNX's usual library path.
   remote+="unset SSH_CLIENT SSH_CONNECTION SSH_TTY SSH_AUTH_SOCK SSH_ORIGINAL_COMMAND USER LOGNAME SHELL MAIL; "
   remote+="LD_LIBRARY_PATH=\"\$d:\${LD_LIBRARY_PATH:-/proc/boot:/system/lib:/system/lib/dll}\"; export LD_LIBRARY_PATH; "
-  remote+="$command_line </dev/null 2>&3 3>&- & p=\$!; echo \$p > .qnx-mac-pid; wait \$p; s=\$?; "
+  # The --env variables are assignments before the command, so they are the program's alone.
+  # shellcheck disable=SC2016  # $d is expanded by the QNX shell
+  remote+="$(env_assignments '"$d"' ${envs[@]+"${envs[@]}"})$command_line </dev/null 2>&3 3>&- & p=\$!; echo \$p > .qnx-mac-pid; wait \$p; s=\$?; "
   remote+="kill -KILL -- -\$p 2>/dev/null; cd /; rm -rf \"\$d\"; echo \"$token exit \$s\" >&3"
   vm_ssh_options
   port="$(state_get ssh_port)"
@@ -1796,10 +1866,19 @@ debug_start_pdebug() {
     # shellcheck disable=SC2016  # expanded on QNX
     environment="LD_LIBRARY_PATH='$DEBUG_REMOTE_DIR'\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH} "
   fi
+  # The --env variables go to pdebug, whose environment the program it starts inherits: GDB's own
+  # environment, in the container, is never sent. A PATH among them would also be where the shell
+  # looks for pdebug, so then pdebug is found first, with QNX's own PATH.
+  local pdebug=pdebug pair
+  environment+="$(env_assignments "'$DEBUG_REMOTE_DIR'" ${DEBUG_ENV[@]+"${DEBUG_ENV[@]}"})"
+  for pair in ${DEBUG_ENV[@]+"${DEBUG_ENV[@]}"}; do
+    # shellcheck disable=SC2016  # expanded on QNX
+    [[ "$pair" != PATH=* ]] || pdebug='"$(command -v pdebug || echo pdebug)"'
+  done
   for attempt in 1 2 3 4 5; do
     port=$((DEBUG_GUEST_PORT_FIRST + RANDOM % DEBUG_GUEST_PORT_RANGE))
     # pdebug -f: runs in the foreground of its own shell, so the process id printed is pdebug's.
-    pid="$(vm_start_program "${environment}pdebug -f $port" </dev/null)" || continue
+    pid="$(vm_start_program "${environment}$pdebug -f $port" </dev/null)" || continue
     [[ "$pid" =~ ^[0-9]+$ ]] || continue
     # It needs a moment to bind its port; netstat lists listening sockets as *.port.
     if vm_ssh "i=0; while [ \$i -lt 100 ]; do kill -0 $pid 2>/dev/null || exit 1; netstat -an | grep -q '[.]$port ' && exit 0; sleep 0.1; i=\$((i+1)); done; exit 1" </dev/null >/dev/null 2>&1; then
@@ -1852,6 +1931,37 @@ debug_prepare_mounts() {
   for file in ${files[@]+"${files[@]}"}; do
     debug_mount "$file"
   done
+}
+
+# Where the toolchain's Rust pretty-printers are mounted in the container.
+DEBUG_RUST_PRINTERS=/opt/qnx-mac-debug/rust-printers
+
+# For a Rust program, mounts the pretty-printers of the toolchain that rustup picks for the program's
+# directory (or QNX_MAC_RUST_TOOLCHAIN), read-only, and has GDB load them as the program asks: rustc
+# names gdb_load_rust_pretty_printers.py in the program's .debug_gdb_scripts section, and GDB looks
+# for such a script on its source path, and loads it from a safe path. Without them, a Vec or an Arc
+# prints as its raw fields. The toolchain's std sources are mounted read-only too, where -Z build-std
+# compiled them from, so that GDB shows std's lines in a backtrace. Sets DEBUG_GDB_EARLY, GDB options
+# for before the program is read.
+debug_rust_printers() {
+  DEBUG_GDB_EARLY=()
+  local scripts rustc sysroot dir
+  scripts="$("$QNX_MAC_LLVM/bin/llvm-readelf" -p .debug_gdb_scripts "$DEBUG_PROGRAM" 2>/dev/null || true)"
+  [[ "$scripts" == *gdb_load_rust_pretty_printers.py* ]] || return 0
+  rustc="$(rust_tool rustc || true)"
+  if [[ -n "$rustc" ]]; then
+    sysroot="$(cd "$(dirname "$DEBUG_PROGRAM")" && env RUSTUP_AUTO_INSTALL=0 \
+      ${QNX_MAC_RUST_TOOLCHAIN:+"RUSTUP_TOOLCHAIN=$QNX_MAC_RUST_TOOLCHAIN"} "$rustc" --print sysroot 2>/dev/null || true)"
+  fi
+  dir="${sysroot:-}/lib/rustlib/etc"
+  if [[ -z "${sysroot:-}" || ! -f "$dir/gdb_load_rust_pretty_printers.py" ]]; then
+    debug_say "warning: the Rust toolchain's GDB pretty-printers weren't found (rustc --print sysroot), so Vec, String and the like print as their raw fields"
+    return 0
+  fi
+  DEBUG_MOUNTS+=(--mount "$(bind_mount "$dir" "$DEBUG_RUST_PRINTERS" readonly)")
+  [[ ! -d "$sysroot/lib/rustlib/src/rust/library" ]] || debug_mount "$sysroot/lib/rustlib/src/rust/library"
+  DEBUG_GDB_EARLY+=(-iex "directory $DEBUG_RUST_PRINTERS"
+    -iex "add-auto-load-safe-path $DEBUG_RUST_PRINTERS")
 }
 
 # GDB commands that end the session with status 126 unless GDB is connected to pdebug. The qnx target
@@ -1922,10 +2032,11 @@ debug_command() {
   DEBUG_INTERPRETER="" DEBUG_ATTACH="" DEBUG_CORE="" DEBUG_RUNNING=""
   DEBUG_CONTAINER="" DEBUG_REMOTE_DIR="" DEBUG_PDEBUG_PID="" DEBUG_WORK="" DEBUG_WATCHDOG=""
   DEBUG_HOLD_PID="" DEBUG_INPUT_PID=""
-  DEBUG_GOT_SIGNAL=0
+  DEBUG_GOT_SIGNAL=0 DEBUG_ENV=()
   local files=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      --env) [[ $# -ge 2 ]] || debug_fail "--env needs NAME=VALUE"; DEBUG_ENV+=("$2"); shift ;;
       --attach) [[ $# -ge 2 ]] || debug_fail "--attach needs a process id"; DEBUG_ATTACH="$2"; shift ;;
       --core) [[ $# -ge 2 ]] || debug_fail "--core needs a core file"; DEBUG_CORE="$2"; shift ;;
       --file) [[ $# -ge 2 ]] || debug_fail "--file needs a file"; files+=("$2"); shift ;;
@@ -1950,6 +2061,14 @@ debug_command() {
   if [[ -n "$DEBUG_ATTACH$DEBUG_CORE" && $# -gt 0 ]]; then
     debug_fail "arguments can't be given with --attach or --core: there is no program to start"
   fi
+  if [[ -n "$DEBUG_ATTACH$DEBUG_CORE" && ${#DEBUG_ENV[@]} -gt 0 ]]; then
+    debug_fail "--env can't be given with --attach or --core: there is no program to start"
+  fi
+  local pair problem
+  for pair in ${DEBUG_ENV[@]+"${DEBUG_ENV[@]}"}; do
+    problem="$(env_problem "$pair")"
+    [[ -z "$problem" ]] || debug_fail "$problem"
+  done
   local arg file
   for arg in ${DEBUG_ARGS[@]+"${DEBUG_ARGS[@]}"}; do
     debug_no_control "an argument" "$arg" tab
@@ -2033,6 +2152,7 @@ debug_command() {
   debug_mount "$DEBUG_WORK/session"
   # The session directory is named the same inside, so that gdb-session.sh sees session.gdb.
   debug_prepare_mounts
+  debug_rust_printers
 
   if [[ -n "$DEBUG_CORE" ]]; then
     if [[ "$core_on_vm" == true ]]; then
@@ -2086,7 +2206,7 @@ debug_command() {
   elif [[ -t 0 && -t 1 ]]; then
     docker_args+=(-t -e "TERM=${TERM:-xterm}")
   fi
-  gdb_args+=("$DEBUG_PROGRAM")
+  gdb_args+=(${DEBUG_GDB_EARLY[@]+"${DEBUG_GDB_EARLY[@]}"} "$DEBUG_PROGRAM")
 
   debug_say "starting GDB in the container"
   # bash runs a trap only after a foreground command ends, so docker runs in the background and the
@@ -2543,6 +2663,284 @@ or qnx-mac editor --print to print the configuration and merge it in yourself."
   [[ "$zed" == false ]] || write_zed "$dir"
 }
 
+# ---------------------------------------------------------------------------------------------- cargo
+
+# Rust's target for QNX 8.0 aarch64le. It is tier 3: no std is shipped for it, so cargo builds std from
+# the toolchain's rust-src (-Z build-std), which is unstable: a nightly toolchain allows it, and a
+# release does with RUSTC_BOOTSTRAP=1. Both panic runtimes are built, so that a profile with
+# panic = "abort" works too.
+CARGO_TARGET=aarch64-unknown-qnx
+CARGO_BUILD_STD='["std", "panic_unwind", "panic_abort"]'
+# The cargo commands that compile, and the ones of them that --json reports on.
+CARGO_COMPILES=" build check run test bench doc rustc rustdoc clippy fix "
+CARGO_REPORTS=" build check run test bench doc rustc rustdoc clippy "
+
+# Ends qnx-mac cargo with status 126, so that a script can tell it from cargo's own statuses, with a
+# JSON result under --json. Usage: cargo_fail <message>
+cargo_fail() {
+  if [[ "${CARGO_JSON:-false}" == true ]]; then
+    printf '{"ok":false,"exit_code":126,"error":%s}\n' "$(json_string "$1")"
+  else
+    printf 'qnx-mac: %s\n' "$1" >&2
+  fi
+  exit 126
+}
+
+# A TOML array of strings. TOML's basic strings take JSON's escapes. Usage: toml_array <string...>
+toml_array() {
+  local word first=true
+  printf '['
+  for word in "$@"; do
+    [[ "$first" == true ]] || printf ', '
+    first=false
+    json_string "$word"
+  done
+  printf ']'
+}
+
+# Sets CARGO_CONFIG, the cargo configuration that qnx-mac cargo runs with and --print-config prints:
+# "<table> <key> <TOML value>" per entry. Usage: cargo_config <runner command...>
+cargo_config() {
+  local suffix="${CARGO_TARGET//-/_}"
+  CARGO_CONFIG=(
+    "build target \"$CARGO_TARGET\""
+    "unstable build-std $CARGO_BUILD_STD"
+    "target.$CARGO_TARGET linker $(json_string "$root/bin/qnx-clang")"
+    "target.$CARGO_TARGET runner $(toml_array "$@")"
+    "env CC_$suffix $(json_string "$root/bin/qnx-clang")"
+    "env CXX_$suffix $(json_string "$root/bin/qnx-clang++")"
+    "env AR_$suffix $(json_string "$root/bin/qnx-ar")"
+  )
+}
+
+# Prints CARGO_CONFIG as a .cargo/config.toml file.
+cargo_print_config() {
+  local entry table key value last=""
+  printf '%s\n' "# Cargo's configuration for QNX 8.0 aarch64le with qnx-mac, from qnx-mac cargo --print-config," \
+    "# for .cargo/config.toml. [unstable] build-std needs a nightly toolchain, or a release with" \
+    "# RUSTC_BOOTSTRAP=1 in the environment; [env] is for C code built by the cc crate."
+  for entry in "${CARGO_CONFIG[@]}"; do
+    table="${entry%% *}"
+    key="${entry#* }"
+    value="${key#* }"
+    key="${key%% *}"
+    if [[ "$table" != "$last" ]]; then
+      printf '\n[%s]\n' "$table"
+      last="$table"
+    fi
+    printf '%s = %s\n' "$key" "$value"
+  done
+}
+
+# Finds a Rust tool: on PATH, else where rustup puts it. Usage: rust_tool <name>
+rust_tool() {
+  if command -v "$1" 2>/dev/null; then
+    return 0
+  fi
+  [[ -x "$HOME/.cargo/bin/$1" ]] && printf '%s\n' "$HOME/.cargo/bin/$1"
+}
+
+# The signal traps of qnx-mac cargo --json: the signal goes on to cargo, and the summary follows when
+# cargo has stopped.
+cargo_signal() {
+  CARGO_SIGNAL="$1"
+  [[ -z "${CARGO_PID:-}" ]] || kill -"$1" "$CARGO_PID" 2>/dev/null || true
+}
+
+# Prints the qnx-mac cargo part of the usage. Usage: cargo_usage
+cargo_usage() {
+  echo "Usage:"
+  # Reads to the end rather than stopping early, so that usage's writes never meet a closed pipe.
+  usage | awk '/^  qnx-mac / { show = /^  qnx-mac cargo / } show'
+}
+
+cargo_command() {
+  CARGO_JSON=false
+  local print_config=false runner_args=() max_output="" problem
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --json) CARGO_JSON=true ;;
+      --print-config) print_config=true ;;
+      -h | --help) cargo_usage; exit 0 ;;
+      --timeout)
+        [[ $# -ge 2 && "$2" =~ ^[1-9][0-9]*$ ]] || cargo_fail "--timeout needs a whole number of seconds above 0"
+        runner_args+=(--timeout "$2"); shift ;;
+      --env)
+        [[ $# -ge 2 ]] || cargo_fail "--env needs NAME=VALUE"
+        problem="$(env_problem "$2")"
+        [[ -z "$problem" ]] || cargo_fail "$problem"
+        runner_args+=(--env "$2"); shift ;;
+      --file)
+        [[ $# -ge 2 ]] || cargo_fail "--file needs a file"
+        [[ -f "$2" ]] || cargo_fail "file not found: $2"
+        # Absolute: cargo runs test binaries from the package's directory, not this one.
+        runner_args+=(--file "$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"); shift ;;
+      --max-output)
+        [[ $# -ge 2 && "$2" =~ ^[1-9][0-9]{0,14}$ ]] && [[ "$2" -ge 256 ]] ||
+          cargo_fail "--max-output needs a whole number of bytes, at least 256"
+        max_output="$2"; shift ;;
+      --) shift; break ;;
+      -*) cargo_fail "unknown cargo option: $1. qnx-mac cargo's own options come before the cargo command, and cargo's after it, as in: qnx-mac cargo --json build --release" ;;
+      *) break ;;
+    esac
+    shift
+  done
+  [[ -z "$max_output" || "$CARGO_JSON" == true ]] || cargo_fail "--max-output needs --json"
+  local toolchain="${QNX_MAC_RUST_TOOLCHAIN:-}"
+  if [[ "${1:-}" == +* ]]; then
+    toolchain="${1#+}"
+    shift
+  fi
+
+  if [[ "$print_config" == true ]]; then
+    [[ $# -eq 0 ]] || cargo_fail "--print-config takes no cargo command"
+    cargo_config "$root/libexec/qnx-mac/cargo-runner" ${runner_args[@]+"${runner_args[@]}"} --
+    cargo_print_config
+    return 0
+  fi
+  [[ $# -gt 0 ]] || cargo_fail "usage: qnx-mac cargo [options] <cargo command> [cargo arguments...], for example: qnx-mac cargo build"
+  local subcommand="$1"
+  shift
+  case "$subcommand" in
+    b) subcommand="build" ;;
+    c) subcommand="check" ;;
+    r) subcommand="run" ;;
+    t) subcommand="test" ;;
+    d) subcommand="doc" ;;
+    install | uninstall)
+      cargo_fail "qnx-mac cargo doesn't $subcommand: cargo install puts programs in ~/.cargo/bin on the Mac. Build the QNX program with qnx-mac cargo build, then run it with qnx-mac run" ;;
+  esac
+  if [[ "$CARGO_JSON" == true && "$CARGO_REPORTS" != *" $subcommand "* ]]; then
+    cargo_fail "--json works with cargo build, check, run, test, bench, doc, rustc, rustdoc and clippy, not $subcommand"
+  fi
+
+  # Only QNX: any other target is cargo's own business.
+  local arg target_next=false
+  for arg in "$@"; do
+    if [[ "$target_next" == true ]]; then
+      [[ "$arg" == "$CARGO_TARGET" ]] ||
+        cargo_fail "qnx-mac cargo builds for $CARGO_TARGET only, not $arg; for another target, run cargo itself"
+      target_next=false
+      continue
+    fi
+    case "$arg" in
+      --) break ;;
+      --target) target_next=true ;;
+      --target=*)
+        [[ "${arg#--target=}" == "$CARGO_TARGET" ]] ||
+          cargo_fail "qnx-mac cargo builds for $CARGO_TARGET only, not ${arg#--target=}; for another target, run cargo itself" ;;
+      --message-format | --message-format=*)
+        [[ "$CARGO_JSON" == false ]] || cargo_fail "--json sets cargo's --message-format itself; leave it out" ;;
+    esac
+  done
+  [[ "$target_next" == false ]] || cargo_fail "--target needs a target"
+
+  # The toolchain: the one named, else the one rustup picks for this directory, as cargo would. rustup
+  # is never let install anything.
+  local cargo rustup rustc_info
+  export RUSTUP_AUTO_INSTALL=0
+  rustup="$(rust_tool rustup || true)"
+  if [[ -n "$rustup" ]]; then
+    if [[ -z "$toolchain" ]]; then
+      toolchain="$("$rustup" show active-toolchain 2>&1)" ||
+        cargo_fail "rustup found no Rust toolchain for $PWD: $(tail -1 <<< "$toolchain"). Install one with rustup, or name one with QNX_MAC_RUST_TOOLCHAIN"
+      toolchain="${toolchain%% *}"
+    fi
+    rustc_info="$("$rustup" run "$toolchain" rustc -vV 2>&1)" ||
+      cargo_fail "Rust toolchain $toolchain isn't installed; install it with: rustup toolchain install $toolchain --component rust-src"
+    export RUSTUP_TOOLCHAIN="$toolchain"
+  else
+    [[ -z "$toolchain" ]] || cargo_fail "choosing a Rust toolchain ($toolchain) needs rustup (https://rustup.rs)"
+    local rustc
+    rustc="$(rust_tool rustc || true)"
+    [[ -n "$rustc" ]] || cargo_fail "qnx-mac cargo needs Rust: install rustup (https://rustup.rs), then: rustup component add rust-src"
+    rustc_info="$("$rustc" -vV 2>&1)" || cargo_fail "rustc -vV failed: $rustc_info"
+  fi
+  cargo="$(rust_tool cargo || true)"
+  [[ -n "$cargo" ]] || cargo_fail "cargo not found; install Rust with rustup (https://rustup.rs)"
+  local release host name sysroot targets
+  release="$(sed -n 's/^release: //p' <<< "$rustc_info")"
+  host="$(sed -n 's/^host: //p' <<< "$rustc_info")"
+  name="${toolchain:-rustc $release}"
+  name="${name%-"$host"}"
+  # Through cargo's own rustc: the rustup proxy, with RUSTUP_TOOLCHAIN set.
+  targets="$(rustc --print target-list 2>/dev/null || true)"
+  [[ $'\n'"$targets"$'\n' == *$'\n'"$CARGO_TARGET"$'\n'* ]] ||
+    cargo_fail "Rust $release ($name) doesn't know the target $CARGO_TARGET; use a newer toolchain"
+  sysroot="$(rustc --print sysroot 2>/dev/null || true)"
+  if [[ ! -d "$sysroot/lib/rustlib/src/rust/library" ]]; then
+    if [[ -n "$rustup" ]]; then
+      cargo_fail "Rust's standard library source isn't installed for $name, and qnx-mac cargo builds std from it; install it with: rustup component add rust-src --toolchain $toolchain"
+    fi
+    cargo_fail "Rust's standard library source isn't in $sysroot/lib/rustlib/src/rust/library, and qnx-mac cargo builds std from it; install Rust with rustup (https://rustup.rs) and its rust-src component"
+  fi
+  local bootstrap=0
+  if [[ "$release" != *-nightly && "$release" != *-dev ]]; then
+    bootstrap=1
+    export RUSTC_BOOTSTRAP=1
+    echo "qnx-mac: building std from source with RUSTC_BOOTSTRAP=1 on Rust $release ($name); set QNX_MAC_RUST_TOOLCHAIN=nightly-<date> to use a nightly" >&2
+  fi
+
+  if [[ "$CARGO_COMPILES" == *" $subcommand "* ]]; then
+    [[ -f "$QNX_MAC_SYSROOT/target/qnx/aarch64le/lib/crt1.o" ]] ||
+      cargo_fail "QNX target files not found in $QNX_MAC_SYSROOT: qnx-mac setup copies them from your SDP (run it yourself; it asks for your myQNX login)"
+  fi
+  if [[ "$subcommand" == test || "$subcommand" == bench ]] && ! vm_usable; then
+    echo "qnx-mac: no persistent VM is running, so each program cargo runs on QNX boots QNX for itself, a minute or more each; start one first with: qnx-mac vm start" >&2
+  fi
+
+  local work="" runner=("$root/libexec/qnx-mac/cargo-runner")
+  if [[ "$CARGO_JSON" == true ]]; then
+    work="$(mktemp -d)"
+    CARGO_WORK="$work"
+    trap 'rm -rf "$CARGO_WORK"' EXIT
+    mkdir "$work/results"
+    runner+=(--results "$work/results")
+    [[ -z "$max_output" ]] || runner+=(--max-output "$max_output")
+  fi
+  runner+=(${runner_args[@]+"${runner_args[@]}"} --)
+  cargo_config "${runner[@]}"
+  local cargo_args=() entry table key
+  for entry in "${CARGO_CONFIG[@]}"; do
+    table="${entry%% *}"
+    key="${entry#* }"
+    cargo_args+=(--config "$table.${key%% *}=${key#* }")
+  done
+  cargo_args+=("$subcommand")
+  [[ "$CARGO_JSON" == false ]] || cargo_args+=(--message-format=json-render-diagnostics)
+  cargo_args+=("$@")
+  if [[ "$CARGO_JSON" == false ]]; then
+    exec "$cargo" "${cargo_args[@]}"
+  fi
+
+  # --json: cargo's messages and text go to files, and one summary follows. cargo runs in the
+  # background so that a signal for qnx-mac reaches it at once (see run_wait).
+  local start status=0 seconds
+  start="$(perl -MTime::HiRes=time -e 'printf "%.6f", time')"
+  CARGO_SIGNAL=""
+  trap 'cargo_signal INT' INT
+  trap 'cargo_signal TERM' TERM
+  trap 'cargo_signal HUP' HUP
+  "$cargo" "${cargo_args[@]}" </dev/null >"$work/stdout" 2>"$work/stderr" &
+  CARGO_PID=$!
+  while :; do
+    status=0
+    wait "$CARGO_PID" || status=$?
+    kill -0 "$CARGO_PID" 2>/dev/null || break
+  done
+  CARGO_PID=""
+  case "$CARGO_SIGNAL" in
+    INT) status=130 ;;
+    TERM) status=143 ;;
+    HUP) status=129 ;;
+  esac
+  seconds="$(perl -MTime::HiRes=time -e "printf '%.2f', time - $start")"
+  perl "$root/libexec/qnx-mac/cargo-summary.pl" "$status" "$seconds" "$subcommand" "$name" "$release" "$bootstrap" \
+    "$work/stdout" "$work/stderr" "$work/results" "$QNX_MAC_LLVM/bin/llvm-readelf" ||
+    cargo_fail "qnx-mac couldn't summarise cargo's output"
+  return "$status"
+}
+
 # ------------------------------------------------------------------------------------------------ mcp
 
 # The MCP server for coding agents is the Rust program in mcp/, built from this checkout: there is no
@@ -2609,6 +3007,7 @@ case "${1:-help}" in
   run) shift; run_program "$@" ;;
   vm) shift; vm_command "$@" ;;
   debug) shift; debug_command "$@" ;;
+  cargo) shift; cargo_command "$@" ;;
   editor) shift; editor "$@" ;;
   mcp) shift; mcp_command "$@" ;;
   container)

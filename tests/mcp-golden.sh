@@ -1,6 +1,6 @@
 #!/bin/bash
 # Writes mcp/tests/golden/: the JSON that the real bin/qnx-mac prints with --json for doctor, build,
-# run and vm, which the MCP server's Rust types parse (docs/rust-style.md, rule 30; mcp/tests/golden.rs
+# run, cargo and vm, which the MCP server's Rust types parse (docs/rust-style.md, rule 30; mcp/tests/golden.rs
 # checks that they keep every field). Like tests/cli.sh and tests/run-host.sh, it runs qnx-mac with
 # fake docker, QEMU, ssh and scp, so nothing boots; the build cases and the program the run cases
 # use need LLVM and the target files. Values that differ between runs and Macs (times, process ids,
@@ -213,6 +213,7 @@ case "${FAKE_PROG:-exit:0}" in
   cwd) pwd ;;
   libpath) printf '%s\n%s\n' "$PWD" "$LD_LIBRARY_PATH" ;;
   lines) for ((i = 1; i <= 400; i++)); do echo "line $i"; done ;;
+  harness) printf '\nrunning 2 tests\ntest adds ... ok\ntest fails ... FAILED\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n'; exit 101 ;;
 esac
 EOF
 chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog"
@@ -283,6 +284,59 @@ rm -f "$tmp/fake-prog-pid"
 FAKE_PROG="sleep" interrupted INT run-persistent-interrupted "$tmp/fake-prog-pid" run --json "$tmp/prog"
 rm -f "$tmp/fake-prog-pid"
 FAKE_PROG="sleep" interrupted HUP run-persistent-hangup "$tmp/fake-prog-pid" run --json "$tmp/prog"
+# ------------------------------------------------------------------------------- cargo (in the VM)
+# Fake rustup and rustc for a release toolchain, and a fake cargo that prints what cargo prints with
+# --message-format=json-render-diagnostics and, for test, runs the runner qnx-mac cargo gave it on the
+# program, which the fake VM runs as FAKE_PROG=harness: a test binary with one failure.
+mkdir -p "$tmp/rust/lib/rustlib/src/rust/library" "$tmp/sysroot/target/qnx/aarch64le/lib"
+: > "$tmp/sysroot/target/qnx/aarch64le/lib/crt1.o"
+cat > "$tmp/bin/rustup" <<'EOF'
+#!/bin/bash
+case "$1" in
+  show) echo "stable-aarch64-apple-darwin (default)" ;;
+  run) shift 2; exec "$FAKE_DIR/bin/rustc" "${@:2}" ;;
+esac
+EOF
+cat > "$tmp/bin/rustc" <<'EOF'
+#!/bin/bash
+case "$*" in
+  -vV) printf 'rustc 1.99.1\nhost: aarch64-apple-darwin\nrelease: 1.99.1\n' ;;
+  "--print target-list") echo aarch64-unknown-qnx ;;
+  "--print sysroot") echo "${FAKE_RUST_SYSROOT:-$FAKE_DIR/rust}" ;;
+esac
+EOF
+cat > "$tmp/bin/cargo" <<'EOF'
+#!/bin/bash
+command="" runner=""
+for arg in "$@"; do
+  case "$arg" in
+    target.aarch64-unknown-qnx.runner=*) runner="${arg#*=}" ;;
+    build | test) [[ -n "$command" ]] || command="$arg" ;;
+  esac
+done
+test=false
+[[ "$command" != test ]] || test=true
+printf '{"reason":"compiler-artifact","target":{"kind":["custom-build"],"name":"build-script-build"},"profile":{"test":false},"filenames":["%s/build-script"],"executable":"%s/build-script"}\n' "$FAKE_DIR" "$FAKE_DIR"
+printf '{"reason":"compiler-artifact","target":{"kind":["bin"],"name":"prog"},"profile":{"test":%s},"filenames":["%s/prog"],"executable":"%s/prog"}\n' "$test" "$FAKE_DIR" "$FAKE_DIR"
+echo '{"reason":"build-finished","success":true}'
+echo "   Compiling prog v0.1.0 ($FAKE_DIR)" >&2
+[[ "$command" == test ]] || exit 0
+echo "     Running unittests src/main.rs ($FAKE_DIR/prog)" >&2
+eval "runner=($(perl -MJSON::PP -e 'print join " ", map { quotemeta } @{decode_json($ARGV[0])}' "$runner"))"
+status=0
+"${runner[@]}" "$FAKE_DIR/prog" || status=101
+echo "   Doc-tests prog" >&2
+printf '\nrunning 1 test\ntest src/lib.rs - add (line 3) ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s\n\n'
+exit "$status"
+EOF
+chmod +x "$tmp/bin/rustup" "$tmp/bin/rustc" "$tmp/bin/cargo"
+(cd "$tmp" && qm cargo --json build)
+write cargo-build "$tmp/out"
+(cd "$tmp" && FAKE_PROG=harness qm cargo --json --max-output 1024 --env RUST_BACKTRACE=1 test)
+write cargo-test "$tmp/out"
+(cd "$tmp" && FAKE_RUST_SYSROOT="$tmp/no-rust" qm cargo --json build)
+write cargo-refused "$tmp/out"
+
 FAKE_SHUTDOWN_HANGS=0 qm vm stop --json
 write vm-stop "$tmp/out"
 PATH="/usr/bin:/bin" qm vm start --json

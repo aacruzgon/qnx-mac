@@ -1,6 +1,6 @@
 ---
 name: qnx-mac
-description: Build C and C++ programs for QNX 8.0 (aarch64le) natively on an Apple Silicon Mac and run them on QNX in QEMU with the qnx-mac CLI, reading JSON results. Use when asked to write, port, compile, link, test or debug a QNX program on a Mac; when a project uses qnx-clang, qnx-clang++, qnx-ar or `qnx-mac run`; or when checking that code works on QNX (message passing, pulses, resource managers, threads, POSIX on QNX Neutrino). Not for installing the QNX SDP, which the person does themselves.
+description: Build C, C++ and Rust programs for QNX 8.0 (aarch64le) natively on an Apple Silicon Mac and run them on QNX in QEMU with the qnx-mac CLI, reading JSON results. Use when asked to write, port, compile, link, test or debug a QNX program on a Mac; when a project uses qnx-clang, qnx-clang++, qnx-ar, `qnx-mac run` or `qnx-mac cargo` (Rust's aarch64-unknown-qnx); or when checking that code works on QNX (message passing, pulses, resource managers, threads, POSIX on QNX Neutrino). Not for installing the QNX SDP, which the person does themselves.
 license: Apache-2.0
 compatibility: macOS on Apple Silicon with qnx-mac set up (QNX SDP 8.0 installed under the person's license), Homebrew LLVM and lld, QEMU and a Docker-compatible container runtime.
 ---
@@ -81,9 +81,12 @@ unless you add `-DCMAKE_CROSSCOMPILING_EMULATOR="$(command -v qnx-mac);run"`, wh
 
 - Use `qnx-ar`, `qnx-ranlib`, `qnx-strip` and the other `qnx-` tools, never macOS's `ar`,
   `ranlib` or `strip`: those only handle Mach-O, and a library made with them links as if empty.
-- Refused on purpose: `-static`, `-no-pie`, `-flto`, `-fsanitize=`, and `--target`, `-target` or
-  `-arch`. Build position-independent executables or shared libraries, dynamically linked against
-  QNX's libc, and test without sanitizers. Don't try to get around these refusals.
+- Refused on purpose: `-static`, `-no-pie`, `-flto`, `-fsanitize=`, `-arch`, and `--target`,
+  `-target` or qcc's `-V` naming any other target. Build position-independent executables or shared
+  libraries, dynamically linked against QNX's libc, and test without sanitizers. Don't try to get
+  around these refusals. A target the drivers build anyway (`aarch64-unknown-qnx`,
+  `aarch64-unknown-unknown`, `aarch64-unknown-nto-qnx800`, `aarch64-unknown-nto-qnx8.0.0`, or
+  `-Vgcc_ntoaarch64le...`) is accepted and ignored, as Rust's `cc` crate passes them.
 - `-shared` builds a shared library (`qnx-clang -shared foo.c -Wl,-soname,libfoo.so.1 -o libfoo.so.1`).
   Objects you link into one need `-fPIC` or `-shared` when you compile them. Install it with the
   program using `qnx-mac run --file libfoo.so.1 prog`. A program can replace a C library's function,
@@ -119,10 +122,35 @@ unless you add `-DCMAKE_CROSSCOMPILING_EMULATOR="$(command -v qnx-mac);run"`, wh
 - `qnx-mac container qcc ...` runs QNX's own qcc in the x86-64 container (slow, emulated). Use it
   only to compare with qcc, not for normal builds.
 
+### Rust
+
+For a cargo project, use `qnx-mac cargo` with cargo's own command and arguments; qnx-mac's options
+come first:
+
+```sh
+qnx-mac cargo --json build --release
+qnx-mac cargo --json --env RUST_BACKTRACE=1 run -- arg1 arg2   # runs on QNX
+qnx-mac cargo --json --timeout 600 test                        # each test binary and doctest on QNX
+```
+
+It builds Rust's `aarch64-unknown-qnx` target with `std` built from source, so the toolchain needs
+`rust-src` (`rustup component add rust-src`); on a release toolchain it sets `RUSTC_BOOTSTRAP=1` and
+says so on stderr, which is expected. The result has `ok`, `exit_code` (cargo's: the program's for
+`run`, 101 for failed tests), `artifacts` (each program with `path`, `kind`, `machine`, `needed`),
+`diagnostics` (cargo's messages: read it on a failure), and for `run` and `test` `runs` (each
+program's `qnx-mac run` result) and `tests` (per test binary `passed`, `failed`, `ignored`, then
+doctests). Exit status 126 with an `error` means qnx-mac refused before cargo ran: no toolchain, no
+`rust-src` (the error gives the `rustup` command for the person to run), or another `--target`.
+Don't install toolchains or components yourself unless the person asks. Start the persistent VM
+first for `test`: without it each test binary boots QNX. The program is an ordinary QNX program for
+`qnx-mac run` and `qnx-mac debug`. On QNX 8.0, Rust's backtraces show no symbols yet: use
+`qnx-mac debug` and `bt` for a stack. Tests that open files by `CARGO_MANIFEST_DIR` fail on QNX
+(a Mac path): pass the file with `--file` and open it next to `std::env::current_exe()`.
+
 ## 4. Run on QNX
 
 ```sh
-qnx-mac run --json [--file <file>]... [--timeout <seconds>] [--max-output <bytes>] <program> [args...]
+qnx-mac run --json [--file <file>]... [--env <NAME>=<value>]... [--timeout <seconds>] [--max-output <bytes>] <program> [args...]
 qnx-mac vm start|stop|status [--json]   # optional: a VM that stays running makes runs fast
 qnx-mac vm shell [-- <command> [args...]]
 ```
@@ -185,6 +213,11 @@ How a run works, and what it means for testing:
   at the start, when you need output from before a crash. `argv[0]` is under `/tmp/qnx-mac-<unique>/`
   there; the environment is the same as in a one-shot run. A timeout kills the program but keeps
   the VM running. Files written outside the run's directory stay on the VM's disk across restarts.
+- The program gets QNX's environment, never the Mac's. `--env NAME=value` (repeatable) sets a
+  variable for it, such as `--env RUST_BACKTRACE=1`; the value is passed exactly, newlines too. A
+  name must use only letters, digits and `_` and not start with a digit, or the run exits 126.
+  `--env LD_LIBRARY_PATH=<dirs>` goes after the program's own directory. `qnx-mac debug` takes
+  `--env` too, except with `--attach` or `--core`.
 - Output is collected until the program exits. Output from a background process it started is
   lost after that, so wait for children before returning. In a persistent VM, children still
   running in the program's process group are then killed; a daemon that called `setsid` escapes
@@ -225,7 +258,8 @@ container goes away when it ends, and the VM stays up; don't run `qnx-mac vm sto
 ## 6. Through MCP instead
 
 If your client has qnx-mac's MCP server (tools named `qnx_doctor`, `qnx_build`, `qnx_run`,
-`qnx_debug_start` and so on), you can use those instead of the CLI: they take the same programs and
+`qnx_cargo_build`, `qnx_cargo_test`, `qnx_debug_start` and so on), you can use those instead of the
+CLI (`qnx_run` and `qnx_debug_start` take an `env` object, as `--env` does): they take the same programs and
 return the same JSON fields. A call that would take longer than 45 seconds returns a job or session
 id with `"state": "running"`; call `qnx_job_wait` or `qnx_debug_wait` with it until it is done. Paths
 must be inside the server's root directories (`qnx_status` lists them). The person adds the server

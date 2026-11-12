@@ -74,9 +74,10 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac doctor [--json]` | Checks the host, LLVM, the container runtime, the installed SDP, your license, the target files and QEMU, and says how to fix anything missing. |
 | `qnx-mac setup` | Builds the tools image, installs SDP 8.0 into the `qnx-mac-sdp` volume, and copies the target files to `~/.qnx-mac/qnx800`. Run again to recopy. `--installer <file>` picks the installer, `--package <id>[,<id>...]` adds SDP packages, `--sync-only` only recopies. |
 | `qnx-mac build [--json] <args>` | Compiles and links with `qnx-clang`, or `qnx-clang++` when there is a C++ source file or `-x c++`, then reports the binary's architecture, size and libraries. `--json` gives a machine-readable result, with the compiler's output, for scripts and coding agents. To link C++ object files with no C++ source on the command line, run `qnx-clang++` directly. |
-| `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, and `--json` prints one result object for scripts and coding agents. With `--json`, `--max-output <bytes>` (at least 256) keeps at most that many bytes of each of `output`, `stdout` and `stderr`: the first quarter and the last three quarters, with a line where the rest was left out, and `output_omitted_bytes`, `stdout_omitted_bytes` and `stderr_omitted_bytes` say how much. |
+| `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--env <NAME>=<value>` sets an environment variable for the program (see [The program's environment](#the-programs-environment)), `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, and `--json` prints one result object for scripts and coding agents. With `--json`, `--max-output <bytes>` (at least 256) keeps at most that many bytes of each of `output`, `stdout` and `stderr`: the first quarter and the last three quarters, with a line where the rest was left out, and `output_omitted_bytes`, `stdout_omitted_bytes` and `stderr_omitted_bytes` say how much. |
 | `qnx-mac vm start\|stop\|status\|shell` | Runs a persistent QNX VM, so that `qnx-mac run` deploys into it in under a second instead of booting. See [The persistent VM](#the-persistent-vm). |
-| `qnx-mac debug [options] <program> [args...]` | Debugs a program running on QNX in the persistent VM with the SDP's GDB, stopped at `main`; also `--attach <pid>`, `--core <file>` and `--interpreter mi2\|dap` for editors. Exits with GDB's status, or 126 if the session couldn't start, which includes arguments GDB can't pass as given. See [Debugging](#debugging). |
+| `qnx-mac debug [options] <program> [args...]` | Debugs a program running on QNX in the persistent VM with the SDP's GDB, stopped at `main`; `--file` and `--env` as for `run`; also `--attach <pid>`, `--core <file>` and `--interpreter mi2\|dap` for editors. Exits with GDB's status, or 126 if the session couldn't start, which includes arguments GDB can't pass as given. See [Debugging](#debugging). |
+| `qnx-mac cargo [options] <cargo command> [args...]` | Runs cargo for Rust's `aarch64-unknown-qnx`: std built from the toolchain's `rust-src`, linked by `qnx-clang`, C code from the `cc` crate compiled by `qnx-clang`, and `cargo run`, `test` and `bench` running each program on QNX with `qnx-mac run`. `--json` prints one result, `--timeout`, `--env` and `--file` go to `qnx-mac run`, `--print-config` prints the same settings for plain cargo, and `--help` prints this command's usage. See [Rust](#rust). |
 | `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces an existing `.clangd`, `--headers c\|c++` says how to read `.h` files, `--print` prints the configuration and writes nothing, `--vscode` also writes VS Code's settings for it (see [VS Code](#vs-code)), and `--zed` writes a Zed debug configuration (see [Debugging](#debugging)). |
 | `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
 | `qnx-mac mcp build\|serve\|install` | Builds the [MCP server](#the-mcp-server) for coding agents, runs it on standard input and output as MCP clients do, or adds it to a client's configuration (`install --client claude-code\|codex\|claude-desktop\|vscode\|zed`, building it first if needed). |
@@ -99,6 +100,12 @@ LLVM's `llvm-ar`, `llvm-ranlib` and so on. Use them instead of macOS's `ar`, `ra
 which only handle Mach-O files: a static library made with them links as if it were empty.
 `qnx-mac env` also sets `AR`, `RANLIB`, `STRIP` and `NM`. For CMake, use the
 [toolchain file](#cmake).
+
+The drivers always build for QNX 8.0 aarch64le. A build tool that names that target anyway is
+fine: `--target=` or `-target` with `aarch64-unknown-qnx`, `aarch64-unknown-unknown` (what Rust's
+`cc` crate passes), `aarch64-unknown-nto-qnx800` or `aarch64-unknown-nto-qnx8.0.0`, and qcc's
+`-Vgcc_ntoaarch64le` or `-Vgcc_ntoaarch64le_cxx`, are taken out and change nothing. Any other target,
+and `-arch`, is refused.
 
 `-shared` builds a shared library the way `qcc -shared` does: position-independent code, `crti.o`
 and `crtbegin.o` as start files, and the same libraries as an executable, so a C++ library links
@@ -277,6 +284,7 @@ qnx-mac vm start
 qnx-clang++ -g -O0 main.cpp -o app
 qnx-mac debug app one two            # copy app to QNX, run it under pdebug, stop at main
 qnx-mac debug --file libfoo.so.1 app # also install a library next to it
+qnx-mac debug --env LOG_LEVEL=debug app  # an environment variable for the program, as with run
 qnx-mac debug --attach 12345 app     # a process already running on QNX; left running afterwards
 qnx-mac debug --core /data/var/dumper/app.core app   # a crash: a path on QNX
 qnx-mac debug --core app.core app    # the same, on the Mac; needs no VM
@@ -468,7 +476,7 @@ Claude Code reads it through [CLAUDE.md](CLAUDE.md), which imports it.
 For clients that speak the [Model Context Protocol](https://modelcontextprotocol.io) rather than run
 shell commands, `qnx-mac mcp` serves qnx-mac's commands as MCP tools: `qnx_doctor`, `qnx_status`,
 `qnx_vm_start`, `qnx_vm_stop`, `qnx_vm_processes`, `qnx_build`, `qnx_run`, `qnx_job_wait`,
-`qnx_job_cancel`, and debugging with GDB across tool calls: `qnx_debug_start`, `qnx_debug_wait`,
+`qnx_job_cancel`, Rust with `qnx_cargo_build` and `qnx_cargo_test`, and debugging with GDB across tool calls: `qnx_debug_start`, `qnx_debug_wait`,
 `qnx_debug_resume`, `qnx_debug_interrupt`, `qnx_debug_breakpoint`, `qnx_debug_stack`,
 `qnx_debug_variables`, `qnx_debug_evaluate`, `qnx_debug_memory` and `qnx_debug_stop`. Two more are
 listed only if you turn them on: `qnx_vm_shell` (`--allow-vm-shell`) runs commands as root on QNX,
@@ -598,6 +606,27 @@ adds before each `\n` is removed, so a program's own `\r` stays in both. What st
 - Files the program writes outside its run directory stay on the VM's disk, also across `vm stop`
   and `vm start` (`/tmp` is on the persistent `/data` partition), until the image is rebuilt.
 
+### The program's environment
+
+A program on QNX gets QNX's environment, never the Mac's. `--env <NAME>=<value>` sets one variable
+for it, in `run` and `debug`, in a one-shot run and in the persistent VM alike; give it once per
+variable, and the last one for a name wins:
+
+```sh
+qnx-mac run --env RUST_BACKTRACE=1 --env 'GREETING=hello, world' ./app
+```
+
+- The name uses letters, digits and `_`, and doesn't start with a digit, so that QNX's shell can set
+  it; anything else (`A-B=1`, `1X=1`, no `=`) is refused with status 126 before anything runs.
+- The value is passed exactly: spaces, quotes, `$`, backslashes and newlines included.
+- The variables are the program's alone: setting `PATH` or `IFS` changes nothing for the shell that
+  starts the program and reports its status.
+- `LD_LIBRARY_PATH` keeps the program's own directory first, so the libraries installed with
+  `--file` are still found: `--env LD_LIBRARY_PATH=/opt/lib` gives `<program's directory>:/opt/lib`.
+- In `qnx-mac debug`, the variables are given to `pdebug`, which starts the program with them; GDB's
+  own environment in the container never reaches it. They can't be given with `--attach` or
+  `--core`, where qnx-mac starts no program.
+
 Programs in the persistent VM can use `127.0.0.1` too; the network stays isolated (`restrict=on`).
 
 SSH is forwarded on a free port on `127.0.0.1` only, never on other interfaces, with a key pair that
@@ -686,6 +715,87 @@ unexpectedly. Without a persistent VM, each run boots QNX, about 15 seconds. The
 `ctest` run tests on QNX; for `ctest -j`, start the persistent VM, because one-shot runs can't share
 the VM and a second one at the same time fails as busy. It is off unless you set it.
 
+### Rust
+
+`qnx-mac cargo` builds a Rust program for QNX 8.0 aarch64le, Rust's `aarch64-unknown-qnx` target,
+and runs and tests it on QNX:
+
+```sh
+qnx-mac vm start                      # optional, but each test binary boots QNX without it
+qnx-mac cargo build --release         # target/aarch64-unknown-qnx/release/<program>
+qnx-mac cargo run -- one two          # runs it on QNX; exits with its status
+qnx-mac cargo --env RUST_BACKTRACE=1 test   # unit tests, integration tests and doctests, on QNX
+qnx-mac run target/aarch64-unknown-qnx/release/app   # the program is an ordinary QNX program
+qnx-mac debug target/aarch64-unknown-qnx/debug/app   # and so is debugging it
+```
+
+The target is tier 3, so Rust ships no standard library for it: cargo builds `std` from the
+toolchain's source (`-Z build-std`, both panic runtimes, so `panic = "abort"` works too), which
+takes 10 to 15 seconds the first time. That needs the `rust-src` component
+(`rustup component add rust-src`) and a toolchain whose target list has `aarch64-unknown-qnx`
+(1.99.1 and nightly 1.101 have it). What `qnx-mac cargo` sets:
+
+| Setting | Value |
+| --- | --- |
+| Toolchain | The one rustup picks for the directory, as cargo does (a `rust-toolchain.toml` is honoured); `qnx-mac cargo +<toolchain>` or `QNX_MAC_RUST_TOOLCHAIN` picks another. rustup is never let install anything. |
+| `RUSTC_BOOTSTRAP=1` | When the toolchain isn't a nightly, since `-Z build-std` is unstable; it says so once on standard error. It also lets the crate's own code use unstable features, which a nightly would too. |
+| Target | `aarch64-unknown-qnx`; `--target` with any other is refused (126). |
+| Linker | `bin/qnx-clang`, with rustc's own list of libraries (`-nodefaultlibs`): programs need `libgcc_s.so.1` and `libc.so.6`. |
+| C and C++ code (the `cc` crate) | `CC`, `CXX` and `AR` for the target are `qnx-clang`, `qnx-clang++` and `qnx-ar`. |
+| Runner | `libexec/qnx-mac/cargo-runner`, which runs `qnx-mac run` with `--timeout`, `--env` and `--file` as given to `qnx-mac cargo`. Without a persistent VM, runs wait for each other rather than fail as busy, since rustdoc runs doctests several at once. |
+
+`qnx-mac cargo` exits with cargo's status: for `cargo run`, the program's, with `qnx-mac run`'s
+124, 125 and 126; for `cargo test`, 101 when a test failed. It exits 126 itself, before cargo runs,
+for no toolchain, no `rust-src`, a toolchain without the target, another `--target`, or
+`cargo install` (which would put a QNX program in `~/.cargo/bin`).
+
+With `--json` (for `build`, `check`, `run`, `test`, `bench`, `doc`, `rustc`, `rustdoc` and
+`clippy`), cargo's text goes into one result printed when it ends:
+
+```json
+{"ok":true,"exit_code":0,"seconds":13.8,"command":"build","toolchain":"stable","rustc":"1.99.1",
+ "bootstrap":true,"artifacts":[{"path":"/proj/target/aarch64-unknown-qnx/debug/hello","kind":"bin",
+ "name":"hello","machine":"AArch64","interpreter":"/usr/lib/ldqnx-64.so.2",
+ "needed":["libgcc_s.so.1","libc.so.6"],"bytes":14972152}],"diagnostics":"..."}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `ok`, `exit_code`, `seconds` | cargo's status, as `qnx-mac cargo` exits with it, and how long it took |
+| `command`, `toolchain`, `rustc`, `bootstrap` | The cargo command, the toolchain's name and version, and whether `RUSTC_BOOTSTRAP=1` was set |
+| `artifacts` | What cargo built for QNX, in order: `path`, `kind` (`bin`, `test` for a test binary, `example`, `cdylib`...), `name`, and from the ELF file `machine`, `interpreter`, `needed`, `bytes`. Build scripts and proc macros, which run on the Mac, are left out |
+| `runs` | `run`, `test` and `bench`: each program cargo ran on QNX, as `program`, `args`, and `qnx-mac run --json`'s fields (`exit_code`, `stdout`, `stderr`, `vm`...); `--max-output` applies to each |
+| `tests` | `test` and `bench`: per test binary `path`, `exit_code` and the harness's `passed`, `failed`, `ignored` and `measured` (null for a binary that crashed or timed out before its summary, with `error`), then per crate's doctests `doctests` (the crate) and the same counts |
+| `output` | What else cargo printed on standard output: rustdoc's doctest report |
+| `diagnostics` | cargo's standard error: its progress, warnings and errors, rendered |
+| `error` | Only when `qnx-mac cargo` itself refused (`exit_code` 126) |
+
+`qnx-mac cargo --print-config` prints the same settings as a `.cargo/config.toml`, for plain `cargo`;
+with a release toolchain, set `RUSTC_BOOTSTRAP=1` yourself.
+
+On QNX, threads, `Mutex`, `catch_unwind`, an uncaught panic (exit status 101), `panic = "abort"`
+(SIGABRT, 134), C code from the `cc` crate and `cargo test`, doctests included, all work. What
+doesn't yet:
+
+- **Backtraces have no symbols.** `RUST_BACKTRACE=1` prints `stack backtrace:` with no frames: std
+  unwinds the stack but can't name the frames, because its copy of backtrace-rs finds a program's
+  loaded objects for `target_os = "nto"` (QNX 7) and not `"qnx"` (8.0). The fix belongs upstream.
+  Until it reaches a toolchain, `qnx-mac debug` gives symbolised stacks (`bt`).
+- Tests that read files by `CARGO_MANIFEST_DIR` fail: that is a path on the Mac. Install the file
+  with `qnx-mac cargo --file <file> test` and open it next to the test binary
+  (`std::env::current_exe()`'s directory) or from the working directory, which in a persistent VM is
+  the binary's directory.
+- Under CPU emulation a debug build of numerical tests is slow: use `--release`, and `--timeout`.
+- `thread_local!` works, through the slower pthread-key path (`has-thread-local: false` in the
+  target).
+
+`qnx-mac debug` works on a Rust program as on a C one, with GDB's Rust support: breakpoints by
+`file:line` in a thread's closure, `info threads` with thread names, `bt` through std. For a Rust
+program (rustc names `gdb_load_rust_pretty_printers.py` in it), it also mounts, read-only, the
+pretty-printers of the toolchain rustup picks for the program's directory, so `print v` shows
+`Vec(size=3) = {10, 20, 30}` rather than raw fields, and std's sources, which `-Z build-std` compiled,
+so that `list` in a std frame shows its lines.
+
 ## Verification
 
 - `tests/abi-check.sh` compares every predefined macro that decides the ABI (type sizes, alignments,
@@ -729,23 +839,31 @@ the VM and a second one at the same time fails as busy. It is off unless you set
   Desktop's launch. `tests/mcp-golden.sh` writes the JSON the real `qnx-mac` prints, which the
   server's types must parse; `tests/mcp-cli.sh` tests `qnx-mac mcp`. `cargo test --test e2e`, with
   `QNX_MAC_MCP_E2E=1`, runs the server against real QNX.
+- `tests/cargo.sh` tests `qnx-mac cargo` with fake cargo, rustc and rustup (toolchain choice,
+  `RUSTC_BOOTSTRAP`, what cargo is given, the refusals, `--json`), then builds the project in
+  `tests/rust` (std, named threads, panics, C through the `cc` crate, unit tests, an integration test,
+  a doctest) with the real toolchain, a nightly, and `--print-config` with plain cargo, and checks
+  the programs with `llvm-readelf`. With `--target` (from `tests/target-tests.sh`) it runs the program
+  and `cargo test` on QNX.
 - `tests/debug-host.sh` tests `qnx-mac debug` on the Mac with fake docker, ssh and QEMU: argument
   handling, the mounts, the protocol stream, exit statuses and cleanup. Two copies can run at once.
   `tests/debug-tests.sh` tests it on real QNX: a two-thread C++ program, a shared library, attach, core
   files, a path with a space, MI and DAP spoken as an editor speaks them, VS Code's own launch sequence
   replayed from its debugger's source, two sessions at once, that `pdebug` can't be reached from the
-  Mac, and cleanup however a session ends.
+  Mac, `--env`, a Rust program's threads and pretty-printed `Vec`, and cleanup however a session ends.
 
 ## Status
 
 Working: setup, doctor, native compiling and linking of C and C++ executables and shared libraries
 for QNX 8.0 aarch64le, running them on QNX in QEMU (one-shot or in a persistent VM with fast deploys
 over SSH), source-level debugging with GDB, from a terminal and from VS Code or Zed, CMake projects
-with the toolchain file, editor support through clangd, and an MCP server for coding agents.
+with the toolchain file, Rust programs with `qnx-mac cargo`, editor support through clangd, and an
+MCP server for coding agents.
 
 Not yet:
 
 - Static linking (`-static`), LTO and sanitizers.
+- Symbols in Rust's own backtraces on QNX 8.0 (see [Rust](#rust)); `qnx-mac debug` has them.
 - x86-64 QNX targets.
 - Debugging with LLDB, which can't talk to QNX's `pdebug`; debugging uses the SDP's GDB.
 - Seeing a program's output, and pausing it, when debugging from Zed (see

@@ -239,6 +239,63 @@ async fn on_real_qnx() {
         .await;
     assert_eq!(content(&built)["result"]["ok"], true, "{}", text(&built));
 
+    // env reaches the program on QNX.
+    let built = server
+        .call(
+            "qnx_build",
+            json!({"args": ["tests/debug/env.c", "-o", "build/mcp-e2e/env"]}),
+        )
+        .await;
+    assert_eq!(content(&built)["result"]["ok"], true, "{}", text(&built));
+    let env_run = server
+        .call(
+            "qnx_run",
+            json!({"program": "build/mcp-e2e/env", "args": ["E1", "E2"], "env": {"E1": "1", "E2": "two words, \"q\""}}),
+        )
+        .await;
+    let env_run = finish_job(&server, content(&env_run)).await;
+    assert_eq!(
+        env_run["result"]["stdout"], "env E1 [1]\nenv E2 [two words, \"q\"]",
+        "{env_run}"
+    );
+
+    // Rust: tests/rust built for QNX, run, and tested through qnx-mac cargo's runner in the VM.
+    let built = server
+        .call("qnx_cargo_build", json!({"cwd": "tests/rust"}))
+        .await;
+    let built = finish_job(&server, content(&built)).await;
+    assert_eq!(built["result"]["ok"], true, "{built}");
+    let program = built["result"]["artifacts"][0]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        program.ends_with("/aarch64-unknown-qnx/debug/rust-check"),
+        "{built}"
+    );
+    let ran = server
+        .call("qnx_run", json!({"program": program, "args": ["c"]}))
+        .await;
+    let ran = finish_job(&server, content(&ran)).await;
+    assert_eq!(ran["result"]["stdout"], "c: add 5, channel 1", "{ran}");
+    let tested = server
+        .call(
+            "qnx_cargo_test",
+            json!({"cwd": "tests/rust", "env": {"QNX_MAC_CHECK_FAIL": "1"}}),
+        )
+        .await;
+    let tested = finish_job(&server, content(&tested)).await;
+    let result = &tested["result"];
+    assert_eq!(result["exit_code"], 101, "a failing test: {tested}");
+    assert_eq!(result["tests"][0]["failed"], 1, "{tested}");
+    assert_eq!(result["tests"][0]["passed"], 3, "{tested}");
+    assert_eq!(
+        result["tests"][3]["doctests"], "qnx_mac_rust_check",
+        "{tested}"
+    );
+    assert_eq!(result["tests"][3]["passed"], 1, "{tested}");
+    assert_eq!(result["runs"][0]["vm"], "persistent", "{tested}");
+
     // A run longer than one wait, and a cancelled run.
     let long = server
         .call(

@@ -78,6 +78,10 @@ int d(void) { return 4; }
 int main(void) { return a() + b() + c() + d(); }
 EOF
 (cd "$tmp/project" && "$root/bin/qnx-clang" -g src/crafted.c -o crafted) || exit 1
+# A program that names Rust's pretty-printers in .debug_gdb_scripts, as rustc's programs do.
+printf '__asm__(".pushsection .debug_gdb_scripts, \\"MS\\",@progbits,1\\n.byte 1\\n.asciz \\"gdb_load_rust_pretty_printers.py\\"\\n.popsection");\nint main(void) { return 0; }\n' \
+  > "$tmp/project/src/rusty.c"
+(cd "$tmp/project" && "$root/bin/qnx-clang" -g src/rusty.c -o rusty) || exit 1
 
 # The docker client: records each call. "run" is GDB, whose behaviour FAKE_GDB chooses:
 #   exit:<n>   exit with n
@@ -161,7 +165,7 @@ echo "ssh $remote" >> "$FAKE_DIR/ssh-log"
 [[ "${FAKE_SSH:-up}" == up ]] || { echo "ssh: connect to host 127.0.0.1 port 22: Connection refused" >&2; exit 255; }
 case "$remote" in
   true | "") exit 0 ;;
-  *"pdebug -f"*) echo 777; exit 0 ;;
+  *"pdebug -f"* | *'pdebug)" -f'*) echo 777; exit 0 ;;
   *netstat*)
     attempts="$(cat "$FAKE_DIR/netstat-count" 2>/dev/null || echo 0)"
     attempts=$((attempts + 1))
@@ -237,7 +241,10 @@ session_was_torn_down() {  # Usage: session_was_torn_down <name>
 for case in "--bogus $program|unknown debug option" "--attach|--attach needs a process id" \
   "--attach abc $program|a whole number above 0" "--core|--core needs a core file" \
   "--interpreter|--interpreter needs mi2 or dap" "--interpreter vim $program|--interpreter needs mi2 or dap" \
-  "--file|--file needs a file"; do
+  "--file|--file needs a file" "--env|--env needs NAME=VALUE" "--env NOVALUE $program|--env needs NAME=VALUE" \
+  "--env 1A=x $program|can only use letters, digits and _" "--env =x $program|has no name before the =" \
+  "--env A=1 --attach 12 $program|--env can't be given with --attach or --core" \
+  "--env A=1 --core /x $program|--env can't be given with --attach or --core"; do
   bad="${case%%|*}"
   # shellcheck disable=SC2086  # split on purpose
   debug $bad
@@ -338,6 +345,55 @@ contains "cleanup stops the program by its directory" "'$remote_dir'/*" "$tmp/ho
 contains "cleanup removes the directory" "rm -rf '$remote_dir'" "$tmp/hold-ended"
 check "cleanup happens once, in the shell on QNX" "" "$(grep -v 'read -r x' "$tmp/ssh-log" | grep -F "rm -rf '$remote_dir'" || true)"
 session_was_torn_down "a session"
+
+# --env: the variables go to pdebug, whose environment the program inherits, quoted for QNX's shell, and
+# LD_LIBRARY_PATH's value after the session's directory.
+# shellcheck disable=SC2016  # meant literally
+FAKE_GDB=exit:0 debug --env E1=1 --env 'E2=it'"'"'s $HOME `x`' --env LD_LIBRARY_PATH=/mine "$program"
+check "--env: a session" 0 "$status"
+remote_dir="$(sed -n 's/^scp .* -> root@127.0.0.1:\(.*\)$/\1/p' "$tmp/ssh-log" | head -1)"
+contains "--env: on pdebug's command line" "E1='1' E2='it'\\''s \$HOME \`x\`' LD_LIBRARY_PATH='$remote_dir':'/mine' pdebug -f" "$tmp/ssh-log"
+prefix="$(sed -n 's/^ssh \(.*\)pdebug -f .*/\1/p' "$tmp/ssh-log" | head -1)"
+# shellcheck disable=SC2016  # meant literally
+check "--env: the values reach pdebug intact" "$(printf '%s\n' 1 'it'"'"'s $HOME `x`' "$remote_dir:/mine")" \
+  "$(printf '#!/bin/sh\nprintf "%%s\\n" "$E1" "$E2" "$LD_LIBRARY_PATH"\n' > "$tmp/show-env"; chmod +x "$tmp/show-env"
+    env -u LD_LIBRARY_PATH /bin/sh -c "$prefix\"\$0\"" "$tmp/show-env")"
+contains "--env: the program is still on GDB's command line" "$program" "$run_args"
+lacks "--env: nothing of it reaches GDB" "E1" "$tmp/session.gdb"
+FAKE_GDB=exit:0 debug --env PATH=/nonexistent "$program"
+check "--env PATH: a session" 0 "$status"
+contains "--env PATH: pdebug is found with QNX's own PATH" "PATH='/nonexistent' \"\$(command -v pdebug || echo pdebug)\" -f" "$tmp/ssh-log"
+reset_logs
+FAKE_GDB=exit:0 "$root/bin/qnx-gdb" -i=dap --env E1=from-an-editor "$program" </dev/null >"$tmp/out" 2>"$tmp/err"
+check "bin/qnx-gdb --env: a session" 0 "$?"
+contains "bin/qnx-gdb --env: reaches pdebug" "E1='from-an-editor'" "$tmp/ssh-log"
+session_was_torn_down "--env"
+
+# A Rust program (rustc names its pretty-printers in .debug_gdb_scripts): the toolchain's printers, which a
+# fake rustc places, are mounted read-only and loaded from GDB's source path, before the program is read,
+# with std's sources mounted too. A C program gets none of it.
+mkdir -p "$tmp/rust-sysroot/lib/rustlib/etc" "$tmp/rust-sysroot/lib/rustlib/src/rust/library"
+touch "$tmp/rust-sysroot/lib/rustlib/etc/gdb_load_rust_pretty_printers.py"
+# shellcheck disable=SC2016  # expanded by the fake
+printf '#!/bin/bash\n[[ "$*" == "--print sysroot" ]] && echo "${FAKE_RUST_SYSROOT:-%s}"\n' "$tmp/rust-sysroot" > "$tmp/bin/rustc"
+chmod +x "$tmp/bin/rustc"
+FAKE_GDB=exit:0 debug "$tmp/project/rusty"
+check "Rust: a session" 0 "$status"
+contains "Rust: the printers are mounted, read-only" "type=bind,\"src=$tmp/rust-sysroot/lib/rustlib/etc\",\"dst=/opt/qnx-mac-debug/rust-printers\",readonly" "$run_args"
+contains "Rust: std's sources are mounted, read-only" "type=bind,\"src=$tmp/rust-sysroot/lib/rustlib/src/rust/library\",\"dst=$tmp/rust-sysroot/lib/rustlib/src/rust/library\",readonly" "$run_args"
+# On the source path, where GDB looks for a .debug_gdb_scripts script; not the auto-load scripts
+# directories, where it doesn't (on QNX it then warned "Missing auto-load script").
+check "Rust: GDB finds the printers on its source path" 1 "$(grep -cx 'directory /opt/qnx-mac-debug/rust-printers' "$run_args")"
+contains "Rust: and may load them" "add-auto-load-safe-path /opt/qnx-mac-debug/rust-printers" "$run_args"
+check "Rust: before the program is read" "-iex" "$(grep -B1 -x 'directory /opt/qnx-mac-debug/rust-printers' "$run_args" | head -1)"
+check "Rust: the program is still GDB's last argument" "$tmp/project/rusty" "$(tail -1 "$run_args")"
+FAKE_RUST_SYSROOT="$tmp/nowhere" FAKE_GDB=exit:0 debug "$tmp/project/rusty"
+check "Rust, no printers found: a session all the same" 0 "$status"
+contains "Rust, no printers found: a warning" "pretty-printers weren't found" "$tmp/err"
+lacks "Rust, no printers found: nothing mounted" "rust-printers" "$run_args"
+FAKE_GDB=exit:0 debug "$program"
+lacks "a C program: no Rust printers" "rust-printers" "$run_args"
+lacks "a C program: no warning about them" "pretty-printers" "$tmp/err"
 
 # The connection that holds the shell on QNX can be dropped by a busy VM; the cleanup must still happen.
 FAKE_HOLD_LOST=1 FAKE_GDB=exit:0 debug "$program"

@@ -150,7 +150,7 @@ async fn tools_are_listed_in_both_eras_with_schemas_and_annotations() {
         launch.era = era;
         let server = Server::start(launch).await;
         let tools = server.client.list_all_tools().await.unwrap();
-        assert_eq!(tools.len(), 19, "{era:?}");
+        assert_eq!(tools.len(), 21, "{era:?}");
         for tool in &tools {
             assert!(tool.output_schema.is_some(), "{}", tool.name);
             assert_eq!(
@@ -207,7 +207,7 @@ async fn opt_in_tools_need_their_flags() {
         .into_iter()
         .map(|t| t.name.into_owned())
         .collect();
-    assert_eq!(names.len(), 21);
+    assert_eq!(names.len(), 23);
     assert!(names.contains(&"qnx_vm_shell".into()) && names.contains(&"qnx_debug_console".into()));
     server.close().await;
     let server = fixture.start(&[], &[]).await;
@@ -454,6 +454,366 @@ async fn run_output_is_cut_and_counted() {
         is_error(&refused) && text(&refused).contains("max_output_bytes"),
         "{}",
         text(&refused)
+    );
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn env_reaches_qnx_mac_as_env_options_and_bad_names_are_refused() {
+    let fixture = fixture();
+    let server = fixture.start(&[], &[]).await;
+    let ran = server
+        .call(
+            "qnx_run",
+            json!({"program": "prog", "args": ["a"], "env": {"RUST_BACKTRACE": "1", "A_B": "two words\n\"q\""}}),
+        )
+        .await;
+    assert!(!is_error(&ran), "{}", text(&ran));
+    let run = fixture
+        .calls()
+        .into_iter()
+        .find(|call| call[0] == "run")
+        .unwrap();
+    let program = fixture.root.join("prog").display().to_string();
+    let at = run.iter().position(|arg| *arg == program).unwrap();
+    assert_eq!(
+        &run[at - 4..],
+        [
+            "--env",
+            "A_B=two words\n\"q\"",
+            "--env",
+            "RUST_BACKTRACE=1",
+            &program,
+            "a"
+        ],
+        "{run:?}"
+    );
+    for (env, says) in [
+        (json!({"1X": "y"}), "isn't one QNX's shell can set"),
+        (json!({"A-B": "y"}), "letters, digits and _"),
+        (json!({"A": "a\u{0}b"}), "NUL"),
+        (json!({"A": "x".repeat(4097)}), "at most 4096"),
+    ] {
+        let refused = server
+            .call("qnx_run", json!({"program": "prog", "env": env}))
+            .await;
+        assert!(
+            is_error(&refused) && text(&refused).contains(says),
+            "{env}: {}",
+            text(&refused)
+        );
+    }
+    let many: serde_json::Map<String, Value> =
+        (0..65).map(|i| (format!("V{i}"), json!(""))).collect();
+    let refused = server
+        .call("qnx_run", json!({"program": "prog", "env": many}))
+        .await;
+    assert!(
+        is_error(&refused) && text(&refused).contains("at most 64"),
+        "{}",
+        text(&refused)
+    );
+    assert_eq!(
+        fixture
+            .calls()
+            .iter()
+            .filter(|call| call[0] == "run")
+            .count(),
+        1,
+        "nothing refused reached qnx-mac"
+    );
+
+    // A launched debug session gets them too, before the program; an attach can't.
+    fixture.vm_up();
+    let started = server
+        .call(
+            "qnx_debug_start",
+            json!({"program": "prog", "env": {"RUST_LOG": "debug"}, "wait_seconds": 30}),
+        )
+        .await;
+    assert!(!is_error(&started), "{}", text(&started));
+    let debug_call = fixture
+        .calls()
+        .into_iter()
+        .find(|call| call[0] == "debug")
+        .unwrap();
+    assert_eq!(
+        debug_call,
+        [
+            "debug",
+            "--interpreter",
+            "mi2",
+            "--env",
+            "RUST_LOG=debug",
+            &program
+        ]
+    );
+    let stopped = server
+        .call("qnx_debug_stop", json!({"session": session(&started)}))
+        .await;
+    assert!(!is_error(&stopped), "{}", text(&stopped));
+    let refused = server
+        .call(
+            "qnx_debug_start",
+            json!({"program": "prog", "mode": "attach", "pid": 12, "env": {"A": "1"}}),
+        )
+        .await;
+    assert!(
+        is_error(&refused) && text(&refused).contains("env is for a launched program"),
+        "{}",
+        text(&refused)
+    );
+    let refused = server
+        .call(
+            "qnx_debug_start",
+            json!({"program": "prog", "env": {"9": "1"}}),
+        )
+        .await;
+    assert!(
+        is_error(&refused) && text(&refused).contains("\"9\""),
+        "{}",
+        text(&refused)
+    );
+    server.close().await;
+}
+
+// ------------------------------------------------------------------------------------------ cargo
+
+/// A cargo project in the fixture's root, in `dir`.
+fn cargo_project(fixture: &Fixture, dir: &str) -> PathBuf {
+    let project = fixture.root.join(dir);
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("Cargo.toml"), "[package]\nname = \"app\"\n").unwrap();
+    project
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cargo_build_is_a_job_with_the_programs_built() {
+    let fixture = fixture();
+    let project = cargo_project(&fixture, "app");
+    let server = fixture.start(&[], &[]).await;
+    let built = server
+        .call(
+            "qnx_cargo_build",
+            json!({"cwd": "app", "release": true, "package": "app", "features": ["serde/derive", "tls"], "no_default_features": true}),
+        )
+        .await;
+    assert!(!is_error(&built), "{}", text(&built));
+    let reply = content(&built);
+    assert_eq!(reply["kind"], "cargo_build", "{reply}");
+    assert_eq!(reply["state"], "finished", "{reply}");
+    let result = &reply["result"];
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["toolchain"], "stable");
+    assert_eq!(result["bootstrap"], true);
+    assert_eq!(
+        result["artifacts"][0]["path"],
+        project
+            .join("target/aarch64-unknown-qnx/release/app")
+            .display()
+            .to_string()
+    );
+    assert_eq!(
+        result["artifacts"][0]["interpreter"],
+        "/usr/lib/ldqnx-64.so.2"
+    );
+    let call = fixture
+        .calls()
+        .into_iter()
+        .find(|call| call[0] == "cargo")
+        .unwrap();
+    let manifest = project.join("Cargo.toml").display().to_string();
+    assert_eq!(
+        call,
+        [
+            "cargo",
+            "--json",
+            "build",
+            "--manifest-path",
+            &manifest,
+            "--release",
+            "--package",
+            "app",
+            "--features",
+            "serde/derive,tls",
+            "--no-default-features"
+        ]
+    );
+    let status = server.call("qnx_status", json!({})).await;
+    assert_eq!(content(&status)["jobs"][0]["kind"], "cargo_build");
+
+    // Compiler errors are a result; qnx-mac's refusal (no rust-src) is a failed operation.
+    server.close().await;
+    let server = fixture.start(&[], &[("FAKE_CARGO", "error")]).await;
+    let failed = server.call("qnx_cargo_build", json!({"cwd": "app"})).await;
+    assert!(!is_error(&failed), "{}", text(&failed));
+    assert_eq!(content(&failed)["result"]["exit_code"], 101);
+    assert!(
+        content(&failed)["result"]["diagnostics"]
+            .as_str()
+            .unwrap()
+            .contains("E0425")
+    );
+    server.close().await;
+    let server = fixture.start(&[], &[("FAKE_CARGO", "refuse")]).await;
+    let refused = server.call("qnx_cargo_build", json!({"cwd": "app"})).await;
+    assert!(is_error(&refused), "{}", text(&refused));
+    assert_eq!(content(&refused)["result"]["exit_code"], 126);
+    assert!(
+        content(&refused)["result"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("rustup component add rust-src"),
+        "{}",
+        text(&refused)
+    );
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cargo_parameters_are_fields_never_options() {
+    let fixture = fixture();
+    cargo_project(&fixture, "app");
+    std::fs::create_dir_all(fixture.root.join("empty")).unwrap();
+    let server = fixture.start(&[], &[]).await;
+    for (params, says) in [
+        (
+            json!({"cwd": "app", "package": "--config=x"}),
+            "isn't a cargo name",
+        ),
+        (
+            json!({"cwd": "app", "features": ["-Zunstable-options"]}),
+            "isn't a cargo name",
+        ),
+        (
+            json!({"cwd": "app", "release": true, "profile": "abort"}),
+            "can't be given together",
+        ),
+        (json!({"cwd": "empty"}), "has no Cargo.toml"),
+        (json!({"cwd": "/etc"}), "outside"),
+        (json!({"cwd": "app", "args": ["--config"]}), "unknown field"),
+    ] {
+        let refused = server.call("qnx_cargo_build", params.clone()).await;
+        assert!(
+            is_error(&refused) && text(&refused).contains(says),
+            "{params}: {}",
+            text(&refused)
+        );
+    }
+    for (params, says) in [
+        (
+            json!({"cwd": "app", "filter": "--include-ignored"}),
+            "can't start with -",
+        ),
+        (json!({"cwd": "app", "test": "a b"}), "isn't a cargo name"),
+        (
+            json!({"cwd": "app", "env": {"1": "x"}}),
+            "isn't one QNX's shell can set",
+        ),
+        (
+            json!({"cwd": "app", "timeout_seconds": 0}),
+            "timeout_seconds",
+        ),
+    ] {
+        let refused = server.call("qnx_cargo_test", params.clone()).await;
+        assert!(
+            is_error(&refused) && text(&refused).contains(says),
+            "{params}: {}",
+            text(&refused)
+        );
+    }
+    assert!(
+        !fixture.calls().iter().any(|call| call[0] == "cargo"),
+        "nothing refused reached qnx-mac"
+    );
+    // The same project, with good fields, goes through.
+    let built = server
+        .call("qnx_cargo_build", json!({"cwd": "app", "profile": "abort"}))
+        .await;
+    assert!(!is_error(&built), "{}", text(&built));
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cargo_test_runs_on_qnx_with_counts_and_cut_output() {
+    let fixture = fixture();
+    let project = cargo_project(&fixture, "app");
+    let server = fixture.start(&[], &[("FAKE_CARGO", "testfail")]).await;
+    let tested = server
+        .call(
+            "qnx_cargo_test",
+            json!({"cwd": "app", "test": "integration", "filter": "tests::adds", "env": {"RUST_BACKTRACE": "1"},
+                   "timeout_seconds": 600, "max_output_bytes": 2048}),
+        )
+        .await;
+    assert!(
+        !is_error(&tested),
+        "a failed test is a result: {}",
+        text(&tested)
+    );
+    let reply = content(&tested);
+    assert_eq!(reply["kind"], "cargo_test");
+    let result = &reply["result"];
+    assert_eq!(result["exit_code"], 101);
+    assert_eq!(result["tests"][0]["failed"], 1);
+    assert_eq!(result["tests"][0]["passed"], 1);
+    assert_eq!(result["tests"][1]["doctests"], "app");
+    assert_eq!(result["runs"][0]["exit_code"], 101);
+    assert_eq!(result["runs"][0]["args"], json!(["tests::adds"]));
+    assert!(
+        result["runs"][0]["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("test fails ... FAILED")
+    );
+    assert!(
+        result["output"]
+            .as_str()
+            .unwrap()
+            .contains("src/lib.rs - add")
+    );
+    let call = fixture
+        .calls()
+        .into_iter()
+        .find(|call| call[0] == "cargo")
+        .unwrap();
+    let manifest = project.join("Cargo.toml").display().to_string();
+    assert_eq!(
+        call,
+        [
+            "cargo",
+            "--json",
+            "--timeout",
+            "600",
+            "--max-output",
+            "2048",
+            "--env",
+            "RUST_BACKTRACE=1",
+            "test",
+            "--manifest-path",
+            &manifest,
+            "--no-fail-fast",
+            "--test",
+            "integration",
+            "--",
+            "tests::adds"
+        ]
+    );
+    server.close().await;
+    // A test that prints a lot: qnx-mac cut it to max_output_bytes, and the server keeps it within
+    // that and reports the count.
+    let server = fixture.start(&[], &[("FAKE_CARGO", "big")]).await;
+    let tested = server
+        .call(
+            "qnx_cargo_test",
+            json!({"cwd": "app", "max_output_bytes": 4096}),
+        )
+        .await;
+    let run = &content(&tested)["result"]["runs"][0];
+    assert!(run["stdout"].as_str().unwrap().len() <= 4096, "{run}");
+    assert!(
+        run["omitted_bytes"]["stdout"].as_u64().unwrap() > 90_000,
+        "{run}"
     );
     server.close().await;
 }
@@ -1778,7 +2138,7 @@ async fn claude_desktop_starts_what_install_writes() {
             started.elapsed() < Duration::from_secs(5),
             "start-up is fast"
         );
-        assert_eq!(server.client.list_all_tools().await.unwrap().len(), 19);
+        assert_eq!(server.client.list_all_tools().await.unwrap().len(), 21);
         let doctor = server.call("qnx_doctor", json!({})).await;
         let checks = content(&doctor)["checks"].clone();
         let roots = checks

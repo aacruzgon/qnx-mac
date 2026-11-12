@@ -40,6 +40,8 @@ qnx_vm_start once: runs then take about a second instead of a boot, and debuggin
 call qnx_job_wait (jobs) or qnx_debug_wait (debug sessions) again.
 - Build with qnx_build (gcc-style arguments; add -g -O0 to debug), run with qnx_run, debug with \
 qnx_debug_start and the other qnx_debug_ tools, and end every debug session with qnx_debug_stop.
+- Rust: build a cargo project with qnx_cargo_build and run its tests on QNX with qnx_cargo_test; \
+its programs then go to qnx_run and qnx_debug_start like any other.
 - Paths must be inside the server's root directories (qnx_status lists them).
 - qnx-mac setup installs the QNX SDP with the user's myQNX login: only the user runs it, never you.";
 
@@ -82,6 +84,7 @@ impl Server {
             + Self::vm_tools()
             + Self::build_tools()
             + Self::run_tools()
+            + Self::cargo_tools()
             + Self::job_tools()
             + Self::debug_tools();
         if context.vm_shell == OptIn::Disabled {
@@ -366,6 +369,8 @@ mod tests {
         ("qnx_vm_stop", false, true, true),
         ("qnx_job_cancel", false, true, true),
         ("qnx_build", false, false, true),
+        ("qnx_cargo_build", false, false, true),
+        ("qnx_cargo_test", false, false, false),
         ("qnx_run", false, false, false),
         ("qnx_vm_shell", false, true, false),
         ("qnx_debug_wait", true, false, true),
@@ -486,8 +491,8 @@ mod tests {
             assert!(all.contains(&tool.to_owned()));
             assert!(!default.contains(&tool.to_owned()));
         }
-        // The design's counts: 19 by default, 21 with the two opt-in tools.
-        assert_eq!((default.len(), all.len()), (19, 21));
+        // The design's counts: 21 by default, 23 with the two opt-in tools.
+        assert_eq!((default.len(), all.len()), (21, 23));
         let shell_only: Vec<String> = Server::new(context(OptIn::Enabled, OptIn::Disabled))
             .tools()
             .into_iter()

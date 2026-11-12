@@ -1,0 +1,24 @@
+{
+   "artifacts" : [
+      {
+         "bytes" : 9999,
+         "interpreter" : "/usr/lib/ldqnx-64.so.2",
+         "kind" : "bin",
+         "machine" : "AArch64",
+         "name" : "prog",
+         "needed" : [
+            "libc.so.6",
+            "libgcc_s.so.1"
+         ],
+         "path" : "/tmp/qnx-mac-golden/prog"
+      }
+   ],
+   "bootstrap" : true,
+   "command" : "build",
+   "diagnostics" : "(the compiler's messages)",
+   "exit_code" : 0,
+   "ok" : true,
+   "rustc" : "1.99.1",
+   "seconds" : 1.5,
+   "toolchain" : "stable"
+}

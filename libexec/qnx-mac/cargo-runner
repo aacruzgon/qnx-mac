@@ -1,0 +1,51 @@
+#!/bin/bash
+# The runner that qnx-mac cargo gives cargo for aarch64-unknown-qnx: cargo run, cargo test and cargo
+# bench, doctests included, run each program they build with this, which runs it on QNX with
+# qnx-mac run. qnx-mac run's options come before "--", the program and its arguments after it.
+#
+# Without a persistent VM, each run boots QNX, and only one boot can happen at a time, while rustdoc
+# runs doctests several at once: runs then wait here for each other, rather than fail because another
+# run has the VM. Runs into a persistent VM go side by side.
+#
+# With --results <dir> (qnx-mac cargo --json), each run's JSON result goes in a file in that directory,
+# listed in <dir>/index in the order the runs started, and nothing is printed: cargo's standard output
+# is its own JSON messages then. The exit status is the program's, as qnx-mac run gives it.
+#
+# Usage: cargo-runner [--results <dir>] [qnx-mac run options] -- <program> [args...]
+set -euo pipefail
+
+self="$(readlink -f "${BASH_SOURCE[0]}")"
+# shellcheck source=config.sh
+source "$(dirname "$self")/config.sh"
+qnx_mac="${self%/libexec/qnx-mac/*}/bin/qnx-mac"
+
+results=""
+if [[ "${1:-}" == --results ]]; then
+  results="${2:?--results needs a directory}"
+  shift 2
+fi
+options=()
+while [[ $# -gt 0 && "$1" != -- ]]; do
+  options+=("$1")
+  shift
+done
+[[ $# -ge 2 ]] || { echo "cargo-runner: usage: cargo-runner [--results <dir>] [run options] -- <program> [args...]" >&2; exit 126; }
+
+# One boot at a time, in the order they asked: a lock on a file next to the VM's own, held until this
+# run ends (qnx-mac run inherits the descriptor). A persistent VM needs none.
+state="$QNX_MAC_HOME/vm/persistent/state"
+if ! grep -qx 'state=running' "$state" 2>/dev/null; then
+  mkdir -p "$QNX_MAC_HOME/vm"
+  exec 8>>"$QNX_MAC_HOME/vm/cargo-runner.lock"
+  perl -MFcntl=:flock -e 'open(my $f, ">&=", 8) or exit 2; flock($f, LOCK_EX) or exit 1; exit 0'
+fi
+
+if [[ -z "$results" ]]; then
+  exec "$qnx_mac" run ${options[@]+"${options[@]}"} "$@"
+fi
+file="$(mktemp "$results/run.XXXXXX")"
+printf '%s\n' "$file" >> "$results/index"
+# The program and its arguments, for the summary: one JSON array, written before the run.
+perl -MJSON::PP -e 'print JSON::PP->new->utf8->encode([map { my $s = $_; utf8::decode($s); $s } @ARGV])' \
+  -- "${@:2}" > "$file.argv"
+exec "$qnx_mac" run --json ${options[@]+"${options[@]}"} "$@" > "$file"

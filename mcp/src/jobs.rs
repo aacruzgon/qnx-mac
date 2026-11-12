@@ -1,7 +1,7 @@
 //! Jobs: runs, builds and VM starts that outlive the tool call that started them.
 //!
-//! No tool call lasts more than [`limits::WAIT_MAX_SECONDS`], so `qnx_run`, `qnx_build` and
-//! `qnx_vm_start` start a job, wait for it for a while, and leave the model a job id to wait on
+//! No tool call lasts more than [`limits::WAIT_MAX_SECONDS`], so `qnx_run`, `qnx_build`,
+//! `qnx_vm_start`, `qnx_cargo_build` and `qnx_cargo_test` start a job, wait for it for a while, and leave the model a job id to wait on
 //! with `qnx_job_wait` or stop with `qnx_job_cancel`.
 //!
 //! [`Table`] is the sans-I/O part (docs/rust-style.md, rule 26): which jobs exist, which are kept
@@ -19,7 +19,9 @@ use serde::Serialize;
 use tokio::sync::{Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::cli::{self, BuildReport, CliError, QnxMac, RunReport, VmOutcome, VmStatus};
+use crate::cli::{
+    self, BuildReport, CargoReport, CliError, QnxMac, RunReport, VmOutcome, VmStatus,
+};
 use crate::ids::JobId;
 use crate::limits;
 use crate::process::{Overflow, Signal, Spawn, read_capped, read_tail};
@@ -34,6 +36,10 @@ pub enum JobKind {
     Build,
     /// `qnx-mac vm start`.
     VmStart,
+    /// `qnx-mac cargo build`.
+    CargoBuild,
+    /// `qnx-mac cargo test`.
+    CargoTest,
 }
 
 /// Where a job is in its life.
@@ -57,6 +63,8 @@ pub enum JobReport {
     Build(BuildReport),
     /// A VM start's result.
     VmStart(VmOutcome<VmStatus>),
+    /// A cargo build's or test's result.
+    Cargo(CargoReport),
 }
 
 /// Why a job has no report.
@@ -688,6 +696,7 @@ async fn run(
         JobKind::Run => cli::parse("run", line).map(JobReport::Run),
         JobKind::Build => cli::parse("build", line).map(JobReport::Build),
         JobKind::VmStart => cli::parse_vm("vm start", line).map(JobReport::VmStart),
+        JobKind::CargoBuild | JobKind::CargoTest => cli::parse("cargo", line).map(JobReport::Cargo),
     };
     let report = parsed.map_err(|error| match error {
         CliError::BadResult { source, .. } => JobError::BadResult(source.to_string()),

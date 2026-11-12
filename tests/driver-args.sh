@@ -562,6 +562,29 @@ refused() {
 check "-c --target=aarch64-linux-gnu is refused" refused -c --target=aarch64-linux-gnu b.c -o t.o
 check "-E -target aarch64-linux-gnu is refused" refused -E -target aarch64-linux-gnu b.c
 check "-arch arm64 is refused when linking" refused -arch arm64 a.c b.c -o t
+check "-c -target x86_64-pc-qnx is refused" refused -c -target x86_64-pc-qnx b.c -o t.o
+check "--target=aarch64-unknown-linux-gnu is refused when linking" refused --target=aarch64-unknown-linux-gnu a.c b.c -o t
+check "-Vgcc_ntox86_64 is refused" refused -c -Vgcc_ntox86_64 b.c -o t.o
+
+# The targets that name what the driver builds anyway are taken out, as Rust's cc crate passes them
+# (--target=aarch64-unknown-unknown, the LLVM target of aarch64-unknown-qnx, and qcc's -V): in every
+# mode, and the output is still a QNX program.
+for value in aarch64-unknown-unknown aarch64-unknown-qnx aarch64-unknown-nto-qnx800 aarch64-unknown-nto-qnx8.0.0; do
+  check "-c --target=$value is accepted" "$bin/qnx-clang" -c "--target=$value" b.c -o "target-$value.o"
+  check "-target $value is accepted when linking" links "target-$value" -target "$value" a.c b.c
+done
+check "-E --target= is accepted" "$bin/qnx-clang" -E --target=aarch64-unknown-qnx b.c -o target-e.i
+check "-Vgcc_ntoaarch64le_cxx is accepted in a compile" "$bin/qnx-clang++" -c -Vgcc_ntoaarch64le_cxx b.c -o v-cxx.o
+check "-V12.2.0,gcc_ntoaarch64le is accepted when linking" links v-version -V12.2.0,gcc_ntoaarch64le a.c b.c
+# As the cc crate runs it: the target, -V, its own flags, then the source.
+check "the cc crate's command line" "$bin/qnx-clang" -O0 -ffunction-sections -fdata-sections -fPIC -g -gdwarf-4 \
+  -fno-omit-frame-pointer --target=aarch64-unknown-unknown -Vgcc_ntoaarch64le_cxx -Wall -Wextra -o cc-crate.o -c b.c
+same_object() {
+  "$bin/qnx-clang" -c b.c -o plain.o && "$bin/qnx-clang" -c --target=aarch64-unknown-qnx -Vgcc_ntoaarch64le b.c -o targeted.o &&
+    cmp plain.o targeted.o
+}
+check "an accepted target changes nothing in the object" same_object
+check "an option's value isn't taken for a target" "$bin/qnx-clang" -c -MD -MT -Vgcc_ntox86_64 b.c -o mt-value.o
 
 # What stays unsupported is still refused with a message, before anything is built.
 check "-static is refused" refused -static a.c b.c -o t

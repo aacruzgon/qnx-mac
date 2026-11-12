@@ -63,7 +63,7 @@ bundled code (Claude Desktop 5.1231.2's, on 2026-11-11), and **[unverified]** me
 - The server calls `bin/qnx-mac` for everything, reading its `--json` output, and reimplements
   nothing. The debugger is `qnx-mac debug --interpreter mi2`, one child process per session, driven
   by a GDB/MI parser and a sans-I/O state machine.
-- 19 tools by default, 21 with the two opt-in ones: a root command on QNX (`qnx_vm_shell`) and raw
+- 21 tools by default, 23 with the two opt-in ones: a root command on QNX (`qnx_vm_shell`) and raw
   GDB commands (`qnx_debug_console`) are listed only when the user turns them on in the server's
   command line.
 - `qnx-mac mcp build` builds it with cargo; `qnx-mac mcp serve` is what clients run;
@@ -135,7 +135,7 @@ stdio process holds anyway, and identifies sessions and jobs by ids it hands out
 | Progress notifications | Yes, when the request has a `progressToken` | While a tool waits on a job or a debug session. Claude Code's idle timeout is reset by them **[docs]**; Codex's and Zed's 60-second limits are not, so they are a courtesy, not a way past timeouts. |
 | Cancellation (`notifications/cancelled`) | Yes | Per tool, see [Cancellation](#cancellation). |
 | Ping | Through rmcp | Answered automatically in the legacy era. |
-| Pagination | Through rmcp | 21 tools fit one page. |
+| Pagination | Through rmcp | 23 tools fit one page. |
 | Resources and subscriptions | No | VS Code's Copilot doesn't show a native server's resources to the model, Zed doesn't support them **[docs]**; the session state they would hold is returned by `qnx_status` and `qnx_debug_wait` instead. |
 | Prompts | No | Zed and Claude Code would show them; VS Code's Copilot doesn't **[docs]**. The skill in `skills/qnx-mac` already teaches the workflow. A later version may add one or two. |
 | Completion | No | Only for prompts and resource templates. |
@@ -214,7 +214,7 @@ Design consequences, the lowest common denominator:
 - tool names of letters, digits and `_`, prefixed `qnx_`, at most 25 characters, so
   `mcp__qnx-mac__<tool>` stays far below every limit and the names mean something in clients that
   show them without the server's name;
-- 19 tools by default, few enough for a client that caps the tools it shows (Cursor sends only 40,
+- 21 tools by default, few enough for a client that caps the tools it shows (Cursor sends only 40,
   for when it is supported);
 - an explicit `PATH` in every configuration, and a fallback in the server;
 - results as structured content and JSON text, with long text cut to a limit that fits Claude Code's
@@ -558,7 +558,8 @@ in two to five sentences. Every parameter and output field has a description.
 
 ### Jobs: waiting within 45 seconds
 
-`qnx_run`, `qnx_build` and `qnx_vm_start` start a **job** and wait for it up to `wait_seconds`
+`qnx_run`, `qnx_build`, `qnx_vm_start`, `qnx_cargo_build` and `qnx_cargo_test` start a **job** and
+wait for it up to `wait_seconds`
 (default 40, 0 to 45). If it finishes in time, the result is in the reply. If not, the reply says
 `"state": "running"` with the job id, and the model calls `qnx_job_wait` (up to 45 seconds a call)
 until it finishes, or `qnx_job_cancel`. While waiting with a progress token, the server sends a
@@ -608,7 +609,8 @@ errors is the same (`ok: false`, `diagnostics`).
 | `qnx_vm_start` | false | false | true |
 | `qnx_vm_stop`, `qnx_debug_stop` | false | true | true |
 | `qnx_job_cancel` | false | true | true |
-| `qnx_build` | false | false | true |
+| `qnx_build`, `qnx_cargo_build` | false | false | true |
+| `qnx_cargo_test` | false | false | false |
 | `qnx_run`, `qnx_debug_start`, `qnx_debug_resume`, `qnx_debug_interrupt`, `qnx_debug_breakpoint`, `qnx_debug_evaluate` | false | false | false |
 | `qnx_vm_shell`, `qnx_debug_console` (opt-in) | false | true | false |
 
@@ -640,7 +642,7 @@ What is running: the persistent VM, this server's jobs and debug sessions. Calls
 - **Input**: none.
 - **Output**:
   `{vm: {state: stopped|starting|running|unhealthy, healthy, pid?, console?, image_stale},
-  jobs: [{job, kind: run|build|vm_start, state, elapsed_seconds, program?}],
+  jobs: [{job, kind: run|build|vm_start|cargo_build|cargo_test, state, elapsed_seconds, program?}],
   sessions: [{session, state, mode: launch|attach|core, program, pid?, idle_seconds}],
   server: {version, roots: [path], vm_shell: enabled|disabled, gdb_console: enabled|disabled},
   vm_error?}`, where `vm` is null and `vm_error` says why when the VM's state couldn't be read.
@@ -700,11 +702,12 @@ Builds a QNX aarch64le program natively with qnx-clang or qnx-clang++. Calls
 
 Runs a QNX program in the persistent VM if one is running, else in a fresh QEMU boot (a minute or
 more; the description says to start the VM first for repeated runs). Calls `qnx-mac run --json
---timeout <timeout_seconds> [--file <f>]... <program> [args...]` as a job. Programs run as root on
+--timeout <timeout_seconds> [--env <NAME=VALUE>]... [--file <f>]... <program> [args...]` as a job. Programs run as root on
 QNX.
 
 - **Input**: `program` (path), `args` (at most 256 strings of at most 4,096 bytes; passed as given),
-  `files` (at most 32 paths), `timeout_seconds` (1 to 3,600, default 300: qnx-mac's limit, boot
+  `files` (at most 32 paths), `env` (an object of at most 64 variables, as in [Environment
+  variables](#environment-variables)), `timeout_seconds` (1 to 3,600, default 300: qnx-mac's limit, boot
   included), `wait_seconds`, `max_output_bytes` (1,024 to 262,144, default 16,384, per stream: `output`, `stdout` and `stderr` together then stay under Claude Code's 25,000-token default).
 - **Output**: a job reply; `result` has `run --json`'s fields: `ok`, `exit_code`, `signal`, `vm`
   (`one-shot` or `persistent`), `boot_seconds`, `run_seconds`, `deploy_seconds?`, `output`, `stdout`,
@@ -716,9 +719,67 @@ QNX.
 - One-shot runs are serialised by the server (only one VM boots at a time); while one waits its
   progress message says so. Runs in the persistent VM run side by side up to `--max-runs`.
 
+### Environment variables
+
+`env` in `qnx_run`, `qnx_debug_start` (launch only) and `qnx_cargo_test` is an object of variables
+for the program on QNX, such as `{"RUST_BACKTRACE": "1", "RUST_LOG": "debug"}`, passed to qnx-mac as
+`--env NAME=VALUE` in name order. The program never gets the Mac's environment. Refused before
+anything starts, as qnx-mac itself would refuse them: a name that isn't letters, digits and `_` or
+starts with a digit, a value with a NUL, more than 64 variables (`limits::ENV_MAX`) and a value over
+4,096 bytes (`ENV_VALUE_MAX_BYTES`). A value is passed exactly otherwise, newlines included. With
+`mode: attach` or `core`, `env` is refused: no program is started. `LD_LIBRARY_PATH` goes after the
+directory qnx-mac installs the program in, so `files` libraries are still found.
+
+### qnx_cargo_build
+
+Builds a Rust cargo project for QNX with `qnx-mac cargo --json build`, as a job (slot: a build). The
+project's toolchain is the one rustup picks for its directory; std is built from the toolchain's
+source the first time, about a minute. The description says that build scripts and proc macros run
+on the Mac, as for any cargo build.
+
+- **Input**: `cwd?` (the project: a root or a directory in one, holding `Cargo.toml`; default the
+  first root), `release?`, `profile?`, `package?`, `bin?`, `example?`, `features?` (at most 64),
+  `all_features?`, `no_default_features?`, `wait_seconds`.
+- Fields, never a free argument list: cargo options such as `--config` or `-Z unstable-options` can
+  run any program, as for `qnx_build`'s [allowlist](#build-arguments). Names (`profile`,
+  `package`, `bin`, `example`, `features`) use letters, digits and `_ - . +` (a feature `/` too) and
+  can't start with `-`; `release` and `profile` can't be given together. The server passes
+  `--manifest-path <cwd>/Cargo.toml` and runs qnx-mac in `cwd`, so cargo never builds a project
+  found above the roots.
+- **Output**: a job reply (`kind: cargo_build`); `result` is `cargo --json`'s summary: `ok`,
+  `exit_code` (cargo's, 101 for compiler errors), `seconds`, `toolchain`, `rustc`, `bootstrap`,
+  `artifacts` (`path`, `kind`, `name`, `machine`, `interpreter`, `needed`, `bytes`: the programs to
+  give `qnx_run` and `qnx_debug_start`), `diagnostics` (cut to 64 KiB, with
+  `diagnostics_omitted_bytes`), `error?`.
+- **Errors**: refusal for a field off its rules, a `cwd` outside the roots or without `Cargo.toml`;
+  failed operation when qnx-mac refused before cargo ran (`exit_code` 126: no toolchain, no
+  `rust-src`, with the `rustup` command for the user in `error`). Compiler errors are a normal
+  result.
+
+### qnx_cargo_test
+
+Builds the project's tests for QNX and runs them on QNX with `qnx-mac cargo --json test`, as a job:
+unit tests, integration tests and doctests, each test binary through qnx-mac cargo's runner, that
+is `qnx-mac run`, with `--no-fail-fast`, so that one call reports every failing binary rather than
+the first. The description says to start the persistent VM first: without it each binary
+boots QNX.
+
+- **Input**: as `qnx_cargo_build`, plus `test?` (an integration test target), `filter?` (passed to
+  the test harness after `--`; it can't start with `-` or hold a control character), `env`,
+  `timeout_seconds` (per test binary, 1 to 3,600, default 300), `max_output_bytes` (per stream of
+  each run, as for `qnx_run`), `wait_seconds`.
+- **Output**: a job reply (`kind: cargo_test`); `result` as for a build, plus `tests` (per test
+  binary `path`, `exit_code`, `passed`, `failed`, `ignored`, `measured`, null for a binary that gave
+  no summary, with `error`; then per crate `doctests` with the same counts), `runs` (per program run
+  on QNX: `program`, `args`, and `qnx_run`'s result fields, cut to `max_output_bytes`) and `output`
+  (rustdoc's doctest report).
+- A failed test is a normal result (`exit_code` 101, `ok` false). Errors as for `qnx_cargo_build`.
+- The runs go into the persistent VM beside `qnx_run`'s, outside `--max-runs`; without a VM they
+  boot one at a time, and a one-shot `qnx_run` meanwhile finds the VM busy.
+
 ### qnx_job_wait
 
-Waits for a job from `qnx_run`, `qnx_build` or `qnx_vm_start`.
+Waits for a job from `qnx_run`, `qnx_build`, `qnx_vm_start`, `qnx_cargo_build` or `qnx_cargo_test`.
 
 - **Input**: `job`, `wait_seconds` (1 to 45, default 40).
 - **Output**: the job reply, with `kind` saying which result it holds.
@@ -843,6 +904,8 @@ queue behind each other, because Claude Code calls read-only tools in parallel.
 - `args` (launch only; qnx-mac refuses an empty argument, one starting with `<`, `>` or `2>`, and
   control characters, and its message reaches the model);
 - `files` (paths, installed next to the program as for `qnx_run`);
+- `env` (launch only: variables for the program, as in [Environment
+  variables](#environment-variables); qnx-mac gives them to `pdebug`, which starts the program);
 - `pid` (attach: a process on QNX, from `qnx_vm_processes`);
 - `core` (core: a path inside the roots, or an absolute path on QNX such as
   `/data/var/dumper/app.core`);
@@ -1041,6 +1104,8 @@ session ended: ..." rather than "unknown session".
 | Memory read | 4,096 bytes | |
 | Frames | 256 | |
 | Arguments, files | 256 arguments of 4,096 bytes, 32 files, 32 start breakpoints | |
+| Environment | 64 variables, 4,096 bytes per value | |
+| Cargo fields | 64 features, 128 bytes per name | |
 | Jobs kept | 32 finished, 15 minutes | |
 | Session start | 180 s | copying, `pdebug`, the container and an emulated GDB |
 
@@ -1120,7 +1185,8 @@ and is passed through; qnx-mac quotes it.
 
 ### What the server refuses, in short
 
-Paths outside the roots or in protected directories; build options off the allowlist; debug
+Paths outside the roots or in protected directories; build options off the allowlist; cargo
+fields that aren't plain names, and any cargo option; `env` names QNX's shell can't set; debug
 commands while the program runs; `$_shell` in expressions; more than the limits; root commands on
 QNX and raw GDB commands unless turned on; and `qnx-mac setup` in any form, which no tool offers (it
 needs the user's myQNX login).
@@ -1201,7 +1267,8 @@ no SSH forward or ssh process of a session on the Mac, and no QEMU other than th
 pointed at with `--qnx-mac`. Behaviour is chosen per test through environment variables and files in
 a temporary directory: `vm status` in each state; `run --json` with a given delay, status and output
 size, writing a marker file when it gets `SIGTERM` and printing an interrupted result; `build --json`;
-`doctor --json`; and `debug --interpreter mi2` with a scripted GDB/MI responder: prompt after a delay,
+`doctor --json`; `cargo --json` (a build, compiler errors, qnx-mac's refusal, failing tests, a
+test that prints 100,000 bytes); and `debug --interpreter mi2` with a scripted GDB/MI responder: prompt after a delay,
 `-break-insert`, `-exec-run` with a stop later, `-exec-continue` with or without a stop,
 `-exec-interrupt` with a `SIGINT` stop, an exit, dying mid-command, never answering, and reporting
 how it ended (end of input, `SIGTERM`) in a marker file. These tests start the real binary and talk
@@ -1307,6 +1374,10 @@ so far, which this design relies on for cancellation, and `active_sessions` to `
    --max-output` in both modes, cut and not, runs interrupted with 143, 130 and 129, and an
    interrupted `vm start`.
 5. Nothing else: `qnx-mac debug --interpreter mi2` already does what the server needs.
+6. **Later, for Rust** (with `qnx-mac cargo`): `run` and `debug` took `--env NAME=VALUE`, which
+   `env` passes; `qnx-mac cargo --json` prints the summary that `qnx_cargo_build` and
+   `qnx_cargo_test` read, whose goldens are `cargo-build`, `cargo-test` and `cargo-refused` (30
+   files in all).
 
 ## Dependencies
 

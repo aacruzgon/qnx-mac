@@ -1,5 +1,5 @@
 #!/usr/bin/perl
-# A stand-in for bin/qnx-mac in the MCP server's tests: doctor, vm, build, run, debug and mcp serve,
+# A stand-in for bin/qnx-mac in the MCP server's tests: doctor, vm, build, run, cargo, debug and mcp serve,
 # each printing what the real script prints with --json, so the server can be tested without QNX,
 # docker or QEMU. debug --interpreter mi2 answers GDB/MI as GDB does through qnx-mac's
 # debug-input.pl, from a script of a two-thread program (tests/debug/threads.cpp).
@@ -15,6 +15,10 @@
 #                                run's program exits n, sleeps s seconds, prints n bytes, or
 #                                qnx-mac fails with 125 or 126 (default exit:0)
 #   FAKE_SHELL_STATUS=<n>        vm shell's command exits n
+#   FAKE_CARGO=ok|error|refuse|testfail|big
+#                                cargo builds, fails to compile (101), is refused by qnx-mac (126),
+#                                has a failing test (101), or prints 100,000 bytes from a test
+#   FAKE_CARGO_SECONDS=<s>       cargo takes this long
 #   FAKE_DEBUG_FAIL=1            debug fails before GDB starts, as with no VM (126)
 #   FAKE_DEBUG_PROMPT_SECONDS=<s> debug takes this long to reach GDB's prompt (default 0.2)
 #   FAKE_DEBUG_GUARD=fail        GDB refuses the $_shell guard
@@ -177,6 +181,7 @@ if ($command eq 'run') {
         if ($option eq '--max-output') { $max = shift(@ARGV) }
         elsif ($option eq '--timeout') { shift(@ARGV) }
         elsif ($option eq '--file') { push @files, shift(@ARGV) }
+        elsif ($option eq '--env') { shift(@ARGV) }
     }
     my ($program, @args) = @ARGV;
     my $vm = vm_running() ? 'persistent' : 'one-shot';
@@ -215,6 +220,61 @@ if ($command eq 'run') {
     exit $result{exit_code};
 }
 
+if ($command eq 'cargo') {
+    # qnx-mac cargo --json [options] build|test --manifest-path <path> ...
+    my $max;
+    while (@ARGV && $ARGV[0] =~ /^--/) {
+        my $option = shift(@ARGV);
+        if ($option eq '--max-output') { $max = shift(@ARGV) }
+        elsif ($option eq '--timeout' || $option eq '--env' || $option eq '--file') { shift(@ARGV) }
+    }
+    my $sub = shift(@ARGV) // '';
+    my ($manifest) = map { $ARGV[$_ + 1] } grep { $ARGV[$_] eq '--manifest-path' } 0 .. $#ARGV;
+    (my $project = $manifest // '.') =~ s{/Cargo\.toml$}{};
+    nap($ENV{FAKE_CARGO_SECONDS} // 0);
+    my $kind = $ENV{FAKE_CARGO} // 'ok';
+    if ($kind eq 'refuse') {
+        print $json->encode({ ok => JSON::PP::false, exit_code => 126,
+            error => "Rust's standard library source isn't installed for stable, and qnx-mac cargo builds std from it; install it with: rustup component add rust-src --toolchain stable-aarch64-apple-darwin" }), "\n";
+        exit 126;
+    }
+    my %result = (ok => JSON::PP::true, exit_code => 0, seconds => 1.5, command => $sub, toolchain => 'stable',
+        rustc => '1.99.1', bootstrap => JSON::PP::true, diagnostics => "   Compiling app v0.1.0 ($project)\n");
+    if ($kind eq 'error') {
+        print $json->encode({ %result, ok => JSON::PP::false, exit_code => 101, artifacts => [],
+            diagnostics => "error[E0425]: cannot find value `x` in this scope\n --> src/main.rs:2:5\n" }), "\n";
+        exit 101;
+    }
+    my $profile = (grep { $_ eq '--release' } @ARGV) ? 'release' : 'debug';
+    my %elf = (machine => 'AArch64', interpreter => '/usr/lib/ldqnx-64.so.2', needed => ['libgcc_s.so.1', 'libc.so.6'], bytes => 10);
+    if ($sub eq 'build') {
+        $result{artifacts} = [{ path => "$project/target/aarch64-unknown-qnx/$profile/app", kind => 'bin', name => 'app', %elf }];
+    } else {
+        my $binary = "$project/target/aarch64-unknown-qnx/$profile/deps/app-0123456789abcdef";
+        my $failed = $kind eq 'testfail' ? 1 : 0;
+        my $stdout = "\nrunning 3 tests\ntest adds ... ok\n" . ($failed ? "test fails ... FAILED\n" : "test fails ... ok\n")
+            . "test ignored ... ignored\n\ntest result: " . ($failed ? 'FAILED' : 'ok') . ". " . (2 - $failed) . " passed; $failed failed; 1 ignored; 0 measured; 0 filtered out\n";
+        $stdout .= 'x' x 100_000 if $kind eq 'big';
+        my $run = { ok => $failed ? JSON::PP::false : JSON::PP::true, exit_code => $failed ? 101 : 0, signal => undef, vm => 'persistent',
+            boot_seconds => 0.0, run_seconds => 0.3, deploy_seconds => 0.2, output => $stdout, stdout => $stdout, stderr => '' };
+        if (defined $max && length($stdout) > $max) {
+            $run->{stdout_omitted_bytes} = $run->{output_omitted_bytes} = length($stdout) - $max;
+            $run->{stdout} = $run->{output} = substr($stdout, 0, $max);
+        }
+        $result{artifacts} = [{ path => $binary, kind => 'test', name => 'app', %elf }];
+        # The filter, after "--", is the test binary's argument.
+        my ($after, @filter) = (0);
+        for (@ARGV) { if ($after) { push @filter, $_ } elsif ($_ eq '--') { $after = 1 } }
+        $result{runs} = [{ program => $binary, args => \@filter, %$run }];
+        $result{tests} = [{ path => $binary, exit_code => $run->{exit_code}, passed => 2 - $failed, failed => $failed, ignored => 1, measured => 0 },
+            { doctests => 'app', exit_code => 0, passed => 1, failed => 0, ignored => 0, measured => 0 }];
+        $result{output} = "\nrunning 1 test\ntest src/lib.rs - add (line 3) ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n";
+        if ($failed) { $result{ok} = JSON::PP::false; $result{exit_code} = 101 }
+    }
+    print $json->encode(\%result), "\n";
+    exit $result{exit_code};
+}
+
 if ($command eq 'mcp' && ($ARGV[0] // '') eq 'serve') {
     shift(@ARGV);
     my $server = $ENV{QNX_MAC_MCP_BINARY} or die "fake-qnx-mac: QNX_MAC_MCP_BINARY is needed for mcp serve\n";
@@ -237,6 +297,7 @@ while (@ARGV && $ARGV[0] =~ /^--/) {
     elsif ($option eq '--attach') { $mode = 'attach'; $attach = shift(@ARGV) }
     elsif ($option eq '--core') { $mode = 'core'; shift(@ARGV) }
     elsif ($option eq '--file') { push @files, shift(@ARGV) }
+    elsif ($option eq '--env') { shift(@ARGV) }
 }
 my ($program) = @ARGV;
 sub event { append('debug.log', "$$ $_[0]\n") }

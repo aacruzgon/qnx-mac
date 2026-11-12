@@ -1,6 +1,7 @@
 #!/bin/bash
 # Build the tests/gonogo programs natively with qnx-mac, run each on QNX 8.0 in QEMU with `qnx-mac
-# run`, check that a program has sockets, and exit 0 only if every check passes. Passes with or
+# run`, check that a program has sockets, run the CMake and Rust projects on QNX (tests/cmake.sh and
+# tests/cargo.sh with --target), and exit 0 only if every check passes. Passes with or
 # without a persistent VM (`qnx-mac vm start`), which makes it much faster.
 set -euo pipefail
 
@@ -50,6 +51,12 @@ done
 
 if ! /bin/bash "$root/tests/cmake.sh" --target; then
   failed+=("cmake")
+fi
+
+# Rust: the project in tests/rust, built with qnx-mac cargo and run and tested on QNX. Skipped without
+# a Rust toolchain that has rust-src.
+if ! /bin/bash "$root/tests/cargo.sh" --target; then
+  failed+=("cargo")
 fi
 
 # Each build's results must pass its own checks and match qcc's line for line.
