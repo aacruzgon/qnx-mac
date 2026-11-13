@@ -123,9 +123,21 @@ int main(int argc, char **argv) {
     ssize_t first = fd == -1 ? -1 : read(fd, buf, sizeof buf);
     ssize_t second = fd == -1 ? -1 : read(fd, buf, sizeof buf);
     check(first == 7 && second == 0, "each open() reads one reading, then end of file");
+    // A reader with a small buffer gets the whole reading in parts, even when a new line comes in
+    // between.
+    int part = open(path, O_RDONLY);
+    char a[8] = {0}, b[16] = {0};
+    ssize_t na = part == -1 ? -1 : read(part, a, 3);
+    board_sends("t=23.0\n");
+    check(serves("t=23.0\n"), "a new line becomes the reading");
+    ssize_t nb = part == -1 ? -1 : read(part, b, sizeof b - 1);
+    ssize_t nc = part == -1 ? -1 : read(part, b + (nb > 0 ? nb : 0), 4);
+    if (part != -1) close(part);
+    check(na == 3 && nb == 4 && nc == 0 && memcmp(a, "t=2", 3) == 0 && strcmp(b, "2.0\n") == 0,
+          "short reads give the rest of the same reading, then end of file");
     struct @name_c@_stats stats;
     e = fd == -1 ? -1 : devctl(fd, DCMD_@NAME_C@_GET_STATS, &stats, sizeof stats, NULL);
-    check(e == EOK && stats.lines == 4 && stats.dropped == 1 && stats.bytes == sent,
+    check(e == EOK && stats.lines == 5 && stats.dropped == 1 && stats.bytes == sent,
           "DCMD_@NAME_C@_GET_STATS counts lines, dropped lines and bytes");
     if (e == EOK) {
         printf("# lines %u, dropped %u, bytes %llu (sent %zu), reopens %u\n", stats.lines, stats.dropped,

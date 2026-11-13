@@ -7,8 +7,9 @@ A QNX program that reads a sensor's lines from a serial port and serves the late
   (`t=21.5`, `42,17,-3`, a line of JSON). Parsing the reading, keeping a history, or serving several
   values are the places to make it yours.
 - A reader thread reads the port in raw mode and keeps the last complete line; the main thread is a
-  resource manager, as in the `resmgr` template. `read()` gives the latest reading, then end of
-  file, so `cat /dev/@name@` prints one. `devctl()` returns counters (`include/@name@/@name@.h`).
+  resource manager, as in the `resmgr` template. Each `open()` gets one reading, the latest when
+  its first `read()` comes, served by offset however small the reader's buffer, then end of file;
+  so `cat /dev/@name@` prints one. `devctl()` returns counters (`include/@name@/@name@.h`).
 - When it opens the port it drops what the device sent before, so a reading is never older than
   the server. If the port ends or fails, the reader opens it again a second later, and the last
   reading stays.

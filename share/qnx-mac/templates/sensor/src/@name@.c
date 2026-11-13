@@ -25,6 +25,11 @@
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
+// Each open() of the device gets an "open control block" (OCB). This server extends the library's
+// with the reading that open() is served, so it says so before <sys/iofunc.h>, which then uses
+// struct reading_ocb wherever a handler takes an OCB.
+struct reading_ocb;
+#define IOFUNC_OCB_T struct reading_ocb
 #include <sys/iofunc.h>
 #include <sys/dispatch.h>
 
@@ -34,6 +39,14 @@
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static char latest[@NAME_C@_LINE_MAX + 2];  // the latest reading, with "\n", as a string
 static struct @name_c@_stats stats;
+
+// An open() of the device: the library's OCB first, then the reading it serves, taken by its first
+// read() that finds one, so that a reader with a small buffer gets the rest of the same reading.
+struct reading_ocb {
+    iofunc_ocb_t base;
+    size_t length;  // 0 until a read() has found a reading
+    char reading[@NAME_C@_LINE_MAX + 2];
+};
 
 static const char *device = @NAME_C@_DEVICE;
 static speed_t speed;  // 0: leave the port's rate as it is
@@ -132,34 +145,46 @@ static void *reader(void *arg) {
     return NULL;
 }
 
-// read(): the latest reading, whole, at the start of the file; then end of file. So each open()
-// gives one reading, and `cat /dev/@name@` prints it once. A reader whose buffer is shorter than
-// the reading gets its first part.
-static int io_read(resmgr_context_t *ctp, io_read_t *msg, iofunc_ocb_t *ocb) {
-    int status = iofunc_read_verify(ctp, msg, ocb, NULL);
+// read(): the latest reading, from the reader's offset, then end of file. The first read() of an
+// open() that finds a reading keeps a copy of it in the OCB: the rest of the reading comes from
+// there, however small the reader's buffer, while the reader thread goes on taking new lines. So
+// each open() gives one reading, and `cat /dev/@name@` prints it once.
+static int io_read(resmgr_context_t *ctp, io_read_t *msg, struct reading_ocb *ocb) {
+    int status = iofunc_read_verify(ctp, msg, &ocb->base, NULL);
     if (status != EOK) return status;
     if ((msg->i.xtype & _IO_XTYPE_MASK) != _IO_XTYPE_NONE) return ENOSYS;
 
-    // The reply is sent after this handler returns, when the reader thread may already have
-    // changed `latest`: so it is copied first. Only this thread uses `reply`.
-    static char reply[sizeof latest];
-    size_t n = 0;
-    if (ocb->offset == 0) {
+    if (ocb->length == 0) {
         pthread_mutex_lock(&lock);
-        n = strlen(latest);
-        memcpy(reply, latest, n);
+        ocb->length = strlen(latest);
+        memcpy(ocb->reading, latest, ocb->length);
         pthread_mutex_unlock(&lock);
-        if (n > _IO_READ_GET_NBYTES(msg)) n = _IO_READ_GET_NBYTES(msg);
-        ocb->offset = (off_t)n;  // with no reading yet, still 0: the next read() tries again
-        ocb->attr->flags |= IOFUNC_ATTR_ATIME;
     }
+    size_t offset = ocb->base.offset < (off_t)ocb->length ? (size_t)ocb->base.offset : ocb->length;
+    size_t n = ocb->length - offset;
+    if (n > _IO_READ_GET_NBYTES(msg)) n = _IO_READ_GET_NBYTES(msg);
+    ocb->base.offset += n;
+    if (n > 0) ocb->base.attr->flags |= IOFUNC_ATTR_ATIME;
+    // The reply is sent after this handler returns, straight from the OCB, which lives until the
+    // client closes: the reader thread never touches it.
     _IO_SET_READ_NBYTES(ctp, n);
-    return _RESMGR_PTR(ctp, reply, n);
+    return _RESMGR_PTR(ctp, ocb->reading + offset, n);
+}
+
+// The library calls these to make and free each open()'s OCB, through the mount structure below.
+static struct reading_ocb *ocb_calloc(resmgr_context_t *ctp, iofunc_attr_t *attr_) {
+    (void)ctp;
+    (void)attr_;
+    return calloc(1, sizeof(struct reading_ocb));
+}
+
+static void ocb_free(struct reading_ocb *ocb) {
+    free(ocb);
 }
 
 // devctl(): DCMD_@NAME_C@_GET_STATS, and the commands every device answers.
-static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb) {
-    int status = iofunc_devctl_default(ctp, msg, ocb);
+static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, struct reading_ocb *ocb) {
+    int status = iofunc_devctl_default(ctp, msg, &ocb->base);
     if (status != _RESMGR_DEFAULT) return status;
     if (msg->i.dcmd != DCMD_@NAME_C@_GET_STATS) return ENOTTY;
 
@@ -224,6 +249,11 @@ int main(int argc, char **argv) {
     io_funcs.read = io_read;
     io_funcs.devctl = io_devctl;
     iofunc_attr_init(&attr, S_IFCHR | 0444, NULL, NULL);
+    // The OCBs are this server's own (struct reading_ocb): the mount structure tells the library
+    // how to make and free them.
+    static iofunc_funcs_t ocb_funcs = {.nfuncs = _IOFUNC_NFUNCS, .ocb_calloc = ocb_calloc, .ocb_free = ocb_free};
+    static iofunc_mount_t mount = {.funcs = &ocb_funcs};
+    attr.mount = &mount;
 
     resmgr_attr_t rattr;
     memset(&rattr, 0, sizeof rattr);
