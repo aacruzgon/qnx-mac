@@ -270,10 +270,25 @@ if (!-e $directory) {
   my ($volume, $parent_dir, $base) = File::Spec->splitpath($directory_bare);
   my $parent = File::Spec->catpath($volume, $parent_dir, '');
   $parent = '.' if $parent eq '';
+  # Parents that don't exist are made, as mkdir -p would, and removed again if new fails.
+  my @made_parents;
+  if (!-d $parent) {
+    my $error;
+    @made_parents = File::Path::make_path($parent, { error => \$error });
+    if ($error && @$error) {
+      my ($path, $message) = %{ $error->[0] };
+      File::Path::remove_tree($_, { safe => 1 }) for reverse @made_parents;
+      fail(126, "couldn't create $path: $message");
+    }
+  }
   $staging = File::Spec->catfile($parent, ".$base.qnx-mac-new.$$");
+  $undo = sub {
+    File::Path::remove_tree($staging, { safe => 1 });
+    rmdir($_) for reverse @made_parents;
+    return undef;
+  };
   mkdir($staging) or fail(126, "couldn't create $directory: $!");
   $target = $staging;
-  $undo = sub { File::Path::remove_tree($staging, { safe => 1 }); return undef };
 } else {
   $target = $directory_bare;
   $undo = sub {

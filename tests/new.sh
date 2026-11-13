@@ -467,6 +467,18 @@ force_failure() {
 }
 check "--force: a failure names and removes what new wrote, and keeps the user's files" force_failure
 
+parents_made() {
+  local status=0
+  "$qnx_mac" new --no-configure --no-editor c probe "$projects/deep/er/probe" || return 1
+  [[ -f "$projects/deep/er/probe/CMakeLists.txt" ]] || return 1
+  # On a failure, the parents new made go too.
+  : > "$broken_checkout/share/qnx-mac/templates/common/src"
+  new_from_copy c probe "$projects/gone/away/probe" >/dev/null 2>&1 || status=$?
+  rm "$broken_checkout/share/qnx-mac/templates/common/src"
+  [[ $status == 126 && ! -e "$projects/gone" ]] && ! leftovers
+}
+check "a directory whose parents don't exist is made with them, and they go if new fails" parents_made
+
 json_escaping() {
   local dir="$projects/quote\" tab	and \\ newline
 end"

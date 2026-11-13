@@ -2611,6 +2611,20 @@ async fn projects_start_from_a_template_in_a_new_directory_inside_a_root() {
         )
         .await;
     assert!(!is_error(&empty), "{}", text(&empty));
+    // A directory whose parents don't exist yet: qnx-mac makes them.
+    let nested = server
+        .call(
+            "qnx_project_new",
+            json!({"template": "c", "name": "probe", "directory": "nested/deeper/probe"}),
+        )
+        .await;
+    assert!(!is_error(&nested), "{}", text(&nested));
+    assert!(
+        fixture
+            .root
+            .join("nested/deeper/probe/CMakeLists.txt")
+            .is_file()
+    );
 
     for (arguments, refused) in [
         (
@@ -2644,6 +2658,6 @@ async fn projects_start_from_a_template_in_a_new_directory_inside_a_root() {
         .filter(|call| !call.iter().any(|word| word == "--list"))
         .cloned()
         .collect();
-    assert_eq!(ran.len(), 1, "{ran:?}");
+    assert_eq!(ran.len(), 2, "{ran:?}");
     server.close().await;
 }

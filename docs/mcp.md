@@ -831,7 +831,7 @@ README and tests that `ctest` runs on QNX; configured once if CMake is installed
 
 - **Input**: `template` (a name from `qnx_project_templates`), `name` (1 to 32 characters, a lowercase
   letter, then lowercase letters, digits, `-` and `_`), `directory?` (a path inside a root, default
-  `<name>` in the first root).
+  `<name>` in the first root; qnx-mac makes parents that don't exist).
 - **Output**: `qnx-mac new --json`'s result: `{ok, template, template_version, name, directory,
   files, kept, configured, configure_error, editor: {clangd, vscode, zed}, editor_error, next}`.
 - The directory must not exist, or be empty: the server checks before calling qnx-mac and never

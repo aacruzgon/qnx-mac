@@ -194,7 +194,8 @@ Usage:
                                    project (default: a.out)
   qnx-mac new [options] <template> <name> [<directory>]
                                    Write a QNX project from a template into <directory> (default:
-                                   ./<name>): CMake with qnx-mac's toolchain file and a qnx preset,
+                                   ./<name>, created with its parents): CMake 3.24 or later with
+                                   qnx-mac's toolchain file and a qnx preset,
                                    clangd's and VS Code's files, and tests that ctest runs on QNX
                                    with qnx-mac run. The name is 1 to 32 characters, a lowercase
                                    letter, then lowercase letters, digits, - and _. Exits 1 for a
