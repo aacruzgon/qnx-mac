@@ -5,7 +5,8 @@
 // answers it. The client can't tell it apart from a driver in a kernel.
 //
 // This device holds a few bytes:
-//   - write() replaces what it holds (up to @NAME_C@_CAPACITY bytes);
+//   - write() replaces what it holds (up to @NAME_C@_CAPACITY bytes; a write of nothing empties
+//     it);
 //   - read() returns it, from the reader's own offset, so `cat /dev/@name@` prints it once;
 //   - devctl(DCMD_@NAME_C@_GET_STATS) returns counters, devctl(DCMD_@NAME_C@_RESET) empties it.
 //
@@ -56,7 +57,7 @@ static int io_read(resmgr_context_t *ctp, io_read_t *msg, iofunc_ocb_t *ocb) {
     return _RESMGR_PTR(ctp, data + offset, n);
 }
 
-// write(): replaces what the device holds.
+// write(): replaces what the device holds; a write of no bytes empties it.
 static int io_write(resmgr_context_t *ctp, io_write_t *msg, iofunc_ocb_t *ocb) {
     int status = iofunc_write_verify(ctp, msg, ocb, NULL);
     if (status != EOK) return status;
@@ -82,8 +83,13 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
     int status = iofunc_devctl_default(ctp, msg, ocb);
     if (status != _RESMGR_DEFAULT) return status;
 
+    // Each command checks its client itself (the library's iofunc_devctl_verify() is deprecated in
+    // 8.0): a command that changes the device needs an open() for writing (ocb->ioflag holds the
+    // open's _IO_FLAG_RD and _IO_FLAG_WR), and one that returns data needs room for it
+    // (msg->i.nbytes is the size of the client's buffer).
     switch (msg->i.dcmd) {
     case DCMD_@NAME_C@_GET_STATS: {
+        if (msg->i.nbytes < sizeof(struct @name_c@_stats)) return EINVAL;
         struct @name_c@_stats reply = stats;
         reply.bytes = (uint32_t)length;
         // The reply's data goes right after its header, in the buffer the message came in.
@@ -93,6 +99,7 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
         return _RESMGR_PTR(ctp, &msg->o, sizeof msg->o + sizeof reply);
     }
     case DCMD_@NAME_C@_RESET:
+        if ((ocb->ioflag & _IO_FLAG_WR) == 0) return EBADF;
         length = 0;
         attr.nbytes = 0;
         memset(&stats, 0, sizeof stats);

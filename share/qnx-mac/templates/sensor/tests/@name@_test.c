@@ -209,6 +209,9 @@ int main(int argc, char **argv) {
                (unsigned long long)stats.bytes, sent, stats.reopens);
     }
     check(fd != -1 && devctl(fd, __DION(_DCMD_MISC, 0x7f), NULL, 0, NULL) == ENOTTY, "an unknown command gives ENOTTY");
+    uint32_t small;
+    check(fd != -1 && devctl(fd, DCMD_@NAME_C@_GET_STATS, &small, sizeof small, NULL) == EINVAL,
+          "DCMD_@NAME_C@_GET_STATS into a buffer too small gives EINVAL");
     // Read-only: root may open it for writing, but a write gives EROFS; anyone else can't open it.
     int w = open(path, O_WRONLY);
     errno = 0;

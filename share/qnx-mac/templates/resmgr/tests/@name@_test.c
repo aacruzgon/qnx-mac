@@ -115,6 +115,13 @@ int main(int argc, char **argv) {
     e = devctl(fd, DCMD_@NAME_C@_GET_STATS, &stats, sizeof stats, NULL);
     check(e == EOK && stats.writes == 1 && stats.reads == 5 && stats.bytes == strlen(reading),
           "DCMD_@NAME_C@_GET_STATS counts reads, writes and bytes");
+    uint32_t small;
+    check(devctl(fd, DCMD_@NAME_C@_GET_STATS, &small, sizeof small, NULL) == EINVAL,
+          "DCMD_@NAME_C@_GET_STATS into a buffer too small gives EINVAL");
+    int ro = open(path, O_RDONLY);
+    check(ro != -1 && devctl(ro, DCMD_@NAME_C@_RESET, NULL, 0, NULL) == EBADF,
+          "DCMD_@NAME_C@_RESET needs the device open for writing");
+    if (ro != -1) close(ro);
     check(devctl(fd, DCMD_@NAME_C@_RESET, NULL, 0, NULL) == EOK, "DCMD_@NAME_C@_RESET is accepted");
     check(devctl(fd, __DION(_DCMD_MISC, 0x7f), NULL, 0, NULL) == ENOTTY, "an unknown command gives ENOTTY");
     close(fd);

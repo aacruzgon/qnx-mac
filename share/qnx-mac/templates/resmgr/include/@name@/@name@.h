@@ -22,6 +22,8 @@ struct @name_c@_stats {
 // the client, __DIOT from the client to the device, __DIOTF both ways, __DION no data. It also holds
 // a class, _DCMD_MISC here (the class for devices like this one, which belong to no standard class),
 // a number within the class, and the size of the data.
+// GET_STATS needs a buffer of at least sizeof(struct @name_c@_stats) (else EINVAL); RESET needs
+// the device open for writing (else EBADF).
 #define DCMD_@NAME_C@_GET_STATS __DIOF(_DCMD_MISC, 0x01, struct @name_c@_stats)
 #define DCMD_@NAME_C@_RESET     __DION(_DCMD_MISC, 0x02)
 

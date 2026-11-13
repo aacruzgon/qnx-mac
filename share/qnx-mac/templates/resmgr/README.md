@@ -4,10 +4,11 @@ A QNX resource manager: a program that serves the device `/dev/@name@`. Clients 
 `open()`, `read()`, `write()` and `devctl()`, as they would a driver's device. Written by
 `qnx-mac new resmgr`.
 
-- `write()` replaces what the device holds (up to 4 KiB), and `read()` returns it, so
+- `write()` replaces what the device holds (up to 4 KiB; a write of nothing empties it), and `read()` returns it, so
   `cat /dev/@name@` prints it.
-- `devctl()` has two commands of its own, in `include/@name@/@name@.h`: one returns counters, one empties the
-  device. Any other gives `ENOTTY`.
+- `devctl()` has two commands of its own, in `include/@name@/@name@.h`: one returns counters (into a buffer
+  big enough, else `EINVAL`), one empties the device (opened for writing, else `EBADF`). Any other
+  gives `ENOTTY`.
 - One thread answers every message. `src/@name@.c` explains the pieces (the dispatch layer, the
   default POSIX handlers, the open control block) and when to use a thread pool instead.
 

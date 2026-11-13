@@ -209,6 +209,8 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, struct reading_ocb
     int status = iofunc_devctl_default(ctp, msg, &ocb->base);
     if (status != _RESMGR_DEFAULT) return status;
     if (msg->i.dcmd != DCMD_@NAME_C@_GET_STATS) return ENOTTY;
+    // The client's buffer (msg->i.nbytes) must hold the counters.
+    if (msg->i.nbytes < sizeof(struct @name_c@_stats)) return EINVAL;
 
     struct @name_c@_stats reply;
     pthread_mutex_lock(&lock);
