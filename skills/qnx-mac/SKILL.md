@@ -355,7 +355,10 @@ GDB's; 126 means the session couldn't start. In a program with several threads, 
 just ended (a GDB and `pdebug` fault), and a line starting `qnx-mac:` follows that names a thread
 that is alive: send `thread <that number>`, then `continue` (or the step again). If the line says no
 thread is left, end the session. With `--interpreter mi2`, qnx-mac does that itself, and names threads
-`Thread T` (the QNX thread id) in `target-id`. Everything the session started on QNX and in the
+`Thread T` (the QNX thread id) in `target-id`. If a thread stops with `SIGTRAP` at a breakpoint you
+had deleted (or where a `finish` or `next` would have ended) and a `qnx-mac:` line says GDB had
+already removed that breakpoint, two threads trapped at once and QNX reported the second late:
+send `continue`. With `--interpreter mi2` qnx-mac resumes the program itself. Everything the session started on QNX and in the
 container goes away when it ends, and the VM stays up; don't run `qnx-mac vm stop` during a session.
 
 ## 6. Through MCP instead

@@ -72,7 +72,7 @@ nothing_left() {  # Usage: nothing_left <name>
 rm -rf "$out"
 space="$out/debug sources"
 mkdir -p "$space"
-cp "$root/tests/debug/threads.cpp" "$root/tests/debug/shared-lib.c" "$root/tests/debug/shared-main.c" "$root/tests/debug/env.c" "$space/"
+cp "$root/tests/debug/threads.cpp" "$root/tests/debug/shared-lib.c" "$root/tests/debug/shared-main.c" "$root/tests/debug/env.c" "$root/tests/debug/together.c" "$space/"
 # Built in their own directory, so that DWARF records the path with the space in it.
 (
   cd "$space" || exit 1
@@ -80,6 +80,7 @@ cp "$root/tests/debug/threads.cpp" "$root/tests/debug/shared-lib.c" "$root/tests
   "$root/bin/qnx-clang" -g -O0 -fPIC -shared -Wl,-soname,libtwice.so.1 shared-lib.c -o libtwice.so.1 || exit 1
   "$root/bin/qnx-clang" -g -O0 shared-main.c libtwice.so.1 -o shared || exit 1
   "$root/bin/qnx-clang" -g -O0 env.c -o env || exit 1
+  "$root/bin/qnx-clang" -g -O0 together.c -o together || exit 1
 ) || exit 1
 threads="$space/threads"
 compute_line=22
@@ -305,6 +306,14 @@ for mode in mi2 dap; do
   check "$mode: nothing else on stdout" true "$(python3 -c 'import json,sys; print(str(json.load(open(sys.argv[1]))["clean"]).lower())' "$out/$mode.json")"
 done
 nothing_left "protocols"
+# Two threads trap at one breakpoint at once; GDB reports one, the breakpoint is deleted, and QNX reports
+# the other's trap on the resume: qnx-mac's relay recognises it and resumes, so the program runs to the
+# end. The program's own SIGTRAPs are still reported. It happens in most sessions, not every one.
+python3 "$root/tests/debug-late-trap.py" "$qnx_mac" "$space/together" 26 >"$out/late-trap.json" 2>&1
+check "MI: a breakpoint trap reported after its breakpoint was deleted is resumed; the program's own SIGTRAP is not" 0 "$?"
+grep -q '"failures": \[\]' "$out/late-trap.json" || sed 's/^/    /' "$out/late-trap.json" | head -30
+echo "MI: sessions that showed a late breakpoint trap: $(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print("%d of %d" % (r.get("late_traps", 0), len(r.get("sessions", []))))' "$out/late-trap.json" 2>/dev/null)"
+nothing_left "late trap"
 # Zed passes the program's arguments after it in gdb_args, and none in the launch request.
 QNX_MAC_TEST_ARGS='["count", "a", "two words", "say \"hi\"", "\u00e9"]' \
   python3 "$root/tests/debug-protocol.py" dap "$qnx_mac" "$threads" "$space/threads.cpp" "$compute_line" >"$out/dap-args.json" 2>&1

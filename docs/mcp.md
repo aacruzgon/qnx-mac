@@ -929,7 +929,11 @@ container connected to it, and keeps standard output for GDB/MI alone. Its `debu
 solves the hard part of driving GDB on this target: GDB can't read input while the program runs (the
 `qnx` target is synchronous), so it turns `-exec-interrupt` into a `SIGINT` to the container, answers
 it with `^done` under the same token, rewrites the resulting `signal-name="0"` stop to `SIGINT`, and
-interrupts on `-gdb-exit` and at end of input. `tests/debug-protocol.py` shows the sequence working
+interrupts on `-gdb-exit` and at end of input. It also resumes the program when GDB leaves it stopped
+for something that isn't a stop of the program's: a thread that ended as GDB resumed the program,
+and a breakpoint trap that QNX reported late, after GDB had removed its breakpoint (README, "A
+breakpoint that two threads reach at once"); the server sees the program still running and a
+`qnx-mac:` line on GDB's error stream. `tests/debug-protocol.py` shows the sequence working
 on real QNX: breakpoints, `-exec-run`, stops, frames, variables, stepping, pauses, exit.
 
 In the server, a session is:

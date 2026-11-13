@@ -856,6 +856,7 @@ mkdir -p "$hint_dir/fake"
 cat > "$hint_dir/fake/gdb.py" <<'FAKE'
 import sys
 class error(RuntimeError): pass
+class MemoryError(error): pass
 STDOUT, STDERR, STDLOG = 0, 1, 2
 def write(text, stream=STDOUT): sys.stdout.write(text)
 def flush(stream=STDOUT): sys.stdout.flush()
@@ -881,8 +882,19 @@ class _Frame:
 class _Inferior:
     pid = 5
     def threads(self): return tuple(_state.threads)
+    def read_memory(self, address, length):
+        if _state.word is None: raise MemoryError("Cannot access memory")
+        return memoryview(_state.word.to_bytes(4, "little"))
 class _state:
-    threads, selected, inferior = [], None, _Inferior()
+    threads, selected, inferior, si_code, word, stopped = [], None, _Inferior(), None, None, "It stopped at breakpoint 1."
+class BreakpointEvent: pass
+def execute(command, to_string=False):
+    assert command == "info program" and to_string
+    return "Program stopped at 0x1000.\n" + _state.stopped + "\n"
+def parse_and_eval(expression):
+    if _state.si_code is None: raise error("No symbol \"_siginfo\" in current context.")
+    return _state.si_code
+def selected_frame(): return newest_frame()
 def selected_inferior(): return _state.inferior
 def selected_thread(): return _state.selected
 def newest_frame():
@@ -904,6 +916,14 @@ for step in sys.argv[3:]:
     elif word == "cont":
         gdb.events.cont.fire(object())
     elif word == "stop":
+        gdb.events.stop.fire(object())
+    elif word == "trap":
+        # "trap <si_code|none> <instruction, hex|none> [stepped]": a SIGTRAP stop on the selected thread,
+        # as GDB gives it, with what "info program" says; "stepped" for the end of a step instead.
+        code, instruction, *how = rest.split()
+        gdb._state.si_code = None if code == "none" else int(code)
+        gdb._state.word = None if instruction == "none" else int(instruction, 16)
+        gdb._state.stopped = "It stopped after being stepped." if how else "It stopped with signal SIGTRAP, Trace/breakpoint trap."
         gdb.events.stop.fire(object())
     elif word == "exited":
         gdb._state.inferior.pid = 0
@@ -952,6 +972,22 @@ if command -v python3 >/dev/null; then
   check "no program left (a connection lost): no hint" 0 "$(hint_count)"
   gdb_prompt "threads 1:dead 2:running" stop cont prompt
   check "a thread GDB takes for running: no hint" 0 "$(hint_count)"
+  # A breakpoint trap that QNX reported late, at a breakpoint GDB had removed: one line, at the prompt.
+  gdb_prompt "threads 1:live 2:live 3:live" stop cont "select 3" "trap 1 b9400fe8" prompt prompt
+  check "a late breakpoint trap: one line, before the prompt" \
+    'qnx-mac: thread 3 stopped at a breakpoint that GDB had already removed: it trapped there as another thread stopped the program, and QNX reported it only now. Nothing is wrong with the program: type "continue" (or the step you ran) to go on.|(gdb)' \
+    "$(sed -n '/^qnx-mac: /{p;n;p;q;}' "$tmp/out" | tr '\n' '|' | sed 's/|$//')"
+  check "a late breakpoint trap: only once" 1 "$(hint_count)"
+  gdb_prompt "threads 1:live" stop cont "trap 0 b9400fe8" prompt
+  check "a SIGTRAP sent to the program: no line" 0 "$(hint_count)"
+  gdb_prompt "threads 1:live" stop cont "trap 1 d4207d00" prompt
+  check "a trap instruction of the program's own: no line" 0 "$(hint_count)"
+  gdb_prompt "threads 1:live" stop cont "trap none b9400fe8" prompt
+  check "no siginfo: no line" 0 "$(hint_count)"
+  gdb_prompt "threads 1:live" stop cont "trap 1 none" prompt
+  check "the instruction can't be read: no line" 0 "$(hint_count)"
+  gdb_prompt "threads 1:live" stop cont "trap 1 b9400fe8 stepped" prompt
+  check "the end of a step, at its own breakpoint: no line" 0 "$(hint_count)"
 else
   echo "skipped: the hint at GDB's prompt (no python3)"
 fi
@@ -1115,6 +1151,55 @@ replies mi2 '' "$(printf '%s\n' '7^running' "$started" "$started" '=thread-creat
 check "MI: a thread group started twice is reported once; after it exits, a start is a start again" \
   "$(printf '%s\n' '7^running' "$started" '=thread-created,id="1",group-id="i1"' '=thread-group-exited,id="i1",exit-code="0"' \
     "$started" '=thread-group-started,id="i1",pid="78"' '=thread-group-started,id="i2",pid="77"')" "$(cat "$tmp/out")"
+
+# A breakpoint trap reported late: two threads trapped at once, GDB reported one, and on the resume QNX
+# reports the other's, at a breakpoint GDB has removed, as a SIGTRAP. The pump holds the stop back, asks
+# for the thread's si_code and instruction, and, for a breakpoint trap (1) at an instruction that isn't
+# a BRK, resumes the program as the lost-thread recovery does; any other SIGTRAP is passed on.
+# Usage: late_trap <requests> <GDB's lines> <si_code reply> <memory reply>
+trap3='*stopped,reason="signal-received",signal-name="SIGTRAP",signal-meaning="Trace/breakpoint trap",frame={addr="0x00000000100c2c30",func="compute"},thread-id="3",stopped-threads="all"'
+ldr='^done,memory=[{begin="0x00000000100c2c30",offset="0x0000000000000000",end="0x00000000100c2c34",contents="e80f40b9"}]'
+brk='^done,memory=[{begin="0x00000000100c2c30",offset="0x0000000000000000",end="0x00000000100c2c34",contents="007d20d4"}]'
+late_trap() {
+  pump_reset
+  rm -f "$tmp/req" "$tmp/gdb-out" && mkfifo "$tmp/req" "$tmp/gdb-out"
+  perl "$input_pump" mi2 c11 "$tmp/gdb-out" <"$tmp/req" >"$tmp/gdb-in" 3>"$tmp/out" &
+  local pump=$!
+  exec 5>"$tmp/req" 6>"$tmp/gdb-out"
+  printf '%s' "$1" >&5
+  sleep 0.3
+  printf '%s' "$2" >&6
+  sleep 0.3
+  printf '%s\n' "${own}3$3" '(gdb) ' "${own}4$4" '(gdb) ' >&6
+  sleep 0.3
+  printf '%s\n' "${own}1^done,threads=[$alive1,$alive2],current-thread-id=\"3\"" '(gdb) ' "${own}2^running" '*running,thread-id="all"' >&6
+  sleep 0.3
+  exec 5>&- 6>&-
+  wait "$pump"
+}
+late_trap $'23-exec-continue\n' $'23^running\n*running,thread-id="all"\n(gdb) \n'"$trap3"$'\n(gdb) \n' '^done,value="1"' "$ldr"
+check "late trap: GDB is asked for the signal and the instruction, then the threads, and the program continues" \
+  "$(printf '%s\n' 23-exec-continue "${own}3-data-evaluate-expression --thread 3 --frame 0 \"\$_siginfo.si_code\"" \
+    "${own}4-data-read-memory-bytes --thread 3 --frame 0 \$pc 4" "${own}1-thread-info" "${own}2-exec-continue --thread 1")" "$(cat "$tmp/gdb-in")"
+check "late trap: the editor gets a note instead of the stop, and none of the pump's replies" \
+  "$(printf '%s\n' '23^running' '*running,thread-id="all"' '(gdb) ' '(gdb) ' '(gdb) ' \
+    '&"qnx-mac: thread 3 reported a breakpoint that GDB had already removed (it trapped as another thread stopped the program); resuming it\n"' \
+    '(gdb) ' '(gdb) ' '*running,thread-id="all"')" "$(cat "$tmp/out")"
+late_trap $'-exec-next --thread 2\n' $'^running\n*running,thread-id="all"\n'"$trap3"$'\n' '^done,value="1"' "$ldr"
+check "late trap: a step goes on from its thread" "${own}2-exec-next --thread 2" "$(tail -1 "$tmp/gdb-in")"
+late_trap $'23-exec-continue\n' $'23^running\n*running,thread-id="all"\n'"$trap3"$'\n' '^done,value="0"' "$ldr"
+check "late trap: a SIGTRAP sent to the program (si_code 0) is the editor's" "$trap3" "$(grep -F '*stopped' "$tmp/out")"
+check "late trap: and nothing resumes the program" "${own}4-data-read-memory-bytes --thread 3 --frame 0 \$pc 4" "$(tail -1 "$tmp/gdb-in")"
+late_trap $'23-exec-continue\n' $'23^running\n*running,thread-id="all"\n'"$trap3"$'\n' '^done,value="1"' "$brk"
+check "late trap: a trap instruction of the program's own is the editor's" "$trap3" "$(grep -F '*stopped' "$tmp/out")"
+late_trap $'23-exec-continue\n' $'23^running\n*running,thread-id="all"\n'"$trap3"$'\n' '^error,msg="No symbol \"_siginfo\""' "$ldr"
+check "late trap: no siginfo to read: the stop is the editor's" "$trap3" "$(grep -F '*stopped' "$tmp/out")"
+late_trap $'23-exec-continue\n7-exec-interrupt\n' $'23^running\n*running,thread-id="all"\n7^done\n'"$trap3"$'\n' '^done,value="1"' "$ldr"
+check "late trap: a pause asked for is answered by the stop, which isn't held" "23-exec-continue|7-gdb-set confirm off|$trap3" \
+  "$(head -2 "$tmp/gdb-in" | tr '\n' '|')$(grep -F '*stopped' "$tmp/out")"
+late_trap $'5-thread-info\n' "$trap3"$'\n' '^done,value="1"' "$ldr"
+check "late trap: a SIGTRAP stop with the program not being resumed passes at once" "5-thread-info|$trap3" \
+  "$(tr '\n' '|' < "$tmp/gdb-in")$(grep -F '*stopped' "$tmp/out")"
 
 # qnx-mac's SIGINT reaches GDB through the pump, which counts it as a pause asked for.
 pump_reset

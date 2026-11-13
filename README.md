@@ -477,6 +477,39 @@ and ends 320 threads, with or without such a stop, didn't show it in 9 runs.
 - With `--interpreter dap` (Zed) it wasn't seen in testing, and qnx-mac doesn't handle it there; if a
   session stops responding after a continue, end it and start again.
 
+**A breakpoint that two threads reach at once.** When two threads of a program hit breakpoints at the
+same moment, each on its own CPU (the VM has two), both trap, but GDB reports only one stop; QNX keeps
+the other thread's trap and reports it when the program is resumed. By then GDB may have no
+breakpoint there: you deleted it, or it was one GDB set for a step of its own (`finish`,
+`next` over a call) and dropped when that step ended. GDB then reports the late trap as the program
+receiving `SIGTRAP`, at the old breakpoint's line or where the step would have ended, and stops the
+program, though nothing is wrong with it. This is how GDB's `qnx` target handles a trap it no longer
+expects; qnx-mac can't change GDB or `pdebug`. In testing, with `tests/debug/threads.cpp` stopped in
+one worker, stepped with `next` and `finish`, its breakpoint deleted and the program continued, it
+happened in 4 of 22 sessions; with `tests/debug/together.c`, whose two threads reach one line
+together, in about half.
+
+- With `--interpreter mi2` (VS Code, the MCP server, and programs that drive GDB's MI), qnx-mac
+  handles it: it holds back a `SIGTRAP` stop that arrives while the program runs and asks GDB for the
+  thread's signal and instruction. A breakpoint trap (`si_code` 1) at an instruction that isn't a
+  trap instruction is one that GDB had already removed: qnx-mac resumes the program as the command
+  that was running asked, the same step from the same thread or a continue, and the editor sees
+  GDB's message and a line starting `qnx-mac:` instead of a stop. A `SIGTRAP` of the program's own,
+  from `raise`, `kill` or a trap instruction in its code, is reported as usual.
+- At GDB's own prompt, qnx-mac doesn't resume the program, but a line before the prompt says what
+  happened:
+
+  ```text
+  Thread 3 received signal SIGTRAP, Trace/breakpoint trap.
+  qnx-mac: thread 3 stopped at a breakpoint that GDB had already removed: it trapped there as another thread stopped the program, and QNX reported it only now. Nothing is wrong with the program: type "continue" (or the step you ran) to go on.
+  ```
+
+- With `--interpreter dap` (Zed), the stop is reported as GDB gives it: continue.
+
+The same race can end a step early, and that is GDB's normal behaviour on every target: while one
+thread steps (`next`, `finish`), the others run, and if one of them reaches a breakpoint first, the
+step ends with a stop at that breakpoint, in that thread.
+
 ### Debugging from an editor
 
 Both editors run `bin/qnx-gdb`, a small wrapper, in place of GDB. It runs `qnx-mac debug --interpreter
