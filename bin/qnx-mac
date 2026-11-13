@@ -3711,6 +3711,11 @@ mcp_command() {
 # qnx-mac new writes a project from a template in share/qnx-mac/templates; the Perl helper does the
 # work, and runs qnx-mac editor for the project's editor files.
 new_command() {
+  # -h prints this command's part of the usage.
+  if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then
+    usage | sed -n '/^  qnx-mac new \[options\]/,/^  qnx-mac mcp build/p' | sed '$d'
+    return 0
+  fi
   QNX_MAC_SYSROOT="$QNX_MAC_SYSROOT" exec perl "$root/libexec/qnx-mac/new-project.pl" "$root" "$@"
 }
 

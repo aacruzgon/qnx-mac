@@ -399,6 +399,15 @@ no_cmake() {
 }
 check "without cmake the project is written, with a warning and configured false" no_cmake
 
+help_text() {
+  local out
+  out="$("$qnx_mac" new -h)" || return 1
+  echo "$out"
+  [[ "$out" == *"qnx-mac new [options] <template> <name>"* && "$out" == *"--no-configure"* &&
+    "$out" == *"--force"* && "$out" == *"--json"* && "$out" == *"--list"* && "$out" != *"qnx-mac mcp"* ]]
+}
+check "new -h prints the command's options" help_text
+
 editor_failure() {
   local status=0
   QNX_MAC_SYSROOT="$work/no-sysroot" "$qnx_mac" new --json --no-configure c probe "$projects/no-editor" > no-editor.json || status=$?
