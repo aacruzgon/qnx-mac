@@ -189,7 +189,11 @@ qnx-mac: next: cd temp-logger && cmake --build --preset qnx && qnx-mac vm start 
 | `c`, `cpp` | A plain C11 or C++17 program with a small library | The library's test, and the program's output matched |
 
 The name is 1 to 32 characters: a lowercase letter, then lowercase letters, digits, `-` and `_`. It
-names the directory, the programs, `/dev/<name>` and the C identifiers (with `-` made `_`). Every
+names the directory (made with its parents), the programs, `/dev/<name>` and the C identifiers (with
+`-` made `_`); the header is `include/<name>/<name>.h`, so it can't hide a system header. Names that
+would break the build are refused: CMake's own targets, `m`, the C library's macros (`errno`,
+`stdout`...), C and C++ keywords, an SDP library whose `<name/name.h>` the project's would hide
+(`curl`), and for `resmgr` and `sensor` a device QNX's drivers serve (`null`, `tty`, `ser3`). Every
 project has the same pieces:
 
 - **CMake**: `CMakePresets.json` has a `qnx` preset for configure, build and test (Debug, into
@@ -212,7 +216,9 @@ project has the same pieces:
 
 `new` refuses an unknown template, a bad name, and a directory that exists and isn't empty (exit
 status 1); with `--force` it writes into such a directory, but never replaces a file that is there,
-and lists the ones it kept. 126 means the files couldn't be written. `--no-configure` and
+and lists the ones it kept. 126 means the files couldn't be written: a new directory is written
+beside its place and renamed into it at the end, so it appears whole or not at all, and what `new`
+wrote into an existing one is removed again, the error naming it. `--no-configure` and
 `--no-editor` skip those steps. `--json` prints one result:
 
 ```json
