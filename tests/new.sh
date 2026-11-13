@@ -566,7 +566,17 @@ if [[ "$have_cmake" == true ]]; then
     copy_project
     printf 'set(_qnx_mac_toolchain "/nowhere/qnx-mac.toolchain.cmake")\n' > "$work/lookup/cmake/qnx-mac.local.cmake"
     out="$(cd "$work/lookup" && "${clean_env[@]}" cmake --preset qnx 2>&1)" && { echo "$out"; return 1; }
-    grep -q "/nowhere/qnx-mac.toolchain.cmake doesn't exist" <<< "$out" || { echo "$out"; return 1; }
+    # CMake wraps its messages: compare them as one line.
+    out="$(tr '\n' ' ' <<< "$out" | tr -s ' ')"
+    [[ "$out" == *"cmake/qnx-mac.local.cmake names qnx-mac's toolchain file /nowhere/qnx-mac.toolchain.cmake, which doesn't exist"* ]] ||
+      { echo "$out"; return 1; }
+    # A QNX_MAC_CMAKE_TOOLCHAIN that names nothing is blamed, not the local file.
+    rm -rf "$work/lookup/build"
+    out="$(cd "$work/lookup" && "${clean_env[@]}" QNX_MAC_CMAKE_TOOLCHAIN=/nowhere/env.cmake cmake --preset qnx 2>&1)" &&
+      { echo "$out"; return 1; }
+    out="$(tr '\n' ' ' <<< "$out" | tr -s ' ')"
+    [[ "$out" == *"QNX_MAC_CMAKE_TOOLCHAIN names /nowhere/env.cmake, which doesn't exist"* && "$out" != *"delete"* ]] ||
+      { echo "$out"; return 1; }
     rm -rf "$work/lookup/build"
     (cd "$work/lookup" && "${clean_env[@]}" QNX_MAC_CMAKE_TOOLCHAIN="$root/share/qnx-mac/qnx-mac.toolchain.cmake" cmake --preset qnx)
   }
