@@ -43,11 +43,11 @@ static void board_sends(const char *text) {
     if (write(board, text, n) == (ssize_t)n) sent += n;
 }
 
-// What one open() and read() of the device give, as a string.
-static const char *reading(void) {
+// What one open() and read() of a device give, as a string.
+static const char *reading_at(const char *device) {
     static char buf[512];
     buf[0] = '\0';
-    int fd = open(path, O_RDONLY);
+    int fd = open(device, O_RDONLY);
     if (fd == -1) return "(open failed)";
     ssize_t n = read(fd, buf, sizeof buf - 1);
     close(fd);
@@ -55,14 +55,62 @@ static const char *reading(void) {
     return buf;
 }
 
-// Waits up to five seconds for the device to serve the reading expected.
-static int serves(const char *expected) {
+static const char *reading(void) {
+    return reading_at(path);
+}
+
+// Waits up to five seconds for a device to serve the reading expected.
+static int serves_at(const char *device, const char *expected) {
     for (int i = 0; i < 100; i++) {
-        if (strcmp(reading(), expected) == 0) return 1;
+        if (strcmp(reading_at(device), expected) == 0) return 1;
         sleep_ms(50);
     }
-    fprintf(stderr, "@name@_test: expected \"%s\", the device serves \"%s\"\n", expected, reading());
+    fprintf(stderr, "@name@_test: expected \"%s\", %s serves \"%s\"\n", expected, device, reading_at(device));
     return 0;
+}
+
+static int serves(const char *expected) {
+    return serves_at(path, expected);
+}
+
+// A second server reading a FIFO: the device appears before anything writes to it, and when the
+// writer goes away the server opens the FIFO again and takes the next writer's lines.
+static void fifo_reconnects(const char *server) {
+    char fifo[64], fifo_path[64];
+    snprintf(fifo, sizeof fifo, "/tmp/@name@-test-%d.fifo", (int)getpid());
+    snprintf(fifo_path, sizeof fifo_path, "%s-fifo", path);
+    unlink(fifo);
+    if (mkfifo(fifo, 0600) == -1) {
+        check(0, "a FIFO stands in for a port that ends");
+        return;
+    }
+    pid_t pid;
+    char *argv[] = {(char *)server, "-d", fifo, "-p", fifo_path, NULL};
+    int e = posix_spawn(&pid, server, NULL, NULL, argv, environ);
+    struct stat st;
+    int up = 0;
+    for (int i = 0; e == 0 && i < 100 && !(up = stat(fifo_path, &st) == 0); i++) sleep_ms(50);
+    check(up, "with a FIFO, the device appears before anything writes to it");
+    int w = up ? open(fifo, O_WRONLY) : -1;
+    if (w != -1 && write(w, "f=1\n", 4) != 4) perror("@name@_test: fifo");
+    check(w != -1 && serves_at(fifo_path, "f=1\n"), "the FIFO's first writer's line is served");
+    if (w != -1) close(w);
+    // The server's read ends; it opens the FIFO again within a second, which lets this open() go on.
+    w = up ? open(fifo, O_WRONLY) : -1;
+    if (w != -1 && write(w, "f=2\n", 4) != 4) perror("@name@_test: fifo");
+    check(w != -1 && serves_at(fifo_path, "f=2\n"), "after the writer went away, the next writer's line is served");
+    struct @name_c@_stats stats;
+    int fd = open(fifo_path, O_RDONLY);
+    check(fd != -1 && devctl(fd, DCMD_@NAME_C@_GET_STATS, &stats, sizeof stats, NULL) == EOK && stats.reopens >= 1 &&
+              stats.lines == 2,
+          "the server counted the reopen");
+    if (fd != -1) close(fd);
+    if (w != -1) close(w);
+    if (e == 0) {
+        kill(pid, SIGTERM);
+        waitpid(pid, NULL, 0);
+    }
+    unlink(fifo);
 }
 
 // Starts a second server on the same path: it must refuse it and exit 1 at once. Killed if it
@@ -169,6 +217,8 @@ int main(int argc, char **argv) {
     if (w != -1) close(w);
     check(w == -1 ? write_error == EACCES : (written == -1 && write_error == EROFS), "the device can't be written");
     if (fd != -1) close(fd);
+
+    fifo_reconnects(server);
 
     kill(pid, SIGTERM);
     int status;

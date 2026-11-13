@@ -19,7 +19,8 @@ struct @name_c@_stats {
     uint32_t lines;    // readings taken: non-empty lines up to LINE_MAX bytes
     uint32_t dropped;  // lines dropped for being longer than LINE_MAX
     uint64_t bytes;    // bytes read from the device
-    uint32_t reopens;  // times the device ended or failed and was opened again
+    uint32_t reopens;  // times a read ended or failed and the device was opened again: a FIFO with
+                       // no writer ends at once, so it counts once a second until one comes
     uint32_t reserved; // keeps the structure the same size on every compiler
 };
 

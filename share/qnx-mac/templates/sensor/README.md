@@ -11,8 +11,13 @@ A QNX program that reads a sensor's lines from a serial port and serves the late
   its first `read()` comes, served by offset however small the reader's buffer, then end of file;
   so `cat /dev/@name@` prints one. `devctl()` returns counters (`include/@name@/@name@.h`).
 - When it opens the port it drops what the device sent before, so a reading is never older than
-  the server. If the port ends or fails, the reader opens it again a second later, and the last
-  reading stays.
+  the server. If a read ends or fails, the reader opens the port again a second later, and the
+  last reading stays. A read ends when a FIFO's writer goes away (`-d` takes a FIFO too, and the
+  device appears before anything writes to it), or fails when the device goes away. A terminal
+  port is opened with `CLOCAL`, so that a port without a carrier signal works; a hang-up then
+  doesn't end the read, which waits for more data. In the VM that is what you want: when a board
+  bridged with `vm serial attach` is unplugged, the bridge on the Mac waits for it and the port in
+  QNX stays open.
 
 ## Build, test, debug
 

@@ -55,13 +55,26 @@ static iofunc_attr_t attr;
 // Opens the port for reading and, if it is a terminal, puts it in raw mode: bytes arrive as they
 // were sent, with no echo, no line editing and no translation of line endings. What the device sent
 // before the port was opened is thrown away, so that a reading is never older than the server.
+//
+// The open doesn't wait: O_NONBLOCK keeps it from waiting for a FIFO's writer, or for a serial line's
+// carrier, and is cleared at once, so that read() waits for data as usual.
 static int open_port(void) {
-    int fd = open(device, O_RDONLY | O_NOCTTY);
+    int fd = open(device, O_RDONLY | O_NOCTTY | O_NONBLOCK);
     if (fd == -1) return -1;
+    int flags = fcntl(fd, F_GETFL);
+    if (flags == -1 || fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) == -1) {
+        int e = errno;
+        close(fd);
+        errno = e;
+        return -1;
+    }
     struct termios t;
     if (tcgetattr(fd, &t) == 0) {
         cfmakeraw(&t);
-        t.c_cflag |= CLOCAL | CREAD;  // ignore the modem lines, and receive
+        // CLOCAL ignores the modem lines, so a port with no carrier signal (a virtio port, a
+        // board's USB serial chip) works; it also means that a hang-up doesn't end a read, which
+        // then waits for data that may never come (see the README).
+        t.c_cflag |= CLOCAL | CREAD;
         t.c_cc[VMIN] = 1;             // read() returns as soon as one byte is there
         t.c_cc[VTIME] = 0;
         if (speed != 0) cfsetspeed(&t, speed);
@@ -90,9 +103,9 @@ static void take_line(const char *line, size_t n) {
     pthread_mutex_unlock(&lock);
 }
 
-// The reader thread: reads the port for as long as the server runs. When the port ends (a FIFO's
-// writer goes away) or fails (a USB device unplugged on real hardware), it opens it again a second
-// later; the latest reading stays served meanwhile.
+// The reader thread: reads the port for as long as the server runs. When a read ends (a FIFO
+// whose writer went away, or that has none yet) or fails (a device that went away), it opens the
+// port again a second later; the latest reading stays served meanwhile.
 static void *reader(void *arg) {
     int fd = *(int *)arg;  // the port, which main opened
     char line[@NAME_C@_LINE_MAX + 1];  // room for a "\r" after the longest reading
