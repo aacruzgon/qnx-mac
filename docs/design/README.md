@@ -25,6 +25,27 @@ The owner chose the recommended option for every decision on 2026-11-12:
   serves the readings as a resource manager, with nothing specific to any one device). Code that
   `qnx-mac new` writes is under 0BSD, so it can be used under any license.
 
+The owner chose the recommended option for each of the forwarding, install and memory-check
+decisions on 2026-11-12 ([below](#decisions-for-the-owner)):
+
+- **Forwarding:**
+  - **Method:** QEMU's `hostfwd` through a QMP socket.
+  - **A QNX service bound to `127.0.0.1`:** explained when the forward is added.
+  - **UDP:** left out. It needs `restrict=off`, which also opens the Mac and the internet to QNX programs.
+  - **QNX reaching the Mac:** documented as closed.
+  - **MCP forward tools:** listed by default, loopback only.
+- **Installing:**
+  - **Tap:** a separate `aacruzgon/homebrew-qnx-mac` tap.
+  - **Updates:** no `qnx-mac update`; `doctor` says what an update needs.
+  - **Builds:** from source first, bottles later.
+  - **Removal:** a `qnx-mac uninstall` command.
+  - **Version:** the first one is `0.1.0`.
+- **Memory checks:**
+  - **`--memcheck`:** reports everything and lets the program continue.
+  - **Exit status:** stays the program's, with an opt-in `--memcheck-status <n>`.
+  - **ASan:** not offered.
+  - **UBSan:** defaults to runtime mode with the SDP's `libubsan`.
+
 ## Build order
 
 1. `run`/`debug --env` and Rust (`qnx-mac cargo`).
@@ -110,3 +131,81 @@ benefits), then `new` (independent), then `trace`.
   commands) and dragging the JSON into the page settles it.
 - VS Code opening a core and a generated project (the GDB/MI path was tested, not the editor).
 - `tracelogger`'s ring and time-based modes, and `dumper`'s `-H` and `-z`: documented, not run.
+
+## Networking, installing and memory checks
+
+Three designs for what remains before the positioning system: reaching a QNX program's network
+service from the Mac, installing and updating qnx-mac, and finding memory errors in QNX programs.
+Spiked on 2026-11-12 against QNX 8.0.0 in a persistent VM and one-shot runs under a scratch
+`QNX_MAC_HOME`; none is implemented. The spikes' programs are in [spikes/](spikes/): `netserve.c`
+and `machttp.pl` (forwarding), `memerr.c`, `ubcheck.c` and `rmem.rs` (memory checks), and the draft
+formula `qnx-mac.rb`.
+
+| Document | Feature | Size |
+| --- | --- | --- |
+| [forward.md](forward.md) | `qnx-mac vm forward add\|list\|rm`: a port on the Mac's `127.0.0.1` leading to a QNX program's TCP port, through QEMU's `hostfwd` added over a QMP socket, kept across `vm stop` and `vm start`; MCP tools; the reverse direction (QNX to the Mac) tested and left closed by default | medium |
+| [install.md](install.md) | A Homebrew tap and formula (LLVM, lld, QEMU; the MCP server built at install), the fixes an installed layout needs, `--version`, releases and a changelog, `doctor` checks instead of a `qnx-mac update`, and `qnx-mac uninstall` | medium |
+| [memcheck.md](memcheck.md) | `run --memcheck`: QNX's librcheck preloaded, its findings parsed and symbolised on the Mac; UBSan in the drivers (trap mode, or the SDP's `libubsan`); why ASan isn't possible with Clang, with the evidence | medium |
+
+Labels as above: **[tested]** (run on 2026-11-12, with the command), **[docs]**, **[code]** (read
+from the repository), **[search]** (a web search's summary only) and **[untested]**.
+
+What the spikes settled:
+
+- **Forwarding**: SSH `-L` and QEMU's `hostfwd_add` (sent through QMP's `human-monitor-command`) both
+  reached `netserve` from `curl` on the Mac; `hostfwd` has no process to supervise and dies with QEMU,
+  but can't reach a service bound to QNX's `127.0.0.1`. UDP forwarding works only with
+  `restrict=off`. QNX can't reach the Mac (`10.0.2.2` refuses under `restrict=on`); `restrict=off`,
+  `guestfwd` and `ssh -R` (which needs `AllowTcpForwarding=yes` in qnx-mac's `sshd`) each open it.
+- **Installing**: in a Homebrew-shaped prefix, building works, but `container/` and the MCP server
+  must move, and `editor`, `env` and `mcp install` write the versioned Cellar path into users' files,
+  which `brew cleanup` would break. Homebrew 7 refuses to load a formula outside a tap, so the draft is
+  checked only for Ruby syntax.
+- **Memory checks**: librcheck catches overruns through string functions, bad and double frees and
+  leaks, in C and Rust, but not a use after free; with `MALLOC_ACTION=1` its first error leaves a core
+  that `core show` gives in full. UBSan works in trap mode with no runtime and in runtime mode with
+  the SDP's `libubsan`. The SDP's ASan runtime (GCC 12's) works for GCC-built programs in a 3 GB VM
+  with ASLR off, but Clang's code uses a different shadow address and crashes in its first function;
+  Homebrew's LLVM has no QNX runtime, and rustc refuses ASan for the target.
+
+The order to build them: `vm forward` first (the positioning system's dashboard needs it), then
+`run --memcheck` and UBSan, then the tap, closest to the submission, when the repository goes public.
+
+### Decisions for the owner
+
+Forwarding ([forward.md](forward.md#decisions-for-the-owner)):
+
+1. QEMU `hostfwd` through a QMP socket (recommended), or SSH `-L` processes.
+2. A QNX service bound to `127.0.0.1`: explained when the forward is added (recommended), or also a
+   `--via ssh` forward that reaches it.
+3. UDP: left out (recommended), or a `vm start --open-network` that sets `restrict=off` and so also
+   opens the Mac and the internet to QNX programs.
+4. QNX to the Mac: documented as closed (recommended now); later `--reverse` through `ssh -R`.
+5. MCP forward tools listed by default, loopback only (recommended), or behind an opt-in flag.
+
+Installing ([install.md](install.md#decisions-for-the-owner)):
+
+6. A separate `aacruzgon/homebrew-qnx-mac` tap (recommended), or `Formula/` in qnx-mac itself.
+7. No `qnx-mac update`, with `doctor` saying what an update needs (recommended), or a checkout-only
+   `update`.
+8. Build from source at first (recommended), bottles later.
+9. A `qnx-mac uninstall` command (recommended), or a README section only.
+10. The first version: `0.1.0` (recommended) or `1.0.0`.
+
+Memory checks ([memcheck.md](memcheck.md#decisions-for-the-owner)):
+
+11. `--memcheck` reports everything and lets the program continue (recommended), or aborts at the
+    first error with a core.
+12. The exit status stays the program's, with an opt-in `--memcheck-status <n>` (recommended).
+13. ASan: not offered (recommended); or running programs built by the SDP's GCC with ASan (a VM of
+    3 GB or more, `on -ad`, two libraries); or an upstream LLVM change.
+14. UBSan defaults to runtime mode with the SDP's `libubsan` (recommended), or to trap mode.
+
+### What the spikes didn't settle
+
+- Anything inside Homebrew: installing the formula, `brew audit`, `brew style`, `brew test`, a tap,
+  `brew trust`, a private repository's Git download, `brew upgrade` and `cleanup`.
+- Whether removing the `qnx-mac-sdp` volume uses up a license activation.
+- A forward reached from another machine (`--address 0.0.0.0`), IPv6, and many connections at once.
+- librcheck on stack and global bugs, threads and C++; UBSan with C++ and through Rust's `cc` crate;
+  GCC-built ASan beyond the overflow and the use after free.
