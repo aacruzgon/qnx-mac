@@ -1,12 +1,14 @@
 #!/usr/bin/perl
 # Runs a program in the persistent QNX VM started by `qnx-mac vm start`, over SSH: copies the staged
 # files to a directory of their own, runs the program, returns its output and status, and removes
-# the directory afterwards, also after a failure. Used by `qnx-mac run`.
+# the directory afterwards, also after a failure. Used by `qnx-mac run` and `qnx-mac trace`.
 #
-# Usage: vm-run.pl run|stop <json 0|1> <timeout seconds> <start> <qemu pid> <run dir> <remote dir>
+# Usage: vm-run.pl run|trace|stop <json 0|1> <timeout seconds> <start> <qemu pid> <run dir> <remote dir>
 #                  <token> <remote command> <port> <ssh option...>
 # run copies <run dir>/files to <remote dir> and runs the program; stop only stops a program that an
-# earlier vm-run.pl run, killed outright, left on QNX. The timeout counts from <start>, in seconds
+# earlier vm-run.pl run, killed outright, left on QNX (and its tracelogger, with QNX_MAC_TRACE_KEV).
+# trace runs it as run does, with the remote command also running tracelogger (qnx-mac trace), then
+# copies the trace back, decodes it and converts it; see "Traces" below. The timeout counts from <start>, in seconds
 # since the epoch. The remote command must print "<token> exit <status> <program's process id>" as its
 # last line on standard error, write its own process id to <remote dir>/.qnx-mac-shell and the
 # program's, which leads a process group of its own, to <remote dir>/.qnx-mac-pid. Just before it gives its result,
@@ -58,6 +60,22 @@ sub orphaned { return getppid() != $parent }
 sub stopping { return defined $interrupted || orphaned() }
 
 my ($status, $failure, $signal, $program_started, $program_ended, $program_pid, $core);
+
+# Traces (qnx-mac trace). The remote command starts tracelogger, which writes QNX_MAC_TRACE_KEV in
+# QNX's /dev/shmem (RAM), before the program, and writes its own process id to
+# <remote dir>/.qnx-mac-tracelogger. If tracelogger can't start, the command prints
+# "<token> trace-failed <status> <tracelogger's last line>" and ends before the program starts.
+# Otherwise, once the program has ended, it stops tracelogger and prints "<token> trace <tracelogger's
+# status> <1 if it had already stopped, cut by --max-mb or --seconds, else 0>" before the exit line.
+# Then the .kev file is copied to the Mac and removed from QNX, decoded with the argv in
+# <run dir>/decode (traceprinter in the container, which writes <run dir>/trace.txt) and converted by
+# trace-json.pl into QNX_MAC_TRACE_OUTPUT. The .kev file is removed from QNX however the run ends. A
+# timeout stops tracelogger before the program, and still gives the trace: the state a hung program
+# was in is what it shows. With QNX_MAC_TRACE_SYSTEM=1 there is no program: tracelogger itself is
+# what runs, for --seconds.
+my $trace_kev = $mode eq 'stop' || $mode eq 'trace' ? ($ENV{QNX_MAC_TRACE_KEV} // '') : '';
+my $trace_system = ($ENV{QNX_MAC_TRACE_SYSTEM} // '') eq '1';
+my ($trace_early, $trace_summary, $trace_error, $trace_kept, $trace_refused);
 # With --json the output is kept in files in <run dir> (RunResult::Spool), not in memory. What the
 # messages and the retries need is kept here: whether there was standard output, and the end of
 # standard error.
@@ -161,8 +179,20 @@ sub deploy {
 # shell is stopped first, so that it can't start the program meanwhile; if it started it but hadn't
 # yet written its process id, the program is found as the shell's child.
 sub stop_remote_program {
+    my ($keep_trace) = @_;
+    # A trace's tracelogger is stopped first, with SIGINT, which makes it write what it holds: after a
+    # timeout, the trace then ends with the program as it was. Unless the trace is kept for the Mac,
+    # it is removed.
+    my $trace = $trace_kev eq '' ? '' : join(' ',
+        q{t=$(cat "$d/.qnx-mac-tracelogger" 2>/dev/null);},
+        q{if [ -n "$t" ]; then kill -INT "$t" 2>/dev/null; i=0;},
+        q{while kill -0 "$t" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done;},
+        q{kill -KILL "$t" 2>/dev/null; fi;},
+        $keep_trace ? '' : qq{rm -f '$trace_kev';});
     my $command = join(' ',
-        qq{d='$remote_dir'; s=\$(cat "\$d/.qnx-mac-shell" 2>/dev/null);},
+        qq{d='$remote_dir';},
+        $trace,
+        q{s=$(cat "$d/.qnx-mac-shell" 2>/dev/null);},
         q{if [ -n "$s" ]; then},
         q{kill -STOP "$s" 2>/dev/null;},
         q{p=$(cat "$d/.qnx-mac-pid" 2>/dev/null);},
@@ -215,6 +245,23 @@ sub on_stderr_line {
     if (ssh_closed_notice($line)) {
         $held = $line;
         return;
+    }
+    my $at_trace = $trace_kev ne '' ? index($line, "$token trace") : -1;
+    if ($at_trace >= 0) {
+        my $rest = substr($line, $at_trace + length("$token trace"));
+        if ($rest =~ /^-failed (\d+) ?(.*?)\r?\n?\z/) {
+            my ($code, $message) = ($1, $2);
+            # QNX allows one trace logger at a time, and says so as "Resource busy".
+            $failure = $message =~ /Resource busy/i
+                ? 'tracelogger is already running in the VM (only one trace can be recorded at a time)'
+                : "tracelogger couldn't start" . ($message ne '' ? ": $message" : " (status $code)");
+            $status = 126;
+            $trace_refused = 1;
+        } elsif ($rest =~ /^ (\d+) ([01])/) {
+            $trace_early = $2;
+        }
+        $line = substr($line, 0, $at_trace);
+        return if $line eq '';
     }
     my $at = index($line, "$token exit ");
     if ($at >= 0) {
@@ -284,7 +331,7 @@ sub launch {
             last;
         }
         if ($now >= $deadline && !defined $status) {
-            stop_remote_program();
+            stop_remote_program($mode eq 'trace');
             $failure = "the program didn't finish within ${timeout}s";
             $status = 124;
             last;
@@ -383,6 +430,86 @@ sub fetch_core {
     }
 }
 
+# The trace's local files, next to the output: the raw .kev that --kev keeps, or that a failed decode
+# leaves for the person to look at.
+sub keep_kev {
+    my ($from, $to) = @_;
+    require File::Copy;
+    return File::Copy::copy($from, $to) ? $to : undef;
+}
+
+# The .kev file next to the trace, when decoding fails: <output without .json>.kev.
+sub kev_beside_output {
+    my $path = $ENV{QNX_MAC_TRACE_OUTPUT};
+    $path =~ s/\.json\z//i;
+    return "$path.kev";
+}
+
+sub human_bytes {
+    my ($n) = @_;
+    return $n >= 1048576 ? sprintf('%.1f MB', $n / 1048576) : $n >= 1024 ? sprintf('%d KB', $n / 1024) : "$n bytes";
+}
+
+# After the program: copies the trace to the Mac, removes it from QNX, decodes and converts it. Sets
+# $trace_summary (the summary's JSON text) or $trace_error.
+sub make_trace {
+    my $local = "$run_dir/trace.kev";
+    my $err = '';
+    my $code = do {
+        local $stdout_to = $local;
+        run_until(time + 300, \$err, 1, ssh_argv("cat '$trace_kev'"));
+    };
+    run_until(time + 10, undef, 0, ssh_argv("rm -f '$trace_kev'"));
+    if (stopping()) { interrupted_failure(); return }
+    if (!defined $code || $code != 0) {
+        $err =~ s/\s+\z//;
+        $trace_error = "couldn't copy the trace from the VM" . ($err ne '' ? ": $err" : !defined $code ? ' within 300s' : '');
+        return;
+    }
+    my $bytes = -s $local;
+    my $keep = $ENV{QNX_MAC_TRACE_KEEP_KEV} // '';
+    if ($keep ne '') {
+        $trace_kept = keep_kev($local, $keep);
+        if (!defined $trace_kept) { $trace_error = "couldn't write $keep: $!"; return }
+    }
+    print STDERR "qnx-mac: decoding the trace (" . human_bytes($bytes) . ")\n" unless $json;
+    open(my $f, '<', "$run_dir/decode") or die "qnx-mac: can't read $run_dir/decode: $!\n";
+    my @decode = do { local $/; split /\0/, <$f> };
+    close $f;
+    unlink "$run_dir/trace.txt";
+    $code = run_until(time + 600, \$err, 1, @decode);
+    if (stopping()) { interrupted_failure(); return }
+    my $failed_step;
+    if (!defined $code || $code != 0 || !-s "$run_dir/trace.txt") {
+        $err =~ s/\s+\z//;
+        my $last = $err =~ /([^\n]+)\z/ ? ": $1" : '';
+        $failed_step = !defined $code ? "traceprinter didn't decode the trace within 600s" : "traceprinter couldn't decode the trace$last";
+    } else {
+        my @convert = ($^X, File::Basename::dirname(__FILE__) . '/trace-json.pl',
+            '--output', $ENV{QNX_MAC_TRACE_OUTPUT}, '--path', $ENV{QNX_MAC_TRACE_OUTPUT}, '--summary', "$run_dir/trace-summary.json",
+            '--bytes-kev', $bytes, (defined $trace_kept ? ('--kev-path', $trace_kept) : ()),
+            (!$trace_system && defined $program_pid ? ('--pid', $program_pid) : ()),
+            ($trace_early ? '--stopped-early' : ()), (($ENV{QNX_MAC_TRACE_RING} // '') eq '1' ? '--ring' : ()),
+            "$run_dir/trace.txt");
+        print STDERR "qnx-mac: converting the trace\n" unless $json;
+        $code = run_until(time + 600, \$err, 1, @convert);
+        if (stopping()) { interrupted_failure(); return }
+        if (defined $code && $code == 0 && open(my $s, '<', "$run_dir/trace-summary.json")) {
+            local $/;
+            $trace_summary = <$s>;
+            $trace_summary =~ s/\s+\z//;
+            close $s;
+            return;
+        }
+        $err =~ s/\s+\z//;
+        my $last = $err =~ /([^\n]+)\z/ ? ": $1" : '';
+        $failed_step = !defined $code ? "the trace couldn't be converted within 600s" : "the trace couldn't be converted$last";
+    }
+    # The raw trace is kept for the person, next to the output unless --kev already kept it.
+    $trace_kept //= keep_kev($local, kev_beside_output());
+    $trace_error = $failed_step . (defined $trace_kept ? "; the raw trace is in $trace_kept" : '');
+}
+
 if ($mode eq 'stop') {
     stop_remote_program();
     exit 0;
@@ -392,13 +519,24 @@ if (deploy()) {
     run_program();
     $program_ended = time;
     fetch_core() if !defined $failure && CoreStore::dumper_status($status);
+    # A trace is made after the program's end, and after a timeout, which stopped tracelogger first.
+    if ($mode eq 'trace' && !stopping() && (!defined $failure || $status == 124)) {
+        make_trace();
+        # The program ran, but its trace is missing: qnx-mac's failure, not the program's, unless the
+        # timeout already says what went wrong.
+        if (defined $trace_error && !defined $failure) {
+            $failure = ($trace_system ? '' : "the program exited with status $status, but ") . $trace_error;
+            $status = 126;
+        }
+    }
 } elsif (!defined $status) {
     $status = 126;
     $failure = "couldn't copy the program to the VM";
 }
 # The remote command removed the directory itself when the program finished. On a failure before the
 # program's status came back, remove whatever is left, if the VM is still there.
-run_until(time + 10, undef, 0, ssh_argv("rm -rf '$remote_dir'")) if defined $failure && $status != 125;
+run_until(time + 10, undef, 0, ssh_argv("rm -rf '$remote_dir'" . ($trace_kev ne '' ? "; rm -f '$trace_kev'" : '')))
+    if defined $failure && $status != 125;
 # Whoever started this is gone, and so is the place a result would go.
 if (orphaned()) {
     system('rm', '-rf', $run_dir);
@@ -406,10 +544,39 @@ if (orphaned()) {
 }
 if (open(my $mark, ">", "$run_dir/result")) { close $mark }
 
+# The result's "trace": the converter's summary, or what went wrong once the program had run, or null
+# when no trace was made (refused, interrupted).
+sub trace_json {
+    return $trace_summary if defined $trace_summary;
+    return 'null' unless defined $trace_error;
+    return '{"path":null,"kev_path":' . (defined $trace_kept ? json_string($trace_kept) : 'null')
+        . ',"error":' . json_string($trace_error) . '}';
+}
+
+# The lines that end a trace's text output.
+sub trace_text {
+    require JSON::PP;
+    my $t = eval { JSON::PP->new->decode($trace_summary) } or return '';
+    my $shown = $ENV{QNX_MAC_TRACE_SHOWN} // $t->{path};
+    my $text = sprintf("qnx-mac: trace of %d events (%.1fs, %d CPU%s) in %s: open it in https://ui.perfetto.dev\n",
+        $t->{events}, $t->{seconds}, $t->{cpus}, $t->{cpus} == 1 ? '' : 's', $shown);
+    if ($t->{truncated}) {
+        $text .= ($ENV{QNX_MAC_TRACE_RING} // '') eq '1'
+            ? "qnx-mac: the ring kept only the last --max-mb of the recording: the program's start isn't in the trace\n"
+            : "qnx-mac: the recording stopped before the program ended (--max-mb or --seconds): the trace is its first part\n";
+    }
+    $text .= "qnx-mac: the raw trace is in $t->{kev_path}\n" if defined $t->{kev_path};
+    $text .= "qnx-mac: $t->{unparsed_lines} lines of traceprinter's output weren't understood, and were left out\n"
+        if $t->{unparsed_lines};
+    $text .= "qnx-mac: QEMU emulates the CPU: the trace shows order and priorities, not real-time durations\n";
+    return $text;
+}
+
 $signal = !defined $failure ? signal_name($status) : undef;
 my $signal_source = !defined $signal ? undef : $core ? 'core' : 'status';
 my $end = time;
-my $run_seconds = defined $program_started ? ($program_ended // $end) - $program_started : undef;
+# A trace refused before the program started has no run time.
+my $run_seconds = defined $program_started && !$trace_refused ? ($program_ended // $end) - $program_started : undef;
 
 if ($json) {
     # Each output field is written straight from its file, without the last newline.
@@ -429,15 +596,20 @@ if ($json) {
         $spool->print_field(\*STDOUT, $name);
     }
     print ',"core":' . CoreStore::run_core_json($core);
+    print ',"trace":' . trace_json() if $mode eq 'trace';
     print ',"error":' . json_string($failure) if defined $failure;
     print "}\n";
 } elsif (defined $failure) {
     print STDERR "qnx-mac: $failure\n";
     print STDERR CoreStore::run_report_text($core);
+    print STDERR trace_text() if defined $trace_summary;
 } else {
-    printf STDERR "qnx-mac: exit status %d%s after %.1fs\n", $status,
-        defined $signal ? ($core ? " ($signal)" : " (probably $signal)") : '', ($program_ended // $end) - $program_started;
+    if (!$trace_system) {
+        printf STDERR "qnx-mac: exit status %d%s after %.1fs\n", $status,
+            defined $signal ? ($core ? " ($signal)" : " (probably $signal)") : '', ($program_ended // $end) - $program_started;
+    }
     print STDERR CoreStore::run_report_text($core);
+    print STDERR trace_text() if defined $trace_summary;
 }
 # A result its reader didn't take (gone before it was printed) is 141, as SIGPIPE gives, unless
 # the run was interrupted first.

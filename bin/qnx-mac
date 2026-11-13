@@ -46,6 +46,36 @@ Usage:
                                    killed by SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL and the like
                                    leaves its core with a copy of the program in qnx-mac's core
                                    store (qnx-mac core list), and --json's core field names it
+  qnx-mac trace [options] <program> [args...]
+                                   Run the program in the persistent VM while QNX's tracelogger
+                                   records kernel events (thread states and priorities, messages,
+                                   pulses, interrupts, kernel calls, the program's trace_logf()
+                                   events), and write a trace that ui.perfetto.dev and
+                                   chrome://tracing open. QEMU emulates the CPU: the trace shows
+                                   order and priorities, not real-time durations. Exits with the
+                                   program's status, or as qnx-mac run does (124, 125, 126, 129,
+                                   130, 141, 143); a timeout still writes the trace, which shows
+                                   where the program was stuck
+  qnx-mac trace [options] --seconds <s>
+                                   Record the whole system for that long, with no program
+      -o, --output <file>          The trace to write (default: <program>-trace.json, or
+                                   qnx-trace.json, in the current directory; replaced if it exists)
+      --kev <file>                 Also keep the raw .kev file, for QNX's System Profiler
+      --seconds <s>                Stop recording after this long (0.1 to 3600), even if the
+                                   program still runs (default: when it ends)
+      --max-mb <n>                 Stop recording after about this many megabytes of .kev, which
+                                   QNX holds in RAM (1 to 512; default 64)
+      --ring                       Keep only the last --max-mb instead, written when the program
+                                   ends: a flight recorder for long runs
+      --fast                       Fast events: smaller, but no priorities or kernel call arguments
+      --no-kernel-calls            Leave out kernel calls: about a third smaller
+      --no-interrupts              Leave out interrupts
+      --file <file>, --env <NAME>=<value>, --timeout <seconds>, --json, --max-output <bytes>,
+      --no-core                    As for qnx-mac run. --json adds a "trace" object: the file's
+                                   path, the events, and for the program's process each thread's
+                                   time per state, priorities and longest wait, messages, pulses
+                                   and user events (the busiest processes with --seconds alone)
+      -h, --help                   Print this part of the usage
   qnx-mac vm start [--json] [--timeout <seconds>]
                                    Boot a persistent QNX VM (rebuilding its image if needed); later
                                    qnx-mac runs deploy into it over SSH instead of booting. The
@@ -285,17 +315,24 @@ bind_mount() {
 # Run a command in the tools container, with the SDP volume as the home directory. Extra docker
 # options come before "--". --pull never keeps docker from looking for the image on Docker Hub.
 in_container() {
+  container_argv "$@"
+  "${CONTAINER_ARGV[@]}"
+}
+
+# The command in_container runs, in CONTAINER_ARGV, for a helper that runs it later.
+# Usage: container_argv [docker options...] -- <command> [args...]
+container_argv() {
   local docker_args=()
   while [[ $# -gt 0 && "$1" != -- ]]; do
     docker_args+=("$1")
     shift
   done
   shift
-  docker run --rm -i --pull never --platform "$QNX_MAC_PLATFORM" \
-    -v "$QNX_MAC_VOLUME:/home/qnxdev" \
-    --mount "$(bind_mount "$root/container" /opt/qnx-mac readonly)" \
-    ${docker_args[@]+"${docker_args[@]}"} \
-    "$QNX_MAC_IMAGE" "$@"
+  CONTAINER_ARGV=(docker run --rm -i --pull never --platform "$QNX_MAC_PLATFORM"
+    -v "$QNX_MAC_VOLUME:/home/qnxdev"
+    --mount "$(bind_mount "$root/container" /opt/qnx-mac readonly)"
+    ${docker_args[@]+"${docker_args[@]}"}
+    "$QNX_MAC_IMAGE" "$@")
 }
 
 volume_exists() {
@@ -929,8 +966,8 @@ run_signal_exit() {
 
 # Runs a command in the background and waits for it: bash runs a trap only once the foreground
 # command has finished, so a signal for qnx-mac would wait for the whole run. Returns the command's
-# status. The command doesn't get the VM lock (descriptor 9) or the copies of the run's output
-# (6 and 7); with --log, its input is /dev/null and its output goes to the file. Redirections must
+# status. The command doesn't get the VM lock (descriptor 9), the trace lock (8) or the copies of the
+# run's output (6 and 7); with --log, its input is /dev/null and its output goes to the file. Redirections must
 # not be put on the call itself: bash would keep copies of the descriptors they replace, which the
 # command would inherit. Usage: run_wait [--log <file>] <command> [args...]
 run_wait() {
@@ -939,7 +976,7 @@ run_wait() {
   RUN_CHILD_FUNCTION=0
   if declare -F "$1" >/dev/null; then RUN_CHILD_FUNCTION=1; fi
   (
-    exec 6>&- 7>&- 9>&-
+    exec 6>&- 7>&- 8>&- 9>&-
     if [[ -n "$log" ]]; then exec </dev/null >"$log" 2>&1; fi
     # A program replaces the subshell, so that signals reach it; a function needs the subshell.
     if [[ "$RUN_CHILD_FUNCTION" == 1 ]]; then "$@"; else exec "$@"; fi
@@ -1378,8 +1415,9 @@ run_remove_stale_dirs() {
 # Deploys the program and files into the running VM and runs it, through vm-run.pl. The run's
 # directory on the Mac holds the files to copy (files/) and vm-run.pl's mark that it gave a result.
 run_in_vm() {
-  local name run_dir remote_dir token port command_line arg file
-  name="$(basename "$program")"
+  local name="" run_dir remote_dir token port command_line arg file
+  # qnx-mac trace --seconds runs no program.
+  [[ -z "$program" ]] || name="$(basename "$program")"
   token="qnx-mac-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
   remote_dir="/tmp/$token"
   mkdir -p "$VM_P"
@@ -1387,7 +1425,7 @@ run_in_vm() {
   run_dir="$(mktemp -d "$VM_P/run.$$.XXXXXX")"
   RUN_STAGE="$run_dir"
   mkdir "$run_dir/files"
-  for file in "$program" ${files[@]+"${files[@]}"}; do
+  for file in ${program:+"$program"} ${files[@]+"${files[@]}"}; do
     cp "$file" "$run_dir/files/"
   done
   chmod -R 755 "$run_dir/files"
@@ -1406,10 +1444,31 @@ run_in_vm() {
   # with the program first on QNX's usual library path.
   remote+="unset SSH_CLIENT SSH_CONNECTION SSH_TTY SSH_AUTH_SOCK SSH_ORIGINAL_COMMAND USER LOGNAME SHELL MAIL; "
   remote+="LD_LIBRARY_PATH=\"\$d:\${LD_LIBRARY_PATH:-/proc/boot:/system/lib:/system/lib/dll}\"; export LD_LIBRARY_PATH; "
-  # The --env variables are assignments before the command, so they are the program's alone.
-  # shellcheck disable=SC2016  # $d is expanded by the QNX shell
-  remote+="$(env_assignments '"$d"' ${envs[@]+"${envs[@]}"})$command_line </dev/null 2>&3 3>&- & p=\$!; echo \$p > .qnx-mac-pid; wait \$p; s=\$?; "
-  remote+="kill -KILL -- -\$p 2>/dev/null; cd /; rm -rf \"\$d\"; echo \"$token exit \$s \$p\" >&3"
+  # qnx-mac trace: tracelogger starts first, and is stopped once the program has ended.
+  local helper_mode=run trace_env=()
+  if [[ -n "${trace_options:-}" ]]; then
+    helper_mode=trace
+    remote+="$(trace_start_script "$token") "
+    trace_env=("QNX_MAC_TRACE_KEV=/dev/shmem/$token.kev" "QNX_MAC_TRACE_OUTPUT=$trace_output"
+      "QNX_MAC_TRACE_SHOWN=$trace_shown" "QNX_MAC_TRACE_KEEP_KEV=$trace_kev" "QNX_MAC_TRACE_RING=$ring"
+      "QNX_MAC_TRACE_SYSTEM=$trace_system")
+    # traceprinter, in the container, writes the decoded trace next to the .kev file.
+    # shellcheck disable=SC2016  # expanded in the container
+    container_argv --mount "$(bind_mount "$run_dir" "$run_dir")" -- bash -c \
+      'source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null && exec traceprinter -n -p "E %c %C %Z|%z|" -f "$1/trace.kev" -o "$1/trace.txt"' _ "$run_dir"
+    printf '%s\0' "${CONTAINER_ARGV[@]}" > "$run_dir/decode"
+  fi
+  if [[ "${trace_system:-0}" == 1 ]]; then
+    # A trace of the whole system: tracelogger itself is what runs, for --seconds.
+    remote+="p=\$t; echo \$p > .qnx-mac-pid; wait \$t; s=0; "
+  else
+    # The --env variables are assignments before the command, so they are the program's alone.
+    # shellcheck disable=SC2016  # $d is expanded by the QNX shell
+    remote+="$(env_assignments '"$d"' ${envs[@]+"${envs[@]}"})$command_line </dev/null 2>&3 3>&- & p=\$!; echo \$p > .qnx-mac-pid; wait \$p; s=\$?; "
+  fi
+  remote+="kill -KILL -- -\$p 2>/dev/null; "
+  [[ -z "${trace_options:-}" ]] || remote+="$(trace_stop_script "$token") "
+  remote+="cd /; rm -rf \"\$d\"; echo \"$token exit \$s \$p\" >&3"
   vm_ssh_options
   port="$(state_get ssh_port)"
   [[ "$console" != 1 ]] || say "--console has no effect: the persistent VM's console is in $VM_P/console.log"
@@ -1420,14 +1479,214 @@ run_in_vm() {
     "$remote" "$port" "${VM_SSH_OPTIONS[@]}")
   core_run_file "$run_dir/core-run" "$@"
   core_env "$run_dir/core-run" "$run_dir/files"
-  run_wait env "QNX_MAC_RUN_MAX_OUTPUT=$max_output" "${CORE_ENV[@]}" perl "$root/libexec/qnx-mac/vm-run.pl" run "${helper_args[@]}" || status=$?
+  run_wait env "QNX_MAC_RUN_MAX_OUTPUT=$max_output" "${CORE_ENV[@]}" ${trace_env[@]+"${trace_env[@]}"} \
+    perl "$root/libexec/qnx-mac/vm-run.pl" "$helper_mode" "${helper_args[@]}" || status=$?
   if [[ ! -e "$run_dir/result" ]]; then
     # vm-run.pl was killed before it gave a result: stop what it left, here and on QNX.
     pkill -KILL -f -- "$token" 2>/dev/null || true
-    perl "$root/libexec/qnx-mac/vm-run.pl" stop "${helper_args[@]}" </dev/null >/dev/null 2>&1 6>&- 7>&- || true
+    env ${trace_env[@]+"${trace_env[@]}"} perl "$root/libexec/qnx-mac/vm-run.pl" stop "${helper_args[@]}" </dev/null >/dev/null 2>&1 6>&- 7>&- 8>&- || true
     run_fail "qnx-mac's helper vm-run.pl stopped without a result (status $status); the program was stopped on QNX"
   fi
   return "$status"
+}
+
+# ------------------------------------------------------------------------------------------------ trace
+
+# qnx-mac trace runs a program in the persistent VM as qnx-mac run does (run_in_vm, vm-run.pl), while
+# QNX's tracelogger records kernel events into /dev/shmem (RAM). vm-run.pl copies the .kev file back,
+# removes it from QNX, has the SDP's traceprinter decode it in the container, and trace-json.pl
+# convert that into the Chrome Trace Event Format (JSON) that ui.perfetto.dev opens.
+
+# The QNX shell text that starts tracelogger before the program, in the run's directory ($d), with
+# $trace_options, and waits up to 5 seconds for the file's header, which says that events are being
+# recorded, so that the program's first events are in the trace. If tracelogger can't start (another
+# one is running: QNX allows one), it says so and the run ends there. In ring mode the ring is the
+# kernel's buffers, -k per CPU of about 16 KB each, so --max-mb is divided among QNX's CPUs.
+# Usage: trace_start_script <token>
+trace_start_script() {
+  local token="$1" options="$trace_options"
+  if [[ "$ring" == 1 ]]; then
+    printf '%s' "n=\$(getconf _SC_NPROCESSORS_ONLN 2>/dev/null); [ \"\$n\" -gt 0 ] 2>/dev/null || n=1; "
+    options+=" -k \$(( ($max_mb * 64 + n - 1) / n ))"
+  fi
+  printf '%s' "k='/dev/shmem/$token.kev'; tracelogger $options -f \"\$k\" </dev/null >.qnx-mac-tracelogger.log 2>&1 & t=\$!; "
+  printf '%s' "echo \$t > .qnx-mac-tracelogger; i=0; "
+  printf '%s' "while [ ! -s \"\$k\" ] && kill -0 \$t 2>/dev/null && [ \$i -lt 50 ]; do sleep 0.1; i=\$((i + 1)); done; "
+  printf '%s' "if [ ! -s \"\$k\" ]; then kill -KILL \$t 2>/dev/null; wait \$t; ts=\$?; m=; "
+  printf '%s' "while IFS= read -r l; do m=\$l; done < .qnx-mac-tracelogger.log; "
+  printf '%s' "cd /; rm -rf \"\$d\"; rm -f \"\$k\"; echo \"$token trace-failed \$ts \$m\" >&3; exit 0; fi;"
+}
+
+# The QNX shell text that stops tracelogger once the program has ended: SIGINT makes it write what it
+# holds and exit. One that had already stopped (--max-mb, --seconds) cut the recording short, unless
+# there is no program. Usage: trace_stop_script <token>
+trace_stop_script() {
+  local early=1
+  [[ "$trace_system" == 0 ]] || early=0
+  printf '%s' "if kill -0 \$t 2>/dev/null; then e=0; kill -INT \$t 2>/dev/null; else e=$early; fi; wait \$t; ts=\$?; "
+  printf '%s' "echo \"$1 trace \$ts \$e\" >&3;"
+}
+
+# Says why a trace's output file can't be written there, or nothing if it can. Usage: trace_path_problem <file>
+trace_path_problem() {
+  local dir
+  dir="$(dirname "$1")"
+  if [[ -d "$1" ]]; then
+    printf '%s is a directory' "$1"
+  elif [[ ! -d "$dir" ]]; then
+    printf "%s's directory doesn't exist" "$1"
+  elif [[ ! -w "$dir" ]]; then
+    printf "can't write in %s" "$dir"
+  fi
+}
+
+# Takes the trace lock, $QNX_MAC_HOME/vm/trace.lock, on descriptor 8 for as long as qnx-mac trace
+# runs, so that two of qnx-mac's own traces don't race to start tracelogger; QNX refuses a second
+# tracelogger anyway, which vm-run.pl reports.
+trace_lock_take() {
+  mkdir -p "$VM_HOME"
+  exec 8>>"$VM_HOME/trace.lock"
+  perl -MFcntl=:flock -e 'open(my $f, ">&=", 8) or exit 2; flock($f, LOCK_EX | LOCK_NB) or exit 1; exit 0'
+}
+
+trace_command() {
+  # -h prints this command's part of the usage.
+  if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then
+    usage | sed -n '/^  qnx-mac trace \[options\] <program>/,/^  qnx-mac vm start/p' | sed '$d'
+    return 0
+  fi
+  local timeout=300 timeout_given=0 console=0 json=0 max_output="" files=() envs=() unknown="" core=1
+  local output="" kev="" seconds="" max_mb=64 ring=0 fast=0 kernel_calls=1 interrupts=1
+  say() {
+    [[ "$json" == 1 ]] || printf 'qnx-mac: %s\n' "$*" >&2
+  }
+  # The run's globals and traps, as qnx-mac run sets them: the trace ends through run_cleanup.
+  RUN_JSON=0 RUN_RESULT=0 QEMU_PID="" RUN_VM="" RUN_STAGE="" RUN_CHILD="" RUN_CHILD_FUNCTION=0 RUN_SIGNAL="" RUN_SIGNALS=0
+  trap run_cleanup EXIT
+  exec 6>&1 7>&2
+  trap 'run_signal INT' INT
+  trap 'run_signal TERM' TERM
+  trap 'run_signal HUP' HUP
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -o | --output) [[ $# -ge 2 ]] || run_fail "$1 needs a file"; output="$2"; shift ;;
+      --kev) [[ $# -ge 2 ]] || run_fail "--kev needs a file"; kev="$2"; shift ;;
+      --seconds) [[ $# -ge 2 ]] || run_fail "--seconds needs a number of seconds"; seconds="$2"; shift ;;
+      --max-mb) [[ $# -ge 2 ]] || run_fail "--max-mb needs a number of megabytes"; max_mb="$2"; shift ;;
+      --ring) ring=1 ;;
+      --fast) fast=1 ;;
+      --no-kernel-calls) kernel_calls=0 ;;
+      --no-interrupts) interrupts=0 ;;
+      --timeout) [[ $# -ge 2 ]] || run_fail "--timeout needs a number of seconds"; timeout="$2"; timeout_given=1; shift ;;
+      --no-core) core=0 ;;
+      --json) json=1; RUN_JSON=1 ;;
+      --max-output) [[ $# -ge 2 ]] || run_fail "--max-output needs a number of bytes"; max_output="$2"; shift ;;
+      # A name that starts with a dash would read as an option to cp and basename.
+      --file) [[ $# -ge 2 ]] || run_fail "--file needs a file"; files+=("${2/#-/./-}"); shift ;;
+      --env) [[ $# -ge 2 ]] || run_fail "--env needs NAME=VALUE"; envs+=("$2"); shift ;;
+      --) shift; break ;;
+      # Reported after the loop, so that a --json after it still applies.
+      -*) unknown="${unknown:-$1}" ;;
+      *) break ;;
+    esac
+    shift
+  done
+  [[ -z "$unknown" ]] || run_fail "unknown trace option: $unknown"
+  if [[ $# -eq 0 && -z "$seconds" ]]; then
+    run_fail "usage: qnx-mac trace [options] <program> [args...], or qnx-mac trace [options] --seconds <s> for the whole system"
+  fi
+  local pair problem
+  for pair in ${envs[@]+"${envs[@]}"}; do
+    problem="$(env_problem "$pair")"
+    [[ -z "$problem" ]] || run_fail "$problem"
+  done
+  [[ "$timeout" =~ ^[1-9][0-9]*$ ]] || run_fail "--timeout needs a whole number of seconds above 0"
+  if [[ -n "$max_output" ]] && ! [[ "$max_output" =~ ^[1-9][0-9]{0,14}$ && "$max_output" -ge 256 ]]; then
+    run_fail "--max-output needs a whole number of bytes, at least 256"
+  fi
+  [[ "$max_mb" =~ ^[1-9][0-9]{0,3}$ && "$max_mb" -le 512 ]] || run_fail "--max-mb needs a whole number of megabytes from 1 to 512"
+  if [[ -n "$seconds" ]]; then
+    if ! [[ "$seconds" =~ ^[0-9]{1,4}(\.[0-9]{1,3})?$ ]] || ! perl -e 'exit !($ARGV[0] >= 0.1 && $ARGV[0] <= 3600)' "$seconds"; then
+      run_fail "--seconds needs a number of seconds from 0.1 to 3600, such as 2 or 0.5"
+    fi
+    # The timeout covers the recording, with a minute to spare, unless it was given.
+    local whole
+    whole="$(perl -e 'print int($ARGV[0] + 0.999)' "$seconds")"
+    if [[ "$timeout_given" == 0 ]]; then
+      [[ $((whole + 60)) -le "$timeout" ]] || timeout=$((whole + 60))
+    elif [[ $# -eq 0 && "$timeout" -le "$whole" ]]; then
+      run_fail "--timeout must be longer than --seconds"
+    fi
+  fi
+  local program=""
+  if [[ $# -gt 0 ]]; then
+    program="${1/#-/./-}"
+    shift
+    [[ -f "$program" ]] || run_fail "program not found: $program"
+    local headers
+    headers="$("$QNX_MAC_LLVM/bin/llvm-readelf" -h -l "$program" 2>/dev/null || true)"
+    if [[ "$headers" != *"Machine:"*"AArch64"* || "$headers" != *"interpreter: /usr/lib/ldqnx-64.so.2"* ]]; then
+      run_fail "$program isn't a QNX aarch64le program; build one with qnx-mac build"
+    fi
+  elif [[ ${#files[@]} -gt 0 || ${#envs[@]} -gt 0 ]]; then
+    run_fail "--file and --env need a program; --seconds alone records the whole system"
+  fi
+  local file base seen=$'\n'
+  for file in ${program:+"$program"} ${files[@]+"${files[@]}"}; do
+    [[ -f "$file" ]] || run_fail "file not found: $file"
+    base="$(basename "$file")"
+    [[ "$base" =~ ^[A-Za-z0-9_+-][A-Za-z0-9._+-]*$ ]] ||
+      run_fail "can't install $file: names on QNX can only use letters, digits and . _ + -, and can't start with a dot"
+    [[ "$seen" != *$'\n'"$base"$'\n'* ]] || run_fail "two of the files to install are named $base"
+    seen+="$base"$'\n'
+  done
+  # The trace goes in the current directory by default, as a compiler's output does.
+  if [[ -z "$output" ]]; then
+    output="qnx-trace.json"
+    [[ -z "$program" ]] || output="$(basename "$program")-trace.json"
+  fi
+  problem="$(trace_path_problem "$output")"
+  [[ -z "$problem" ]] || run_fail "can't write the trace $output: $problem"
+  if [[ -n "$kev" ]]; then
+    problem="$(trace_path_problem "$kev")"
+    [[ -z "$problem" ]] || run_fail "can't write the .kev file $kev: $problem"
+  fi
+
+  # Everything that could stop the trace is checked before the program starts, so that a trace is
+  # never silently missing.
+  vm_clear_stale
+  vm_usable || run_fail "start the persistent VM first: qnx-mac vm start (qnx-mac trace records in the persistent VM only)"
+  docker_ready || run_fail "the container runtime isn't running: start OrbStack or Docker Desktop (traceprinter, which decodes the trace, runs in it)"
+  image_ready || run_fail "the tools image isn't built yet: run qnx-mac setup"
+  if ! trace_lock_take; then
+    local holder
+    read -r holder < "$VM_HOME/trace.lock.owner" 2>/dev/null || true
+    run_fail "another qnx-mac trace${holder:+ (process $holder)} is recording in the VM (only one trace can be recorded at a time)"
+  fi
+  echo "$$" > "$VM_HOME/trace.lock.owner"
+
+  # tracelogger's options: wide events (priorities, every kernel call argument) unless --fast; a
+  # file that stops at --max-mb, or with --ring, a ring of that size written when the program ends.
+  local trace_options="" trace_system=0
+  [[ "$fast" == 1 ]] || trace_options="-w"
+  if [[ "$ring" == 1 ]]; then
+    trace_options+=" -r"
+  else
+    trace_options+=" -c -S ${max_mb}M"
+  fi
+  [[ -z "$seconds" ]] || trace_options+=" -s $seconds"
+  [[ "$kernel_calls" == 1 ]] || trace_options+=" -F1"
+  [[ "$interrupts" == 1 ]] || trace_options+=" -F2"
+  [[ -n "$program" ]] || trace_system=1
+  local trace_output trace_shown="$output" trace_kev=""
+  trace_output="$(absolute_path "$output")"
+  [[ -z "$kev" ]] || trace_kev="$(absolute_path "$kev")"
+  if [[ "$trace_system" == 1 ]]; then
+    say "recording the whole system for ${seconds}s"
+  else
+    say "recording a trace of $(basename "$program")"
+  fi
+  run_in_vm "$@"
 }
 
 # Makes sure the VM's SSH key pair exists, mode 600.
@@ -3729,6 +3988,7 @@ case "${1:-help}" in
   setup) shift; setup "$@" ;;
   build) shift; build "$@" ;;
   run) shift; run_program "$@" ;;
+  trace) shift; trace_command "$@" ;;
   vm) shift; vm_command "$@" ;;
   serial) shift; serial_command "$@" ;;
   debug) shift; debug_command "$@" ;;

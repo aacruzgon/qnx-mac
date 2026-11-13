@@ -38,6 +38,17 @@ case "$1" in
   image) [[ "$*" != *--format* ]] || echo "${FAKE_IMAGE_ID:-sha256:fake1}"; exit 0 ;;
 esac
 echo "$*" >> "$FAKE_DIR/docker-args"
+# qnx-mac trace's decode: traceprinter writes <run dir>/trace.txt from the <run dir>/trace.kev it was
+# given (the last argument), here tests/trace/traceprinter.txt; FAKE_TRACEPRINTER=fail fails as on a
+# damaged file.
+if [[ "$*" == *traceprinter* ]]; then
+  dir="${*: -1}"
+  [[ -s "$dir/trace.kev" ]] || { echo "traceprinter: no $dir/trace.kev" >&2; exit 1; }
+  cp "$dir/trace.kev" "$FAKE_DIR/decoded.kev"
+  if [[ "${FAKE_TRACEPRINTER:-ok}" == fail ]]; then echo "traceprinter: can't parse the file" >&2; exit 1; fi
+  cp "$FAKE_TRACE_FIXTURE" "$dir/trace.txt"
+  exit 0
+fi
 # qnx-mac vm start asks whether the SDP has sshd-auth, separately from the image build.
 if [[ "$*" == *sshd-auth* && "$*" != *mkqnximage* ]]; then
   exit "${FAKE_SSHD_AUTH:-0}"
@@ -142,6 +153,7 @@ case "$remote" in
 esac
 remote="${remote//\/tmp\/qnx-mac-/$FAKE_DIR/remote/qnx-mac-}"
 remote="${remote//\/data\/var\/dumper/$FAKE_DIR/dumper}"
+remote="${remote//\/dev\/shmem\//$FAKE_DIR/shmem/}"
 # FAKE_CORE_VANISH=<file>: that core in dumper's directory is taken (by a run, say) just before this
 # command claims it. FAKE_CORE_COPY_SLEEP=<s>: a run's copy of its core takes that long, once claimed.
 if [[ -n "${FAKE_CORE_VANISH:-}" && "$remote" == *"mv -f"*"$FAKE_CORE_VANISH"* ]]; then
@@ -206,6 +218,7 @@ case "${FAKE_PROG:-exit:0}" in
   streams) echo "to stdout"; echo "to stderr" >&2; exit 3 ;;
   bytes) printf 'a\377\001b\n' ;;
   sleep) echo "$$" > "$FAKE_DIR/fake-prog-pid"; echo waiting; sleep 120 ;;
+  nap) echo "$$" > "$FAKE_DIR/fake-prog-pid"; sleep 1 ;;
   cwd) pwd ;;
   libpath) printf '%s\n%s\n' "$PWD" "$LD_LIBRARY_PATH" ;;
   env) env ;;
@@ -233,6 +246,31 @@ case "${FAKE_PROG:-exit:0}" in
     echo "$token core-end"; echo "spoofed"; exit 0 ;;
 esac
 EOF
+# QNX's tracelogger, for qnx-mac trace: records its arguments and process id; writes a header to its
+# -f file at once, and the rest when SIGINT stops it or -s runs out. FAKE_TRACELOGGER=busy fails as
+# QNX does when another one runs; early writes a whole trace and exits at once, as when -S is reached.
+cat > "$tmp/bin/tracelogger" <<'EOF'
+#!/bin/bash
+echo "$*" > "$FAKE_DIR/tracelogger-args"
+echo $$ > "$FAKE_DIR/tracelogger-pid"
+file="" seconds=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in -f) file="$2"; shift ;; -s) seconds="$2"; shift ;; esac
+  shift
+done
+case "${FAKE_TRACELOGGER:-record}" in
+  busy) echo "tracelogger: tracelog_acquire: Resource busy" >&2; exit 255 ;;
+  early) printf 'KEV header, then events' > "$file"; exit 0 ;;
+esac
+printf 'KEV header' > "$file"
+trap 'printf ", then events" >> "$file"; exit 0' INT
+if [[ -n "$seconds" ]]; then sleep "$seconds"; printf ', then events' >> "$file"; exit 0; fi
+while :; do sleep 0.05 & wait $!; done
+EOF
+chmod +x "$tmp/bin/tracelogger"
+mkdir -p "$tmp/shmem"
+export FAKE_TRACE_FIXTURE="$root/tests/trace/traceprinter.txt"
+
 # QNX's base64 writes lines of 76 characters; macOS's writes one line unless told.
 printf '#!/bin/sh\nexec /usr/bin/base64 -b 76 "$@"\n' > "$tmp/bin/base64"
 chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog" "$tmp/bin/base64"
@@ -1202,6 +1240,156 @@ for i in 1 2 3 4 5 6 7 8; do
 done
 check "concurrent runs: each gets its own status" "" "$mixed"
 check "concurrent runs: no directory left" "" "$(ls "$tmp/remote")"
+
+# qnx-mac trace, with a fake tracelogger and traceprinter: the options, the lock, a busy tracelogger,
+# and the .kev file removed from QNX's /dev/shmem however the trace ends.
+trace() {
+  rm -f "$tmp/tracelogger-args" "$tmp/tracelogger-pid" "$tmp/fake-prog-pid" "$tmp/decoded.kev"
+  (cd "$tmp/traces" && QNX_MAC_HOME="$home" "$root/bin/qnx-mac" trace "$@" >"$tmp/out" 2>"$tmp/err")
+  status=$?
+}
+trace_field() {  # Usage: trace_field <name>: a field of the result's trace object
+  perl -MJSON::PP -e 'local $/; my $t = JSON::PP->new->utf8->decode(<STDIN>)->{trace};
+    my $v = ref $t ? $t->{$ARGV[0]} : "no trace"; print defined $v ? (JSON::PP::is_bool($v) ? ($v ? "true" : "false") : ref $v ? "set" : $v) : "null"' \
+    "$1" < "$tmp/out" 2>/dev/null
+}
+trace_left() {  # what a trace left: tracelogger, a .kev file in /dev/shmem, the program, its directory
+  local left=""
+  kill -0 "$(cat "$tmp/tracelogger-pid" 2>/dev/null)" 2>/dev/null && left+=" tracelogger"
+  [[ -z "$(ls "$tmp/shmem")" ]] || left+=" kev"
+  kill -0 "$(cat "$tmp/fake-prog-pid" 2>/dev/null)" 2>/dev/null && left+=" program"
+  [[ -z "$(ls "$tmp/remote")" ]] || left+=" directory"
+  echo "${left# }"
+}
+mkdir -p "$tmp/traces"
+FAKE_PROG=exit:3 trace --json "$tmp/prog"
+check "trace: the program's status" 3 "$status"
+check "trace: one JSON result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
+check "trace: the trace's path, by default in the current directory" "$tmp/traces/prog-trace.json" "$(trace_field path)"
+check "trace: the trace is written" valid "$(valid_json "$tmp/traces/prog-trace.json")"
+check "trace: the summary" "$(grep -c '^E ' "$FAKE_TRACE_FIXTURE") wide emulated false null" \
+  "$(for f in events mode timing truncated error; do printf '%s ' "$(trace_field "$f")"; done | sed 's/ $//')"
+check "trace: the .kev file came back for traceprinter" "KEV header, then events" "$(cat "$tmp/decoded.kev")"
+check "trace: tracelogger's options by default" "-w -c -S 64M -f" "$(sed 's/ \/.*//' "$tmp/tracelogger-args")"
+check "trace: the .kev file is in QNX's /dev/shmem" yes \
+  "$([[ "$(cat "$tmp/tracelogger-args")" == *" -f $tmp/shmem/qnx-mac-"*.kev ]] && echo yes || echo no)"
+check "trace: nothing left" "" "$(trace_left)"
+check "trace: the run fields are run's" "persistent 3" "$(json_field vm) $(json_field exit_code)"
+FAKE_PROG=exit:0 trace --fast --no-kernel-calls --no-interrupts --max-mb 8 -o fast.json --kev raw.kev "$tmp/prog"
+check "trace --fast --no-kernel-calls --no-interrupts --max-mb 8: tracelogger's options" "0 -c -S 8M -F1 -F2 -f" \
+  "$status $(sed 's/ \/.*//' "$tmp/tracelogger-args")"
+check "trace -o: the trace" valid "$(valid_json "$tmp/traces/fast.json")"
+check "trace --kev: the raw trace is kept" "KEV header, then events" "$(cat "$tmp/traces/raw.kev")"
+check "trace: the text output" "1 1 1" \
+  "$(grep -c '^qnx-mac: trace of [0-9]* events (0.0s, 2 CPUs) in fast.json: open it in https://ui.perfetto.dev$' "$tmp/err") $(grep -c '^qnx-mac: QEMU emulates the CPU' "$tmp/err") $(grep -c "^qnx-mac: the raw trace is in $tmp/traces/raw.kev$" "$tmp/err")"
+check "trace: the text output counts lines not understood" 1 "$(grep -c "^qnx-mac: 2 lines of traceprinter's output weren't understood" "$tmp/err")"
+FAKE_PROG=exit:0 trace --ring --max-mb 2 --json "$tmp/prog"
+# As on QNX: the CPUs that getconf counts, or 1 (macOS's getconf has another name for it).
+cpus="$(getconf _SC_NPROCESSORS_ONLN 2>/dev/null)"
+[[ "$cpus" -gt 0 ]] 2>/dev/null || cpus=1
+check "trace --ring: a ring of --max-mb in the kernel's buffers, per CPU" "-w -r -k $(((128 + cpus - 1) / cpus)) -f" "$(sed 's/ \/.*//' "$tmp/tracelogger-args")"
+FAKE_PROG=nap trace --json --seconds 0.5 "$tmp/prog"
+check "trace --seconds with a program: tracelogger -s" "0 -w -c -S 64M -s 0.5 -f" "$status $(sed 's/ \/.*//' "$tmp/tracelogger-args")"
+check "trace --seconds with a program: cut, as tracelogger stopped first" true "$(trace_field truncated)"
+FAKE_TRACELOGGER=early FAKE_PROG=nap trace --json "$tmp/prog"
+check "trace: tracelogger stopping first (--max-mb) cuts the trace" "0 true" "$status $(trace_field truncated)"
+FAKE_TRACELOGGER=early FAKE_PROG=nap trace "$tmp/prog"
+check "trace: says the trace was cut" 1 "$(grep -c 'the recording stopped before the program ended' "$tmp/err")"
+trace --json --seconds 1
+check "trace --seconds alone: the whole system" "0 null set" "$status $(trace_field process) $(trace_field processes)"
+check "trace --seconds alone: qnx-trace.json" "$tmp/traces/qnx-trace.json" "$(trace_field path)"
+check "trace --seconds alone: tracelogger -s" "-w -c -S 64M -s 1 -f" "$(sed 's/ \/.*//' "$tmp/tracelogger-args")"
+check "trace --seconds alone: not cut" "false" "$(trace_field truncated)"
+check "trace --seconds alone: nothing left" "" "$(trace_left)"
+trace --seconds 1
+check "trace --seconds alone: no exit status line" "0 0" "$status $(grep -c 'exit status' "$tmp/err")"
+
+# Refusals, all before the program starts, with 126 and one JSON result.
+refused() {  # Usage: refused <expected message part> <trace arguments...>
+  local expected="$1"
+  shift
+  trace --json "$@"
+  check "trace $*: refused" "126 valid" "$status $(valid_json "$tmp/out")"
+  check "trace $*: says why" yes "$([[ "$(json_field error)" == *"$expected"* ]] && echo yes || echo "no: $(json_field error)")"
+  check "trace $*: the program didn't start" no "$([[ -e "$tmp/fake-prog-pid" ]] && echo yes || echo no)"
+}
+refused "unknown trace option: --bogus" --bogus "$tmp/prog"
+refused "usage: qnx-mac trace" --max-mb 4
+refused "--max-mb needs a whole number of megabytes from 1 to 512" --max-mb 0 "$tmp/prog"
+refused "--max-mb needs a whole number of megabytes from 1 to 512" --max-mb 513 "$tmp/prog"
+refused "--seconds needs a number of seconds from 0.1 to 3600" --seconds 0 "$tmp/prog"
+refused "--seconds needs a number of seconds from 0.1 to 3600" --seconds 1e3 "$tmp/prog"
+refused "--timeout must be longer than --seconds" --seconds 10 --timeout 5
+refused "--file and --env need a program" --seconds 1 --env A=1
+refused "can't write the trace nowhere/t.json: nowhere/t.json's directory doesn't exist" -o nowhere/t.json "$tmp/prog"
+refused "can't write the .kev file $tmp: $tmp is a directory" --kev "$tmp" "$tmp/prog"
+refused "isn't a QNX aarch64le program" "$tmp/prog.c"
+FAKE_DOCKER_DOWN=1 refused "the container runtime isn't running" "$tmp/prog"
+FAKE_TRACELOGGER=busy refused "tracelogger is already running in the VM (only one trace can be recorded at a time)" "$tmp/prog"
+check "trace with tracelogger busy: no run time, trace null" "null no trace" "$(json_field run_seconds) $(trace_field path)"
+check "trace with tracelogger busy: nothing left" "" "$(trace_left)"
+FAKE_TRACELOGGER=busy trace "$tmp/prog"
+check "trace with tracelogger busy, plain: says so" "126 1" "$status $(grep -c '^qnx-mac: tracelogger is already running in the VM' "$tmp/err")"
+holdlock "$home/vm/trace.lock"
+echo 4242 > "$home/vm/trace.lock.owner"
+refused "another qnx-mac trace (process 4242) is recording in the VM" "$tmp/prog"
+kill "$holder" 2>/dev/null
+wait "$holder" 2>/dev/null
+check "trace -h: the trace part of the usage" 1 "$(QNX_MAC_HOME="$home" "$root/bin/qnx-mac" trace -h | grep -c '^  qnx-mac trace \[options\] <program>')"
+rm -rf "$tmp/nohome"
+(cd "$tmp/traces" && QNX_MAC_HOME="$tmp/nohome" "$root/bin/qnx-mac" trace --json "$tmp/prog" >"$tmp/out" 2>"$tmp/err")
+check "trace without a persistent VM: 126" "126 1" "$? $(grep -c 'start the persistent VM first: qnx-mac vm start' "$tmp/out")"
+
+# A program that doesn't finish: the timeout stops tracelogger first, then the program, and still gives
+# the trace, which shows where it was stuck.
+rm -f "$tmp/traces/prog-trace.json"
+FAKE_PROG="sleep" trace --json --timeout 3 "$tmp/prog"
+check "trace timeout: 124, with the trace" "124 valid" "$status $(valid_json "$tmp/traces/prog-trace.json")"
+check "trace timeout: the trace's summary and the error" "$(grep -c '^E ' "$FAKE_TRACE_FIXTURE") the program didn't finish within 3s" \
+  "$(trace_field events) $(json_field error)"
+check "trace timeout: the whole .kev came back" "KEV header, then events" "$(cat "$tmp/decoded.kev")"
+check "trace timeout: nothing left" "" "$(trace_left)"
+
+# Decoding fails: 126, the raw trace kept next to the output, the error naming it.
+FAKE_TRACEPRINTER=fail FAKE_PROG=exit:0 trace --json -o broken.json "$tmp/prog"
+check "trace, decoding fails: 126" 126 "$status"
+check "trace, decoding fails: the .kev is kept next to the output" "KEV header, then events" "$(cat "$tmp/traces/broken.kev" 2>&1)"
+check "trace, decoding fails: the error names it" yes \
+  "$([[ "$(json_field error)" == "the program exited with status 0, but traceprinter couldn't decode the trace: traceprinter: can't parse the file; the raw trace is in $tmp/traces/broken.kev" ]] && echo yes || echo "no: $(json_field error)")"
+check "trace, decoding fails: trace.kev_path" "$tmp/traces/broken.kev" "$(trace_field kev_path)"
+check "trace, decoding fails: no trace written" no "$([[ -e "$tmp/traces/broken.json" ]] && echo yes || echo no)"
+check "trace, decoding fails: nothing left" "" "$(trace_left)"
+
+# Ctrl-C and SIGTERM: the program and tracelogger stopped, the .kev removed, one result, no trace.
+for signal in INT TERM; do
+  rm -f "$tmp/traces/prog-trace.json" "$tmp/fake-prog-pid" "$tmp/tracelogger-pid"
+  # shellcheck disable=SC2016  # expanded by the inner bash
+  perl -e 'setpgrp(0, 0); exec @ARGV' /bin/bash -c 'cd "$1" && QNX_MAC_HOME="$2" FAKE_PROG=sleep exec "${@:3}"' _ "$tmp/traces" "$home" \
+    "$root/bin/qnx-mac" trace --json "$tmp/prog" >"$tmp/out" 2>"$tmp/err" &
+  runner=$!
+  for _ in $(seq 1 50); do [[ -s "$tmp/fake-prog-pid" ]] && break; sleep 0.1; done
+  if [[ "$signal" == INT ]]; then kill -INT -- "-$runner"; else kill -TERM "$runner"; fi
+  wait "$runner" 2>/dev/null
+  status=$?
+  sleep 0.5
+  code=130; [[ "$signal" == INT ]] || code=143
+  check "SIG$signal during a trace: $code, one result" "$code valid 1" "$status $(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
+  check "SIG$signal during a trace: no trace" "null no" "$(json_field trace) $([[ -e "$tmp/traces/prog-trace.json" ]] && echo yes || echo no)"
+  check "SIG$signal during a trace: nothing left" "" "$(trace_left)"
+done
+# kill -9 of vm-run.pl during a trace: qnx-mac stops what it left on QNX, tracelogger and the .kev
+# file too, and reports its own failure.
+rm -f "$tmp/fake-prog-pid" "$tmp/tracelogger-pid"
+(cd "$tmp/traces" && QNX_MAC_HOME="$home" FAKE_PROG=sleep exec "$root/bin/qnx-mac" trace --json "$tmp/prog" >"$tmp/out" 2>"$tmp/err") &
+runner=$!
+for _ in $(seq 1 50); do [[ -s "$tmp/fake-prog-pid" ]] && break; sleep 0.1; done
+pkill -KILL -f "vm-run.pl trace .*$vm/"
+wait "$runner" 2>/dev/null
+status=$?
+sleep 0.5
+check "kill -9 of vm-run.pl during a trace: 126, one result" "126 valid 1" "$status $(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
+check "kill -9 of vm-run.pl during a trace: nothing left" "" "$(trace_left)"
+rm -rf "$tmp/traces"
 
 # The VM going away during a run gives 125, as QEMU stopping does in a one-shot run: vm stop, or
 # QEMU killed. ssh's notice that the connection closed isn't taken for the program's stderr.
