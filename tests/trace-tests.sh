@@ -95,11 +95,13 @@ check "trace: user events, with strings that fill their words" "trace-probe: sta
 check "trace: the trace_logi values" "0,1,2,3,4,5,6,7,8,9" \
   "$(query "$result" 'map { $_->{values}[0] } grep { $_->{code} == 6 } @{$t->{user_events}}')"
 check "the trace file: high-30's MUTEX slice" yes \
-  "$(query "$trace_file" 'my ($h) = grep { $_->{name} eq "thread_name" && $_->{args}{name} =~ /^high-30 / } @e; (grep { $_->{ph} eq "X" && $_->{pid} == $h->{pid} && $_->{tid} == $h->{tid} && $_->{name} eq "MUTEX 30" } @e) ? "yes" : "no"')"
+  "$(query "$trace_file" 'my ($h) = grep { $_->{name} eq "thread_name" && $_->{args}{name} =~ /^high-30\b/ } @e; (grep { $_->{ph} eq "X" && $_->{pid} == $h->{pid} && $_->{tid} == $h->{tid} && $_->{name} eq "MUTEX 30" } @e) ? "yes" : "no"')"
 check "the trace file: low-10's RUNNING 30 slices" yes \
-  "$(query "$trace_file" 'my ($l) = grep { $_->{name} eq "thread_name" && $_->{args}{name} =~ /^low-10 / } @e; (grep { $_->{ph} eq "X" && $_->{pid} == $l->{pid} && $_->{tid} == $l->{tid} && $_->{name} eq "RUNNING 30" } @e) ? "yes" : "no"')"
+  "$(query "$trace_file" 'my ($l) = grep { $_->{name} eq "thread_name" && $_->{args}{name} =~ /^low-10\b/ } @e; (grep { $_->{ph} eq "X" && $_->{pid} == $l->{pid} && $_->{tid} == $l->{tid} && $_->{name} eq "RUNNING 30" } @e) ? "yes" : "no"')"
 check "the trace file: every message flow has both ends" "yes 0" \
   "$(query "$trace_file" 'my %f; $f{$_->{id}}{$_->{ph}}++ for grep { $_->{ph} =~ /^[sf]$/ } @e; (keys %f >= 20 ? "yes" : "no") . " " . scalar(grep { !$_->{s} || !$_->{f} } values %f)')"
+check "the trace file: main-40 is thread 1, on the track Perfetto gives the main thread" "main-40 (tid 1) yes" \
+  "$(query "$trace_file" 'my ($m) = grep { $_->{ph} eq "M" && $_->{name} eq "thread_name" && $_->{args}{name} =~ /^main-40/ } @e; "$m->{args}{name} " . ($m->{tid} == $m->{pid} && $m->{tid} == $j->{otherData}{pid} ? "yes" : "no")')"
 check "the trace file: the CPUs' tracks" "CPU 0,CPU 1" \
   "$(query "$trace_file" 'map { $_->{args}{name} } grep { $_->{ph} eq "M" && $_->{pid} == 0 && $_->{name} eq "thread_name" } @e')"
 check "the trace file: the exec's loader is named, and ends before the program starts" "exec of trace-probe yes" \
@@ -195,7 +197,7 @@ check "a ring QNX can't allocate: nothing left in the VM" "" "$(vm_left)"
 trace --timeout 6 -o hang.json "$probe" hang
 check "a timeout: 124, with a trace" "124 yes" "$status $(query "$result" 'defined $t->{path} ? "yes" : "no"')"
 check "a timeout: main blocked on the mutex for the rest of the run" "MUTEX 10 yes" \
-  "$(query "$out/hang.json" 'my ($m) = grep { $_->{name} eq "thread_name" && $_->{args}{name} =~ /^main-hang / } @e; my ($s) = sort { $b->{dur} <=> $a->{dur} } grep { $_->{ph} eq "X" && $_->{cat} eq "state" && $_->{pid} == $m->{pid} && $_->{tid} == $m->{tid} } @e; "$s->{name} " . ($s->{dur} > 4e6 ? "yes" : "no: $s->{dur}")')"
+  "$(query "$out/hang.json" 'my ($m) = grep { $_->{name} eq "thread_name" && $_->{args}{name} =~ /^main-hang\b/ } @e; my ($s) = sort { $b->{dur} <=> $a->{dur} } grep { $_->{ph} eq "X" && $_->{cat} eq "state" && $_->{pid} == $m->{pid} && $_->{tid} == $m->{tid} } @e; "$s->{name} " . ($s->{dur} > 4e6 ? "yes" : "no: $s->{dur}")')"
 check "a timeout: the summary is about the program, main longest in MUTEX" "trace-probe MUTEX" \
   "$(query "$result" 'my $p = $t->{process}; ref $p ? "$p->{name} " . (thread("main-hang") // {})->{longest_blocked}{state} : "null"')"
 check "a timeout: nothing left in the VM" "" "$(vm_left)"

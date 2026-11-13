@@ -698,10 +698,17 @@ qnx-mac: QEMU emulates the CPU: the trace shows order and priorities, not real-t
 menu on the left (or drag the file onto the page) and pick `app-trace.json`. The file is read in your
 browser and isn't uploaded. Each QNX process is a group of tracks, the program's first, one track per
 thread named as the thread named itself (`pthread_setname_np`); a **CPUs** group shows which thread
-ran on each CPU. A short process named **exec of** your program is QNX's loader for the program's
-`exec`, which QNX doesn't name. Click a slice to see its CPU and priority; `W`/`S` zoom, `A`/`D` pan. A slice named
-`MUTEX 30` is a thread of priority 30 blocked on a mutex; a thread whose `RUNNING` slices change
-priority, from `RUNNING 10` to `RUNNING 30`, inherited a higher priority, through a mutex or a message.
+ran on each CPU. Perfetto puts the process id after a process's name, and a number after a thread's:
+its thread id, except for thread 1, which Perfetto numbers with the process id, and a thread that got
+the id of one that had ended; those say `(tid N)` in their name. A short process named **exec of**
+your program is QNX's loader for the program's `exec`, which QNX doesn't name. Click a slice to see
+its arguments: its `priority`, and `cpu`, the CPU that logged the change of state (the one the thread
+runs on for a `RUNNING` slice; for another state, the CPU that blocked or woke it). `W`/`S` zoom,
+`A`/`D` pan. A slice named `MUTEX 30` is a thread of priority 30 blocked on a mutex; a thread whose
+`RUNNING` slices change priority, from `RUNNING 10` to `RUNNING 30`, inherited a higher priority,
+through a mutex or a message. A new thread first runs at its creator's priority, until it sets its
+own: `low-10` created by a thread of priority 40 has a `RUNNING 40` slice before its `RUNNING 10`
+ones, which isn't inheritance.
 
 **What the times mean.** QEMU emulates the CPU, so a trace in the VM shows the order of events and what
 caused what: which thread ran, blocked or waited, on which CPU, at which priority, priority
@@ -758,7 +765,8 @@ thread has ended, so a program that creates and joins threads one after another 
 with the same `tid`, each with its own name and times, and the trace shows each on a track of its
 own. `seconds` per state is time in QEMU's emulated clock; `longest_blocked` is the longest single stretch
 in a state other than `RUNNING` (a `READY` one means the thread could run but higher priorities held
-the CPUs). `priorities` includes inherited ones. `messages_sent` counts every message the process
+the CPUs). `priorities` includes inherited ones, and the creator's priority, at which a new thread
+starts until it sets its own. `messages_sent` counts every message the process
 sent, the C library's to QNX's servers included. `user_events` keeps the first 200, each with its
 `text` when it holds one and its words as `values` (`trace_logi`'s two numbers; QNX's tools can't
 always tell a short string from numbers, so both are given). `text` is rebuilt from the words as

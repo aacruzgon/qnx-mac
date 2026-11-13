@@ -126,7 +126,8 @@ pub struct TraceThread {
     pub tid: u64,
     /// Its name (`pthread_setname_np`), if it has one.
     pub name: Option<String>,
-    /// The priorities it ran or waited at, inherited ones included (empty in fast mode).
+    /// The priorities it ran or waited at, inherited ones included, and its creator's, at which it
+    /// starts until it sets its own (empty in fast mode).
     pub priorities: Vec<i64>,
     /// Seconds in each state: `RUNNING`, `READY` (could run, but the CPUs were taken), `MUTEX`,
     /// `SEND`, `REPLY`, `RECEIVE`, `NANOSLEEP`, `CONDVAR`, `JOIN` and the others.
@@ -489,7 +490,7 @@ mod tests {
     }
 
     const EVENTS: &[&str] = &[
-        r#"{"ph":"M","pid":8,"tid":2,"name":"thread_name","args":{"name":"high-30 (2)","tid":2}}"#,
+        r#"{"ph":"M","pid":8,"tid":2,"name":"thread_name","args":{"name":"high-30","tid":2}}"#,
         r#"{"ph":"X","pid":8,"tid":2,"ts":300.000,"dur":100.000,"name":"MUTEX 30","cat":"state","args":{"cpu":0,"priority":30}}"#,
         r#"{"ph":"X","pid":8,"tid":1,"ts":100.000,"dur":50.000,"name":"RUNNING 10","cat":"state","args":{"cpu":1,"priority":10}}"#,
         r#"{"ph":"i","s":"t","pid":8,"tid":1,"ts":120.000,"name":"user 1: hello","cat":"user","args":{"STR":"hello"}}"#,
@@ -516,7 +517,7 @@ mod tests {
         assert_eq!(result.omitted, 0);
         assert_eq!(result.trace_seconds, Some(0.5));
         let mutex = &result.slices[3];
-        assert_eq!(mutex.thread.as_deref(), Some("high-30 (2)"));
+        assert_eq!(mutex.thread.as_deref(), Some("high-30"));
         assert_eq!((mutex.start_seconds, mutex.seconds), (0.0003, Some(0.0001)));
         assert_eq!(mutex.args["priority"], 30);
         assert_eq!(result.slices[2].seconds, None);
@@ -557,7 +558,7 @@ mod tests {
         let mut events = EVENTS.to_vec();
         events.insert(
             0,
-            r#"{"ph":"M","pid":8,"tid":1000002,"name":"thread_name","args":{"name":"second (2)","tid":2}}"#,
+            r#"{"ph":"M","pid":8,"tid":1000002,"name":"thread_name","args":{"name":"second (tid 2)","tid":2}}"#,
         );
         events.push(
             r#"{"ph":"X","pid":8,"tid":1000002,"ts":500.000,"dur":10.000,"name":"RUNNING 10","cat":"state","args":{"cpu":0,"priority":10}}"#,
@@ -578,8 +579,8 @@ mod tests {
         assert_eq!(
             found,
             [
-                (2, 2, Some("high-30 (2)")),
-                (2, 1_000_002, Some("second (2)"))
+                (2, 2, Some("high-30")),
+                (2, 1_000_002, Some("second (tid 2)"))
             ]
         );
     }

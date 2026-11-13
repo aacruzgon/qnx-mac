@@ -305,7 +305,8 @@ The result is `run`'s, plus `trace`. Read `trace.process.threads`: for each thre
 `pthread_setname_np` set it), `seconds` per state (`RUNNING`; `READY` means it could run but higher
 priorities held the CPUs; `MUTEX`, `CONDVAR`, `SEND`, `REPLY`, `RECEIVE`, `NANOSLEEP`, `JOIN` say what it
 waited on), `priorities` (inherited ones included: a thread that ran at a priority above its own got
-it through a mutex or a message), and `longest_blocked`. A thread id QNX reused for a later thread (created after an earlier one ended)
+it through a mutex or a message; a new thread also starts at its creator's priority until it sets
+its own, so that one isn't inheritance), and `longest_blocked`. A thread id QNX reused for a later thread (created after an earlier one ended)
 appears once per thread. `user_events` holds the program's own
 `trace_logf()`/`trace_logi()` markers (`<sys/trace.h>`) with their times: add some around the code in
 question. A hung program still gets its trace at the timeout (exit 124), ending where it was stuck.

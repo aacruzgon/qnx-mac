@@ -599,10 +599,10 @@ async fn a_trace_is_a_job_and_its_file_can_be_queried() {
     let later = &high_content["slices"][6];
     assert_eq!(
         (&later["tid"], &later["track"], &later["thread"]),
-        (&json!(3), &json!(1_000_003), &json!("shortlived (3)"))
+        (&json!(3), &json!(1_000_003), &json!("shortlived (tid 3)"))
     );
     let mutex = &content(&high)["slices"][2];
-    assert_eq!(mutex["thread"], "high-30 (3)");
+    assert_eq!(mutex["thread"], "high-30");
     assert_eq!(mutex["seconds"], 0.000769);
     assert_eq!(mutex["kind"], "state");
     assert_eq!(content(&high)["timing"], "emulated");

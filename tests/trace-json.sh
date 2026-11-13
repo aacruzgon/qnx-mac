@@ -82,16 +82,16 @@ check "CPU 0 is idle while main waits for its reply" "" \
   "$(query "$trace" 'map { $_->{name} } grep { $_->{ph} eq "X" && $_->{cat} eq "cpu" && $_->{tid} == 1 && $_->{args}{pid} == 8200 && $_->{args}{tid} == 1 && $_->{ts} < 0x504 && $_->{ts} + $_->{dur} > 0x504 } @e')"
 
 # Names: the program's last one (after exec), and a thread name with spaces.
-check "the program's process name" "probe (8200)" \
+check "the program's process name, without a pid (Perfetto adds it)" "probe" \
   "$(query "$trace" 'map { $_->{args}{name} } grep { $_->{ph} eq "M" && $_->{name} eq "process_name" && $_->{pid} == 8200 } @e')"
 check "the program's process comes first" "-2" \
   "$(query "$trace" 'map { $_->{args}{sort_index} } grep { $_->{ph} eq "M" && $_->{name} eq "process_sort_index" && $_->{pid} == 8200 } @e')"
-check "a thread name with a space, and an unnamed reused thread's name" "io-sock main (1):1|tid 2 (2):2" \
+check "a thread name with a space, and an unnamed reused thread's name" "io-sock main (tid 1):1|thread (tid 2):2" \
   "$(query "$trace" 'join "|", map { "$_->{args}{name}:$_->{args}{tid}" } grep { $_->{ph} eq "M" && $_->{name} eq "thread_name" && $_->{pid} == 300 } @e')"
 check "the names come before the events" "yes" \
   "$(query "$trace" 'my ($m) = grep { $e[$_]{name} eq "thread_name" && $e[$_]{pid} == 8200 } 0 .. $#e; my ($x) = grep { $e[$_]{ph} eq "X" } 0 .. $#e; $m < $x ? "yes" : "no"')"
-check "the program's threads are named" "main (1),low-10 (2),high-30 (3),server-25 (4),shortlived (3)" \
-  "$(query "$trace" 'map { $_->{args}{name} } sort { $a->{tid} <=> $b->{tid} } grep { $_->{ph} eq "M" && $_->{name} eq "thread_name" && $_->{pid} == 8200 } @e')"
+check "the program's threads are named; thread 1's track is the process id's" "low-10:2,high-30:3,server-25:4,main (tid 1):8200,shortlived (tid 3):1000003" \
+  "$(query "$trace" 'map { "$_->{args}{name}:$_->{tid}" } sort { $a->{tid} <=> $b->{tid} } grep { $_->{ph} eq "M" && $_->{name} eq "thread_name" && $_->{pid} == 8200 } @e')"
 
 # QNX reuses a thread id once its thread has ended: a later thread with tid 3 has a track of its own.
 check "a reused thread id: the later thread's track" "1000003" \
@@ -103,7 +103,7 @@ check "a reused thread id: the CPU's slice names the later thread" "probe/shortl
 
 # The loader of the program's exec: a process QNX names nowhere, named after the program, whose
 # thread and CPU time end where the process does.
-check "the exec loader is named after the program" "exec of probe (8201)" \
+check "the exec loader is named after the program" "exec of probe" \
   "$(query "$trace" 'map { $_->{args}{name} } grep { $_->{ph} eq "M" && $_->{name} eq "process_name" && $_->{pid} == 8201 } @e')"
 check "the exec loader's states end with it" "READY 10:289:1|RUNNING 10:290:19" \
   "$(query "$trace" 'join "|", map { "$_->{name}:$_->{ts}:$_->{dur}" } grep { $_->{ph} eq "X" && $_->{pid} == 8201 } @e')"
@@ -111,24 +111,24 @@ check "the exec loader's time on CPU 1 ends with it" "exec of probe/tid 1:290:19
   "$(query "$trace" 'map { "$_->{name}:$_->{ts}:$_->{dur}" } grep { $_->{ph} eq "X" && $_->{cat} eq "cpu" && $_->{args}{pid} == 8201 } @e')"
 
 # Messages: a flow from the sender to the receiver, and from the replier back to the sender.
-check "the message's flow" "s:8200:1:1281,f:300:1:1286" \
+check "the message's flow" "s:8200:8200:1281,f:300:300:1286" \
   "$(query "$trace" 'map { "$_->{ph}:$_->{pid}:$_->{tid}:$_->{ts}" } grep { $_->{ph} =~ /^[sf]$/ && $_->{name} eq "message" } @e')"
-check "the reply's flow" "s:300:1:1409,f:8200:1:1409" \
+check "the reply's flow" "s:300:300:1409,f:8200:8200:1409" \
   "$(query "$trace" 'map { "$_->{ph}:$_->{pid}:$_->{tid}:$_->{ts}" } grep { $_->{ph} =~ /^[sf]$/ && $_->{name} eq "reply" } @e')"
 check "the flow's end binds to the enclosing slice" "e,e" "$(query "$trace" 'map { $_->{bp} } grep { $_->{ph} eq "f" } @e')"
 
 # Instants: the pulse, the interrupt, user events, kernel calls and the failed one.
 check "the pulse received by server-25" "rec_pulse:8200:4" \
   "$(query "$trace" 'map { "$_->{name}:$_->{pid}:$_->{tid}" } grep { $_->{ph} eq "i" && $_->{name} eq "rec_pulse" } @e')"
-check "the timer's pulse sent, on the thread that ran" "snd_pulse_exe:8200:1" \
+check "the timer's pulse sent, on the thread that ran" "snd_pulse_exe:8200:8200" \
   "$(query "$trace" 'map { "$_->{name}:$_->{pid}:$_->{tid}" } grep { $_->{ph} eq "i" && $_->{name} eq "snd_pulse_exe" } @e')"
 check "the interrupt, on CPU 0's track" "interrupt 27:0:1" \
   "$(query "$trace" 'map { "$_->{name}:$_->{pid}:$_->{tid}" } grep { $_->{ph} eq "i" && $_->{cat} eq "interrupt" } @e')"
 check "user events with their strings or numbers" "user 0: probe: start|user 1: low: has the lock|user 2: low: releasing|user 3: 7, 42" \
   "$(query "$trace" 'join "|", map { $_->{name} } grep { $_->{cat} eq "user" } @e')"
-check "kernel calls on the thread that made them" "THREAD_CREATE:8200:1,SYNC_MUTEX_LOCK:8200:2,SYNC_MUTEX_LOCK:8200:3" \
+check "kernel calls on the thread that made them" "THREAD_CREATE:8200:8200,SYNC_MUTEX_LOCK:8200:2,SYNC_MUTEX_LOCK:8200:3" \
   "$(query "$trace" 'my @k = map { "$_->{name}:$_->{pid}:$_->{tid}" } grep { $_->{cat} eq "kernel" } @e; @k[0..2]')"
-check "a failed kernel call" "CONNECT_ATTACH failed: errno 3:8200:1" \
+check "a failed kernel call" "CONNECT_ATTACH failed: errno 3:8200:8200" \
   "$(query "$trace" 'map { "$_->{name}:$_->{pid}:$_->{tid}" } grep { $_->{cat} eq "kernel" && $_->{name} =~ /failed/ } @e')"
 check "kernel calls, and an exit instant only for the failed one" 10 "$(query "$trace" 'scalar grep { $_->{cat} eq "kernel" } @e')"
 
@@ -244,7 +244,7 @@ check "strings: quotes, a tab and a newline, a field-like string; a control char
   "$(query "$out/strings.summary.json" 'JSON::PP->new->encode([map { $_->{text} } @{$j->{user_events}}[4 .. 7]])')"
 check "strings: a field-like string adds no fields to the event" "d0 d1 d2 d3 d4 d5 text" \
   "$(query "$out/strings.json" 'map { join " ", sort keys %{$_->{args}} } grep { $_->{cat} eq "user" && $_->{name} =~ /^user 22:/ } @e')"
-check "strings: a thread named like fields names itself, not pid 1's thread 1" "evil pid:1 tid:1 (4)|idle_cpu_0 (1)" \
+check "strings: a thread named like fields names itself, not pid 1's thread 1" "evil pid:1 tid:1|idle_cpu_0" \
   "$(query "$out/strings.json" 'join "|", map { $_->{args}{name} } grep { $_->{ph} eq "M" && $_->{name} eq "thread_name" && (($_->{pid} == 8200 && $_->{tid} == 4) || ($_->{pid} == 1 && $_->{tid} == 1)) } sort { $b->{pid} <=> $a->{pid} } @e')"
 check "strings: the trace is valid JSON" yes "$(query "$out/strings.json" '@e ? "yes" : "no"')"
 

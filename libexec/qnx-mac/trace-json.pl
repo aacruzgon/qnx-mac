@@ -138,6 +138,9 @@ sub user_string {
 # is the new thread's; and a dying thread logs THDEAD, runs, and logs THDEAD again, so its end can't
 # be told from its events. Both passes go through the same events in the same order, so they give the
 # same ids. A thread is known by "pid:track" from here on; %tid_of gives its thread id on QNX.
+# Thread 1's track id is the process id: Perfetto gives every process a main thread whose id is the
+# process's, which would otherwise show as an extra thread with no name. A later thread's track id is
+# never the process id either.
 # Usage: thread_track <pid> <tid> <state: CREATE, READY, ..., or NAME>; returns the thread's track,
 # and whether the READY just before was moved to a new thread.
 my (%seen, %track, %reused, %tid_of, %last_state, %seen_before_ready);
@@ -148,7 +151,9 @@ sub thread_track {
     if ($st eq 'CREATE') {
         my $ready = ($last_state{$key} // '') eq 'READY';
         if ($ready ? $seen_before_ready{$key} : $seen{$key}) {
-            $track{$key} = $tid + $LIFETIME * ++$reused{$key};
+            my $track;
+            do { $track = $tid + $LIFETIME * ++$reused{$key} } while $track == $pid;
+            $track{$key} = $track;
             $took_ready = $ready;
         }
     } elsif ($st eq 'READY') {
@@ -156,12 +161,14 @@ sub thread_track {
     }
     $seen{$key} = 1;
     $last_state{$key} = $st;
-    my $track = $track{$key} // $tid;
+    my $track = $track{$key} // first_track($pid, $tid);
     $tid_of{"$pid:$track"} //= $tid;
     return ($track, $took_ready);
 }
+# A thread id's first track.
+sub first_track { my ($pid, $tid) = @_; return $tid == 1 && $pid > 0 ? $pid : $tid }
 # The track of a thread an event names (a reply's receiver), without starting a life.
-sub track_of { return $track{"$_[0]:$_[1]"} // $_[1] }
+sub track_of { return $track{"$_[0]:$_[1]"} // first_track($_[0], $_[1]) }
 
 # A THREAD event's thread: its process id, thread id and state, or nothing for one that isn't.
 sub thread_event {
@@ -247,17 +254,18 @@ sub emit {
 
 # The processes' and threads' names come first, so that a reader of the file (qnx_trace_query) knows
 # each track's thread id before its events. Perfetto shows a process and a thread with the names
-# given here. A thread whose track id isn't its thread id (a reused one) gets a name in any case,
-# which says its thread id.
+# given here, followed by the process id or the track id. A thread whose track id isn't its thread id
+# (thread 1, and a reused id) says its thread id in its name, and gets a name in any case.
 for my $pid (sort { $a <=> $b } grep { defined short_name($_) } keys %proc_name, grep { !defined $proc_name{$_} } keys %created) {
-    emit(sprintf '{"ph":"M","pid":%d,"name":"process_name","args":{"name":%s}}', $pid, json_string(short_name($pid) . " ($pid)"));
+    emit(sprintf '{"ph":"M","pid":%d,"name":"process_name","args":{"name":%s}}', $pid, json_string(short_name($pid)));
 }
 for my $key (sort { my @x = split /:/, $a; my @y = split /:/, $b; $x[0] <=> $y[0] || $x[1] <=> $y[1] } keys %tid_of) {
     my ($pid, $track) = split /:/, $key;
     my $tid = $tid_of{$key};
     next unless defined $thread_name{$key} || $track != $tid;
+    my $name = $track == $tid ? $thread_name{$key} : ($thread_name{$key} // 'thread') . " (tid $tid)";
     emit(sprintf '{"ph":"M","pid":%d,"tid":%d,"name":"thread_name","args":{"name":%s,"tid":%d}}', $pid, $track,
-        json_string(($thread_name{$key} // "tid $tid") . " ($tid)"), $tid);
+        json_string($name), $tid);
 }
 
 my ($first, $last);

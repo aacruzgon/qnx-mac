@@ -433,6 +433,11 @@ kernel calls included, and the trace in the current directory (no store, no list
 - **traceprinter's container** is named `<run token>-traceprinter`: killing docker's client (at an
   interrupt, or a timeout while it decodes) leaves the container running, so qnx-mac `docker kill`s
   it by name [tested: before, it ran 8 to 10 seconds after the run had exited 130].
+- **Names in Perfetto.** Perfetto shows a process's id after its name and a track's id after a
+  thread's, so the names carry no ids of their own. Perfetto also gives every process a main thread
+  whose id is the process's (in its JSON importer, creating a process creates that thread), which
+  showed as an extra thread with no name; thread 1's track id is therefore the process id, and its
+  name says `(tid 1)`, as does a reused thread's.
 - **Strings and names as traceprinter prints them** [tested, `trace-probe strings`]: a user
   event's words come last on its line, zero-padded to an even count; `STR:"..."` comes before them,
   only for some strings (not for UTF-8, a tab or a newline), with quotes unescaped; a thread's name
