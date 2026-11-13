@@ -394,7 +394,10 @@ if ($editor) {
   my $program = $manifest->{programs} && @{$manifest->{programs}} ? substitute($manifest->{programs}[0]) : $name;
   my @command = ($qnx_mac, 'editor', '--vscode', ($zed ? '--zed' : ()), '--program', "build/$program", '--', $absolute);
   my ($status, $output) = capture(@command);
-  @editor_notes = grep { !/\Aqnx-mac: (wrote |.* is up to date)/ } split /\n/, $output;
+  # Its lines about the project's own files are summed up below; the rest pass through, among them
+  # the one that says it wrote the target files' .clangd, which is outside the project.
+  @editor_notes = grep { !/\Aqnx-mac: (wrote |.* is up to date)\Q$absolute\E\// && !/\Aqnx-mac: \Q$absolute\E\/.* is up to date/ }
+    split /\n/, $output;
   $editor{clangd} = first_line("$directory/.clangd") =~ /\A# Written by qnx-mac editor/ ? 1 : 0;
   $editor{vscode} = first_line("$directory/.vscode/settings.json") =~ m{\A// Written by qnx-mac editor --vscode} ? 1 : 0;
   $editor{zed} = first_line("$directory/.zed/debug.json") =~ m{\A// Written by qnx-mac editor --zed} ? 1 : 0;
