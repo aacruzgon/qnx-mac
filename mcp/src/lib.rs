@@ -27,4 +27,5 @@ pub mod schema;
 pub mod serial;
 pub mod server;
 pub mod tools;
+pub mod trace;
 pub mod truncate;

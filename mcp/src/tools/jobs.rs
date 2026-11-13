@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 use super::build::BuildResult;
 use super::cargo::CargoResult;
 use super::run::RunResult;
+use super::trace::TraceResult;
 use super::vm::VmStartResult;
 use super::{JobReply, advice, default_wait, in_range};
 use crate::ids::JobId;
@@ -36,6 +37,8 @@ pub enum JobResult {
     Cargo(CargoResult),
     /// A serial recording's result (`kind` is `serial_record`).
     SerialRecord(crate::serial::SerialReply<crate::serial::SerialRecorded>),
+    /// A trace's result (`kind` is `trace`).
+    Trace(Box<TraceResult>),
 }
 
 /// A job's result for the model, and whether qnx-mac failed to carry it out.
@@ -83,6 +86,24 @@ pub fn present(view: &JobView) -> (Option<JobResult>, Option<String>, Outcome) {
                     report,
                     view.output_limit,
                 ))),
+                None,
+                if failed {
+                    Outcome::Failed
+                } else {
+                    Outcome::Done
+                },
+            )
+        }
+        Ok(JobReport::Trace(report)) => {
+            // 125 and 126: the VM went away, or qnx-mac couldn't make the trace (refused before the
+            // program started, or the program ran but its trace failed). Anything else is the
+            // program's own status, with its trace.
+            let failed = matches!(report.run.exit_code, 125 | 126);
+            (
+                Some(JobResult::Trace(Box::new(TraceResult::new(
+                    report,
+                    view.output_limit,
+                )))),
                 None,
                 if failed {
                     Outcome::Failed
@@ -168,8 +189,8 @@ async fn wait_with_progress(
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JobWaitParams {
-    /// The job id that `qnx_run`, `qnx_build`, `qnx_vm_start`, `qnx_cargo_build`, `qnx_cargo_test` or `qnx_serial_record`
-    /// returned.
+    /// The job id that `qnx_run`, `qnx_trace`, `qnx_build`, `qnx_vm_start`, `qnx_cargo_build`,
+    /// `qnx_cargo_test` or `qnx_serial_record` returned.
     pub job: JobId,
     /// How long to wait for it to finish before returning it still running (1 to 45).
     #[serde(default = "default_wait")]
@@ -181,14 +202,14 @@ pub struct JobWaitParams {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JobCancelParams {
-    /// The job id that `qnx_run`, `qnx_build`, `qnx_vm_start`, `qnx_cargo_build`, `qnx_cargo_test` or `qnx_serial_record`
-    /// returned.
+    /// The job id that `qnx_run`, `qnx_trace`, `qnx_build`, `qnx_vm_start`, `qnx_cargo_build`,
+    /// `qnx_cargo_test` or `qnx_serial_record` returned.
     pub job: JobId,
 }
 
 #[tool_router(router = job_tools, vis = "pub(crate)")]
 impl Server {
-    /// Waits for a job from `qnx_run`, `qnx_build`, `qnx_vm_start`, `qnx_cargo_build` or `qnx_cargo_test`,
+    /// Waits for a job from `qnx_run`, `qnx_trace`, `qnx_build`, `qnx_vm_start`, `qnx_cargo_build` or `qnx_cargo_test`,
     /// for up to `wait_seconds`, and returns
     /// it: its result once state is finished, or state running, in which case call `qnx_job_wait`
     /// again. Waiting changes nothing about the job; to stop it, use `qnx_job_cancel`.

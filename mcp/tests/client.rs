@@ -157,7 +157,7 @@ async fn tools_are_listed_in_both_eras_with_schemas_and_annotations() {
         launch.era = era;
         let server = Server::start(launch).await;
         let tools = server.client.list_all_tools().await.unwrap();
-        assert_eq!(tools.len(), 26, "{era:?}");
+        assert_eq!(tools.len(), 28, "{era:?}");
         for tool in &tools {
             assert!(tool.output_schema.is_some(), "{}", tool.name);
             assert_eq!(
@@ -214,7 +214,7 @@ async fn opt_in_tools_need_their_flags() {
         .into_iter()
         .map(|t| t.name.into_owned())
         .collect();
-    assert_eq!(names.len(), 28);
+    assert_eq!(names.len(), 30);
     assert!(names.contains(&"qnx_vm_shell".into()) && names.contains(&"qnx_debug_console".into()));
     assert!(!names.iter().any(|name| name.starts_with("qnx_serial_")));
     server.close().await;
@@ -462,6 +462,209 @@ async fn run_output_is_cut_and_counted() {
         is_error(&refused) && text(&refused).contains("max_output_bytes"),
         "{}",
         text(&refused)
+    );
+    server.close().await;
+}
+
+// ------------------------------------------------------------------------------------------ traces
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trace_is_a_job_and_its_file_can_be_queried() {
+    let fixture = fixture();
+    let server = fixture.start(&[], &[]).await;
+    // Only the persistent VM records traces.
+    let no_vm = server.call("qnx_trace", json!({"program": "prog"})).await;
+    assert!(
+        is_error(&no_vm) && text(&no_vm).contains("qnx_vm_start"),
+        "{}",
+        text(&no_vm)
+    );
+    fixture.vm_up();
+    for (params, why) in [
+        (json!({}), "a program, or seconds alone"),
+        (json!({"seconds": 0.05}), "seconds below 0.1"),
+        (json!({"seconds": 601}), "seconds above 600"),
+        (json!({"program": "prog", "max_mb": 0}), "max_mb 0"),
+        (
+            json!({"program": "prog", "max_mb": 513}),
+            "max_mb above 512",
+        ),
+        (
+            json!({"seconds": 1, "args": ["x"]}),
+            "args without a program",
+        ),
+        (
+            json!({"program": "prog", "output": "/tmp/t.json"}),
+            "an output outside the roots",
+        ),
+        (
+            json!({"program": "prog", "output": "."}),
+            "a directory as the output",
+        ),
+        (
+            json!({"program": "prog", "bogus": 1}),
+            "an unknown parameter",
+        ),
+    ] {
+        let refused = server.call("qnx_trace", params).await;
+        assert!(is_error(&refused), "{why} was taken: {}", text(&refused));
+    }
+
+    let traced = server
+        .call(
+            "qnx_trace",
+            json!({"program": "prog", "args": ["a b"], "fast": true, "interrupts": false}),
+        )
+        .await;
+    assert!(!is_error(&traced), "{}", text(&traced));
+    let reply = content(&traced);
+    assert_eq!(reply["kind"], "trace", "{reply}");
+    assert_eq!(reply["state"], "finished", "{reply}");
+    let result = &reply["result"];
+    assert_eq!(result["exit_code"], 0);
+    assert_eq!(result["stdout"], "hello from QNX\n[a b]\n");
+    let trace = &result["trace"];
+    let path = fixture.root.join("prog-trace.json");
+    assert_eq!(
+        trace["path"],
+        path.display().to_string(),
+        "next to the program"
+    );
+    assert_eq!(trace["timing"], "emulated");
+    assert_eq!(trace["process"]["name"], "probe");
+    assert_eq!(
+        trace["process"]["threads"][2]["longest_blocked"]["state"],
+        "MUTEX"
+    );
+    assert_eq!(trace["user_events"][0]["text"], "probe: start");
+    let call = fixture
+        .calls()
+        .into_iter()
+        .find(|call| call[0] == "trace")
+        .unwrap();
+    assert_eq!(
+        &call[1..12],
+        [
+            "--json",
+            "--timeout",
+            "300",
+            "--max-output",
+            "16384",
+            "--max-mb",
+            "64",
+            "--output",
+            &path.display().to_string(),
+            "--fast",
+            "--no-interrupts"
+        ]
+    );
+    assert_eq!(call.last().unwrap(), "a b");
+
+    // The query reads the file: a thread's states, a window, kinds, the limit.
+    let path = path.display().to_string();
+    let high = server
+        .call(
+            "qnx_trace_query",
+            json!({"trace": path, "pid": 8200, "tid": 3, "kinds": ["state"]}),
+        )
+        .await;
+    assert!(!is_error(&high), "{}", text(&high));
+    let high_content = content(&high);
+    let names: Vec<&str> = high_content["slices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|slice| slice["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "READY 30",
+            "RUNNING 30",
+            "MUTEX 30",
+            "READY 30",
+            "RUNNING 30"
+        ]
+    );
+    let mutex = &content(&high)["slices"][2];
+    assert_eq!(mutex["thread"], "high-30 (3)");
+    assert_eq!(mutex["seconds"], 0.000769);
+    assert_eq!(mutex["kind"], "state");
+    assert_eq!(content(&high)["timing"], "emulated");
+    let window = server
+        .call(
+            "qnx_trace_query",
+            json!({"trace": path, "kinds": ["user"], "from_seconds": 0.0005, "to_seconds": 0.0018}),
+        )
+        .await;
+    let window_content = content(&window);
+    let users: Vec<&str> = window_content["slices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|slice| slice["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        users,
+        [
+            "user 1: low: has the lock",
+            "user 2: low: releasing",
+            "user 3: 7, 42"
+        ]
+    );
+    let limited = server
+        .call("qnx_trace_query", json!({"trace": path, "max_slices": 3}))
+        .await;
+    assert_eq!(content(&limited)["slices"].as_array().unwrap().len(), 3);
+    assert!(content(&limited)["omitted"].as_u64().unwrap() > 50);
+    for (params, why) in [
+        (json!({"trace": path, "tid": 3}), "tid without pid"),
+        (
+            json!({"trace": path, "max_slices": 501}),
+            "more than 500 slices",
+        ),
+        (
+            json!({"trace": path, "kinds": ["bogus"]}),
+            "an unknown kind",
+        ),
+        (json!({"trace": "/etc/hosts"}), "a file outside the roots"),
+        (json!({"trace": "threads.cpp"}), "a file that isn't a trace"),
+    ] {
+        let refused = server.call("qnx_trace_query", params).await;
+        assert!(is_error(&refused), "{why} was taken: {}", text(&refused));
+    }
+
+    // The whole system, for seconds.
+    let system = server.call("qnx_trace", json!({"seconds": 1.5})).await;
+    let result = &content(&system)["result"];
+    assert!(result["trace"]["process"].is_null(), "{result}");
+    assert_eq!(result["trace"]["processes"][0]["name"], "probe");
+    assert_eq!(
+        result["trace"]["path"],
+        fixture.root.join("qnx-trace.json").display().to_string()
+    );
+    let call = fixture
+        .calls()
+        .into_iter()
+        .rfind(|call| call[0] == "trace")
+        .unwrap();
+    assert!(
+        call.windows(2).any(|pair| pair == ["--seconds", "1.5"]),
+        "{call:?}"
+    );
+
+    // Another tracelogger in the VM: qnx-mac's refusal is the result, a failed call.
+    server.close().await;
+    let server = fixture.start(&[], &[("FAKE_TRACE", "busy")]).await;
+    let busy = server.call("qnx_trace", json!({"program": "prog"})).await;
+    assert!(is_error(&busy), "{}", text(&busy));
+    assert_eq!(content(&busy)["result"]["exit_code"], 126);
+    assert!(content(&busy)["result"]["trace"].is_null());
+    assert!(
+        content(&busy)["result"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("only one trace")
     );
     server.close().await;
 }
@@ -1042,7 +1245,7 @@ async fn serial_tools_are_listed_only_with_allow_serial() {
         .into_iter()
         .map(|t| t.name.into_owned())
         .collect();
-    assert_eq!(names.len(), 34, "{names:?}");
+    assert_eq!(names.len(), 36, "{names:?}");
     assert_eq!(
         names
             .iter()
@@ -2526,7 +2729,7 @@ async fn claude_desktop_starts_what_install_writes() {
             started.elapsed() < Duration::from_secs(5),
             "start-up is fast"
         );
-        assert_eq!(server.client.list_all_tools().await.unwrap().len(), 26);
+        assert_eq!(server.client.list_all_tools().await.unwrap().len(), 28);
         let doctor = server.call("qnx_doctor", json!({})).await;
         let checks = content(&doctor)["checks"].clone();
         let roots = checks

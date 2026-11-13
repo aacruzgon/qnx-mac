@@ -179,3 +179,18 @@ pub const SESSION_IDS_KEPT: usize = 1024;
 
 /// How long the server's shutdown waits for its children.
 pub const SHUTDOWN_BUDGET: Duration = Duration::from_secs(10);
+
+/// `qnx_trace`'s `max_mb` when it isn't given: qnx-mac trace's own default.
+pub const TRACE_MAX_MB_DEFAULT: u64 = 64;
+
+/// The most `max_mb` a trace may take: QNX holds the raw trace in the VM's RAM (1 GB).
+pub const TRACE_MAX_MB_MAX: u64 = 512;
+
+/// The longest `seconds` a trace may record.
+pub const TRACE_SECONDS_MAX: f64 = 600.0;
+
+/// The slices `qnx_trace_query` returns when `max_slices` isn't given.
+pub const TRACE_QUERY_SLICES_DEFAULT: u64 = 200;
+
+/// The most slices `qnx_trace_query` returns.
+pub const TRACE_QUERY_SLICES_MAX: u64 = 500;

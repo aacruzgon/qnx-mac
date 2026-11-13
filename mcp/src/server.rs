@@ -110,6 +110,7 @@ impl Server {
             + Self::vm_tools()
             + Self::build_tools()
             + Self::run_tools()
+            + Self::trace_tools()
             + Self::cargo_tools()
             + Self::job_tools()
             + Self::debug_tools()
@@ -540,15 +541,15 @@ mod tests {
             assert!(all.contains(&tool.to_owned()));
             assert!(!default.contains(&tool.to_owned()));
         }
-        // The design's counts: 26 by default, 36 with the opt-in tools (two, and eight serial ones).
-        assert_eq!((default.len(), all.len()), (26, 36));
+        // The design's counts: 28 by default, 38 with the opt-in tools (two, and eight serial ones).
+        assert_eq!((default.len(), all.len()), (28, 38));
         let serial_only: Vec<String> =
             Server::new(context(OptIn::Disabled, OptIn::Disabled, OptIn::Enabled))
                 .tools()
                 .into_iter()
                 .map(|t| t.name.into_owned())
                 .collect();
-        assert_eq!(serial_only.len(), 34);
+        assert_eq!(serial_only.len(), 36);
         assert!(
             SERIAL_TOOLS
                 .iter()

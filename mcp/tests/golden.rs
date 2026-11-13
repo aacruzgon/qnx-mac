@@ -19,6 +19,7 @@ use qnx_mac_mcp::serial::{
     self as serial_json, SerialAttached, SerialDetached, SerialInfo, SerialList, SerialRecorded,
     SerialReplay, SerialReset, SerialStep,
 };
+use qnx_mac_mcp::trace::TraceReport;
 use serde_json::Value;
 
 /// Every key path in `golden` that `parsed` lacks.
@@ -55,6 +56,10 @@ fn reserialized(name: &str, bytes: &[u8]) -> Value {
     } else if name.starts_with("run-") {
         to_value(serde_json::to_value(
             cli::parse::<RunReport>("run", bytes).unwrap(),
+        ))
+    } else if name.starts_with("trace-") {
+        to_value(serde_json::to_value(
+            cli::parse::<TraceReport>("trace", bytes).unwrap(),
         ))
     } else if name.starts_with("cargo-") {
         to_value(serde_json::to_value(
@@ -145,6 +150,10 @@ fn the_types_read_every_golden_and_keep_every_field() {
         "cargo-",
         "run-one-shot-",
         "run-persistent-",
+        "trace-program",
+        "trace-system",
+        "trace-timeout",
+        "trace-refused",
         "vm-start",
         "vm-status-",
         "vm-stop",

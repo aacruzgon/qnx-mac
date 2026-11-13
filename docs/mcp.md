@@ -63,7 +63,7 @@ bundled code (Claude Desktop 5.1231.2's, on 2026-11-11), and **[unverified]** me
 - The server calls `bin/qnx-mac` for everything, reading its `--json` output, and reimplements
   nothing. The debugger is `qnx-mac debug --interpreter mi2`, one child process per session, driven
   by a GDB/MI parser and a sans-I/O state machine.
-- 26 tools by default, 36 with the opt-in ones: a root command on QNX (`qnx_vm_shell`), raw GDB
+- 28 tools by default, 38 with the opt-in ones: a root command on QNX (`qnx_vm_shell`), raw GDB
   commands (`qnx_debug_console`) and the eight serial tools, which reach the user's hardware
   (`--allow-serial`), are listed only when the user turns them on in the server's command line.
 - `qnx-mac mcp build` builds it with cargo; `qnx-mac mcp serve` is what clients run;
@@ -412,13 +412,14 @@ mcp/
                      the one shutdown path; how results become tool results
     schema.rs        the tools' JSON schemas, with every nested type written in place
     tools/           one module per tool family: setup.rs (doctor, status), vm.rs (with the shell),
-                     build.rs, run.rs, jobs.rs, debug.rs, serial.rs (opt-in), project.rs (templates);
+                     build.rs, run.rs, trace.rs, jobs.rs, debug.rs, serial.rs (opt-in), project.rs (templates);
                      parameter and output
                      types with schemas;
                      advice.rs, where an error gets the sentence that names the next tool
     cli.rs           runs bin/qnx-mac and parses its JSON into typed results (the goldens' reader)
     serial.rs        the typed results of vm serial and serial, and the {ok, error?, ...} reply
     project.rs       the typed results of qnx-mac new, and the project name's rule
+    trace.rs         the typed result of qnx-mac trace, and qnx_trace_query's reading of a trace file
     jobs.rs          the job table (sans-I/O) and the tokio task that owns each job's qnx-mac
     ids.rs           session and job ids
     debug/
@@ -434,7 +435,7 @@ mcp/
     limits.rs        every limit, as named constants
     install.rs       qnx-mac mcp install: client configuration files
   tests/
-    fake-qnx-mac     a Perl stand-in for bin/qnx-mac (run, vm, build, doctor, debug with a scripted GDB/MI;
+    fake-qnx-mac     a Perl stand-in for bin/qnx-mac (run, trace with the real converter, vm, build, doctor, debug with a scripted GDB/MI;
                      vm serial, serial and new answer from the serial and new goldens)
     golden/          JSON from the real bin/qnx-mac, written by tests/mcp-golden.sh
     golden.rs        the server's types parse every golden and keep every field
@@ -565,7 +566,7 @@ in two to five sentences. Every parameter and output field has a description.
 
 ### Jobs: waiting within 45 seconds
 
-`qnx_run`, `qnx_build`, `qnx_vm_start`, `qnx_cargo_build`, `qnx_cargo_test` and `qnx_serial_record` start a **job** and
+`qnx_run`, `qnx_trace`, `qnx_build`, `qnx_vm_start`, `qnx_cargo_build`, `qnx_cargo_test` and `qnx_serial_record` start a **job** and
 wait for it up to `wait_seconds`
 (default 40, 0 to 45). If it finishes in time, the result is in the reply. If not, the reply says
 `"state": "running"` with the job id, and the model calls `qnx_job_wait` (up to 45 seconds a call)
@@ -612,13 +613,13 @@ errors is the same (`ok: false`, `diagnostics`).
 
 | Tool | readOnly | destructive | idempotent |
 | --- | --- | --- | --- |
-| `qnx_doctor`, `qnx_status`, `qnx_vm_processes`, `qnx_job_wait`, `qnx_debug_wait`, `qnx_debug_stack`, `qnx_debug_variables`, `qnx_debug_memory`, `qnx_core_list`, `qnx_core_show`, `qnx_project_templates` | true | false | true |
+| `qnx_doctor`, `qnx_status`, `qnx_vm_processes`, `qnx_job_wait`, `qnx_debug_wait`, `qnx_debug_stack`, `qnx_debug_variables`, `qnx_debug_memory`, `qnx_core_list`, `qnx_core_show`, `qnx_project_templates`, `qnx_trace_query` | true | false | true |
 | `qnx_vm_start` | false | false | true |
 | `qnx_vm_stop`, `qnx_debug_stop`, `qnx_core_delete` | false | true | true |
 | `qnx_job_cancel` | false | true | true |
 | `qnx_build`, `qnx_cargo_build` | false | false | true |
 | `qnx_cargo_test` | false | false | false |
-| `qnx_run`, `qnx_debug_start`, `qnx_debug_resume`, `qnx_debug_interrupt`, `qnx_debug_breakpoint`, `qnx_debug_evaluate` | false | false | false |
+| `qnx_run`, `qnx_trace`, `qnx_debug_start`, `qnx_debug_resume`, `qnx_debug_interrupt`, `qnx_debug_breakpoint`, `qnx_debug_evaluate` | false | false | false |
 | `qnx_project_new` | false | false | false |
 | `qnx_vm_shell`, `qnx_debug_console` (opt-in) | false | true | false |
 | `qnx_serial_list`, `qnx_serial_info` (opt-in) | true | false | true |
@@ -739,6 +740,52 @@ QNX.
 - One-shot runs are serialised by the server (only one VM boots at a time); while one waits its
   progress message says so. Runs in the persistent VM run side by side up to `--max-runs`.
 
+### qnx_trace
+
+Records a QNX kernel event trace while a program runs in the persistent VM, or of the whole system
+for `seconds` with no program (README, "Tracing"). Calls `qnx-mac trace --json --timeout
+<timeout_seconds> --max-output <max_output_bytes> --max-mb <max_mb> --output <output> [--seconds <s>]
+[--ring] [--fast] [--no-kernel-calls] [--no-interrupts] [--file <f>]... [--env <NAME=VALUE>]...
+[<program> [args...]]` as a job, which waits on `--max-runs` with the persistent VM's runs. The
+description says that the summary in `result.trace` is what the model reads, that the file in
+`trace.path` is for the person, who opens it in ui.perfetto.dev, that `qnx_trace_query` reads its
+slices, and that QEMU emulates the CPU, so the durations are not real-time ones.
+
+- **Input**: `program?` (path; leave it out, with `seconds`, for the whole system), `args`, `files`,
+  `env`, `timeout_seconds`, `wait_seconds` and `max_output_bytes` as for `qnx_run`; `output?` (path
+  inside the roots, which may not exist yet; default `<program>-trace.json` next to the program, or
+  `qnx-trace.json` in the first root; replaced if it exists), `seconds?` (0.1 to 600), `max_mb` (1
+  to 512, default 64), `ring` (default false), `fast` (default false), `kernel_calls` (default true),
+  `interrupts` (default true).
+- **Output**: a job reply with `kind` `trace`; `result` has `qnx_run`'s fields and `trace`:
+  `trace --json`'s object, `{path, kev_path, events, seconds, cpus, cycles_per_second, bytes_kev,
+  truncated, mode, kernel_calls, interrupts, timing, unparsed_lines, process, processes?,
+  user_events, user_events_omitted, error}`, where `process` is `{pid, name, threads, messages_sent,
+  pulses_received}` and each thread `{tid, name, priorities, seconds (per state), longest_blocked}`;
+  null when no trace was made.
+- **Errors**: refusal without a running persistent VM ("start it with qnx_vm_start"), for an output
+  or program outside the roots, an output that is a directory, `args`, `files` or `env` without a
+  program, and neither a program nor `seconds`; failed operation for 125 and 126 (another trace
+  being recorded, a trace that couldn't be decoded). A timeout (124) is a result, with the trace.
+
+### qnx_trace_query
+
+Reads a trace file that `qnx_trace` wrote and returns its slices, the earliest first, so that a model
+can look closer at what the summary points to: a thread's longest wait, the moments around a user
+event. No qnx-mac call: the server reads the file a line at a time (`trace.rs`), since a trace
+can be hundreds of megabytes, keeps only the slices it returns, and refuses a file that doesn't
+start and end as `trace-json.pl` writes one (`"source": "qnx-mac trace"` in `otherData`). Reading is
+off the server's threads (`spawn_blocking`).
+
+- **Input**: `trace` (path), `pid?`, `tid?` (with `pid`), `from_seconds?`, `to_seconds?` (a slice is
+  returned if it overlaps the window), `kinds` (`state`, `cpu`, `ipc`, `user`, `interrupt`,
+  `kernel`; default all), `max_slices` (1 to 500, default 200).
+- **Output**: `{slices: [{kind, pid, tid, thread, name, start_seconds, seconds, args}], omitted,
+  trace_seconds, timing}`: `seconds` is null for an instant, `omitted` counts the slices that
+  matched after the ones returned, and `timing` is always `emulated`.
+- **Errors**: refusal for a path outside the roots, a file that isn't such a trace, `tid` without
+  `pid`, or a value out of range.
+
 ### Environment variables
 
 `env` in `qnx_run`, `qnx_debug_start` (launch only) and `qnx_cargo_test` is an object of variables
@@ -799,7 +846,7 @@ boots QNX.
 
 ### qnx_job_wait
 
-Waits for a job from `qnx_run`, `qnx_build`, `qnx_vm_start`, `qnx_cargo_build` or `qnx_cargo_test`.
+Waits for a job from `qnx_run`, `qnx_trace`, `qnx_build`, `qnx_vm_start`, `qnx_cargo_build` or `qnx_cargo_test`.
 
 - **Input**: `job`, `wait_seconds` (1 to 45, default 40).
 - **Output**: the job reply, with `kind` saying which result it holds.
@@ -1219,6 +1266,7 @@ session ended: ..." rather than "unknown session".
 | Environment | 64 variables, 4,096 bytes per value | |
 | Cargo fields | 64 features, 128 bytes per name | |
 | Jobs kept | 32 finished, 15 minutes | |
+| Traces | `max_mb` 1 to 512 (default 64), `seconds` at most 600, 500 slices per query (default 200) | QNX holds the raw trace in the VM's 1 GB of RAM |
 | Session start | 180 s | copying, `pdebug`, the container and an emulated GDB |
 
 ### Paths
