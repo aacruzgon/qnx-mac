@@ -227,6 +227,20 @@ check "Ctrl-C, tracelogger stopped: 130 within 10 seconds" "130 yes" \
   "$status $([[ $((SECONDS - interrupted_at)) -le 10 ]] && echo yes || echo "no: $((SECONDS - interrupted_at))s")"
 check "Ctrl-C, tracelogger stopped: the program and tracelogger are gone" "" "$(vm_left)"
 
+# Ctrl-C while traceprinter decodes: its container is stopped too, not only docker's client.
+perl -e '$SIG{INT} = "DEFAULT"; chdir(shift) or die; setpgrp(0, 0); exec @ARGV' "$out" \
+  "$qnx_mac" trace --no-core -o decode.json "$probe" busy 4 >/dev/null 2>"$out/trace.err" &
+runner=$!
+until grep -q 'decoding the trace' "$out/trace.err" 2>/dev/null || ! kill -0 "$runner" 2>/dev/null; do sleep 0.2; done
+sleep 1
+container="$(docker ps --latest --filter name=-traceprinter --format '{{.Names}}' 2>/dev/null)"
+kill -INT -- "-$runner"
+wait "$runner"
+status=$?
+sleep 1
+check "Ctrl-C while decoding: 130, and traceprinter's container is gone" "130 qnx-mac- " \
+  "$status ${container:0:8} $(docker ps --filter "name=^/$container\$" --format '{{.Names}}' 2>/dev/null)"
+
 check "no core was kept" "" "$(ls -A "$QNX_MAC_CORE_STORE" 2>/dev/null)"
 check "the person's core store is unchanged" "$user_cores_before" "$(ls -A "$user_cores" 2>/dev/null)"
 

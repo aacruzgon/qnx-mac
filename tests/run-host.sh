@@ -36,16 +36,29 @@ case "$1" in
   info) exit 0 ;;
   # The tools image's ID, as docker image inspect --format '{{.Id}}' prints it.
   image) [[ "$*" != *--format* ]] || echo "${FAKE_IMAGE_ID:-sha256:fake1}"; exit 0 ;;
+  # A named container: its process, which outlives the docker client as a real container does.
+  kill) echo "$*" >> "$FAKE_DIR/docker-args"
+    pid="$(cat "$FAKE_DIR/containers/$2" 2>/dev/null)" || { echo "No such container: $2" >&2; exit 1; }
+    kill -KILL "$pid" 2>/dev/null; rm -f "$FAKE_DIR/containers/$2"; exit 0 ;;
 esac
 echo "$*" >> "$FAKE_DIR/docker-args"
 # qnx-mac trace's decode: traceprinter writes <run dir>/trace.txt from the <run dir>/trace.kev it was
 # given (the last argument), here tests/trace/traceprinter.txt; FAKE_TRACEPRINTER=fail fails as on a
-# damaged file.
+# damaged file, slow takes a minute, in a container of its own (named with --name).
 if [[ "$*" == *traceprinter* ]]; then
   dir="${*: -1}"
   [[ -s "$dir/trace.kev" ]] || { echo "traceprinter: no $dir/trace.kev" >&2; exit 1; }
   cp "$dir/trace.kev" "$FAKE_DIR/decoded.kev"
   if [[ "${FAKE_TRACEPRINTER:-ok}" == fail ]]; then echo "traceprinter: can't parse the file" >&2; exit 1; fi
+  if [[ "${FAKE_TRACEPRINTER:-ok}" == slow ]]; then
+    name=""
+    while [[ $# -gt 0 ]]; do [[ "$1" != --name ]] || name="$2"; shift; done
+    mkdir -p "$FAKE_DIR/containers"
+    perl -e 'setpgrp(0, 0); exec "sleep", 60' & container=$!
+    echo "$container" > "$FAKE_DIR/containers/${name:-unnamed}"
+    wait "$container"
+    exit 1
+  fi
   cp "$FAKE_TRACE_FIXTURE" "$dir/trace.txt"
   exit 0
 fi
@@ -1427,6 +1440,23 @@ rm -f "$tmp/fake-prog-pid"
 FAKE_TRACELOGGER=stuck FAKE_PROG="sleep" trace --json --timeout 3 "$tmp/prog"
 check "a timeout with tracelogger not answering: 124" 124 "$status"
 check "a timeout with tracelogger not answering: nothing left" "" "$(trace_left)"
+
+# Ctrl-C while traceprinter decodes: its container is killed too, not only the docker client.
+rm -rf "$tmp/containers"
+# shellcheck disable=SC2016  # expanded by the inner bash
+perl -e 'setpgrp(0, 0); exec @ARGV' /bin/bash -c 'cd "$1" && QNX_MAC_HOME="$2" FAKE_PROG=exit:0 FAKE_TRACEPRINTER=slow exec "${@:3}"' _ "$tmp/traces" "$home" \
+  "$root/bin/qnx-mac" trace --json "$tmp/prog" >"$tmp/out" 2>"$tmp/err" &
+runner=$!
+for _ in $(seq 1 100); do [[ -n "$(ls "$tmp/containers" 2>/dev/null)" ]] && break; sleep 0.1; done
+container="$(ls "$tmp/containers" 2>/dev/null)"
+container_pid="$(cat "$tmp/containers/$container" 2>/dev/null)"
+kill -INT -- "-$runner"
+wait "$runner" 2>/dev/null
+status=$?
+check "Ctrl-C while decoding: 130, the container named after the run" "130 yes" \
+  "$status $([[ "$container" == qnx-mac-*-traceprinter ]] && echo yes || echo "no: $container")"
+check "Ctrl-C while decoding: the container is gone" "gone" "$(kill -0 "$container_pid" 2>/dev/null && echo running || echo gone)"
+kill -KILL "$container_pid" 2>/dev/null
 
 # kill -9 of vm-run.pl during a trace: qnx-mac stops what it left on QNX, tracelogger and the .kev
 # file too, and reports its own failure.

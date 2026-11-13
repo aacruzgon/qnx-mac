@@ -482,6 +482,13 @@ sub cut_by {
 
 # After the program: copies the trace to the Mac, removes it from QNX, decodes and converts it. Sets
 # $trace_summary (the summary's JSON text) or $trace_error.
+# Kills traceprinter's container (QNX_MAC_TRACE_CONTAINER), which outlives a docker client that is
+# killed: after an interrupt or a timeout while it decodes, or when an earlier vm-run.pl was killed.
+sub kill_container {
+    my $name = $ENV{QNX_MAC_TRACE_CONTAINER} // '';
+    run_until(time + 15, undef, 0, 'docker', 'kill', $name) if $name ne '';
+}
+
 sub make_trace {
     my $local = "$run_dir/trace.kev";
     my $err = '';
@@ -508,6 +515,7 @@ sub make_trace {
     close $f;
     unlink "$run_dir/trace.txt";
     $code = run_until(time + 600, \$err, 1, @decode);
+    kill_container() unless defined $code;
     if (stopping()) { interrupted_failure(); return }
     my $failed_step;
     if (!defined $code || $code != 0 || !-s "$run_dir/trace.txt") {
@@ -545,6 +553,7 @@ sub make_trace {
 }
 
 if ($mode eq 'stop') {
+    kill_container() if $trace_kev ne '';
     stop_remote_program();
     exit 0;
 }

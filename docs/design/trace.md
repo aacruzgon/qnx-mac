@@ -430,6 +430,9 @@ kernel calls included, and the trace in the current directory (no store, no list
   `--seconds`, `seconds`; else `memory`. In a ring an early stop is `--seconds`, and the trace has the
   program's start and lacks its end, not the reverse as the text output said before. The summary's
   `truncated_by` gives the reason, with `tracelogger_error` when tracelogger failed.
+- **traceprinter's container** is named `<run token>-traceprinter`: killing docker's client (at an
+  interrupt, or a timeout while it decodes) leaves the container running, so qnx-mac `docker kill`s
+  it by name [tested: before, it ran 8 to 10 seconds after the run had exited 130].
 - **A ring QNX can't allocate**: `tracelogger -r` writes the file's header, then fails with
   "tracelog_start: Not enough memory" and status 255 [tested: `--ring --max-mb 512`, or 300 with
   600 MB of `/dev/shmem` taken]. The audit of 2026-11-13 found 384 MB the largest ring that works in
