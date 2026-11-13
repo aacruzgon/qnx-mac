@@ -44,6 +44,8 @@ qnx_debug_start and the other qnx_debug_ tools, and end every debug session with
 its programs then go to qnx_run and qnx_debug_start like any other.
 - A crash in qnx_run keeps its core file: when the result's core has an id, qnx_core_show with it \
 gives every thread's stack, and qnx_debug_start with mode core and core_id opens it in GDB.
+- Start a new QNX project (a resource manager, message passing, a timer, a serial sensor, plain C or \
+C++) with qnx_project_templates and qnx_project_new, then build and test it with CMake as its reply says.
 - Paths must be inside the server's root directories (qnx_status lists them).
 - qnx-mac setup installs the QNX SDP with the user's myQNX login: only the user runs it, never you.";
 
@@ -112,7 +114,8 @@ impl Server {
             + Self::job_tools()
             + Self::debug_tools()
             + Self::core_tools()
-            + Self::serial_tools();
+            + Self::serial_tools()
+            + Self::project_tools();
         if context.serial == OptIn::Disabled {
             for tool in SERIAL_TOOLS {
                 router.remove_route(tool);
@@ -537,15 +540,15 @@ mod tests {
             assert!(all.contains(&tool.to_owned()));
             assert!(!default.contains(&tool.to_owned()));
         }
-        // The design's counts: 24 by default, 34 with the opt-in tools (two, and eight serial ones).
-        assert_eq!((default.len(), all.len()), (24, 34));
+        // The design's counts: 26 by default, 36 with the opt-in tools (two, and eight serial ones).
+        assert_eq!((default.len(), all.len()), (26, 36));
         let serial_only: Vec<String> =
             Server::new(context(OptIn::Disabled, OptIn::Disabled, OptIn::Enabled))
                 .tools()
                 .into_iter()
                 .map(|t| t.name.into_owned())
                 .collect();
-        assert_eq!(serial_only.len(), 32);
+        assert_eq!(serial_only.len(), 34);
         assert!(
             SERIAL_TOOLS
                 .iter()

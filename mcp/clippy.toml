@@ -2,7 +2,7 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-print-in-tests = true
-doc-valid-idents = ["QNX", "QEMU", "GDB", "MCP", "SDP", "DAP", "OrbStack", "macOS", "..", "pdebug"]
+doc-valid-idents = ["QNX", "QEMU", "GDB", "MCP", "SDP", "DAP", "OrbStack", "macOS", "CMake", "CTest", "..", "pdebug"]
 disallowed-methods = [
   { path = "std::io::stdout", reason = "standard output is the MCP stream; only rmcp's stdio transport writes to it" },
   { path = "tokio::io::stdout", reason = "standard output is the MCP stream; only rmcp's stdio transport writes to it" },

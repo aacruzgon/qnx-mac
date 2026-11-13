@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "order": 1,
+  "description": "A resource manager serving /dev/<name>: read, write, and devctl commands in a header for clients",
+  "serves": "/dev/@name@",
+  "programs": ["@name@"],
+  "tests": ["@name@_test"]
+}

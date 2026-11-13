@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "order": 6,
+  "description": "A plain C++17 program with a small library and its test",
+  "programs": ["@name@"],
+  "tests": ["@name@_test", "@name@_hello", "@name@_summary"]
+}

@@ -1,0 +1,28 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {"major": 3, "minor": 24, "patch": 0},
+  "configurePresets": [
+    {
+      "name": "qnx",
+      "displayName": "QNX 8.0 aarch64le (qnx-mac)",
+      "description": "Builds for QNX in build/ with qnx-mac's toolchain file, which cmake/qnx-mac.cmake finds",
+      "binaryDir": "${sourceDir}/build",
+      "toolchainFile": "${sourceDir}/cmake/qnx-mac.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {"name": "qnx", "configurePreset": "qnx"}
+  ],
+  "testPresets": [
+    {
+      "name": "qnx",
+      "configurePreset": "qnx",
+      "output": {"outputOnFailure": true},
+      "execution": {"jobs": 1}
+    }
+  ]
+}

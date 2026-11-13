@@ -28,6 +28,10 @@ if(NOT IS_DIRECTORY "${_qnx_mac_sysroot}/target/qnx/usr/include")
   message(FATAL_ERROR "qnx-mac: QNX target files not found in ${_qnx_mac_sysroot}. Run: qnx-mac setup")
 endif()
 
+# qnx-mac itself, for tests that run programs on QNX: add_test(NAME t COMMAND "${QNX_MAC_COMMAND}" run
+# $<TARGET_FILE:t>). Not CMAKE_CROSSCOMPILING_EMULATOR, which would also run try_run checks on QNX.
+set(QNX_MAC_COMMAND "${_qnx_mac_bin}/qnx-mac" CACHE FILEPATH "qnx-mac, which runs a program on QNX with qnx-mac run")
+
 set(CMAKE_C_COMPILER "${_qnx_mac_bin}/qnx-clang")
 set(CMAKE_CXX_COMPILER "${_qnx_mac_bin}/qnx-clang++")
 foreach(_qnx_mac_tool ar ranlib strip nm objcopy objdump readelf)
