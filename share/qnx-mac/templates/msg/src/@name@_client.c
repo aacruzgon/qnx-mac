@@ -3,6 +3,7 @@
 //
 // Usage: @name@_client [-n name] [value...]
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,27 @@ int main(int argc, char **argv) {
         }
     }
 
+    // The values, checked before anything is sent.
+    static char *defaults[] = {"1", "2", "3"};
+    char **args = optind < argc ? argv + optind : defaults;
+    int count = optind < argc ? argc - optind : 3;
+    int32_t *values = calloc((size_t)count, sizeof *values);
+    if (values == NULL) {
+        perror("@name@_client");
+        return 1;
+    }
+    for (int i = 0; i < count; i++) {
+        char *end;
+        errno = 0;
+        long value = strtol(args[i], &end, 10);
+        if (end == args[i] || *end != '\0' || errno == ERANGE || value < INT32_MIN || value > INT32_MAX) {
+            fprintf(stderr, "@name@_client: not a whole number from %ld to %ld: %s\n", (long)INT32_MIN,
+                    (long)INT32_MAX, args[i]);
+            return 2;
+        }
+        values[i] = (int32_t)value;
+    }
+
     // Finds the server by name and connects to its channel. The connection id works like a file
     // descriptor for MsgSend() and MsgSendPulse().
     int coid = name_open(name, 0);
@@ -32,11 +54,8 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    static char *defaults[] = {"1", "2", "3"};
-    char **values = optind < argc ? argv + optind : defaults;
-    int count = optind < argc ? argc - optind : 3;
     for (int i = 0; i < count; i++) {
-        struct @name_c@_add add = {.header = {.type = @NAME_C@_MSG_ADD}, .value = atoi(values[i])};
+        struct @name_c@_add add = {.header = {.type = @NAME_C@_MSG_ADD}, .value = values[i]};
         struct @name_c@_add_reply reply;
         // Blocks until the server replies: the reply lands in `reply`.
         if (MsgSend(coid, &add, sizeof add, &reply, sizeof reply) == -1) {
@@ -45,6 +64,7 @@ int main(int argc, char **argv) {
         }
         printf("added %d: total %lld\n", add.value, (long long)reply.total);
     }
+    free(values);
 
     struct @name_c@_stats stats = {.header = {.type = @NAME_C@_MSG_STATS}};
     struct @name_c@_stats_reply counters;

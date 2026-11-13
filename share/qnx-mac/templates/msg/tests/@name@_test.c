@@ -117,6 +117,8 @@ int main(int argc, char **argv) {
     coid = name_open(name, 0);
     check(coid != -1 && stats_until(coid, &stats, saw_disconnect), "the server sees a client go away");
 
+    char *bad_args[] = {"-n", name, "5x", NULL};
+    check(run(dir, "@name@_client", bad_args) == 2, "@name@_client refuses a value that isn't a number");
     char *client_args[] = {"-n", name, "5", "7", NULL};
     check(run(dir, "@name@_client", client_args) == 0, "@name@_client talks to the server");
     check(coid != -1 && stats_until(coid, &stats, saw_client) && stats.requests >= 7,
