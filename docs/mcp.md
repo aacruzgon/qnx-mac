@@ -780,9 +780,13 @@ off the server's threads (`spawn_blocking`).
 - **Input**: `trace` (path), `pid?`, `tid?` (with `pid`), `from_seconds?`, `to_seconds?` (a slice is
   returned if it overlaps the window), `kinds` (`state`, `cpu`, `ipc`, `user`, `interrupt`,
   `kernel`; default all), `max_slices` (1 to 500, default 200).
-- **Output**: `{slices: [{kind, pid, tid, thread, name, start_seconds, seconds, args}], omitted,
-  trace_seconds, timing}`: `seconds` is null for an instant, `omitted` counts the slices that
-  matched after the ones returned, and `timing` is always `emulated`.
+- **Output**: `{slices: [{kind, pid, tid, track, thread, name, start_seconds, seconds, args}],
+  omitted, trace_seconds, timing}`: `seconds` is null for an instant, `omitted` counts the slices that
+  matched after the ones returned, and `timing` is always `emulated`. QNX gives a new thread the id
+  of one that has ended, and the trace puts each thread on a track of its own: `tid` is the thread's
+  id on QNX (`tid` in the input matches every thread that had it), `track` the track's id in the
+  file, the thread id except for such a later thread. The file names its threads before its events
+  (`thread_name` metadata with the QNX `tid` in `args`), which is how the query knows them.
 - **Errors**: refusal for a path outside the roots, a file that isn't such a trace, `tid` without
   `pid`, or a value out of range.
 

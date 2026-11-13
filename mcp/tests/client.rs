@@ -576,6 +576,7 @@ async fn a_trace_is_a_job_and_its_file_can_be_queried() {
         .iter()
         .map(|slice| slice["name"].as_str().unwrap())
         .collect();
+    // Thread id 3 is two threads: high-30, then shortlived, which QNX gave the id once high-30 ended.
     assert_eq!(
         names,
         [
@@ -583,8 +584,18 @@ async fn a_trace_is_a_job_and_its_file_can_be_queried() {
             "RUNNING 30",
             "MUTEX 30",
             "READY 30",
-            "RUNNING 30"
+            "RUNNING 30",
+            "RUNNING 30",
+            "READY 10",
+            "RUNNING 10",
+            "NANOSLEEP 15",
+            "RUNNING 15"
         ]
+    );
+    let later = &high_content["slices"][6];
+    assert_eq!(
+        (&later["tid"], &later["track"], &later["thread"]),
+        (&json!(3), &json!(1_000_003), &json!("shortlived (3)"))
     );
     let mutex = &content(&high)["slices"][2];
     assert_eq!(mutex["thread"], "high-30 (3)");

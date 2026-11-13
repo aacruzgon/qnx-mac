@@ -10,6 +10,8 @@
  *                               about a megabyte of trace a second, for --max-mb and --ring
  *   trace-probe exit <status>   exits with that status at once
  *   trace-probe hang            blocks on a mutex its own thread holds forever, for the timeout test
+ *   trace-probe sequence        creates and joins three threads one after another, which QNX gives
+ *                               the same thread id: each must be a thread of its own in the trace
  */
 #include <errno.h>
 #include <pthread.h>
@@ -182,11 +184,32 @@ static int hang(void) {
   return 0;
 }
 
+/* One of sequence's threads: names itself, computes for 50 ms, and ends. */
+static void *step(void *arg) {
+  const char *name = arg;
+  pthread_setname_np(pthread_self(), name);
+  trace_logf(3, "%s: running", name);
+  spin(50);
+  return NULL;
+}
+
+static int sequence(void) {
+  static char *const names[] = {"first", "second", "third"};
+  pthread_setname_np(pthread_self(), "main");
+  for (int i = 0; i < 3; i++) {
+    pthread_t t;
+    pthread_create(&t, NULL, step, names[i]);
+    pthread_join(t, NULL);
+  }
+  return 0;
+}
+
 int main(int argc, char **argv) {
   if (argc >= 3 && strcmp(argv[1], "spin") == 0) return spin_for(atof(argv[2]));
   if (argc >= 3 && strcmp(argv[1], "busy") == 0) return busy_for(atof(argv[2]));
   if (argc >= 3 && strcmp(argv[1], "exit") == 0) return atoi(argv[2]);
   if (argc >= 2 && strcmp(argv[1], "hang") == 0) return hang();
+  if (argc >= 2 && strcmp(argv[1], "sequence") == 0) return sequence();
 
   pthread_mutexattr_t ma;
   pthread_mutexattr_init(&ma);

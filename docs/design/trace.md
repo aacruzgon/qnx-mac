@@ -439,6 +439,15 @@ kernel calls included, and the trace in the current directory (no store, no list
   [tested]; qnx-mac gives 126 before the program starts. Its own lock is `$QNX_MAC_HOME/vm/trace.lock`.
 - **`INT_ENTR`/`INT_EXIT`**: still only `INT_DELIVER` in this kernel's traces [tested]. The converter
   makes an instant of every interrupt class event anyway.
+- **Thread ids are reused**, and a thread's events don't mark its start and end cleanly [tested, with
+  `trace-probe sequence`, which creates and joins three threads that all get tid 2]. QNX logs a new
+  thread's first `THREADY` just before its `THCREATE`; a joined thread logs `THDESTROY`, `THDEAD`,
+  runs once more and logs `THDEAD` again; an `exec` logs `THDESTROY` and `THDEAD` for tid 1, which then
+  carries on as the new program's main thread with no `THCREATE`. So the converter starts a new
+  thread at a `THCREATE` for an id it has seen, giving it the `THREADY` just before, and closes the
+  earlier thread's open state there. Each such thread has its own track (id: tid plus a million times
+  its rank) and its own entry in the summary; the trace names its threads before its events, with
+  their QNX `tid` in `args`, for `qnx_trace_query`.
 
 Where the implementation departs from the design above, and why:
 

@@ -86,10 +86,20 @@ check "the program's process name" "probe (8200)" \
   "$(query "$trace" 'map { $_->{args}{name} } grep { $_->{ph} eq "M" && $_->{name} eq "process_name" && $_->{pid} == 8200 } @e')"
 check "the program's process comes first" "-2" \
   "$(query "$trace" 'map { $_->{args}{sort_index} } grep { $_->{ph} eq "M" && $_->{name} eq "process_sort_index" && $_->{pid} == 8200 } @e')"
-check "a thread name with a space" "io-sock main (1)" \
-  "$(query "$trace" 'map { $_->{args}{name} } grep { $_->{ph} eq "M" && $_->{name} eq "thread_name" && $_->{pid} == 300 } @e')"
-check "the program's threads are named" "main (1),low-10 (2),high-30 (3),server-25 (4)" \
+check "a thread name with a space, and an unnamed reused thread's name" "io-sock main (1):1|tid 2 (2):2" \
+  "$(query "$trace" 'join "|", map { "$_->{args}{name}:$_->{args}{tid}" } grep { $_->{ph} eq "M" && $_->{name} eq "thread_name" && $_->{pid} == 300 } @e')"
+check "the names come before the events" "yes" \
+  "$(query "$trace" 'my ($m) = grep { $e[$_]{name} eq "thread_name" && $e[$_]{pid} == 8200 } 0 .. $#e; my ($x) = grep { $e[$_]{ph} eq "X" } 0 .. $#e; $m < $x ? "yes" : "no"')"
+check "the program's threads are named" "main (1),low-10 (2),high-30 (3),server-25 (4),shortlived (3)" \
   "$(query "$trace" 'map { $_->{args}{name} } sort { $a->{tid} <=> $b->{tid} } grep { $_->{ph} eq "M" && $_->{name} eq "thread_name" && $_->{pid} == 8200 } @e')"
+
+# QNX reuses a thread id once its thread has ended: a later thread with tid 3 has a track of its own.
+check "a reused thread id: the later thread's track" "1000003" \
+  "$(query "$trace" 'map { $_->{tid} } grep { $_->{ph} eq "M" && $_->{name} eq "thread_name" && $_->{args}{name} =~ /^shortlived/ } @e')"
+check "a reused thread id: the later thread's states" "READY 10,RUNNING 10,NANOSLEEP 15,RUNNING 15" \
+  "$(query "$trace" 'map { $_->{name} } sort { $a->{ts} <=> $b->{ts} } grep { $_->{ph} eq "X" && $_->{pid} == 8200 && $_->{tid} == 1000003 } @e')"
+check "a reused thread id: the CPU's slice names the later thread" "probe/shortlived,probe/shortlived" \
+  "$(query "$trace" 'map { $_->{name} } grep { $_->{ph} eq "X" && $_->{cat} eq "cpu" && $_->{args}{pid} == 8200 && $_->{args}{tid} == 3 && $_->{ts} > 0x712 } @e')"
 
 # Messages: a flow from the sender to the receiver, and from the replier back to the sender.
 check "the message's flow" "s:8200:1:1281,f:300:1:1286" \
@@ -125,12 +135,16 @@ check "summary: path, kev_path, bytes, truncated, error" "$trace null 4096 false
 check "summary: the process" "8200 probe 1 1" \
   "$(query "$summary" 'my $p = $j->{process}; "$p->{pid} $p->{name} $p->{messages_sent} $p->{pulses_received}"')"
 check "summary: no processes list with a program" null "$(query "$summary" 'b($j->{processes})')"
-check "summary: threads" "1 main,2 low-10,3 high-30,4 server-25" \
+check "a reused thread id: the earlier thread's state ends where the later one starts" "RECEIVE 21:3:1933|RECEIVE 21:1936:112" \
+  "$(query "$trace" 'join "|", map { "$_->{name}:$_->{ts}:$_->{dur}" } sort { $a->{ts} <=> $b->{ts} } grep { $_->{ph} eq "X" && $_->{pid} == 300 && $_->{tid} % 1000000 == 2 } @e')"
+check "summary: threads" "1 main,2 low-10,3 high-30,3 shortlived,4 server-25" \
   "$(query "$summary" 'map { "$_->{tid} $_->{name}" } @{$j->{process}{threads}}')"
 check "summary: priorities seen, with inheritance" "10,30" \
   "$(query "$summary" 'my ($t) = grep { $_->{tid} == 2 } @{$j->{process}{threads}}; @{$t->{priorities}}')"
 check "summary: time in each state" "READY=1.5e-05 RUNNING=0.001296" \
   "$(query "$summary" 'my ($t) = grep { $_->{tid} == 2 } @{$j->{process}{threads}}; join " ", map { "$_=$t->{seconds}{$_}" } sort keys %{$t->{seconds}}')"
+check "summary: a reused thread id: each thread's own priorities and times" "30:MUTEX=0.000769 READY=5e-06 RUNNING=0.000265|10,15:NANOSLEEP=5.8e-05 READY=1e-06 RUNNING=1.8e-05" \
+  "$(query "$summary" 'join "|", map { my $t = $_; join(",", @{$t->{priorities}}) . ":" . join(" ", map { "$_=$t->{seconds}{$_}" } sort keys %{$t->{seconds}}) } grep { $_->{tid} == 3 } @{$j->{process}{threads}}')"
 check "summary: longest blocked, a mutex" "MUTEX 0.000769" \
   "$(query "$summary" 'my ($t) = grep { $_->{tid} == 3 } @{$j->{process}{threads}}; "$t->{longest_blocked}{state} $t->{longest_blocked}{seconds}"')"
 check "summary: longest blocked, READY when that is longest" "READY 0.000257" \
@@ -157,9 +171,9 @@ check "ring, without the program's start: truncated" true "$(query "$out/ring-cu
 convert system --kev-path /tmp/x.kev
 check "system: converts" 0 "$status"
 check "system: no process" null "$(query "$out/system.summary.json" 'b($j->{process})')"
-check "system: the busiest processes" "8200 probe 0.002937,300 io-sock 0.000129" \
+check "system: the busiest processes" "8200 probe 0.002935,300 io-sock 0.000129" \
   "$(query "$out/system.summary.json" 'map { "$_->{pid} $_->{name} $_->{running_seconds}" } @{$j->{processes}}')"
-check "system: only threads that ran" "1,2,3,4" \
+check "system: only threads that ran" "1,2,3,3,4" \
   "$(query "$out/system.summary.json" 'map { $_->{tid} } @{$j->{processes}[0]{threads}}')"
 check "system: kev_path" /tmp/x.kev "$(query "$out/system.summary.json" '$j->{kev_path}')"
 check "system: the program isn't put first" "" \

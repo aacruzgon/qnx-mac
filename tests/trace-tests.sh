@@ -3,7 +3,7 @@
 # under build/tests, so that it doesn't touch yours): traces tests/trace-probe.c and checks the named
 # threads, a MUTEX slice in the high thread, the low thread running at the priority it inherited,
 # message flows, user events, the exit status, --max-mb, --ring, --seconds with and without a program,
-# fast events, a busy tracelogger, a timeout, a trace of 15 seconds, Ctrl-C, and that nothing is left
+# fast events, threads that reuse a thread id, a busy tracelogger, a timeout, a trace of 15 seconds, Ctrl-C, and that nothing is left
 # in QNX's /dev/shmem. Takes about three minutes. Needs the installed SDP.
 # The queries are Perl, in single quotes.
 # shellcheck disable=SC2016
@@ -145,6 +145,14 @@ check "--fast --no-kernel-calls --no-interrupts: a smaller .kev" yes \
 # --kev keeps the raw trace.
 trace --kev "$out/probe.kev" -o kev.json "$probe"
 check "--kev: the raw trace is kept" "0 yes" "$status $([[ -s "$out/probe.kev" && "$(query "$result" '$t->{kev_path}')" == "$out/probe.kev" ]] && echo yes || echo no)"
+
+# Threads created and joined one after another: QNX gives them the same thread id, and each is a
+# thread of its own, with its own name and time.
+trace -o sequence.json "$probe" sequence
+check "sequence: three threads with one thread id, each of which ran" "0 first second third 1 yes" \
+  "$status $(query "$result" 'my @s = grep { $_->{name} =~ /^(first|second|third)$/ } @{$t->{process}{threads}}; my %tid = map { $_->{tid} => 1 } @s; join(" ", map { $_->{name} } @s) . " " . scalar(keys %tid) . " " . ((grep { ($_->{seconds}{RUNNING} // 0) > 0.02 } @s) == 3 ? "yes" : "no")')"
+check "sequence: a track for each in the trace file" "first second third 3" \
+  "$(query "$out/sequence.json" 'my @n = grep { $_->{ph} eq "M" && $_->{name} eq "thread_name" && $_->{args}{name} =~ /^(first|second|third)\b/ } @e; my %track = map { $_->{tid} => 1 } @n; join(" ", map { $_->{args}{name} =~ /^(\w+)/ } sort { $a->{tid} <=> $b->{tid} } @n) . " " . scalar(keys %track)')"
 
 # Another tracelogger running in the VM: refused before the program starts.
 "$qnx_mac" vm shell -- /bin/sh -c 'tracelogger -c -s 60 -f /dev/shmem/other.kev </dev/null >/dev/null 2>&1 &' 2>/dev/null

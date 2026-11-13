@@ -159,8 +159,11 @@ pub struct TraceSlice {
     pub kind: String,
     /// The process (0 for a CPU's track).
     pub pid: u64,
-    /// The thread (for a CPU's track, the CPU's number plus one).
+    /// The thread's id on QNX (for a CPU's track, the CPU's number plus one).
     pub tid: u64,
+    /// The track's id in the trace file: the thread id, except for a later thread that QNX gave an
+    /// id an earlier one had, which has a track of its own.
+    pub track: u64,
     /// The thread's or CPU's name, as the trace shows it.
     pub thread: Option<String>,
     /// What happened: `MUTEX 30`, `send`, `user 2: low: releasing the mutex`, `MSG_SENDV`, ...
@@ -272,20 +275,33 @@ impl Ord for Kept {
 /// The trace's first line, which `trace-json.pl` writes.
 const FIRST_LINE: &str = r#"{"displayTimeUnit":"ms","traceEvents":["#;
 
+/// The QNX thread id of an event's track: the track id unless its name says otherwise.
+fn tid_of(threads: &HashMap<(u64, u64), ThreadName>, event: &Event) -> u64 {
+    threads
+        .get(&(event.pid, event.tid))
+        .and_then(|thread| thread.tid)
+        .unwrap_or(event.tid)
+}
+
 /// Microseconds (the format's unit) as seconds.
 fn seconds_of(us: f64) -> f64 {
     (us / 1e6 * 1e6).round() / 1e6
 }
 
+/// A thread's name and its id on QNX, from the file's `thread_name` metadata, which comes before
+/// the events.
+struct ThreadName {
+    name: String,
+    tid: Option<u64>,
+}
+
 impl TraceQuery {
-    /// Whether an event is one the query asks for.
-    fn wants(&self, event: &Event, kind: &str) -> bool {
+    /// Whether an event, of a thread whose id on QNX is `tid`, is one the query asks for.
+    fn wants(&self, event: &Event, tid: u64, kind: &str) -> bool {
         if !self.kinds.is_empty() && !self.kinds.iter().any(|k| k == kind) {
             return false;
         }
-        if self.pid.is_some_and(|pid| pid != event.pid)
-            || self.tid.is_some_and(|tid| tid != event.tid)
-        {
+        if self.pid.is_some_and(|pid| pid != event.pid) || self.tid.is_some_and(|t| t != tid) {
             return false;
         }
         let start = event.ts / 1e6;
@@ -313,7 +329,7 @@ impl TraceQuery {
         let mut kept: BinaryHeap<Kept> = BinaryHeap::new();
         let mut omitted = 0_u64;
         let mut order = 0_u64;
-        let mut threads: HashMap<(u64, u64), String> = HashMap::new();
+        let mut threads: HashMap<(u64, u64), ThreadName> = HashMap::new();
         let mut other: Option<serde_json::Value> = None;
         for line in lines {
             let line = line.map_err(read_error)?;
@@ -333,12 +349,20 @@ impl TraceQuery {
                     if event.name == "thread_name"
                         && let Some(name) = event.args.get("name").and_then(|n| n.as_str())
                     {
-                        threads.insert((event.pid, event.tid), name.to_owned());
+                        let tid = event.args.get("tid").and_then(serde_json::Value::as_u64);
+                        threads.insert(
+                            (event.pid, event.tid),
+                            ThreadName {
+                                name: name.to_owned(),
+                                tid,
+                            },
+                        );
                     }
                 }
                 "X" | "i" => {
                     let kind = event.cat.clone().unwrap_or_default();
-                    if !self.wants(&event, &kind) {
+                    let tid = tid_of(&threads, &event);
+                    if !self.wants(&event, tid, &kind) {
                         continue;
                     }
                     order += 1;
@@ -367,11 +391,15 @@ impl TraceQuery {
                 .into_iter()
                 .map(|kept| {
                     let event = kept.event;
+                    let tid = tid_of(&threads, &event);
                     TraceSlice {
                         kind: event.cat.unwrap_or_default(),
                         pid: event.pid,
-                        tid: event.tid,
-                        thread: threads.get(&(event.pid, event.tid)).cloned(),
+                        tid,
+                        track: event.tid,
+                        thread: threads
+                            .get(&(event.pid, event.tid))
+                            .map(|thread| thread.name.clone()),
                         name: event.name,
                         start_seconds: seconds_of(event.ts),
                         seconds: event.dur.map(seconds_of),
@@ -401,12 +429,12 @@ mod tests {
     }
 
     const EVENTS: &[&str] = &[
+        r#"{"ph":"M","pid":8,"tid":2,"name":"thread_name","args":{"name":"high-30 (2)","tid":2}}"#,
         r#"{"ph":"X","pid":8,"tid":2,"ts":300.000,"dur":100.000,"name":"MUTEX 30","cat":"state","args":{"cpu":0,"priority":30}}"#,
         r#"{"ph":"X","pid":8,"tid":1,"ts":100.000,"dur":50.000,"name":"RUNNING 10","cat":"state","args":{"cpu":1,"priority":10}}"#,
         r#"{"ph":"i","s":"t","pid":8,"tid":1,"ts":120.000,"name":"user 1: hello","cat":"user","args":{"STR":"hello"}}"#,
         r#"{"ph":"X","pid":0,"tid":1,"ts":0.000,"dur":100.000,"name":"probe/main","cat":"cpu","args":{"pid":8,"tid":1}}"#,
         r#"{"ph":"s","id":1,"pid":8,"tid":1,"ts":130.000,"name":"message","cat":"ipc"}"#,
-        r#"{"ph":"M","pid":8,"tid":2,"name":"thread_name","args":{"name":"high-30 (2)"}}"#,
     ];
 
     fn query() -> TraceQuery {
@@ -462,6 +490,38 @@ mod tests {
         .unwrap();
         assert_eq!(users.slices.len(), 1);
         assert_eq!(users.slices[0].kind, "user");
+    }
+
+    #[test]
+    fn a_reused_thread_id_is_its_tid_on_its_own_track() {
+        let mut events = EVENTS.to_vec();
+        events.insert(
+            0,
+            r#"{"ph":"M","pid":8,"tid":1000002,"name":"thread_name","args":{"name":"second (2)","tid":2}}"#,
+        );
+        events.push(
+            r#"{"ph":"X","pid":8,"tid":1000002,"ts":500.000,"dur":10.000,"name":"RUNNING 10","cat":"state","args":{"cpu":0,"priority":10}}"#,
+        );
+        let file = trace_file(&events);
+        let result = TraceQuery {
+            pid: Some(8),
+            tid: Some(2),
+            ..query()
+        }
+        .run(file.path())
+        .unwrap();
+        let found: Vec<(u64, u64, Option<&str>)> = result
+            .slices
+            .iter()
+            .map(|s| (s.tid, s.track, s.thread.as_deref()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (2, 2, Some("high-30 (2)")),
+                (2, 1_000_002, Some("second (2)"))
+            ]
+        );
     }
 
     #[test]

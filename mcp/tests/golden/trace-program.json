@@ -15,7 +15,7 @@
       "cpus" : 2,
       "cycles_per_second" : 1000000,
       "error" : null,
-      "events" : 87,
+      "events" : 105,
       "interrupts" : true,
       "kernel_calls" : true,
       "kev_path" : null,
@@ -37,9 +37,9 @@
                   10
                ],
                "seconds" : {
-                  "READY" : 0.000302,
+                  "READY" : 0.000321,
                   "REPLY" : 0.000125,
-                  "RUNNING" : 0.001363,
+                  "RUNNING" : 0.001344,
                   "SEND" : 2e-06
                },
                "tid" : 1
@@ -72,7 +72,24 @@
                "seconds" : {
                   "MUTEX" : 0.000769,
                   "READY" : 5e-06,
-                  "RUNNING" : 0.000266
+                  "RUNNING" : 0.000265
+               },
+               "tid" : 3
+            },
+            {
+               "longest_blocked" : {
+                  "seconds" : 1.5,
+                  "state" : "NANOSLEEP"
+               },
+               "name" : "shortlived",
+               "priorities" : [
+                  10,
+                  15
+               ],
+               "seconds" : {
+                  "NANOSLEEP" : 5.8e-05,
+                  "READY" : 1e-06,
+                  "RUNNING" : 1.8e-05
                },
                "tid" : 3
             },

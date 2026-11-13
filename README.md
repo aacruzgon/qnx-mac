@@ -750,7 +750,10 @@ viewer:
    "user_events_omitted": 0, "error": null}}
 ```
 
-`seconds` per state is time in QEMU's emulated clock; `longest_blocked` is the longest single stretch
+`threads` has one entry per thread, in thread id order: QNX gives a thread id to a new thread once its
+thread has ended, so a program that creates and joins threads one after another has several entries
+with the same `tid`, each with its own name and times, and the trace shows each on a track of its
+own. `seconds` per state is time in QEMU's emulated clock; `longest_blocked` is the longest single stretch
 in a state other than `RUNNING` (a `READY` one means the thread could run but higher priorities held
 the CPUs). `priorities` includes inherited ones. `messages_sent` counts every message the process
 sent, the C library's to QNX's servers included. `user_events` keeps the first 200, each with its

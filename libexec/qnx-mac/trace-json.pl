@@ -24,7 +24,9 @@
 # failing, so that a newer traceprinter degrades instead of breaking.
 #
 # What the trace holds:
-# - a track per thread, named after its thread, in a process named after its program, with one
+# - a track per thread, named after its thread (a thread's life, from its THCREATE to its end: QNX
+#   reuses a thread id once its thread has ended, and a later thread with the same id gets a track
+#   of its own, with an id of LIFETIME times its rank plus the thread id), in a process named after its program, with one
 #   slice per thread state (RUNNING, READY, MUTEX, REPLY, RECEIVE, ...), named with the thread's
 #   priority in wide mode: "RUNNING 30";
 # - a "CPUs" process with a track per CPU showing which thread ran;
@@ -59,6 +61,7 @@ my $input = $ARGV[0];
 my $CPU_PID = 0;            # QNX process ids start at 1, so 0 is free for the CPU tracks.
 my $USER_EVENTS_KEPT = 200; # user events in the summary
 my $BUSIEST = 10;           # processes in a summary without a program
+my $LIFETIME = 1_000_000;   # a later thread with a reused thread id: its track id's step
 
 # ------------------------------------------------------------------------------------------- parsing
 
@@ -107,14 +110,56 @@ sub user_values {
     return \@v;
 }
 
+# Threads' lives. A thread id created again (THCREATE) after it was seen is a new thread, with a
+# track id of its own. QNX logs a new thread's first THREADY just before its THCREATE, so that READY
+# is the new thread's; and a dying thread logs THDEAD, runs, and logs THDEAD again, so its end can't
+# be told from its events. Both passes go through the same events in the same order, so they give the
+# same ids. A thread is known by "pid:track" from here on; %tid_of gives its thread id on QNX.
+# Usage: thread_track <pid> <tid> <state: CREATE, READY, ..., or NAME>; returns the thread's track,
+# and whether the READY just before was moved to a new thread.
+my (%seen, %track, %reused, %tid_of, %last_state, %seen_before_ready);
+sub thread_track {
+    my ($pid, $tid, $st) = @_;
+    my $key = "$pid:$tid";
+    my $took_ready = 0;
+    if ($st eq 'CREATE') {
+        my $ready = ($last_state{$key} // '') eq 'READY';
+        if ($ready ? $seen_before_ready{$key} : $seen{$key}) {
+            $track{$key} = $tid + $LIFETIME * ++$reused{$key};
+            $took_ready = $ready;
+        }
+    } elsif ($st eq 'READY') {
+        $seen_before_ready{$key} = $seen{$key} // 0;
+    }
+    $seen{$key} = 1;
+    $last_state{$key} = $st;
+    my $track = $track{$key} // $tid;
+    $tid_of{"$pid:$track"} //= $tid;
+    return ($track, $took_ready);
+}
+# The track of a thread an event names (a reply's receiver), without starting a life.
+sub track_of { return $track{"$_[0]:$_[1]"} // $_[1] }
+
+# A THREAD event's thread: its process id, thread id and state, or nothing for one that isn't.
+sub thread_event {
+    my ($event, $p) = @_;
+    return () unless defined $p->{pid} && defined $p->{tid} && $event =~ /^TH([A-Z_]+)$/;
+    return ($p->{pid}, $p->{tid}, $1);
+}
+
 # The first pass: the header, and the final name of every process and thread, so that tracks and the
 # CPU slices written before a thread named itself still carry its name.
 my ($cps, $cpu_count, $logger_args, %proc_name, %thread_name, %created);
 open(my $in, '<', $input) or fail("trace-json: can't read $input: $!\n");
 while (my $line = <$in>) {
     if ($line =~ /^E /) {
-        next unless $line =~ /\|PROC/;
+        next unless $line =~ /\|(?:PROC|TH)/;
         my ($ts, $cpu, $class, $event, $rest) = event_line($line) or next;
+        if ($class eq 'THREAD') {
+            my ($pid, $tid, $st) = thread_event($event, params($rest)) or next;
+            thread_track($pid, $tid, $st);
+            next;
+        }
         next unless $class eq 'PROCESS';
         my $p = params($rest);
         if ($event =~ /^PROCCREATE/ && defined $p->{pid}) {
@@ -122,8 +167,9 @@ while (my $line = <$in>) {
             my $name = name_param($rest);
             $proc_name{$p->{pid}} = $name if defined $name;
         } elsif ($event eq 'PROCTHREAD_NAME' && defined $p->{pid} && defined $p->{tid}) {
+            my ($track) = thread_track($p->{pid}, $p->{tid}, 'NAME');
             my $name = name_param($rest);
-            $thread_name{"$p->{pid}:$p->{tid}"} = $name if defined $name;
+            $thread_name{"$p->{pid}:$track"} = $name if defined $name;
         }
         next;
     }
@@ -146,8 +192,8 @@ sub short_name {
 }
 
 sub label {
-    my ($pid, $tid) = @_;
-    return (short_name($pid) // "pid $pid") . '/' . ($thread_name{"$pid:$tid"} // "tid $tid");
+    my ($pid, $track) = @_;
+    return (short_name($pid) // "pid $pid") . '/' . ($thread_name{"$pid:$track"} // 'tid ' . ($tid_of{"$pid:$track"} // $track));
 }
 
 my @logger_words = split ' ', $logger_args // '';
@@ -168,6 +214,21 @@ my $first_written = 1;
 sub emit {
     print $out ($first_written ? '' : ",\n"), $_[0];
     $first_written = 0;
+}
+
+# The processes' and threads' names come first, so that a reader of the file (qnx_trace_query) knows
+# each track's thread id before its events. Perfetto shows a process and a thread with the names
+# given here. A thread whose track id isn't its thread id (a reused one) gets a name in any case,
+# which says its thread id.
+for my $pid (sort { $a <=> $b } keys %proc_name) {
+    emit(sprintf '{"ph":"M","pid":%d,"name":"process_name","args":{"name":%s}}', $pid, json_string(short_name($pid) . " ($pid)"));
+}
+for my $key (sort { my @x = split /:/, $a; my @y = split /:/, $b; $x[0] <=> $y[0] || $x[1] <=> $y[1] } keys %tid_of) {
+    my ($pid, $track) = split /:/, $key;
+    my $tid = $tid_of{$key};
+    next unless defined $thread_name{$key} || $track != $tid;
+    emit(sprintf '{"ph":"M","pid":%d,"tid":%d,"name":"thread_name","args":{"name":%s,"tid":%d}}', $pid, $track,
+        json_string(($thread_name{$key} // "tid $tid") . " ($tid)"), $tid);
 }
 
 my ($first, $last);
@@ -202,7 +263,7 @@ sub flow {
 
 # ---------------------------------------------------------------------------------------- the summary
 
-# Per thread, "pid:tid": time in each state, the priorities seen, the longest slice that wasn't RUNNING.
+# Per thread, "pid:track": time in each state, the priorities seen, the longest slice that wasn't RUNNING.
 my (%state_time, %priorities, %longest, %messages_sent, %pulses_received);
 my (@user_events, $user_events_omitted);
 $user_events_omitted = 0;
@@ -219,6 +280,7 @@ sub close_state {
     slice($pid, $tid, $s->{start}, $ts, $s->{name}, 'state', $s->{args});
     my $seconds = seconds_between($s->{start}, $ts);
     $state_time{$key}{$s->{state}} += $seconds;
+    $priorities{$key}{$s->{priority}} = 1 if defined $s->{priority};
     if ($s->{state} ne 'RUNNING' && (!$longest{$key} || $seconds > $longest{$key}[1])) {
         $longest{$key} = [$s->{state}, $seconds];
     }
@@ -227,15 +289,28 @@ sub close_state {
 sub close_cpu {
     my ($cpu, $ts) = @_;
     my $s = delete $oncpu{$cpu} or return;
-    slice($CPU_PID, $cpu + 1, $s->{start}, $ts, label($s->{pid}, $s->{tid}), 'cpu',
-        sprintf('{"pid":%d,"tid":%d}', $s->{pid}, $s->{tid}));
+    slice($CPU_PID, $cpu + 1, $s->{start}, $ts, label($s->{pid}, $s->{track}), 'cpu',
+        sprintf('{"pid":%d,"tid":%d}', $s->{pid}, $tid_of{"$s->{pid}:$s->{track}"} // $s->{track}));
 }
 
-# The thread running on a CPU, which is the one an event without a pid and tid belongs to; the CPU's
-# own track before any thread ran on it.
+# Ends a thread's open state, and its time on a CPU: it changes state, or it is gone. The next
+# RUNNING on that CPU says who took it.
+sub thread_ends {
+    my ($pid, $track, $ts) = @_;
+    close_state("$pid:$track", $ts);
+    for my $c (keys %running) {
+        next unless $running{$c}[0] == $pid && $running{$c}[1] == $track;
+        close_cpu($c, $ts);
+        delete $running{$c};
+    }
+}
+
+# The thread running on a CPU (its process id and track), which is the one an event without a pid
+# and tid belongs to; the CPU's own track before any thread ran on it.
 sub current { my $r = $running{$_[0]}; return $r ? @$r : ($CPU_PID, $_[0] + 1) }
 
 seek($in, 0, 0) or fail("trace-json: can't read $input again: $!\n");
+(%seen, %track, %reused, %last_state, %seen_before_ready) = ();
 my $header_done = 0;
 while (my $line = <$in>) {
     my ($hex, $cpu, $class, $event, $rest) = event_line($line);
@@ -255,32 +330,38 @@ while (my $line = <$in>) {
 
     if ($class eq 'THREAD') {
         my $p = params($rest);
-        if (!defined $p->{pid} || !defined $p->{tid} || $event !~ /^TH([A-Z_]+)$/) { $unparsed++; next }
-        my $st = $1;
-        my $key = "$p->{pid}:$p->{tid}";
-        next if $st eq 'CREATE';
-        close_state($key, $ts);
-        # A thread that stopped running, or runs elsewhere now, leaves the CPU it was on; the next
-        # RUNNING there says who took it.
-        for my $c (keys %running) {
-            next unless $running{$c}[0] == $p->{pid} && $running{$c}[1] == $p->{tid};
-            close_cpu($c, $ts);
-            delete $running{$c};
+        my ($pid, $tid, $st) = thread_event($event, $p) or do { $unparsed++; next };
+        my $before = track_of($pid, $tid);
+        my ($track, $took_ready) = thread_track($pid, $tid, $st);
+        if ($track != $before) {
+            # A thread id created again: the earlier thread is gone. The READY just before is the
+            # new thread's.
+            if ($took_ready && (my $ready = delete $state{"$pid:$before"})) { $state{"$pid:$track"} = $ready }
+            thread_ends($pid, $before, $ts);
         }
+        next if $st eq 'CREATE';
+        thread_ends($pid, $track, $ts);
         next if $st eq 'DESTROY' || $st eq 'DEAD';
+        my $key = "$pid:$track";
         my $priority = defined $p->{priority} && $p->{priority} =~ /^-?\d+$/ ? $p->{priority} + 0 : undef;
-        $priorities{$key}{$priority} = 1 if defined $priority;
-        $state{$key} = {start => $ts, state => $st, name => defined $priority ? "$st $priority" : $st,
+        $state{$key} = {start => $ts, state => $st, priority => $priority, name => defined $priority ? "$st $priority" : $st,
             args => sprintf('{"cpu":%d%s}', $cpu, defined $priority ? ",\"priority\":$priority" : '')};
-        $state_time{$key} //= {};
         if ($st eq 'RUNNING') {
             close_cpu($cpu, $ts);
-            $oncpu{$cpu} = {start => $ts, pid => $p->{pid}, tid => $p->{tid}};
-            $running{$cpu} = [$p->{pid}, $p->{tid}];
+            $oncpu{$cpu} = {start => $ts, pid => $pid, track => $track};
+            $running{$cpu} = [$pid, $track];
         }
         next;
     }
-    next if $class eq 'PROCESS' || $class eq 'CONTROL' || $class eq 'SYSTEM';
+    if ($class eq 'PROCESS') {
+        # A thread's name counts as seeing it, as in the first pass.
+        if ($event eq 'PROCTHREAD_NAME') {
+            my $p = params($rest);
+            thread_track($p->{pid}, $p->{tid}, 'NAME') if defined $p->{pid} && defined $p->{tid};
+        }
+        next;
+    }
+    next if $class eq 'CONTROL' || $class eq 'SYSTEM';
 
     my ($pid, $tid) = current($cpu);
     if ($class eq 'COMM') {
@@ -302,10 +383,11 @@ while (my $line = <$in>) {
             flow('f', $id, $pid, $tid, $ts, 'message') if defined $id;
         } elsif ($event eq 'REPLY_MESSAGE') {
             instant($pid, $tid, $ts, 'reply', 'ipc', args_json($p));
-            if (defined $p->{pid} && defined $p->{tid} && delete $flow{"reply:$p->{pid}:$p->{tid}"}) {
+            my $to = defined $p->{pid} && defined $p->{tid} ? track_of($p->{pid}, $p->{tid}) : undef;
+            if (defined $to && delete $flow{"reply:$p->{pid}:$to"}) {
                 my $id = ++$flows;
                 flow('s', $id, $pid, $tid, $ts, 'reply');
-                flow('f', $id, $p->{pid}, $p->{tid}, $ts, 'reply');
+                flow('f', $id, $p->{pid}, $to, $ts, 'reply');
             }
         } else {
             $pulses_received{$pid}++ if $event eq 'REC_PULSE';
@@ -321,7 +403,7 @@ while (my $line = <$in>) {
         my $shown = defined $text ? ": $text" : @$values ? ': ' . join(', ', @$values) : '';
         instant($pid, $tid, $ts, 'user ' . ($code // '?') . $shown, 'user', args_json($p));
         if (@user_events < $USER_EVENTS_KEPT) {
-            push @user_events, {seconds => seconds_between($first, $ts), pid => $pid + 0, tid => $tid + 0,
+            push @user_events, {seconds => seconds_between($first, $ts), pid => $pid + 0, tid => ($tid_of{"$pid:$tid"} // $tid) + 0,
                 code => defined $code ? $code + 0 : undef, text => $text, values => $values};
         } else {
             $user_events_omitted++;
@@ -356,22 +438,14 @@ fail("trace-json: no events in $input: is it traceprinter -n -p 'E %c %C %Z|%z|'
 close_state($_, $last) for sort keys %state;
 close_cpu($_, $last) for sort { $a <=> $b } keys %oncpu;
 
-# The tracks' names. Perfetto shows a process and a thread with the names given here.
+# The CPUs' tracks' names.
 emit('{"ph":"M","pid":0,"name":"process_name","args":{"name":"CPUs"}}');
 emit('{"ph":"M","pid":0,"name":"process_sort_index","args":{"sort_index":-1}}');
 emit(sprintf '{"ph":"M","pid":0,"tid":%d,"name":"thread_name","args":{"name":"CPU %d"}}', $_ + 1, $_)
     for sort { $a <=> $b } keys %cpus;
-for my $pid (sort { $a <=> $b } keys %proc_name) {
-    emit(sprintf '{"ph":"M","pid":%d,"name":"process_name","args":{"name":%s}}', $pid, json_string(short_name($pid) . " ($pid)"));
-}
 if (defined $opt{pid}) {
     # The traced program first.
     emit(sprintf '{"ph":"M","pid":%d,"name":"process_sort_index","args":{"sort_index":-2}}', $opt{pid});
-}
-for my $key (sort keys %thread_name) {
-    my ($pid, $tid) = split /:/, $key;
-    emit(sprintf '{"ph":"M","pid":%d,"tid":%d,"name":"thread_name","args":{"name":%s}}', $pid, $tid,
-        json_string("$thread_name{$key} ($tid)"));
 }
 my $seconds = seconds_between($first, $last);
 my $truncated = $opt{'stopped-early'} || ($opt{ring} && defined $opt{pid} && !$created{$opt{pid}}) ? 1 : 0;
@@ -393,9 +467,9 @@ sub text { return defined $_[0] ? Encode::decode('UTF-8', $_[0], Encode::FB_DEFA
 
 sub thread_summary {
     my ($key) = @_;
-    my ($pid, $tid) = split /:/, $key;
+    my ($pid, $track) = split /:/, $key;
     my %seconds = map { $_ => round6($state_time{$key}{$_}) } keys %{$state_time{$key}};
-    return {tid => $tid + 0, name => text($thread_name{$key}),
+    return {tid => ($tid_of{$key} // $track) + 0, name => text($thread_name{$key}),
         priorities => [sort { $a <=> $b } map { $_ + 0 } keys %{$priorities{$key} // {}}],
         seconds => \%seconds,
         longest_blocked => $longest{$key} ? {state => $longest{$key}[0], seconds => round6($longest{$key}[1])} : undef};
@@ -406,10 +480,12 @@ sub running_time {
     return $state_time{$key}{RUNNING} // 0;
 }
 
-# A process's threads, those that were seen, by thread id.
+# A process's threads, those that were seen, by thread id, and a reused thread id's threads in order.
 sub process_summary {
     my ($pid, $only_ran) = @_;
-    my @keys = sort { (split /:/, $a)[1] <=> (split /:/, $b)[1] } grep { /^\Q$pid\E:/ } keys %state_time;
+    my $order = sub { my $t = (split /:/, $_[0])[1]; return ($tid_of{$_[0]} // $t, $t) };
+    my @keys = sort { my @x = $order->($a); my @y = $order->($b); $x[0] <=> $y[0] || $x[1] <=> $y[1] }
+        grep { /^\Q$pid\E:/ } keys %state_time;
     # The kernel's idle threads aren't work.
     @keys = grep { !($pid == 1 && ($thread_name{$_} // '') =~ /^idle/) } @keys;
     @keys = grep { running_time($_) > 0 } @keys if $only_ran;
