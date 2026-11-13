@@ -1,5 +1,5 @@
-// @name@'s library: see include/@name@.hpp.
-#include "@name@.hpp"
+// @name@'s library: see include/@name@/@name@.hpp.
+#include "@name@/@name@.hpp"
 
 #include <cerrno>
 #include <cmath>

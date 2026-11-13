@@ -10,7 +10,7 @@
 #include <sys/dispatch.h>
 #include <sys/neutrino.h>
 
-#include "@name@.h"
+#include "@name@/@name@.h"
 
 int main(int argc, char **argv) {
     const char *name = @NAME_C@_NAME;

@@ -5,7 +5,7 @@ a channel. Written by `qnx-mac new timer`.
 
 - `src/ticker.c` sets up the timer (`timer_create()` with a pulse event), waits for its pulses with
   `MsgReceivePulse()`, and stops cleanly when another thread or a signal handler sends a stop pulse.
-- The pulses carry an explicit priority, `@NAME_C@_TICK_PRIORITY` in `include/@name@.h` (20, above
+- The pulses carry an explicit priority, `@NAME_C@_TICK_PRIORITY` in `include/@name@/@name@.h` (20, above
   the 10 that ordinary threads run at), so that a tick isn't held up behind other programs' work.
   The header says how to choose it.
 - `src/@name@.c` is the program: replace its `tick()` with your task.
@@ -40,7 +40,7 @@ latency: QEMU emulates the CPU, so those measure the Mac as much as QNX. Measure
 
 | File | What it is |
 | --- | --- |
-| `include/@name@.h` | The ticker's interface and the tick priority |
+| `include/@name@/@name@.h` | The ticker's interface and the tick priority |
 | `src/ticker.c` | The ticker: the timer, its pulses, the stop pulse |
 | `src/@name@.c` | The program, with the periodic task |
 | `tests/` | The test that `ctest` runs on QNX: one `ok` or `not ok` line per check, and the number of failures as its exit status |

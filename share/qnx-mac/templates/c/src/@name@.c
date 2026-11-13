@@ -1,5 +1,5 @@
-// @name@'s library: see include/@name@.h.
-#include "@name@.h"
+// @name@'s library: see include/@name@/@name@.h.
+#include "@name@/@name@.h"
 
 #include <errno.h>
 #include <math.h>

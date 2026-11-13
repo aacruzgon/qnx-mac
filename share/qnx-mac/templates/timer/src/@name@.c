@@ -11,7 +11,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "@name@.h"
+#include "@name@/@name@.h"
 
 static struct @name_c@_ticker ticker;
 

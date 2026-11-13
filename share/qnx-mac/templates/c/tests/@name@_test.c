@@ -5,7 +5,7 @@
 #include <math.h>
 #include <stdio.h>
 
-#include "@name@.h"
+#include "@name@/@name@.h"
 
 static int failures;
 

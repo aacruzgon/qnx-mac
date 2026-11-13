@@ -30,10 +30,15 @@ my $qnx_mac = "$root/bin/qnx-mac";
 
 my $USAGE = 'usage: qnx-mac new [options] <template> <name> [<directory>], or qnx-mac new --list [--json]';
 
-# Names CMake keeps for its own targets, and C and C++ keywords: a project can't be called these,
-# since the name becomes a target, a C identifier and, in the cpp template, a namespace.
+# Names a project can't have, since the name becomes a CMake target, a C identifier and, in the cpp
+# template, a namespace: CMake's own targets (preinstall among them), m (a target named m would take
+# the place of the maths library the c template links), the C library's lowercase macros, and C and
+# C++ keywords. A project's header is include/<name>/<name>.h, so it can't hide a system header of
+# the same name (<time.h>, <string.h>); names whose <name/name.h> the SDP has are refused below.
 my %RESERVED = map { $_ => 1 } qw(
-  all clean help install test package package_source edit_cache rebuild_cache depend
+  all clean help install preinstall test package package_source edit_cache rebuild_cache depend m
+  errno stdin stdout stderr assert offsetof setjmp va_arg va_copy va_end va_start isnan isinf
+  isfinite isnormal signbit fpclassify complex imaginary noreturn
   alignas alignof and and_eq asm auto bitand bitor bool break case catch char char8_t char16_t
   char32_t class compl concept const consteval constexpr constinit const_cast continue co_await
   co_return co_yield decltype default delete do double dynamic_cast else enum explicit export extern
@@ -136,7 +141,14 @@ if ($name !~ /\A[a-z][a-z0-9_-]{0,31}\z/) {
 }
 my $name_c = $name =~ tr/-/_/r;
 if ($RESERVED{$name} || $RESERVED{$name_c}) {
-  fail(1, "can't name a project '$name': CMake, C or C++ keeps that name for itself; choose another");
+  fail(1, "can't name a project '$name': CMake, the C library, C or C++ keeps that name for itself; choose another");
+}
+# A library in the SDP whose header the project's would hide: <curl/curl.h>, <zstd/zstd.h>.
+my $sdp_include = ($ENV{QNX_MAC_SYSROOT} // '') . '/target/qnx/usr/include';
+for my $header ("$name/$name.h", "$name/$name.hpp") {
+  if (($ENV{QNX_MAC_SYSROOT} // '') ne '' && -e "$sdp_include/$header") {
+    fail(1, "can't name a project '$name': its header, include/$name/$name.h, would hide the SDP's <$header>; choose another");
+  }
 }
 my $NAME_C = uc $name_c;
 $directory = $name unless defined $directory && length $directory;

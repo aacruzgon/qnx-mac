@@ -28,7 +28,7 @@
 #include <sys/iofunc.h>
 #include <sys/dispatch.h>
 
-#include "@name@.h"
+#include "@name@/@name@.h"
 
 // What the two threads share, under the lock.
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;

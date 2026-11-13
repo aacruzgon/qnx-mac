@@ -15,7 +15,7 @@
 #include <sys/dispatch.h>
 #include <sys/neutrino.h>
 
-#include "@name@.h"
+#include "@name@/@name@.h"
 
 // Everything the server can receive: its own messages, a pulse, or the header of anything else.
 union message {

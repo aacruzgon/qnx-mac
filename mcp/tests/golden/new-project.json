@@ -16,7 +16,7 @@
       "README.md",
       "cmake/qnx-mac.cmake",
       "cmake/qnx-mac.local.cmake",
-      "include/probe.h",
+      "include/probe/probe.h",
       "src/probe.c",
       "tests/probe_test.c"
    ],

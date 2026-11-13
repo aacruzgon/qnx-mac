@@ -6,7 +6,7 @@
 #include <iostream>
 #include <string>
 
-#include "@name@.hpp"
+#include "@name@/@name@.hpp"
 
 namespace {
 

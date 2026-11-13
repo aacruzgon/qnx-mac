@@ -5,7 +5,7 @@
 #include <iostream>
 #include <sys/utsname.h>
 
-#include "@name@.hpp"
+#include "@name@/@name@.hpp"
 
 int main(int argc, char **argv) {
     if (argc < 2) {

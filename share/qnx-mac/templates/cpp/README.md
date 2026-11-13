@@ -34,7 +34,7 @@ qnx-mac run build/@name@ 3 4 5              # n=3 min=3 max=5 mean=4 sd=1
 
 | File | What it is |
 | --- | --- |
-| `include/@name@.hpp` | The library's interface |
+| `include/@name@/@name@.hpp` | The library's interface |
 | `src/@name@.cpp` | The library |
 | `src/main.cpp` | The program |
 | `tests/` | The test that `ctest` runs on QNX: one `ok` or `not ok` line per check, and the number of failures as its exit status |

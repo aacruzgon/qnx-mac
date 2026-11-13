@@ -11,7 +11,7 @@ blocks until the server has received the message (`MsgReceive()`) and answered i
   `_PULSE_CODE_DISCONNECT` when a client goes away.
 - The client, `build/@name@_client`, finds the server with `name_open()`, sends it requests, and
   sends a pulse with `MsgSendPulse()`.
-- The messages are structures in `include/@name@.h`, which both sides include.
+- The messages are structures in `include/@name@/@name@.h`, which both sides include.
 
 ## Build, test, debug
 
@@ -49,7 +49,7 @@ Both take `-n <name>` for another name, as the test does.
 
 | File | What it is |
 | --- | --- |
-| `include/@name@.h` | The messages, the pulse code, and the name |
+| `include/@name@/@name@.h` | The messages, the pulse code, and the name |
 | `src/@name@.c` | The server |
 | `src/@name@_client.c` | The client |
 | `tests/` | The test that `ctest` runs on QNX: one `ok` or `not ok` line per check, and the number of failures as its exit status |

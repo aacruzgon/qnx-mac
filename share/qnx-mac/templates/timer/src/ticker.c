@@ -8,7 +8,7 @@
 #include <sys/neutrino.h>
 #include <sys/siginfo.h>
 
-#include "@name@.h"
+#include "@name@/@name@.h"
 
 // The pulse codes, from the range left to programs.
 #define CODE_TICK (_PULSE_CODE_MINAVAIL + 0)

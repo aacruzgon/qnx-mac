@@ -18,7 +18,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "@name@.h"
+#include "@name@/@name@.h"
 
 extern char **environ;
 static int failures;

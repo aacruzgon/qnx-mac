@@ -218,7 +218,7 @@ and lists the ones it kept. 126 means the files couldn't be written. `--no-confi
 {"ok": true, "template": "resmgr", "template_version": 1, "name": "temp-logger",
  "directory": "/Users/you/src/temp-logger",
  "files": [".gitignore", ".qnx-mac-template", "CMakeLists.txt", "CMakePresets.json", "README.md",
-           "cmake/qnx-mac.cmake", "cmake/qnx-mac.local.cmake", "include/temp-logger.h",
+           "cmake/qnx-mac.cmake", "cmake/qnx-mac.local.cmake", "include/temp-logger/temp-logger.h",
            "src/temp-logger.c", "tests/temp-logger_test.c"],
  "kept": [], "configured": true, "configure_error": null,
  "editor": {"clangd": true, "vscode": true, "zed": false}, "editor_error": null,

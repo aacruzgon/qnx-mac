@@ -6,7 +6,7 @@ A QNX resource manager: a program that serves the device `/dev/@name@`. Clients 
 
 - `write()` replaces what the device holds (up to 4 KiB), and `read()` returns it, so
   `cat /dev/@name@` prints it.
-- `devctl()` has two commands of its own, in `include/@name@.h`: one returns counters, one empties the
+- `devctl()` has two commands of its own, in `include/@name@/@name@.h`: one returns counters, one empties the
   device. Any other gives `ENOTTY`.
 - One thread answers every message. `src/@name@.c` explains the pieces (the dispatch layer, the
   default POSIX handlers, the open control block) and when to use a thread pool instead.
@@ -47,7 +47,7 @@ qnx-mac vm shell -- sh -c 'echo "t=21.5" > /dev/@name@; cat /dev/@name@; ls -l /
 
 | File | What it is |
 | --- | --- |
-| `include/@name@.h` | What clients include: the path, the `devctl()` commands and their data |
+| `include/@name@/@name@.h` | What clients include: the path, the `devctl()` commands and their data |
 | `src/@name@.c` | The resource manager |
 | `tests/` | The test that `ctest` runs on QNX: one `ok` or `not ok` line per check, and the number of failures as its exit status |
 | `CMakeLists.txt`, `CMakePresets.json` | The build, and the `qnx` preset for configure, build and test |

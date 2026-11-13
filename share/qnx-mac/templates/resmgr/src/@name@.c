@@ -23,7 +23,7 @@
 #include <sys/iofunc.h>
 #include <sys/dispatch.h>
 
-#include "@name@.h"
+#include "@name@/@name@.h"
 
 // The device's state. One thread handles every message (see main), so nothing needs a lock.
 static char data[@NAME_C@_CAPACITY];

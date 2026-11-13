@@ -8,7 +8,7 @@ A QNX program that reads a sensor's lines from a serial port and serves the late
   values are the places to make it yours.
 - A reader thread reads the port in raw mode and keeps the last complete line; the main thread is a
   resource manager, as in the `resmgr` template. `read()` gives the latest reading, then end of
-  file, so `cat /dev/@name@` prints one. `devctl()` returns counters (`include/@name@.h`).
+  file, so `cat /dev/@name@` prints one. `devctl()` returns counters (`include/@name@/@name@.h`).
 - When it opens the port it drops what the device sent before, so a reading is never older than
   the server. If the port ends or fails, the reader opens it again a second later, and the last
   reading stays.
@@ -72,7 +72,7 @@ and writes lines into it as a board would.
 
 | File | What it is |
 | --- | --- |
-| `include/@name@.h` | The default port and path, the longest reading, and the `devctl()` command |
+| `include/@name@/@name@.h` | The default port and path, the longest reading, and the `devctl()` command |
 | `src/@name@.c` | The reader thread and the resource manager |
 | `tests/` | The test that `ctest` runs on QNX: one `ok` or `not ok` line per check, and the number of failures as its exit status |
 | `CMakeLists.txt`, `CMakePresets.json` | The build, and the `qnx` preset for configure, build and test |

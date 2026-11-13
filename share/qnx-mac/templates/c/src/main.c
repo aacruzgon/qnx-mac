@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <sys/utsname.h>
 
-#include "@name@.h"
+#include "@name@/@name@.h"
 
 int main(int argc, char **argv) {
     if (argc < 2) {

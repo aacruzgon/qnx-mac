@@ -232,7 +232,7 @@ dashed() {
     grep -rq 'temp_logger' "$projects/dashed-$template/src" || { echo "$template: no temp_logger"; return 1; }
     [[ "$have_cmake" == false ]] || (cd "$projects/dashed-$template" && "${clean_env[@]}" cmake --build --preset qnx) || return 1
   done
-  grep -q '^#ifndef TEMP_LOGGER_H' "$projects/dashed-c/include/temp-logger.h"
+  grep -q '^#ifndef TEMP_LOGGER_H' "$projects/dashed-c/include/temp-logger/temp-logger.h"
 }
 check "a name with a dash: identifiers use _, and every template builds" dashed
 
@@ -252,6 +252,29 @@ bad_names() {
   "$qnx_mac" new --no-configure --no-editor c abcdefghijabcdefghijabcdefghij_2 "$projects/longest"
 }
 check "bad names are refused with the rule, nothing written; 32 characters are allowed" bad_names
+
+# Names that clash with the system: a system header's name builds (the project's header is in
+# include/<name>/), and names that would break the build are refused before anything is written.
+system_names() {
+  local pair template name status out
+  for pair in timer:time c:math timer:pthread resmgr:string msg:signal sensor:termios cpp:vector; do
+    template="${pair%%:*}" name="${pair#*:}"
+    has_template "$template" || continue
+    PATH="$tools_path:$PATH" "$qnx_mac" new --no-editor "$template" "$name" "$projects/sys-$name" >/dev/null 2>&1 ||
+      { echo "new $template $name failed"; return 1; }
+    (cd "$projects/sys-$name" && "${clean_env[@]}" cmake --build --preset qnx) > "$work/sys-$name.log" 2>&1 ||
+      { echo "$template $name doesn't build:"; tail -5 "$work/sys-$name.log"; return 1; }
+  done
+  for name in m errno stdout stderr assert preinstall curl zstd; do
+    status=0
+    out="$("$qnx_mac" new --no-configure --no-editor c "$name" "$projects/sys-$name" 2>&1)" || status=$?
+    echo "'$name': $status $out"
+    [[ $status == 1 && "$out" == *"can't name a project '$name'"* && ! -e "$projects/sys-$name" ]] || return 1
+  done
+  out="$("$qnx_mac" new --no-configure --no-editor c curl "$projects/sys-curl" 2>&1)"
+  [[ "$out" == *"would hide the SDP's <curl/curl.h>"* ]]
+}
+check "names of system headers build; m, libc macros, preinstall and SDP libraries are refused" system_names
 
 bad_name_json() {
   local status=0

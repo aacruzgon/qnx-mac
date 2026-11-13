@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <time.h>
 
-#include "@name@.h"
+#include "@name@/@name@.h"
 
 #define PERIOD_NS 10000000u  // 10 ms
 #define TICKS 50
