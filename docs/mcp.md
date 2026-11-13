@@ -759,7 +759,8 @@ slices, and that QEMU emulates the CPU, so the durations are not real-time ones.
   `interrupts` (default true).
 - **Output**: a job reply with `kind` `trace`; `result` has `qnx_run`'s fields and `trace`:
   `trace --json`'s object, `{path, kev_path, events, seconds, cpus, cycles_per_second, bytes_kev,
-  truncated, truncated_by, tracelogger_error, mode, kernel_calls, interrupts, timing, unparsed_lines, process, processes?,
+  truncated, truncated_by, tracelogger_error, mode, kernel_calls, interrupts, timing, unparsed_lines,
+  bytes_json, warning, process, processes?,
   user_events, user_events_omitted, error}`, where `process` is `{pid, name, threads, messages_sent,
   pulses_received}` and each thread `{tid, name, priorities, seconds (per state), longest_blocked}`;
   null when no trace was made.

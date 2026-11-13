@@ -717,7 +717,7 @@ nothing when nobody is tracing.
 | --- | --- |
 | `-o, --output <file>` | The trace to write, replaced if it exists (default `<program>-trace.json`, or `qnx-trace.json`, in the current directory). |
 | `--seconds <s>` | Stop recording after that long (0.1 to 3600), even if the program still runs. Without a program, record the whole system for that long. |
-| `--max-mb <n>` | Stop recording after about that many megabytes of raw trace (1 to 512, default 64), which QNX holds in RAM; the trace is then the run's first part. A busy program writes several megabytes a second, a mostly idle one about a hundred kilobytes. |
+| `--max-mb <n>` | Stop recording after about that many megabytes of raw trace (1 to 512, default 64), which QNX holds in RAM; the trace is then the run's first part. A busy program writes several megabytes a second, a mostly idle one about a hundred kilobytes. The JSON trace is 3 to 4 times the raw trace's size: up to about 250 MB at the default, 2 GB at 512. |
 | `--ring` | Keep only the last `--max-mb` instead (at most 384: the ring is kernel memory, and QNX can't allocate a larger one in the VM's 1 GB), written when the program ends: a flight recorder for a long run whose end matters. |
 | `--fast` | Smaller events: no priorities, no kernel call arguments. |
 | `--no-kernel-calls`, `--no-interrupts` | Leave those out: kernel calls are about a third of a trace. |
@@ -744,6 +744,7 @@ viewer:
    "cpus": 2, "cycles_per_second": 62500000, "bytes_kev": 349193, "truncated": false,
    "truncated_by": null, "tracelogger_error": null, "mode": "wide",
    "kernel_calls": true, "interrupts": true, "timing": "emulated", "unparsed_lines": 0,
+   "bytes_json": 963424, "warning": null,
    "process": {"pid": 2678811, "name": "app", "messages_sent": 108, "pulses_received": 33,
      "threads": [{"tid": 4, "name": "high-30", "priorities": [30],
                   "seconds": {"RUNNING": 0.0003, "READY": 0.0005, "MUTEX": 0.1377, "NANOSLEEP": 0.0523},
@@ -769,7 +770,10 @@ message), or `ring` (the ring lost the program's start). Without a program, `pro
 null and `processes` lists the ten busiest processes, each with `running_seconds`. `trace` is null
 when no trace was made (refused, interrupted); when the program ran but the trace failed,
 `trace.error` says why and `kev_path` names the raw file. `unparsed_lines` counts lines of
-`traceprinter`'s output that qnx-mac didn't understand and left out.
+`traceprinter`'s output that qnx-mac didn't understand and left out. `bytes_json` is the trace file's
+size; above about 500 MB, `warning` says that Perfetto may be slow to open it, or fail (Perfetto in a
+browser has a few gigabytes of memory at most; how large a JSON trace it opens wasn't tested), and the
+text output prints it. `--seconds`, a lower `--max-mb` or `--fast` give a smaller trace.
 
 **How it works.** `tracelogger` records wide events (`-w`) into `/dev/shmem` with `-c -S <max-mb>M`, or
 `-r` with a ring of the kernel's buffers (`-k`) for `--ring`, and `-s` for `--seconds`; qnx-mac waits

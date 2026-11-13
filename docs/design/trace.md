@@ -455,6 +455,11 @@ kernel calls included, and the trace in the current directory (no store, no list
 - **Longer traces**: 15 seconds in `tests/trace-tests.sh`, 20 seconds of a program by hand (1.7 MB,
   44,633 events), and 3.8 seconds of a hung program at its timeout [tested]. A program making kernel
   calls as fast as it can writes about 5 MB a second; a mostly idle VM about 120 KB a second.
+- **The JSON's size** is 3 to 4 times the `.kev` file's [tested: 300 KB of `.kev` gave 963 KB for the
+  probe, 1 MB of kernel calls 3.8 MB; the audit's 38 MB gave 139 MB and 512 MB gave 2.1 GB, 31 million
+  events, which took 160 s to convert]. The owner kept the 64 MB default and `--max-mb` up to 512,
+  so a trace above about 500 MB of JSON gets a `warning` in the summary and the text output, and
+  `bytes_json` gives every trace's size. Whether Perfetto opens such files wasn't tested.
 - **`/dev/shmem`** holds the `.kev` file [tested]: nothing is left there after a run, a timeout, a busy
   `tracelogger` or Ctrl-C (`tests/trace-tests.sh`).
 - **A busy `tracelogger`** exits 255 with "tracelog_acquire: Resource busy" and writes no file

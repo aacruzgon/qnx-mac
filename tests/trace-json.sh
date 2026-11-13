@@ -165,6 +165,12 @@ check "summary: user events" "0 8200 1 0.000336 probe: start|1 8200 2 0.000546 l
 check "summary: a user event's numbers" "7,42" "$(query "$summary" '@{$j->{user_events}[3]{values}}')"
 check "summary: a string event keeps its words as numbers too" "1651470960,1931491941,1953653108" "$(query "$summary" '@{$j->{user_events}[0]{values}}')"
 check "summary: no user events omitted" 0 "$(query "$summary" '$j->{user_events_omitted}')"
+check "summary: the trace file's size, and no warning" "$(wc -c < "$trace" | tr -d ' ') null" "$(query "$summary" '"$j->{bytes_json} " . b($j->{warning})')"
+
+# A trace file larger than about 500 MB (here, 10 KB) gets a warning: Perfetto may struggle.
+QNX_MAC_TRACE_LARGE_BYTES=10000 convert large --pid 8200
+check "a large trace: a warning" yes \
+  "$(query "$out/large.summary.json" '$j->{warning} =~ /^the trace is 0\.0 GB of JSON: Perfetto may be slow to open it, or fail/ ? "yes" : "no: " . b($j->{warning})')"
 
 # A trace whose recording stopped before the program ended, and why.
 convert early --pid 8200 --cut-by max_mb

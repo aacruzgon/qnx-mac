@@ -90,6 +90,12 @@ pub struct TraceSummary {
     /// User events after the first 200.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_events_omitted: Option<u64>,
+    /// The trace file's size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_json: Option<u64>,
+    /// Set when the trace file is larger than about 500 MB: Perfetto may be slow to open it, or fail.
+    #[serde(default)]
+    pub warning: Option<String>,
     /// What went wrong when the program ran but its trace couldn't be made.
     #[serde(default)]
     pub error: Option<String>,

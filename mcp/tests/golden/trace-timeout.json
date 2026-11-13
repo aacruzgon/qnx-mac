@@ -12,6 +12,7 @@
    "stderr" : "",
    "stdout" : "waiting",
    "trace" : {
+      "bytes_json" : 29999,
       "bytes_kev" : 23,
       "cpus" : 2,
       "cycles_per_second" : 1000000,
@@ -170,7 +171,8 @@
             ]
          }
       ],
-      "user_events_omitted" : 0
+      "user_events_omitted" : 0,
+      "warning" : null
    },
    "vm" : "persistent"
 }

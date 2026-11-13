@@ -612,6 +612,7 @@ sub trace_text {
         : $by eq 'tracelogger' ? "qnx-mac: $t->{tracelogger_error} $first_part\n"
         : '';
     $text .= "qnx-mac: the raw trace is in $t->{kev_path}\n" if defined $t->{kev_path};
+    $text .= "qnx-mac: warning: $t->{warning}\n" if defined $t->{warning};
     $text .= "qnx-mac: $t->{unparsed_lines} lines of traceprinter's output weren't understood, and were left out\n"
         if $t->{unparsed_lines};
     $text .= "qnx-mac: QEMU emulates the CPU: the trace shows order and priorities, not real-time durations\n";

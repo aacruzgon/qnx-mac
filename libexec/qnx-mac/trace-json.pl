@@ -19,6 +19,8 @@
 #   --ring               The trace was recorded in ring mode: it is cut if the program's start is
 #                        missing from it (reason: ring)
 # Exits 0, or 1 with a message on standard error when nothing could be converted.
+# A trace file larger than QNX_MAC_TRACE_LARGE_BYTES (default 500 MB; tests set it lower) gets a
+# warning in the summary: Perfetto may not open it.
 #
 # traceprinter is run with -n (an event on one line) and -p 'E %c %C %Z|%z|', so each event line is
 #   E <64-bit cycle count, hex> <CPU> <class>|<event>| <name:value parameters>
@@ -65,6 +67,7 @@ my $input = $ARGV[0];
 my $CPU_PID = 0;            # QNX process ids start at 1, so 0 is free for the CPU tracks.
 my $USER_EVENTS_KEPT = 200; # user events in the summary
 my $BUSIEST = 10;           # processes in a summary without a program
+my $LARGE = ($ENV{QNX_MAC_TRACE_LARGE_BYTES} // '') =~ /^\d+$/ ? $ENV{QNX_MAC_TRACE_LARGE_BYTES} : 500 * 1048576;
 my $LIFETIME = 1_000_000;   # a later thread with a reused thread id: its track id's step
 
 # ------------------------------------------------------------------------------------------- parsing
@@ -492,6 +495,7 @@ my %other = (source => 'qnx-mac trace', timing => 'emulated', mode => $mode, cpu
     note => 'QEMU emulates the CPU: the trace shows order and priorities, not real-time durations');
 print $out "\n],\"otherData\":", $json->encode(\%other), "}\n";
 close($out) or fail("trace-json: can't write $tmp: $!\n");
+my $bytes_json = -s $tmp;
 rename($tmp, $opt{output}) or fail("trace-json: can't write $opt{output}: $!\n");
 
 # ------------------------------------------------------------------------------------- the summary
@@ -545,6 +549,10 @@ my %summary = (
     interrupts => $filtered{2} ? JSON::PP::false : JSON::PP::true,
     timing => 'emulated',
     unparsed_lines => $unparsed,
+    bytes_json => $bytes_json,
+    warning => $bytes_json > $LARGE
+        ? sprintf('the trace is %.1f GB of JSON: Perfetto may be slow to open it, or fail; --seconds, a lower --max-mb or --fast make a smaller one', $bytes_json / 1073741824)
+        : undef,
     user_events => [map { $_->{seconds} = round6($_->{seconds}); $_->{text} = text($_->{text}); $_ } @user_events],
     user_events_omitted => $user_events_omitted,
     error => undef,

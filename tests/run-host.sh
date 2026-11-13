@@ -1302,6 +1302,8 @@ check "trace --kev: the raw trace is kept" "KEV header, then events" "$(cat "$tm
 check "trace: the text output" "1 1 1" \
   "$(grep -c '^qnx-mac: trace of [0-9]* events (0.0s, 2 CPUs) in fast.json: open it in https://ui.perfetto.dev$' "$tmp/err") $(grep -c '^qnx-mac: QEMU emulates the CPU' "$tmp/err") $(grep -c "^qnx-mac: the raw trace is in $tmp/traces/raw.kev$" "$tmp/err")"
 check "trace: the text output counts lines not understood" 1 "$(grep -c "^qnx-mac: 2 lines of traceprinter's output weren't understood" "$tmp/err")"
+QNX_MAC_TRACE_LARGE_BYTES=10000 FAKE_PROG=exit:0 trace -o large.json "$tmp/prog"
+check "trace: a large trace's warning" 1 "$(grep -c '^qnx-mac: warning: the trace is 0.0 GB of JSON: Perfetto may be slow to open it, or fail' "$tmp/err")"
 FAKE_PROG=exit:0 trace --ring --max-mb 2 --json "$tmp/prog"
 # As on QNX: the CPUs that getconf counts, or 1 (macOS's getconf has another name for it).
 cpus="$(getconf _SC_NPROCESSORS_ONLN 2>/dev/null)"

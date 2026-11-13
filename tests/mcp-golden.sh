@@ -37,7 +37,7 @@ write() {
     my $json = JSON::PP->new->utf8->canonical->pretty;
     my $value = $json->decode(<STDIN>);
     my %fixed = (seconds => 1.5, boot_seconds => 1.5, run_seconds => 0.5, deploy_seconds => 0.25,
-                 pid => 4242, ssh_port => 2222, bytes => 9999, bytes_total => 19999);
+                 pid => 4242, ssh_port => 2222, bytes => 9999, bytes_total => 19999, bytes_json => 29999);
     # Values that depend on timing even when they are 0, and times of day.
     my %always = (build_id => "0123456789abcdef0123456789abcdef", created_epoch => 1767225600,
                   created => "2026-01-01T00:00:00+0000", late_ms_max => 1.25, stalled_seconds => 0.5, attached_at => "2026-01-01T00:00:00Z",
