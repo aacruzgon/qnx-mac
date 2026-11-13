@@ -41,6 +41,8 @@ ln -s "$QNX_MAC_SYSROOT/target/qnx/aarch64le" "$sysroot/target/qnx/aarch64le"
 ln -s "$QNX_MAC_SYSROOT/gcc" "$sysroot/gcc"
 export QNX_MAC_SYSROOT="$sysroot"
 unset QNX_MAC_CMAKE_TOOLCHAIN
+# A test program that crashes on QNX leaves its core here, never in the user's store.
+export QNX_MAC_CORE_STORE="$work/cores"
 
 # The projects go under a path with a space and a '.
 projects="$work/it's projects"
@@ -578,6 +580,25 @@ if [[ "$run_on_qnx" == true && "$have_cmake" == true ]]; then
       return 1
     fi
   }
+  # A crash in a test keeps its core in the test's own store.
+  crash_core() {
+    local copy="$work/crash"
+    rm -rf "$copy"
+    cp -R "$projects/c dir" "$copy"
+    rm -rf "$copy/build"
+    mutate "$copy/tests/probe_test.c" 's/int main\(void\) \{/int main(void) {\n    *(volatile int *)0 = 0;/' || return 1
+    (cd "$copy" && "${clean_env[@]}" cmake --preset qnx >/dev/null && "${clean_env[@]}" cmake --build --preset qnx >/dev/null) || return 1
+    if (cd "$copy" && ctest --preset qnx -R '^probe_test$' --output-on-failure); then
+      echo "the crashing test passed"
+      return 1
+    fi
+    local kept
+    kept="$(find "$work/cores" -name core -type f 2>/dev/null | head -1)"
+    echo "core kept: ${kept:-none} (QNX_MAC_CORE_STORE=${QNX_MAC_CORE_STORE:-unset})"
+    [[ -n "$kept" ]]
+  }
+  has_template c && check "a crashing test's core goes to the test's own store" crash_core
+
   # mutation <template> <file> <perl substitution> <test> <what>: if the checkout has the template.
   mutation() {
     has_template "$1" || return 0
