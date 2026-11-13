@@ -249,7 +249,9 @@ EOF
 # QNX's tracelogger, for qnx-mac trace: records its arguments and process id; writes a header to its
 # -f file at once, and the rest when SIGINT stops it or -s runs out. FAKE_TRACELOGGER=busy fails as
 # QNX does when another one runs; early writes a whole trace and exits at once, as when -S is reached;
-# stuck ignores SIGINT, as one stopped with slay -s STOP does, until it is killed.
+# stuck ignores SIGINT, as one stopped with slay -s STOP does, until it is killed; nomem writes the
+# header and fails, as a ring QNX can't allocate does; dies writes the header and fails a second
+# later, with the program running.
 cat > "$tmp/bin/tracelogger" <<'EOF'
 #!/bin/bash
 echo "$*" > "$FAKE_DIR/tracelogger-args"
@@ -262,6 +264,8 @@ done
 case "${FAKE_TRACELOGGER:-record}" in
   busy) echo "tracelogger: tracelog_acquire: Resource busy" >&2; exit 255 ;;
   early) printf 'KEV header, then events' > "$file"; exit 0 ;;
+  nomem) printf 'KEV header' > "$file"; echo "Enabling events"; echo "tracelogger: tracelog_start: Not enough memory" >&2; exit 255 ;;
+  dies) printf 'KEV header' > "$file"; sleep 1; echo "tracelogger: write: No space left on device" >&2; exit 255 ;;
 esac
 printf 'KEV header' > "$file"
 trap 'printf ", then events" >> "$file"; exit 0' INT
@@ -1332,6 +1336,15 @@ check "trace with tracelogger busy: no run time, trace null" "null no trace" "$(
 check "trace with tracelogger busy: nothing left" "" "$(trace_left)"
 FAKE_TRACELOGGER=busy trace "$tmp/prog"
 check "trace with tracelogger busy, plain: says so" "126 1" "$status $(grep -c '^qnx-mac: tracelogger is already running in the VM' "$tmp/err")"
+FAKE_TRACELOGGER=nomem refused "tracelogger couldn't start: tracelogger: tracelog_start: Not enough memory" "$tmp/prog"
+check "trace with tracelogger failing after its header: nothing left" "" "$(trace_left)"
+refused "--ring takes --max-mb up to 384" --ring --max-mb 385 "$tmp/prog"
+# tracelogger failing while the program runs: its own last line says why the trace is missing.
+printf '%s\n' "$(sed -n '1,/KERNEL EVENTS/p' "$FAKE_TRACE_FIXTURE")" > "$tmp/header-only.txt"
+FAKE_TRACE_FIXTURE="$tmp/header-only.txt" FAKE_TRACELOGGER=dies FAKE_PROG=nap trace --json "$tmp/prog"
+check "trace, tracelogger failing during the run: 126, with tracelogger's error" \
+  "126 the program exited with status 0, but tracelogger stopped with status 255: tracelogger: write: No space left on device" \
+  "$status $(json_field error | sed 's/; the raw trace is in .*//')"
 holdlock "$home/vm/trace.lock"
 echo 4242 > "$home/vm/trace.lock.owner"
 refused "another qnx-mac trace (process 4242) is recording in the VM" "$tmp/prog"

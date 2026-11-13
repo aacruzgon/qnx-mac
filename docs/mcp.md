@@ -755,7 +755,7 @@ slices, and that QEMU emulates the CPU, so the durations are not real-time ones.
   `env`, `timeout_seconds`, `wait_seconds` and `max_output_bytes` as for `qnx_run`; `output?` (path
   inside the roots, which may not exist yet; default `<program>-trace.json` next to the program, or
   `qnx-trace.json` in the first root; replaced if it exists), `seconds?` (0.1 to 600), `max_mb` (1
-  to 512, default 64), `ring` (default false), `fast` (default false), `kernel_calls` (default true),
+  to 512, default 64), `ring` (default false; `max_mb` at most 384 with it), `fast` (default false), `kernel_calls` (default true),
   `interrupts` (default true).
 - **Output**: a job reply with `kind` `trace`; `result` has `qnx_run`'s fields and `trace`:
   `trace --json`'s object, `{path, kev_path, events, seconds, cpus, cycles_per_second, bytes_kev,
@@ -765,7 +765,7 @@ slices, and that QEMU emulates the CPU, so the durations are not real-time ones.
   null when no trace was made.
 - **Errors**: refusal without a running persistent VM ("start it with qnx_vm_start"), for an output
   or program outside the roots, an output that is a directory, `args`, `files` or `env` without a
-  program, and neither a program nor `seconds`; failed operation for 125 and 126 (another trace
+  program, neither a program nor `seconds`, and `ring` with `max_mb` above 384; failed operation for 125 and 126 (another trace
   being recorded, a trace that couldn't be decoded). A timeout (124) is a result, with the trace.
 
 ### qnx_trace_query
@@ -1270,7 +1270,7 @@ session ended: ..." rather than "unknown session".
 | Environment | 64 variables, 4,096 bytes per value | |
 | Cargo fields | 64 features, 128 bytes per name | |
 | Jobs kept | 32 finished, 15 minutes | |
-| Traces | `max_mb` 1 to 512 (default 64), `seconds` at most 600, 500 slices per query (default 200) | QNX holds the raw trace in the VM's 1 GB of RAM |
+| Traces | `max_mb` 1 to 512 (default 64; at most 384 with `ring`), `seconds` at most 600, 500 slices per query (default 200) | QNX holds the raw trace in the VM's 1 GB of RAM |
 | Session start | 180 s | copying, `pdebug`, the container and an emulated GDB |
 
 ### Paths

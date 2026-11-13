@@ -65,8 +65,8 @@ Usage:
                                    program still runs (default: when it ends)
       --max-mb <n>                 Stop recording after about this many megabytes of .kev, which
                                    QNX holds in RAM (1 to 512; default 64)
-      --ring                       Keep only the last --max-mb instead, written when the program
-                                   ends: a flight recorder for long runs
+      --ring                       Keep only the last --max-mb instead (at most 384), written when
+                                   the program ends: a flight recorder for long runs
       --fast                       Fast events: smaller, but no priorities or kernel call arguments
       --no-kernel-calls            Leave out kernel calls: about a third smaller
       --no-interrupts              Leave out interrupts
@@ -1460,7 +1460,7 @@ run_in_vm() {
   fi
   if [[ "${trace_system:-0}" == 1 ]]; then
     # A trace of the whole system: tracelogger itself is what runs, for --seconds.
-    remote+="p=\$t; echo \$p > .qnx-mac-pid; wait \$t; s=0; "
+    remote+="p=\$t; echo \$p > .qnx-mac-pid; wait \$t; w=\$?; s=0; "
   else
     # The --env variables are assignments before the command, so they are the program's alone.
     # shellcheck disable=SC2016  # $d is expanded by the QNX shell
@@ -1499,9 +1499,12 @@ run_in_vm() {
 
 # The QNX shell text that starts tracelogger before the program, in the run's directory ($d), with
 # $trace_options, and waits up to 5 seconds for the file's header, which says that events are being
-# recorded, so that the program's first events are in the trace. If tracelogger can't start (another
-# one is running: QNX allows one), it says so and the run ends there. In ring mode the ring is the
-# kernel's buffers, -k per CPU of about 16 KB each, so --max-mb is divided among QNX's CPUs.
+# recorded, so that the program's first events are in the trace. A tracelogger that can't get its
+# buffers writes the header and then fails ("tracelog_start: Not enough memory"), so it is given 0.2
+# seconds more and must still be running, or have ended well (a short --seconds). If tracelogger can't
+# start (another one is running: QNX allows one), it says so, with its last line, and the run ends
+# there. $w is its status if it already ended. In ring mode the ring is the kernel's buffers, -k per
+# CPU of about 16 KB each, so --max-mb is divided among QNX's CPUs.
 # Usage: trace_start_script <token>
 trace_start_script() {
   local token="$1" options="$trace_options"
@@ -1512,19 +1515,25 @@ trace_start_script() {
   printf '%s' "k='/dev/shmem/$token.kev'; tracelogger $options -f \"\$k\" </dev/null >.qnx-mac-tracelogger.log 2>&1 & t=\$!; "
   printf '%s' "echo \$t > .qnx-mac-tracelogger; i=0; "
   printf '%s' "while [ ! -s \"\$k\" ] && kill -0 \$t 2>/dev/null && [ \$i -lt 50 ]; do sleep 0.1; i=\$((i + 1)); done; "
-  printf '%s' "if [ ! -s \"\$k\" ]; then kill -KILL \$t 2>/dev/null; wait \$t; ts=\$?; m=; "
+  printf '%s' "w=; if [ -s \"\$k\" ]; then sleep 0.2; kill -0 \$t 2>/dev/null || { wait \$t; w=\$?; }; fi; "
+  printf '%s' "if [ ! -s \"\$k\" ] || { [ -n \"\$w\" ] && [ \"\$w\" != 0 ]; }; then "
+  printf '%s' "if [ -n \"\$w\" ]; then ts=\$w; else kill -KILL \$t 2>/dev/null; wait \$t; ts=\$?; fi; m=; "
   printf '%s' "while IFS= read -r l; do m=\$l; done < .qnx-mac-tracelogger.log; "
   printf '%s' "cd /; rm -rf \"\$d\"; rm -f \"\$k\"; echo \"$token trace-failed \$ts \$m\" >&3; exit 0; fi;"
 }
 
 # The QNX shell text that stops tracelogger once the program has ended: SIGINT makes it write what it
-# holds and exit. One that had already stopped (--max-mb, --seconds) cut the recording short, unless
-# there is no program. Usage: trace_stop_script <token>
+# holds and exit. One that had already stopped (--max-mb, --seconds, an error) cut the recording
+# short, unless there is no program. It prints tracelogger's status and its last line, which says
+# what went wrong when the status isn't 0. Usage: trace_stop_script <token>
 trace_stop_script() {
   local early=1
   [[ "$trace_system" == 0 ]] || early=0
-  printf '%s' "if kill -0 \$t 2>/dev/null; then e=0; kill -INT \$t 2>/dev/null; else e=$early; fi; wait \$t; ts=\$?; "
-  printf '%s' "echo \"$1 trace \$ts \$e\" >&3;"
+  printf '%s' "if [ -n \"\$w\" ]; then e=$early; ts=\$w; "
+  printf '%s' "elif kill -0 \$t 2>/dev/null; then e=0; kill -INT \$t 2>/dev/null; wait \$t; ts=\$?; "
+  printf '%s' "else e=$early; wait \$t; ts=\$?; fi; m=; "
+  printf '%s' "while IFS= read -r l; do m=\$l; done < .qnx-mac-tracelogger.log; "
+  printf '%s' "echo \"$1 trace \$ts \$e \$m\" >&3;"
 }
 
 # Says why a trace's output file can't be written there, or nothing if it can. Usage: trace_path_problem <file>
@@ -1605,6 +1614,9 @@ trace_command() {
     run_fail "--max-output needs a whole number of bytes, at least 256"
   fi
   [[ "$max_mb" =~ ^[1-9][0-9]{0,3}$ && "$max_mb" -le 512 ]] || run_fail "--max-mb needs a whole number of megabytes from 1 to 512"
+  # A ring is kernel memory, and in the VM's 1 GB QNX can't allocate one much larger than 384 MB:
+  # tracelogger then fails just after writing its file's header.
+  [[ "$ring" == 0 || "$max_mb" -le 384 ]] || run_fail "--ring takes --max-mb up to 384: QNX can't hold a larger ring in the VM's memory"
   if [[ -n "$seconds" ]]; then
     if ! [[ "$seconds" =~ ^[0-9]{1,4}(\.[0-9]{1,3})?$ ]] || ! perl -e 'exit !($ARGV[0] >= 0.1 && $ARGV[0] <= 3600)' "$seconds"; then
       run_fail "--seconds needs a number of seconds from 0.1 to 3600, such as 2 or 0.5"

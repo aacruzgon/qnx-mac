@@ -423,6 +423,12 @@ kernel calls included, and the trace in the current directory (no store, no list
   like `-c`, so the same readiness check works. A ring trace is `truncated` when the program's
   `PROCCREATE` event isn't in it (its start was overwritten): `--ring --max-mb 1` of a program making
   kernel calls for 3 seconds kept its end and not its start [tested].
+- **A ring QNX can't allocate**: `tracelogger -r` writes the file's header, then fails with
+  "tracelog_start: Not enough memory" and status 255 [tested: `--ring --max-mb 512`, or 300 with
+  600 MB of `/dev/shmem` taken]. The audit of 2026-11-13 found 384 MB the largest ring that works in
+  the VM, so `--ring` takes `--max-mb` up to 384; and qnx-mac gives tracelogger 0.2 seconds after its
+  header and refuses the run (126, with tracelogger's own last line) if it has failed by then. A
+  tracelogger that fails later is reported at the end with its status and last line.
 - **`-s`** works with `-c` and takes fractions (`-s 1.5`) [tested]. With a program it cuts the trace
   if the program runs longer (`truncated`); without one it is the recording's length.
 - **`-F1 -F2`** together leave out kernel calls and interrupts [tested]; the summary says which classes

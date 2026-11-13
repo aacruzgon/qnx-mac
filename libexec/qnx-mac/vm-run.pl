@@ -66,7 +66,8 @@ my ($status, $failure, $signal, $program_started, $program_ended, $program_pid, 
 # <remote dir>/.qnx-mac-tracelogger. If tracelogger can't start, the command prints
 # "<token> trace-failed <status> <tracelogger's last line>" and ends before the program starts.
 # Otherwise, once the program has ended, it stops tracelogger and prints "<token> trace <tracelogger's
-# status> <1 if it had already stopped, cut by --max-mb or --seconds, else 0>" before the exit line.
+# status> <1 if it had already stopped, cut by --max-mb or --seconds, else 0> <its last line>" before
+# the exit line. A status other than 0 is tracelogger's error: its last line says what it was.
 # Then the .kev file is copied to the Mac and removed from QNX, decoded with the argv in
 # <run dir>/decode (traceprinter in the container, which writes <run dir>/trace.txt) and converted by
 # trace-json.pl into QNX_MAC_TRACE_OUTPUT. The .kev file is removed from QNX however the run ends. A
@@ -75,7 +76,7 @@ my ($status, $failure, $signal, $program_started, $program_ended, $program_pid, 
 # what runs, for --seconds.
 my $trace_kev = $mode eq 'stop' || $mode eq 'trace' ? ($ENV{QNX_MAC_TRACE_KEV} // '') : '';
 my $trace_system = ($ENV{QNX_MAC_TRACE_SYSTEM} // '') eq '1';
-my ($trace_early, $trace_summary, $trace_error, $trace_kept, $trace_refused);
+my ($trace_early, $trace_summary, $trace_error, $trace_kept, $trace_refused, $trace_logger_error);
 # With --json the output is kept in files in <run dir> (RunResult::Spool), not in memory. What the
 # messages and the retries need is kept here: whether there was standard output, and the end of
 # standard error.
@@ -270,8 +271,12 @@ sub on_stderr_line {
                 : "tracelogger couldn't start" . ($message ne '' ? ": $message" : " (status $code)");
             $status = 126;
             $trace_refused = 1;
-        } elsif ($rest =~ /^ (\d+) ([01])/) {
+        } elsif ($rest =~ /^ (\d+) ([01]) ?(.*?)\r?\n?\z/) {
             $trace_early = $2;
+            if ($1 != 0) {
+                $trace_early = 1;
+                $trace_logger_error = "tracelogger stopped with status $1" . ($3 ne '' ? ": $3" : '');
+            }
         }
         $line = substr($line, 0, $at_trace);
         return if $line eq '';
@@ -518,6 +523,8 @@ sub make_trace {
         my $last = $err =~ /([^\n]+)\z/ ? ": $1" : '';
         $failed_step = !defined $code ? "the trace couldn't be converted within 600s" : "the trace couldn't be converted$last";
     }
+    # tracelogger's own error, when it had one, says better why there's no trace.
+    $failed_step = $trace_logger_error if defined $trace_logger_error;
     # The raw trace is kept for the person, next to the output unless --kev already kept it.
     $trace_kept //= keep_kev($local, kev_beside_output());
     $trace_error = $failed_step . (defined $trace_kept ? "; the raw trace is in $trace_kept" : '');

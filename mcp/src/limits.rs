@@ -186,6 +186,10 @@ pub const TRACE_MAX_MB_DEFAULT: u64 = 64;
 /// The most `max_mb` a trace may take: QNX holds the raw trace in the VM's RAM (1 GB).
 pub const TRACE_MAX_MB_MAX: u64 = 512;
 
+/// The most `max_mb` a `ring` trace may take: the ring is the kernel's memory, and QNX can't allocate
+/// a larger one in the VM's 1 GB (`tracelog_start: Not enough memory`).
+pub const TRACE_RING_MAX_MB: u64 = 384;
+
 /// The longest `seconds` a trace may record.
 pub const TRACE_SECONDS_MAX: f64 = 600.0;
 

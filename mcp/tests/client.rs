@@ -490,6 +490,10 @@ async fn a_trace_is_a_job_and_its_file_can_be_queried() {
             "max_mb above 512",
         ),
         (
+            json!({"program": "prog", "ring": true, "max_mb": 385}),
+            "a ring above 384 MB",
+        ),
+        (
             json!({"seconds": 1, "args": ["x"]}),
             "args without a program",
         ),

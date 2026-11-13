@@ -718,7 +718,7 @@ nothing when nobody is tracing.
 | `-o, --output <file>` | The trace to write, replaced if it exists (default `<program>-trace.json`, or `qnx-trace.json`, in the current directory). |
 | `--seconds <s>` | Stop recording after that long (0.1 to 3600), even if the program still runs. Without a program, record the whole system for that long. |
 | `--max-mb <n>` | Stop recording after about that many megabytes of raw trace (1 to 512, default 64), which QNX holds in RAM; the trace is then the run's first part. A busy program writes several megabytes a second, a mostly idle one about a hundred kilobytes. |
-| `--ring` | Keep only the last `--max-mb` instead, written when the program ends: a flight recorder for a long run whose end matters. |
+| `--ring` | Keep only the last `--max-mb` instead (at most 384: the ring is kernel memory, and QNX can't allocate a larger one in the VM's 1 GB), written when the program ends: a flight recorder for a long run whose end matters. |
 | `--fast` | Smaller events: no priorities, no kernel call arguments. |
 | `--no-kernel-calls`, `--no-interrupts` | Leave those out: kernel calls are about a third of a trace. |
 | `--kev <file>` | Also keep the raw `.kev` file, which QNX's System Profiler (Momentics) opens. |

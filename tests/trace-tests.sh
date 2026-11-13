@@ -167,6 +167,16 @@ check "a busy tracelogger: says so" "tracelogger is already running in the VM (o
 check "a busy tracelogger: the program didn't run" "" "$(query "$result" '$j->{stdout}')"
 "$qnx_mac" vm shell -- /bin/sh -c 'slay -s INT tracelogger; sleep 1; rm -f /dev/shmem/other.kev' >/dev/null 2>&1
 
+# tracelogger failing just after its header: a ring QNX can't allocate, here because /dev/shmem
+# holds 600 MB of the VM's 1 GB. Refused before the program starts, with tracelogger's own error.
+"$qnx_mac" vm shell -- dd if=/dev/zero of=/dev/shmem/qnx-mac-test-fill bs=1048576 count=600 >/dev/null 2>&1
+trace --ring --max-mb 300 -o nomem.json "$probe" exit 3
+"$qnx_mac" vm shell -- rm -f /dev/shmem/qnx-mac-test-fill >/dev/null 2>&1
+check "a ring QNX can't allocate: 126, tracelogger's error, the program not run" \
+  "126 tracelogger couldn't start: tracelogger: tracelog_start: Not enough memory|" \
+  "$status $(query "$result" '$j->{error}')|$(query "$result" '$j->{stdout}')"
+check "a ring QNX can't allocate: nothing left in the VM" "" "$(vm_left)"
+
 # A hung program: at the timeout, tracelogger is told to stop, the program is killed, and the trace
 # shows where it was stuck: main blocked on the mutex until the end.
 trace --timeout 6 -o hang.json "$probe" hang

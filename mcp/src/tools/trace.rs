@@ -72,12 +72,13 @@ pub struct TraceParams {
     #[serde(default)]
     #[schemars(range(min = 0.1, max = 600.0))]
     pub seconds: Option<f64>,
-    /// Stop recording after about this many megabytes of raw trace, which QNX holds in RAM (1 to 512).
+    /// Stop recording after about this many megabytes of raw trace, which QNX holds in RAM (1 to 512;
+    /// with `ring`, 1 to 384).
     #[serde(default = "default_max_mb")]
     #[schemars(range(min = 1, max = 512))]
     pub max_mb: u64,
-    /// Keep only the last `max_mb` of the recording, written when the program ends: for a long run
-    /// whose end matters.
+    /// Keep only the last `max_mb` of the recording (at most 384), written when the program ends: for
+    /// a long run whose end matters.
     #[serde(default)]
     pub ring: bool,
     /// Fast events: a smaller trace, without priorities or kernel call arguments.
@@ -243,6 +244,12 @@ impl Server {
             Ok(values) => values,
             Err(error) => return refusal(format!("{error}.")),
         };
+        if params.ring && max_mb > limits::TRACE_RING_MAX_MB {
+            return refusal(format!(
+                "With ring, max_mb is at most {}: QNX can't hold a larger ring in the VM's memory.",
+                limits::TRACE_RING_MAX_MB
+            ));
+        }
         let Ok(max_output) = usize::try_from(max_output) else {
             return refusal("max_output_bytes is too large for this Mac.");
         };
