@@ -2,6 +2,7 @@
   "version": 1,
   "order": 4,
   "description": "Reads lines from a serial port (a board bridged with qnx-mac vm serial) and serves the latest at /dev/<name>",
+  "serves": "/dev/@name@",
   "programs": ["@name@"],
   "tests": ["@name@_test"]
 }

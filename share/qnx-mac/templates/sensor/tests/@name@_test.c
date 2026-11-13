@@ -65,6 +65,21 @@ static int serves(const char *expected) {
     return 0;
 }
 
+// Starts a second server on the same path: it must refuse it and exit 1 at once. Killed if it
+// doesn't, so that the test goes on.
+static int second_server_refused(char *const argv[]) {
+    pid_t pid;
+    if (posix_spawn(&pid, argv[0], NULL, NULL, argv, environ) != 0) return 0;
+    int status = 0;
+    for (int i = 0; i < 60; i++) {
+        if (waitpid(pid, &status, WNOHANG) == pid) return WIFEXITED(status) && WEXITSTATUS(status) == 1;
+        sleep_ms(50);
+    }
+    kill(pid, SIGTERM);
+    waitpid(pid, &status, 0);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     (void)argc;
     snprintf(path, sizeof path, "/dev/@name@-test-%d", (int)getpid());
@@ -101,6 +116,8 @@ int main(int argc, char **argv) {
 
     board_sends("t=21.5\r\n");
     check(serves("t=21.5\n"), "a line becomes the reading, without its \\r");
+    check(second_server_refused(server_argv), "a second server refuses the path, which exists");
+    check(serves("t=21.5\n"), "the first server still has the path");
 
     board_sends("t=21.6\nt=21");
     check(serves("t=21.6\n"), "the last complete line is the reading");

@@ -138,8 +138,16 @@ int main(int argc, char **argv) {
     rattr.nparts_max = 1;        // replies have one part (_RESMGR_PTR)
     rattr.msg_max_size = 2048;   // the receive buffer; resmgr_msgget() fetches longer writes
     // _FTYPE_ANY: clients open the path with any kind of open(). The flags (0) attach just this
-    // path, not a directory of names below it (_RESMGR_FLAG_DIR) or in front of another server's
-    // path (_RESMGR_FLAG_BEFORE).
+    // path, not a directory of names below it (_RESMGR_FLAG_DIR). With no ordering flag
+    // (_RESMGR_FLAG_BEFORE or _AFTER), QNX resolves servers of the same path last in, first out:
+    // this one would go in front of a server that already has the path, even /dev/null's. Hence
+    // the check below; a server that attaches the path between the check and this call would
+    // still be hidden by this one.
+    struct stat existing;
+    if (stat(path, &existing) == 0) {
+        fprintf(stderr, "@name@: %s already exists, served by another program: choose another path with -p\n", path);
+        return 1;
+    }
     if (resmgr_attach(dpp, &rattr, path, _FTYPE_ANY, 0, &connect_funcs, &io_funcs, &attr) == -1) {
         perror("@name@: resmgr_attach");  // EPERM: not root
         return 1;

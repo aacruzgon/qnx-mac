@@ -154,6 +154,14 @@ my $name_c = $name =~ tr/-/_/r;
 if ($RESERVED{$name} || $RESERVED{$name_c}) {
   fail(1, "can't name a project '$name': CMake, the C library, C or C++ keeps that name for itself; choose another");
 }
+# A template whose server takes /dev/<name> (its manifest's "serves") can't be named after a device
+# QNX's own drivers serve: a new server of a path goes in front of the one that has it. The servers
+# also refuse a path that exists when they start.
+my $SYSTEM_DEVICE = qr/\A(?:null|zero|full|random|urandom|tty|console|text|slog2?|shmem|mqueue|sem|pipe|socket|name|io-sock|bpf|pf|pfil|tun|tap|netmap|vmnet|mem|kmem|profiler|fsnotify|fsmgr|usb|(?:ser|vcon|hd|ptyp?|ttyp?|i2c|spi|gpio|can)[0-9a-z]*)\z/;
+if ($manifest->{serves} && $name =~ $SYSTEM_DEVICE) {
+  fail(1, "can't name a $template project '$name': it would serve /dev/$name, which QNX's own drivers "
+    . "use; choose another name");
+}
 # A library in the SDP whose header the project's would hide: <curl/curl.h>, <zstd/zstd.h>.
 my $sdp_include = ($ENV{QNX_MAC_SYSROOT} // '') . '/target/qnx/usr/include';
 for my $header ("$name/$name.h", "$name/$name.hpp") {

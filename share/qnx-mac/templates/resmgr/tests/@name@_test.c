@@ -43,6 +43,21 @@ static void sleep_ms(long ms) {
     nanosleep(&t, NULL);
 }
 
+// Starts a second server on the same path: it must refuse it and exit 1 at once. Killed if it
+// doesn't, so that the test goes on.
+static int second_server_refused(char *const argv[]) {
+    pid_t pid;
+    if (posix_spawn(&pid, argv[0], NULL, NULL, argv, environ) != 0) return 0;
+    int status = 0;
+    for (int i = 0; i < 60; i++) {
+        if (waitpid(pid, &status, WNOHANG) == pid) return WIFEXITED(status) && WEXITSTATUS(status) == 1;
+        sleep_ms(50);
+    }
+    kill(pid, SIGTERM);
+    waitpid(pid, &status, 0);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     (void)argc;
     char path[64], self[1024], server[1100];
@@ -75,6 +90,9 @@ int main(int argc, char **argv) {
     check(read_all(path, buf, sizeof buf) == (ssize_t)strlen(reading) && strcmp(buf, reading) == 0,
           "a read returns what was written");
     check(stat(path, &st) == 0 && st.st_size == (off_t)strlen(reading), "stat() shows the size");
+    check(second_server_refused(server_argv), "a second server refuses the path, which exists");
+    check(read_all(path, buf, sizeof buf) == (ssize_t)strlen(reading) && strcmp(buf, reading) == 0,
+          "the first server still has the path");
 
     // Each open() has its own offset: a second reader starts from the beginning.
     int a = open(path, O_RDONLY), b = open(path, O_RDONLY);
@@ -95,7 +113,7 @@ int main(int argc, char **argv) {
     struct @name_c@_stats stats;
     fd = open(path, O_RDWR);
     e = devctl(fd, DCMD_@NAME_C@_GET_STATS, &stats, sizeof stats, NULL);
-    check(e == EOK && stats.writes == 1 && stats.reads == 4 && stats.bytes == strlen(reading),
+    check(e == EOK && stats.writes == 1 && stats.reads == 5 && stats.bytes == strlen(reading),
           "DCMD_@NAME_C@_GET_STATS counts reads, writes and bytes");
     check(devctl(fd, DCMD_@NAME_C@_RESET, NULL, 0, NULL) == EOK, "DCMD_@NAME_C@_RESET is accepted");
     check(devctl(fd, __DION(_DCMD_MISC, 0x7f), NULL, 0, NULL) == ENOTTY, "an unknown command gives ENOTTY");

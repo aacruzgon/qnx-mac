@@ -259,6 +259,13 @@ int main(int argc, char **argv) {
     memset(&rattr, 0, sizeof rattr);
     rattr.nparts_max = 1;
     rattr.msg_max_size = 2048;
+    // As in the resmgr template: a new server of a path goes in front of the one that has it, so a
+    // path that already exists is refused rather than hidden.
+    struct stat existing;
+    if (stat(path, &existing) == 0) {
+        fprintf(stderr, "@name@: %s already exists, served by another program: choose another path with -p\n", path);
+        return 1;
+    }
     if (resmgr_attach(dpp, &rattr, path, _FTYPE_ANY, 0, &connect_funcs, &io_funcs, &attr) == -1) {
         perror("@name@: resmgr_attach");  // EPERM: not root
         return 1;

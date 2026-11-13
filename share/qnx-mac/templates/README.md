@@ -30,6 +30,9 @@ this repository. `qnx-mac new` also writes `.qnx-mac-template` and `cmake/qnx-ma
 - `description`: what `--list` prints.
 - `programs`: the programs it builds, the first being the one editors' debug configurations offer.
 - `tests`: its CTest tests.
+- `serves`: the device path its server takes, `/dev/@name@`, if it has one. `new` then refuses names
+  that QNX's own drivers serve (`null`, `tty`, `ser3`...), since a new server of a path goes in front
+  of the one that has it; the server itself also refuses a path that already exists.
 
 Templates are written from QNX's documentation in this project's words: nothing is copied from the
 SDP's headers or QNX's examples. Generated code compiles with `-Wall -Wextra` and no warnings, and

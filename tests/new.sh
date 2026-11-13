@@ -276,6 +276,21 @@ system_names() {
 }
 check "names of system headers build; m, libc macros, preinstall and SDP libraries are refused" system_names
 
+system_devices() {
+  local pair template name status out
+  for pair in resmgr:null resmgr:tty resmgr:ser3 sensor:random sensor:vcon4 sensor:zero; do
+    template="${pair%%:*}" name="${pair#*:}"
+    has_template "$template" || continue
+    status=0
+    out="$("$qnx_mac" new --no-configure --no-editor "$template" "$name" "$projects/dev-$name" 2>&1)" || status=$?
+    echo "$template $name: $status $out"
+    [[ $status == 1 && "$out" == *"would serve /dev/$name"* && ! -e "$projects/dev-$name" ]] || return 1
+  done
+  # Templates that serve no device take those names.
+  "$qnx_mac" new --no-configure --no-editor c null "$projects/dev-null-c" >/dev/null 2>&1
+}
+check "a server template can't be named after a system device; other templates can" system_devices
+
 bad_name_json() {
   local status=0
   "$qnx_mac" new --json c Bad "$projects/bad" > bad.json || status=$?
