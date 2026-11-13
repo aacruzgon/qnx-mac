@@ -161,6 +161,13 @@ int main(int argc, char **argv) {
                (unsigned long long)stats.bytes, sent, stats.reopens);
     }
     check(fd != -1 && devctl(fd, __DION(_DCMD_MISC, 0x7f), NULL, 0, NULL) == ENOTTY, "an unknown command gives ENOTTY");
+    // Read-only: root may open it for writing, but a write gives EROFS; anyone else can't open it.
+    int w = open(path, O_WRONLY);
+    errno = 0;
+    ssize_t written = w == -1 ? -1 : write(w, "x\n", 2);
+    int write_error = errno;
+    if (w != -1) close(w);
+    check(w == -1 ? write_error == EACCES : (written == -1 && write_error == EROFS), "the device can't be written");
     if (fd != -1) close(fd);
 
     kill(pid, SIGTERM);

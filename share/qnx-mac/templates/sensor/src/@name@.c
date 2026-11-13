@@ -171,6 +171,15 @@ static int io_read(resmgr_context_t *ctp, io_read_t *msg, struct reading_ocb *oc
     return _RESMGR_PTR(ctp, ocb->reading + offset, n);
 }
 
+// write(): the device is read-only (0444), but root may open it for writing anyway, and the
+// library's default write handler would then take the bytes and throw them away. Say so instead.
+static int io_write(resmgr_context_t *ctp, io_write_t *msg, struct reading_ocb *ocb) {
+    (void)ctp;
+    (void)msg;
+    (void)ocb;
+    return EROFS;
+}
+
 // The library calls these to make and free each open()'s OCB, through the mount structure below.
 static struct reading_ocb *ocb_calloc(resmgr_context_t *ctp, iofunc_attr_t *attr_) {
     (void)ctp;
@@ -236,8 +245,9 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    // The resource manager, as in the resmgr template: default handlers for everything but read()
-    // and devctl(). Clients can't write: the device is read-only (0444).
+    // The resource manager, as in the resmgr template: default handlers for everything but read(),
+    // write() and devctl(). Clients can't write: the device is read-only (0444), and a write by
+    // root, who may open it for writing anyway, gives EROFS.
     dispatch_t *dpp = dispatch_create();
     if (dpp == NULL) {
         perror("@name@: dispatch_create");
@@ -247,6 +257,7 @@ int main(int argc, char **argv) {
     static resmgr_io_funcs_t io_funcs;
     iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &connect_funcs, _RESMGR_IO_NFUNCS, &io_funcs);
     io_funcs.read = io_read;
+    io_funcs.write = io_write;
     io_funcs.devctl = io_devctl;
     iofunc_attr_init(&attr, S_IFCHR | 0444, NULL, NULL);
     // The OCBs are this server's own (struct reading_ocb): the mount structure tells the library
