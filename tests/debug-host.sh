@@ -1107,6 +1107,15 @@ contains "lost thread: no thread alive: the editor is told" "no thread of the pr
 recovery $'10-stack-list-frames --thread 3\n' $'&"PC register is not available\\n"\n10^error,msg="PC register is not available"\n' "$alive1"
 check "lost thread: the message in a reply to a command, with the program stopped, is left alone" "10-stack-list-frames --thread 3" "$(cat "$tmp/gdb-in")"
 
+# GDB reports the thread group started twice as it starts the program on QNX; VS Code's debugger took the
+# second for an error. The repeat is dropped; a group started again after it exited is not a repeat.
+started='=thread-group-started,id="i1",pid="77"'
+replies mi2 '' "$(printf '%s\n' '7^running' "$started" "$started" '=thread-created,id="1",group-id="i1"' \
+  '=thread-group-exited,id="i1",exit-code="0"' "$started" '=thread-group-started,id="i1",pid="78"' '=thread-group-started,id="i2",pid="77"')"$'\n'
+check "MI: a thread group started twice is reported once; after it exits, a start is a start again" \
+  "$(printf '%s\n' '7^running' "$started" '=thread-created,id="1",group-id="i1"' '=thread-group-exited,id="i1",exit-code="0"' \
+    "$started" '=thread-group-started,id="i1",pid="78"' '=thread-group-started,id="i2",pid="77"')" "$(cat "$tmp/out")"
+
 # qnx-mac's SIGINT reaches GDB through the pump, which counts it as a pause asked for.
 pump_reset
 rm -f "$tmp/req" "$tmp/gdb-out" && mkfifo "$tmp/req" "$tmp/gdb-out"

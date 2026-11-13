@@ -24,6 +24,11 @@
 # resumes the program from one that is alive, as the command that ran asked: the same step from the
 # same thread if it still lives, or else a continue. The editor sees GDB's message and a note, and its
 # command goes on; the replies to these commands, with tokens of qnx-mac's own, are kept from it.
+# A thread group started twice (MI only): when GDB starts the program on QNX (-exec-run with the qnx
+# target), it reports =thread-group-started for the same group and process twice in a row. VS Code's
+# debugger keeps one entry per group and showed "An item with the same key has already been added.
+# Key: i1" in red at every start. The repeat, for a group already started with that process and not
+# exited since, is dropped; an attach or a core reports it once.
 # Every other line passes unchanged.
 #
 # Arguments (DAP only): GDB's DAP launch request sets the program's arguments from its "args", and to
@@ -117,6 +122,8 @@ sub replies {
     # The commands that resumed the program, by token, as the request side saw them; what is running
     # now; the thread of the last stop; and the recovery under way, if any.
     my (%resumed, $resumed_buffer, $running, $running_command, $last_thread, $recovering, $recoveries);
+    # The process of each thread group GDB has reported started, until it reports the group exited.
+    my %started;
     $resumed_buffer = '';
     $recoveries = 0;
     my $read_resumed = sub {
@@ -167,6 +174,12 @@ sub replies {
                 $out .= $line . $note->('a thread ended as GDB resumed the program, and GDB left it stopped; resuming it');
                 syswrite($inject_write, "${own}1-thread-info\n");
                 next;
+            }
+            if ($line =~ /\A=thread-group-started,id="([^"]*)",pid="(\d+)"/) {
+                next if defined $started{$1} && $started{$1} eq $2;
+                $started{$1} = $2;
+            } elsif ($line =~ /\A=thread-group-exited,id="([^"]*)"/) {
+                delete $started{$1};
             }
             if ($line =~ /\A\d*\^done,/ && $line =~ /target-id="pid \d+ tid \d+"/) {
                 $line =~ s/target-id="pid \d+ tid (\d+)"/target-id="Thread $1"/g;
