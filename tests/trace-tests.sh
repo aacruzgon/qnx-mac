@@ -171,6 +171,8 @@ trace --timeout 6 -o hang.json "$probe" hang
 check "a timeout: 124, with a trace" "124 yes" "$status $(query "$result" 'defined $t->{path} ? "yes" : "no"')"
 check "a timeout: main blocked on the mutex for the rest of the run" "MUTEX 10 yes" \
   "$(query "$out/hang.json" 'my ($m) = grep { $_->{name} eq "thread_name" && $_->{args}{name} =~ /^main-hang / } @e; my ($s) = sort { $b->{dur} <=> $a->{dur} } grep { $_->{ph} eq "X" && $_->{cat} eq "state" && $_->{pid} == $m->{pid} && $_->{tid} == $m->{tid} } @e; "$s->{name} " . ($s->{dur} > 4e6 ? "yes" : "no: $s->{dur}")')"
+check "a timeout: the summary is about the program, main longest in MUTEX" "trace-probe MUTEX" \
+  "$(query "$result" 'my $p = $t->{process}; ref $p ? "$p->{name} " . (thread("main-hang") // {})->{longest_blocked}{state} : "null"')"
 check "a timeout: nothing left in the VM" "" "$(vm_left)"
 
 # A longer trace: 15 seconds of a program.

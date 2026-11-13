@@ -178,11 +178,12 @@ sub deploy {
 # then removes the deploy directory. A program killed this way leaves its status to the caller. The
 # shell is stopped first, so that it can't start the program meanwhile; if it started it but hadn't
 # yet written its process id, the program is found as the shell's child.
-# A trace's tracelogger: when the trace is discarded (an interrupt, a lost connection), it is killed
-# before anything else, so that nothing waits on it. When the trace is kept (a timeout), it is sent
-# SIGINT, which makes it write what it holds, so that the trace ends with the program as it was; then
-# the program is killed, and only then is tracelogger waited for, up to 10 seconds. The ssh command
-# has longer than that, so that it can't be cut short with the program still running.
+# Sets $program_pid if it wasn't known. A trace's tracelogger: when the trace is discarded (an
+# interrupt, a lost connection), it is killed before anything else, so that nothing waits on it. When
+# the trace is kept (a timeout), it is sent SIGINT, which makes it write what it holds, so that the
+# trace ends with the program as it was; then the program is killed, and only then is tracelogger
+# waited for, up to 10 seconds. The ssh command has longer than that, so that it can't be cut short
+# with the program still running.
 sub stop_remote_program {
     my ($keep_trace) = @_;
     my $logger = q{t=$(cat "$d/.qnx-mac-tracelogger" 2>/dev/null);};
@@ -204,12 +205,16 @@ sub stop_remote_program {
         q{kill -STOP "$s" 2>/dev/null;},
         q{p=$(cat "$d/.qnx-mac-pid" 2>/dev/null);},
         q{[ -n "$p" ] || p=$(pidin -F '%a %e' 2>/dev/null | awk -v s="$s" '$2 == s { print $1; exit }');},
-        q{if [ -n "$p" ]; then kill -KILL -- "-$p" 2>/dev/null; kill -KILL "$p" 2>/dev/null; fi;},
+        q{if [ -n "$p" ]; then echo "qnx-mac-pid $p" >&2; kill -KILL -- "-$p" 2>/dev/null; kill -KILL "$p" 2>/dev/null; fi;},
         q{kill -KILL "$s" 2>/dev/null;},
         q{fi;},
         $after,
         q{rm -rf "$d"});
-    run_until(time + 30, undef, 0, ssh_argv($command));
+    my $said = '';
+    run_until(time + 30, \$said, 0, ssh_argv($command));
+    # The program's process id, which only its exit line gives otherwise: after a timeout, the trace's
+    # summary is about the program.
+    $program_pid //= $1 if $said =~ /^qnx-mac-pid (\d+)$/m;
 }
 
 # Whether qnx-mac vm stop is shutting the VM down: it marks the state "stopping", then removes it.

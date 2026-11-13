@@ -1350,6 +1350,8 @@ check "trace timeout: 124, with the trace" "124 valid" "$status $(valid_json "$t
 check "trace timeout: the trace's summary and the error" "$(grep -c '^E ' "$FAKE_TRACE_FIXTURE") the program didn't finish within 3s" \
   "$(trace_field events) $(json_field error)"
 check "trace timeout: the whole .kev came back" "KEV header, then events" "$(cat "$tmp/decoded.kev")"
+check "trace timeout: the summary is about the program" "$(cat "$tmp/fake-prog-pid")" \
+  "$(perl -MJSON::PP -e 'local $/; my $p = decode_json(<STDIN>)->{trace}{process}; print ref $p ? $p->{pid} : "null"' < "$tmp/out")"
 check "trace timeout: nothing left" "" "$(trace_left)"
 
 # Decoding fails: 126, the raw trace kept next to the output, the error naming it.
