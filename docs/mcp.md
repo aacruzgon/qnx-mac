@@ -775,7 +775,9 @@ Reads a trace file that `qnx_trace` wrote and returns its slices, the earliest f
 can look closer at what the summary points to: a thread's longest wait, the moments around a user
 event. No qnx-mac call: the server reads the file a line at a time (`trace.rs`), since a trace
 can be hundreds of megabytes, keeps only the slices it returns, and refuses a file that doesn't
-start and end as `trace-json.pl` writes one (`"source": "qnx-mac trace"` in `otherData`). Reading is
+start and end as `trace-json.pl` writes one (`"source": "qnx-mac trace"` in `otherData`). It reads
+at most a megabyte for any line (the first line, no more than its own length), so a large file
+without newlines is refused without being read into memory. Reading is
 off the server's threads (`spawn_blocking`).
 
 - **Input**: `trace` (path), `pid?`, `tid?` (with `pid`), `from_seconds?`, `to_seconds?` (a slice is

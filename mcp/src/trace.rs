@@ -7,7 +7,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 use std::path::Path;
 
 use schemars::JsonSchema;
@@ -289,6 +289,39 @@ impl Ord for Kept {
 /// The trace's first line, which `trace-json.pl` writes.
 const FIRST_LINE: &str = r#"{"displayTimeUnit":"ms","traceEvents":["#;
 
+/// The longest line the query reads: `trace-json.pl` writes one event per line, a few hundred bytes
+/// each. A longer line means a file it didn't write, which isn't read any further, so that a large
+/// file without newlines takes no more memory than this.
+const MAX_LINE: u64 = 1 << 20;
+
+/// Reads a line of at most `limit` bytes into `buffer`: `Ok(false)` at the end of the file,
+/// `Ok(true)` for a line, and `NotATrace` for a longer one.
+fn read_line<R: BufRead>(
+    reader: &mut R,
+    buffer: &mut Vec<u8>,
+    limit: u64,
+    shown: &str,
+) -> Result<bool, TraceFileError> {
+    buffer.clear();
+    let read = reader
+        .by_ref()
+        .take(limit)
+        .read_until(b'\n', buffer)
+        .map_err(|source| TraceFileError::Read {
+            path: shown.to_owned(),
+            source,
+        })?;
+    if read == 0 {
+        return Ok(false);
+    }
+    if buffer.last() != Some(&b'\n') && crate::convert::u64_of(read) >= limit {
+        return Err(TraceFileError::NotATrace {
+            path: shown.to_owned(),
+        });
+    }
+    Ok(true)
+}
+
 /// The QNX thread id of an event's track: the track id unless its name says otherwise.
 fn tid_of(threads: &HashMap<(u64, u64), ThreadName>, event: &Event) -> u64 {
     threads
@@ -329,24 +362,37 @@ impl TraceQuery {
     /// Reads a trace file and returns what the query asks for.
     pub fn run(&self, path: &Path) -> Result<TraceQueryResult, TraceFileError> {
         let shown = path.display().to_string();
-        let read_error = |source| TraceFileError::Read {
+        let file = std::fs::File::open(path).map_err(|source| TraceFileError::Read {
             path: shown.clone(),
             source,
+        })?;
+        self.read(std::io::BufReader::new(file), &shown)
+    }
+
+    /// Reads a trace, a line at a time, each of at most [`MAX_LINE`] bytes.
+    fn read<R: BufRead>(
+        &self,
+        mut reader: R,
+        shown: &str,
+    ) -> Result<TraceQueryResult, TraceFileError> {
+        let not_a_trace = || TraceFileError::NotATrace {
+            path: shown.to_owned(),
         };
-        let file = std::fs::File::open(path).map_err(read_error)?;
-        let mut lines = std::io::BufReader::new(file).lines();
-        match lines.next() {
-            Some(Ok(first)) if first.trim_end() == FIRST_LINE => {}
-            Some(Err(error)) => return Err(read_error(error)),
-            _ => return Err(TraceFileError::NotATrace { path: shown }),
+        let mut buffer = Vec::new();
+        // The first line is short: no more than it is read before the file is refused.
+        let first_limit = crate::convert::u64_of(FIRST_LINE.len()) + 2;
+        if !read_line(&mut reader, &mut buffer, first_limit, shown)?
+            || String::from_utf8_lossy(&buffer).trim_end() != FIRST_LINE
+        {
+            return Err(not_a_trace());
         }
         let mut kept: BinaryHeap<Kept> = BinaryHeap::new();
         let mut omitted = 0_u64;
         let mut order = 0_u64;
         let mut threads: HashMap<(u64, u64), ThreadName> = HashMap::new();
         let mut other: Option<serde_json::Value> = None;
-        for line in lines {
-            let line = line.map_err(read_error)?;
+        while read_line(&mut reader, &mut buffer, MAX_LINE, shown)? {
+            let line = String::from_utf8_lossy(&buffer);
             let text = line.trim_end().trim_end_matches(',');
             // The last line: otherData's object, then the file's closing brace.
             if let Some(rest) = text.strip_prefix(r#"],"otherData":"#) {
@@ -396,7 +442,7 @@ impl TraceQuery {
         let Some(other) =
             other.filter(|o| o.get("source").and_then(|s| s.as_str()) == Some("qnx-mac trace"))
         else {
-            return Err(TraceFileError::NotATrace { path: shown });
+            return Err(not_a_trace());
         };
         let mut slices: Vec<Kept> = kept.into_vec();
         slices.sort();
@@ -550,6 +596,41 @@ mod tests {
         let names: Vec<&str> = result.slices.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["probe/main", "RUNNING 10"]);
         assert_eq!(result.omitted, 2);
+    }
+
+    /// A reader that counts the bytes read from it.
+    struct Counted<R> {
+        inner: R,
+        read: std::rc::Rc<std::cell::Cell<u64>>,
+    }
+
+    impl<R: Read> Read for Counted<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.read.set(self.read.get() + crate::convert::u64_of(n));
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn a_long_line_is_refused_after_a_bounded_read() {
+        for first in [&b""[..], format!("{FIRST_LINE}\n").as_bytes()] {
+            let read = std::rc::Rc::new(std::cell::Cell::new(0));
+            let source = first.chain(std::io::repeat(b'x').take(64 << 20));
+            let reader = std::io::BufReader::new(Counted {
+                inner: source,
+                read: std::rc::Rc::clone(&read),
+            });
+            assert!(matches!(
+                query().read(reader, "big.json"),
+                Err(TraceFileError::NotATrace { .. })
+            ));
+            assert!(
+                read.get() <= MAX_LINE + (64 << 10),
+                "read {} bytes",
+                read.get()
+            );
+        }
     }
 
     #[test]
