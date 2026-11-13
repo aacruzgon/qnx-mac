@@ -15,7 +15,7 @@ mkdir -p "$out"
 # Tests never write to the person's core store: a crash here is kept in a store of this test's own,
 # and the person's is checked to be unchanged at the end.
 user_cores="${QNX_MAC_CORE_STORE:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/cores}"
-user_cores_before="$(ls -A "$user_cores" 2>/dev/null)"
+user_cores_before="$(ls -A "$user_cores" 2>/dev/null || true)"
 export QNX_MAC_CORE_STORE="$out/target-tests-cores"
 rm -rf "$QNX_MAC_CORE_STORE"
 
