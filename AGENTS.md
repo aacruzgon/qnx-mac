@@ -13,7 +13,7 @@ runs QNX.
 
 | Path | What it is |
 | --- | --- |
-| `bin/qnx-mac` | The CLI: `doctor`, `setup`, `build`, `run`, `vm`, `debug`, `core`, `cargo`, `editor`, `mcp`, `container`, `env` |
+| `bin/qnx-mac` | The CLI: `doctor`, `setup`, `build`, `run`, `trace`, `vm`, `debug`, `core`, `cargo`, `editor`, `mcp`, `container`, `env` |
 | `bin/qnx-gdb` | Symlink to `libexec/qnx-mac/qnx-gdb`, what an editor runs as GDB; it runs `qnx-mac debug --interpreter` |
 | `bin/qnx-clang`, `bin/qnx-clang++` | Symlinks to `libexec/qnx-mac/qnx-clang`, the gcc-style compiler driver (mode from the name) |
 | `bin/qnx-{ar,ranlib,strip,nm,objcopy,objdump,readelf}` | Symlinks to `libexec/qnx-mac/qnx-llvm-tool`, which runs the LLVM tool |
@@ -38,7 +38,7 @@ runs QNX.
 | `libexec/qnx-mac/trace-json.pl` | `qnx-mac trace`'s converter: reads what `traceprinter` prints and writes the Chrome Trace Event Format (JSON) for ui.perfetto.dev, and the summary for `--json`; `tests/trace/traceprinter.txt` is its hand-written fixture |
 | `libexec/qnx-mac/RunResult.pm` | Code shared by the two `run` back ends: JSON escaping, signal names, and the files that hold a program's output until the result is printed |
 | `tests/mcp-golden.sh`, `tests/mcp-cli.sh` | Write `mcp/tests/golden/` from the real `bin/qnx-mac` with fakes; test `qnx-mac mcp` with a fake cargo |
-| `tests/` | Test scripts, the programs that run on QNX (`gonogo.c`, `gonogo.cpp`, `gonogo-shared.*`, `gonogo-atomic.c`, `sockets.c`, `vm-probe.c`, `debug/`), `fake-docker`, `vscode-dap.pl`, the Debug Adapter Protocol client with which `vscode-core.sh` drives VS Code's C/C++ extension, and `debug-late-trap.py`, which `debug-tests.sh` runs for a breakpoint two threads reach at once |
+| `tests/` | Test scripts, the programs that run on QNX (`gonogo.c`, `gonogo.cpp`, `gonogo-shared.*`, `gonogo-atomic.c`, `sockets.c`, `vm-probe.c`, `trace-probe.c`, `debug/`), `fake-docker`, `vscode-dap.pl`, the Debug Adapter Protocol client with which `vscode-core.sh` drives VS Code's C/C++ extension, and `debug-late-trap.py`, which `debug-tests.sh` runs for a breakpoint two threads reach at once |
 | `tests/editor/` | Programs that `tests/editor.sh` checks with clangd: a pulse, a resource manager, ABI checks |
 | `tests/cmake/` | The project `tests/cmake.sh` builds with the toolchain file |
 | `share/qnx-mac/templates/` | The `qnx-mac new` templates (0BSD, so generated projects take any license), and `common/`, the files every project gets; their `README.md` explains placeholders and manifests |
@@ -117,6 +117,7 @@ drivers, `qnx-mac run`, the container or the image:
 /bin/bash tests/abi-check.sh     # every ABI macro matches qcc's, for C and C++
 /bin/bash tests/target-tests.sh  # the gonogo programs and sockets pass on QNX in QEMU, with or without a persistent VM
 /bin/bash tests/vm-tests.sh      # the persistent VM on real QNX: deploys, timeouts, vm shell, serial ports; a few minutes
+/bin/bash tests/trace-tests.sh   # qnx-mac trace on real QNX, in a VM of its own: threads, priorities, --max-mb, --ring, --seconds; a few minutes
 /bin/bash tests/debug-tests.sh   # qnx-mac debug on real QNX: GDB, attach, core, MI and DAP, cleanup; a few minutes
 /bin/bash tests/vscode-core.sh   # VS Code's core and debug configurations through the C/C++ extension's adapter; skipped without it
 make -C examples/hello && bin/qnx-mac run examples/hello/hello
@@ -149,7 +150,8 @@ QNX_MAC_MCP_E2E=1 cargo test --locked --test e2e -- --test-threads=1   # in mcp/
 
 Only one QNX virtual machine runs at a time, per `QNX_MAC_HOME`. If `qnx-mac run` says the VM is
 busy, wait for the other run to finish; don't kill its QEMU. `tests/vm-tests.sh` and
-`tests/debug-tests.sh` start and stop their own persistent VM and refuse to run if one is already up.
+`tests/debug-tests.sh` start and stop their own persistent VM and refuse to run if one is already up;
+`tests/trace-tests.sh` starts and stops one in a `QNX_MAC_HOME` of its own, under `build/tests/trace`.
 
 When a test fails, fix the code, not the test, unless the test is wrong. A new behaviour or a fixed
 bug gets a case in the matching test script. Check that the case fails without the change.
@@ -205,6 +207,14 @@ bug gets a case in the matching test script. Check that the case fails without t
   or 126 when it refused before cargo ran. It never installs a toolchain or component, and sets
   `RUSTUP_AUTO_INSTALL=0` so that rustup doesn't either. Its `--json` result is an interface like
   `run --json`'s, built in `libexec/qnx-mac/cargo-summary.pl`.
+- `qnx-mac trace` runs in the persistent VM only and exits as `run` does; whatever could keep the
+  trace from being made (no VM, no container runtime, `$QNX_MAC_HOME/vm/trace.lock` taken, a
+  `tracelogger` already running) gives 126 before the program starts. Its `.kev` file lives in QNX's
+  `/dev/shmem` (RAM) and is removed however the run ends; a timeout still writes the trace, Ctrl-C
+  doesn't. Its `--json` `trace` object is an interface like `run --json`'s, built by
+  `libexec/qnx-mac/trace-json.pl`, which reads only `traceprinter`'s text and counts what it doesn't
+  understand in `unparsed_lines`; its test fixture is written by hand, never saved SDP output.
+  `qnx_trace_query` reads the trace file a line at a time, so keep one event per line.
 - `qnx-mac editor` takes the compile flags from `qnx-clang --print-compile-flags`, so a flag added to
   the driver reaches editors without other changes; users run `qnx-mac editor --force` again to
   pick it up. Keep that mode printing every flag the driver compiles with.
