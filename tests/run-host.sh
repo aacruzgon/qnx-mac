@@ -263,7 +263,7 @@ while [[ $# -gt 0 ]]; do
 done
 case "${FAKE_TRACELOGGER:-record}" in
   busy) echo "tracelogger: tracelog_acquire: Resource busy" >&2; exit 255 ;;
-  early) printf 'KEV header, then events' > "$file"; exit 0 ;;
+  early) printf 'KEV header, then events' > "$file"; head -c "${FAKE_TRACE_BYTES:-0}" /dev/zero >> "$file"; exit 0 ;;
   nomem) printf 'KEV header' > "$file"; echo "Enabling events"; echo "tracelogger: tracelog_start: Not enough memory" >&2; exit 255 ;;
   dies) printf 'KEV header' > "$file"; sleep 1; echo "tracelogger: write: No space left on device" >&2; exit 255 ;;
 esac
@@ -1296,11 +1296,26 @@ cpus="$(getconf _SC_NPROCESSORS_ONLN 2>/dev/null)"
 check "trace --ring: a ring of --max-mb in the kernel's buffers, per CPU" "-w -r -k $(((128 + cpus - 1) / cpus)) -f" "$(sed 's/ \/.*//' "$tmp/tracelogger-args")"
 FAKE_PROG=nap trace --json --seconds 0.5 "$tmp/prog"
 check "trace --seconds with a program: tracelogger -s" "0 -w -c -S 64M -s 0.5 -f" "$status $(sed 's/ \/.*//' "$tmp/tracelogger-args")"
-check "trace --seconds with a program: cut, as tracelogger stopped first" true "$(trace_field truncated)"
+check "trace --seconds with a program: cut, as tracelogger stopped first" "true seconds" "$(trace_field truncated) $(trace_field truncated_by)"
+FAKE_PROG=nap trace --seconds 0.5 "$tmp/prog"
+check "trace --seconds with a program: says the end is missing" 1 \
+  "$(grep -c '^qnx-mac: the recording stopped after --seconds 0.5 before the program ended: the trace is its first part$' "$tmp/err")"
+FAKE_PROG=nap trace --ring --seconds 0.5 "$tmp/prog"
+check "trace --ring --seconds: the end is missing, not the start" "1 0" \
+  "$(grep -c 'stopped after --seconds 0.5 before the program ended' "$tmp/err") $(grep -c "start isn't in the trace" "$tmp/err")"
+FAKE_TRACE_BYTES=1000000 FAKE_TRACELOGGER=early FAKE_PROG=nap trace --json --max-mb 1 "$tmp/prog"
+check "trace: tracelogger stopping at --max-mb cuts the trace" "0 true max_mb" "$status $(trace_field truncated) $(trace_field truncated_by)"
+FAKE_TRACE_BYTES=1000000 FAKE_TRACELOGGER=early FAKE_PROG=nap trace --max-mb 1 "$tmp/prog"
+check "trace: says --max-mb cut it" 1 "$(grep -c '^qnx-mac: the recording reached --max-mb 1 before the program ended: the trace is its first part$' "$tmp/err")"
+# tracelogger stopping well short of --max-mb, with no --seconds and no error: /dev/shmem filled up.
 FAKE_TRACELOGGER=early FAKE_PROG=nap trace --json "$tmp/prog"
-check "trace: tracelogger stopping first (--max-mb) cuts the trace" "0 true" "$status $(trace_field truncated)"
+check "trace: tracelogger stopping short of --max-mb: memory" "0 true memory" "$status $(trace_field truncated) $(trace_field truncated_by)"
 FAKE_TRACELOGGER=early FAKE_PROG=nap trace "$tmp/prog"
-check "trace: says the trace was cut" 1 "$(grep -c 'the recording stopped before the program ended' "$tmp/err")"
+check "trace: says /dev/shmem filled up" 1 "$(grep -c "^qnx-mac: QNX's /dev/shmem (RAM) filled up before --max-mb and before the program ended: the trace is its first part$" "$tmp/err")"
+FAKE_TRACELOGGER=dies FAKE_PROG=nap trace --json "$tmp/prog"
+check "trace: tracelogger failing during the run cuts the trace, with its error" \
+  "0 true tracelogger tracelogger stopped with status 255: tracelogger: write: No space left on device" \
+  "$status $(trace_field truncated) $(trace_field truncated_by) $(trace_field tracelogger_error)"
 trace --json --seconds 1
 check "trace --seconds alone: the whole system" "0 null set" "$status $(trace_field process) $(trace_field processes)"
 check "trace --seconds alone: qnx-trace.json" "$tmp/traces/qnx-trace.json" "$(trace_field path)"

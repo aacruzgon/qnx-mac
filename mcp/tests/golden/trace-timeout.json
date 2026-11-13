@@ -114,7 +114,9 @@
       },
       "seconds" : 1.5,
       "timing" : "emulated",
+      "tracelogger_error" : null,
       "truncated" : false,
+      "truncated_by" : null,
       "unparsed_lines" : 2,
       "user_events" : [
          {

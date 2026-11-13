@@ -468,6 +468,18 @@ sub human_bytes {
     return $n >= 1048576 ? sprintf('%.1f MB', $n / 1048576) : $n >= 1024 ? sprintf('%d KB', $n / 1024) : "$n bytes";
 }
 
+# Why tracelogger stopped before the program ended: its own error; else, in a ring, --seconds; else a
+# file that reached --max-mb (within its last buffers), or --seconds; else /dev/shmem filled up first,
+# which tracelogger doesn't report (it exits 0, with nothing on its output).
+sub cut_by {
+    my ($bytes) = @_;
+    return 'tracelogger' if defined $trace_logger_error;
+    return 'seconds' if ($ENV{QNX_MAC_TRACE_RING} // '') eq '1';
+    my $max = ($ENV{QNX_MAC_TRACE_MAX_MB} || 64) * 1048576;
+    return 'max_mb' if $bytes >= 0.9 * $max;
+    return ($ENV{QNX_MAC_TRACE_SECONDS} // '') ne '' ? 'seconds' : 'memory';
+}
+
 # After the program: copies the trace to the Mac, removes it from QNX, decodes and converts it. Sets
 # $trace_summary (the summary's JSON text) or $trace_error.
 sub make_trace {
@@ -507,7 +519,9 @@ sub make_trace {
             '--output', $ENV{QNX_MAC_TRACE_OUTPUT}, '--path', $ENV{QNX_MAC_TRACE_OUTPUT}, '--summary', "$run_dir/trace-summary.json",
             '--bytes-kev', $bytes, (defined $trace_kept ? ('--kev-path', $trace_kept) : ()),
             (!$trace_system && defined $program_pid ? ('--pid', $program_pid) : ()),
-            ($trace_early ? '--stopped-early' : ()), (($ENV{QNX_MAC_TRACE_RING} // '') eq '1' ? '--ring' : ()),
+            ($trace_early ? ('--cut-by', cut_by($bytes)) : ()),
+            (defined $trace_logger_error ? ('--tracelogger-error', $trace_logger_error) : ()),
+            (($ENV{QNX_MAC_TRACE_RING} // '') eq '1' ? '--ring' : ()),
             "$run_dir/trace.txt");
         print STDERR "qnx-mac: converting the trace\n" unless $json;
         $code = run_until(time + 600, \$err, 1, @convert);
@@ -580,11 +594,14 @@ sub trace_text {
     my $shown = $ENV{QNX_MAC_TRACE_SHOWN} // $t->{path};
     my $text = sprintf("qnx-mac: trace of %d events (%.1fs, %d CPU%s) in %s: open it in https://ui.perfetto.dev\n",
         $t->{events}, $t->{seconds}, $t->{cpus}, $t->{cpus} == 1 ? '' : 's', $shown);
-    if ($t->{truncated}) {
-        $text .= ($ENV{QNX_MAC_TRACE_RING} // '') eq '1'
-            ? "qnx-mac: the ring kept only the last --max-mb of the recording: the program's start isn't in the trace\n"
-            : "qnx-mac: the recording stopped before the program ended (--max-mb or --seconds): the trace is its first part\n";
-    }
+    my $by = $t->{truncated_by} // '';
+    my $first_part = 'before the program ended: the trace is its first part';
+    $text .= $by eq 'ring' ? "qnx-mac: the ring kept only the last --max-mb of the recording: the program's start isn't in the trace\n"
+        : $by eq 'max_mb' ? "qnx-mac: the recording reached --max-mb $ENV{QNX_MAC_TRACE_MAX_MB} $first_part\n"
+        : $by eq 'seconds' ? "qnx-mac: the recording stopped after --seconds $ENV{QNX_MAC_TRACE_SECONDS} $first_part\n"
+        : $by eq 'memory' ? "qnx-mac: QNX's /dev/shmem (RAM) filled up before --max-mb and $first_part\n"
+        : $by eq 'tracelogger' ? "qnx-mac: $t->{tracelogger_error} $first_part\n"
+        : '';
     $text .= "qnx-mac: the raw trace is in $t->{kev_path}\n" if defined $t->{kev_path};
     $text .= "qnx-mac: $t->{unparsed_lines} lines of traceprinter's output weren't understood, and were left out\n"
         if $t->{unparsed_lines};

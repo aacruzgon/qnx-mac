@@ -741,7 +741,8 @@ viewer:
 ```json
 {"ok": true, "exit_code": 0, "vm": "persistent", "stdout": "...", ...,
  "trace": {"path": "/Users/you/app/app-trace.json", "kev_path": null, "events": 8877, "seconds": 0.445,
-   "cpus": 2, "cycles_per_second": 62500000, "bytes_kev": 349193, "truncated": false, "mode": "wide",
+   "cpus": 2, "cycles_per_second": 62500000, "bytes_kev": 349193, "truncated": false,
+   "truncated_by": null, "tracelogger_error": null, "mode": "wide",
    "kernel_calls": true, "interrupts": true, "timing": "emulated", "unparsed_lines": 0,
    "process": {"pid": 2678811, "name": "app", "messages_sent": 108, "pulses_received": 33,
      "threads": [{"tid": 4, "name": "high-30", "priorities": [30],
@@ -759,8 +760,11 @@ in a state other than `RUNNING` (a `READY` one means the thread could run but hi
 the CPUs). `priorities` includes inherited ones. `messages_sent` counts every message the process
 sent, the C library's to QNX's servers included. `user_events` keeps the first 200, each with its
 `text` when it holds one and its words as `values` (`trace_logi`'s two numbers; QNX's tools can't
-always tell a short string from numbers, so both are given). `truncated` says `--max-mb` or
-`--seconds` cut the recording, or a ring lost the program's start. Without a program, `process` is
+always tell a short string from numbers, so both are given). `truncated` says the recording was cut,
+and `truncated_by` why: `max_mb`, `seconds` (the end is missing, in a ring too), `memory` (QNX's
+`/dev/shmem`, which is RAM, filled up first: `tracelogger` stops without an error then, so qnx-mac
+tells it from `--max-mb` by the file's size), `tracelogger` (it failed; `tracelogger_error` has its
+message), or `ring` (the ring lost the program's start). Without a program, `process` is
 null and `processes` lists the ten busiest processes, each with `running_seconds`. `trace` is null
 when no trace was made (refused, interrupted); when the program ran but the trace failed,
 `trace.error` says why and `kev_path` names the raw file. `unparsed_lines` counts lines of

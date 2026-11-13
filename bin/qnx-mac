@@ -1451,7 +1451,7 @@ run_in_vm() {
     remote+="$(trace_start_script "$token") "
     trace_env=("QNX_MAC_TRACE_KEV=/dev/shmem/$token.kev" "QNX_MAC_TRACE_OUTPUT=$trace_output"
       "QNX_MAC_TRACE_SHOWN=$trace_shown" "QNX_MAC_TRACE_KEEP_KEV=$trace_kev" "QNX_MAC_TRACE_RING=$ring"
-      "QNX_MAC_TRACE_SYSTEM=$trace_system")
+      "QNX_MAC_TRACE_SYSTEM=$trace_system" "QNX_MAC_TRACE_MAX_MB=$max_mb" "QNX_MAC_TRACE_SECONDS=$seconds")
     # traceprinter, in the container, writes the decoded trace next to the .kev file.
     # shellcheck disable=SC2016  # expanded in the container
     container_argv --mount "$(bind_mount "$run_dir" "$run_dir")" -- bash -c \

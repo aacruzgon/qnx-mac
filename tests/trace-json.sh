@@ -166,15 +166,25 @@ check "summary: a user event's numbers" "7,42" "$(query "$summary" '@{$j->{user_
 check "summary: a string event keeps its words as numbers too" "1651470960,1931491941,1953653108" "$(query "$summary" '@{$j->{user_events}[0]{values}}')"
 check "summary: no user events omitted" 0 "$(query "$summary" '$j->{user_events_omitted}')"
 
-# A trace whose recording stopped before the program ended.
-convert early --pid 8200 --stopped-early
-check "stopped early: truncated" true "$(query "$out/early.summary.json" 'b($j->{truncated})')"
+# A trace whose recording stopped before the program ended, and why.
+convert early --pid 8200 --cut-by max_mb
+check "stopped early: truncated, by --max-mb" "true max_mb null" \
+  "$(query "$out/early.summary.json" 'join " ", map { b($j->{$_}) } qw(truncated truncated_by tracelogger_error)')"
+convert failed --pid 8200 --cut-by tracelogger --tracelogger-error "tracelogger stopped with status 255: out of memory"
+check "stopped early by tracelogger's error: says it" "true tracelogger tracelogger stopped with status 255: out of memory" \
+  "$(query "$out/failed.summary.json" 'join " ", map { b($j->{$_}) } qw(truncated truncated_by tracelogger_error)')"
+convert bad-reason --pid 8200 --cut-by whatever
+check "an unknown reason is a usage error" 2 "$status"
+check "not cut: no reason" "false null" "$(query "$summary" 'b($j->{truncated}) . " " . b($j->{truncated_by})')"
 # A ring trace keeps the newest events: it is cut if the program's start isn't in it.
 convert ring --pid 8200 --ring
-check "ring, with the program's start: not truncated" false "$(query "$out/ring.summary.json" 'b($j->{truncated})')"
+check "ring, with the program's start: not truncated" "false null" "$(query "$out/ring.summary.json" 'b($j->{truncated}) . " " . b($j->{truncated_by})')"
 grep -v 'PROCCREATE.*pid:8200' "$fixture" > "$out/ring-cut.txt"
 input="$out/ring-cut.txt" convert ring-cut --pid 8200 --ring
-check "ring, without the program's start: truncated" true "$(query "$out/ring-cut.summary.json" 'b($j->{truncated})')"
+check "ring, without the program's start: truncated by the ring" "true ring" "$(query "$out/ring-cut.summary.json" 'b($j->{truncated}) . " " . b($j->{truncated_by})')"
+# A ring stopped by --seconds: it has the program's start; the end is what is missing.
+input="$out/ring-cut.txt" convert ring-seconds --pid 8200 --ring --cut-by seconds
+check "ring stopped by --seconds: truncated by seconds" "true seconds" "$(query "$out/ring-seconds.summary.json" 'b($j->{truncated}) . " " . b($j->{truncated_by})')"
 
 # A system-wide trace: the busiest processes, the kernel's idle threads not counted.
 convert system --kev-path /tmp/x.kev

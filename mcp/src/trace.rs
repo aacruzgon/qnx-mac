@@ -51,10 +51,18 @@ pub struct TraceSummary {
     /// The `.kev` file's size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes_kev: Option<u64>,
-    /// Whether the recording was cut: it stopped before the program ended (`max_mb`, `seconds`), or
-    /// a ring trace lost the program's start.
+    /// Whether the recording was cut: it stopped before the program ended, or a ring trace lost the
+    /// program's start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncated: Option<bool>,
+    /// Why it was cut, if it was: `max_mb` (the file reached it), `seconds` (they ran out; the end
+    /// is missing, in a ring too), `memory` (QNX's `/dev/shmem` filled up first), `tracelogger` (it
+    /// failed: `tracelogger_error`), or `ring` (the ring lost the program's start).
+    #[serde(default)]
+    pub truncated_by: Option<String>,
+    /// tracelogger's own error, when it failed during the run.
+    #[serde(default)]
+    pub tracelogger_error: Option<String>,
     /// `wide` (priorities and every kernel call argument) or `fast`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,

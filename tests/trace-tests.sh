@@ -115,20 +115,24 @@ check "trace: exit 7, with a trace" "7 $out/trace-probe-trace.json" "$status $(q
 
 # --max-mb: the recording stops at about that size; the trace is the run's first part.
 trace --max-mb 1 -o max.json "$probe" busy 3
-check "--max-mb 1: the program's status, cut" "0 true" "$status $(query "$result" 'b($t->{truncated})')"
+check "--max-mb 1: the program's status, cut by --max-mb" "0 true max_mb" "$status $(query "$result" 'b($t->{truncated}) . " " . b($t->{truncated_by})')"
 check "--max-mb 1: about a megabyte" yes "$(query "$result" '$t->{bytes_kev} > 900000 && $t->{bytes_kev} <= 1048576 ? "yes" : "no: $t->{bytes_kev}"')"
 check "--max-mb 1: the start, not the end" "busy: start|" \
   "$(query "$result" 'join "|", grep { defined && /busy: (start|end)/ } map { $_->{text} } @{$t->{user_events}}')|"
 # --ring: only the last --max-mb, written when the program ends.
 trace --ring --max-mb 1 -o ring.json "$probe" busy 3
-check "--ring --max-mb 1: the program's status, cut" "0 true" "$status $(query "$result" 'b($t->{truncated})')"
+check "--ring --max-mb 1: the program's status, cut by the ring" "0 true ring" "$status $(query "$result" 'b($t->{truncated}) . " " . b($t->{truncated_by})')"
 check "--ring --max-mb 1: the end, not the start" "busy: end|" \
   "$(query "$result" 'join "|", grep { defined && /busy: (start|end)/ } map { $_->{text} } @{$t->{user_events}}')|"
 check "--ring --max-mb 1: about a megabyte" yes "$(query "$result" '$t->{bytes_kev} > 500000 && $t->{bytes_kev} < 1600000 ? "yes" : "no: $t->{bytes_kev}"')"
 # --seconds with a program that runs longer.
 trace --seconds 1 -o seconds.json "$probe" spin 3
-check "--seconds 1 with a longer program: cut at about a second" "0 true yes" \
-  "$status $(query "$result" 'b($t->{truncated}) . " " . ($t->{seconds} > 0.8 && $t->{seconds} < 1.6 ? "yes" : "no: $t->{seconds}")')"
+check "--seconds 1 with a longer program: cut at about a second" "0 true seconds yes" \
+  "$status $(query "$result" 'b($t->{truncated}) . " " . b($t->{truncated_by}) . " " . ($t->{seconds} > 0.8 && $t->{seconds} < 1.6 ? "yes" : "no: $t->{seconds}")')"
+# --ring --seconds with a longer program: the program's start is there, its end is what is missing.
+trace --ring --seconds 1 -o ring-seconds.json "$probe" spin 3
+check "--ring --seconds 1 with a longer program: cut by --seconds, with the program's start" "0 seconds spin: start|" \
+  "$status $(query "$result" 'b($t->{truncated_by}) . " " . join("|", grep { defined && /^spin: start$/ } map { $_->{text} } @{$t->{user_events}})')|"
 # --seconds alone: the whole system, the busiest processes.
 trace --seconds 1
 check "--seconds alone: the whole system" "0 null yes" \

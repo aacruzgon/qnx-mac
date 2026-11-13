@@ -12,9 +12,12 @@
 #   --path <path>        The trace's path as the summary gives it (default: --output's)
 #   --kev-path <path>    The raw .kev file that was kept, if any
 #   --bytes-kev <n>      The .kev file's size
-#   --stopped-early      tracelogger stopped before the program ended (--max-mb or --seconds)
+#   --cut-by <reason>    tracelogger stopped before the program ended, and why: max_mb (the file
+#                        reached --max-mb), seconds (--seconds ran out), memory (QNX's /dev/shmem
+#                        filled up first) or tracelogger (it failed: --tracelogger-error says how)
+#   --tracelogger-error <text>  tracelogger's own error, when it failed
 #   --ring               The trace was recorded in ring mode: it is cut if the program's start is
-#                        missing from it
+#                        missing from it (reason: ring)
 # Exits 0, or 1 with a message on standard error when nothing could be converted.
 #
 # traceprinter is run with -n (an event on one line) and -p 'E %c %C %Z|%z|', so each event line is
@@ -54,7 +57,8 @@ sub fail { print STDERR $_[0]; exit 1 }
 
 my %opt;
 Getopt::Long::GetOptions(\%opt, 'output=s', 'summary=s', 'pid=i', 'path=s', 'kev-path=s', 'bytes-kev=i',
-    'stopped-early', 'ring') && @ARGV == 1 && defined $opt{output}
+    'cut-by=s', 'tracelogger-error=s', 'ring') && @ARGV == 1 && defined $opt{output}
+    && (!defined $opt{'cut-by'} || $opt{'cut-by'} =~ /^(?:max_mb|seconds|memory|tracelogger)$/)
     or do { print STDERR "usage: trace-json.pl --output <file> [--summary <file>] [--pid <n>] [options] <traceprinter output>\n"; exit 2 };
 my $input = $ARGV[0];
 
@@ -465,7 +469,8 @@ if (defined $opt{pid}) {
     emit(sprintf '{"ph":"M","pid":%d,"name":"process_sort_index","args":{"sort_index":-2}}', $opt{pid});
 }
 my $seconds = seconds_between($first, $last);
-my $truncated = $opt{'stopped-early'} || ($opt{ring} && defined $opt{pid} && !$created{$opt{pid}}) ? 1 : 0;
+# Why the trace is cut, if it is: tracelogger stopped first, or a ring lost the program's start.
+my $truncated_by = $opt{'cut-by'} // ($opt{ring} && defined $opt{pid} && !$created{$opt{pid}} ? 'ring' : undef);
 my $json = JSON::PP->new->canonical->utf8;
 # Who the trace is about, for a reader of the file (qnx_trace_query reads it too).
 my %other = (source => 'qnx-mac trace', timing => 'emulated', mode => $mode, cpus => $cpu_count // scalar(keys %cpus),
@@ -518,7 +523,9 @@ my %summary = (
     cpus => $cpu_count // scalar(keys %cpus),
     cycles_per_second => $cps,
     bytes_kev => $opt{'bytes-kev'},
-    truncated => $truncated ? JSON::PP::true : JSON::PP::false,
+    truncated => defined $truncated_by ? JSON::PP::true : JSON::PP::false,
+    truncated_by => $truncated_by,
+    tracelogger_error => text($opt{'tracelogger-error'}),
     mode => $mode,
     kernel_calls => $filtered{1} ? JSON::PP::false : JSON::PP::true,
     interrupts => $filtered{2} ? JSON::PP::false : JSON::PP::true,

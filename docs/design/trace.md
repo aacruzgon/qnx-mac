@@ -423,6 +423,13 @@ kernel calls included, and the trace in the current directory (no store, no list
   like `-c`, so the same readiness check works. A ring trace is `truncated` when the program's
   `PROCCREATE` event isn't in it (its start was overwritten): `--ring --max-mb 1` of a program making
   kernel calls for 3 seconds kept its end and not its start [tested].
+- **Why a trace was cut.** `tracelogger` exits 0 with nothing on its output both when `-S` is
+  reached and when `/dev/shmem` fills up first [tested: with 760 MB of the VM's 1 GB taken, a busy
+  program with `--max-mb 200` stopped at 82 MB, 14.5 s into a 25 s run]. So its status can't tell
+  them apart, and qnx-mac uses the file's size: at 90% of `--max-mb` or more, `max_mb`; less, with
+  `--seconds`, `seconds`; else `memory`. In a ring an early stop is `--seconds`, and the trace has the
+  program's start and lacks its end, not the reverse as the text output said before. The summary's
+  `truncated_by` gives the reason, with `tracelogger_error` when tracelogger failed.
 - **A ring QNX can't allocate**: `tracelogger -r` writes the file's header, then fails with
   "tracelog_start: Not enough memory" and status 255 [tested: `--ring --max-mb 512`, or 300 with
   600 MB of `/dev/shmem` taken]. The audit of 2026-11-13 found 384 MB the largest ring that works in
