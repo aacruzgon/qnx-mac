@@ -1,6 +1,6 @@
 ---
 name: qnx-mac
-description: Build C, C++ and Rust programs for QNX 8.0 (aarch64le) natively on an Apple Silicon Mac and run them on QNX in QEMU with the qnx-mac CLI, reading JSON results. Use when asked to write, port, compile, link, test or debug a QNX program on a Mac; when a project uses qnx-clang, qnx-clang++, qnx-ar, `qnx-mac run` or `qnx-mac cargo` (Rust's aarch64-unknown-qnx); or when checking that code works on QNX (message passing, pulses, resource managers, threads, POSIX on QNX Neutrino); or when a QNX program must read a serial board plugged into the Mac, or a recording of one (`qnx-mac vm serial`); or when starting a new QNX project from a template (`qnx-mac new`: resource manager, message passing, pulse timer, serial sensor, C, C++). Not for installing the QNX SDP, which the person does themselves.
+description: Build C, C++ and Rust programs for QNX 8.0 (aarch64le) natively on an Apple Silicon Mac and run them on QNX in QEMU with the qnx-mac CLI, reading JSON results. Use when asked to write, port, compile, link, test or debug a QNX program on a Mac; when a project uses qnx-clang, qnx-clang++, qnx-ar, `qnx-mac run` or `qnx-mac cargo` (Rust's aarch64-unknown-qnx); or when checking that code works on QNX (message passing, pulses, resource managers, threads, POSIX on QNX Neutrino); or when a QNX program must read a serial board plugged into the Mac, or a recording of one (`qnx-mac vm serial`); or when starting a new QNX project from a template (`qnx-mac new`: resource manager, message passing, pulse timer, serial sensor, C, C++); or when tracing why threads block, at which priority, with QNX kernel event traces (`qnx-mac trace`). Not for installing the QNX SDP, which the person does themselves.
 license: Apache-2.0
 compatibility: macOS on Apple Silicon with qnx-mac set up (QNX SDP 8.0 installed under the person's license), Homebrew LLVM and lld, QEMU and a Docker-compatible container runtime.
 ---
@@ -291,6 +291,29 @@ stays in `/data/var/dumper` on QNX, and `qnx-mac core pull --json` keeps it (per
 `core show` warns when the backtrace can't help (no `-g`, a stripped binary) or the core has no heap
 (a process over 128 MB).
 
+### Traces: why a thread waited, and at which priority
+
+When a program is slow, hangs, misses its period or runs things in the wrong order, trace it in the
+persistent VM (`qnx-mac vm start` first; one-shot runs don't trace):
+
+```sh
+qnx-mac trace --json --timeout 60 ./app args        # the program, with QNX recording kernel events
+qnx-mac trace --json --seconds 2                    # the whole system, no program
+```
+
+The result is `run`'s, plus `trace`. Read `trace.process.threads`: for each thread (`name`, as
+`pthread_setname_np` set it), `seconds` per state (`RUNNING`; `READY` means it could run but higher
+priorities held the CPUs; `MUTEX`, `CONDVAR`, `SEND`, `REPLY`, `RECEIVE`, `NANOSLEEP`, `JOIN` say what it
+waited on), `priorities` (inherited ones included: a thread that ran at a priority above its own got
+it through a mutex or a message), and `longest_blocked`. `user_events` holds the program's own
+`trace_logf()`/`trace_logi()` markers (`<sys/trace.h>`) with their times: add some around the code in
+question. A hung program still gets its trace at the timeout (exit 124), ending where it was stuck.
+QEMU emulates the CPU, so compare orders, states and priorities, never durations with real hardware.
+`trace.path` is the file for the person: tell them to open it in https://ui.perfetto.dev (Open trace
+file). Other options: `--max-mb <n>` (default 64; `truncated` says it cut the recording), `--ring`
+(only the last part), `--fast`, `--no-kernel-calls`, `--no-interrupts`, `-o <file>`. Exit 126 with
+`tracelogger is already running` means another trace is being recorded: wait and retry.
+
 ### Serial devices: a board on the Mac as /dev/serN in QNX
 
 The persistent VM has seven serial ports: `/dev/ser2` (a UART, which drops bytes above about 100 KB/s)
@@ -375,6 +398,9 @@ info, replay, step) are there only if the person started the server with `--allo
 they reach their hardware; `qnx_serial_record` is a job like a run. After `qnx_run` reports a `core`,
 `qnx_core_show` with its `id` gives every thread's frames in one call, and `qnx_debug_start` with
 `mode` core and `core_id` opens it for variables; `qnx_core_list` and `qnx_core_delete` manage them.
+`qnx_trace` is `qnx-mac trace` (a job like a run, persistent VM only), and `qnx_trace_query` reads the
+trace file it wrote: the slices of one thread (`pid`, `tid`), a time window or some `kinds` (`state`,
+`cpu`, `ipc`, `user`, `interrupt`, `kernel`), at most 500.
 `qnx_project_templates` and `qnx_project_new` are `qnx-mac new --list` and `qnx-mac new` (into a
 directory that doesn't exist or is empty, never with `--force`); build and test the project with the
 CMake commands in `next`.

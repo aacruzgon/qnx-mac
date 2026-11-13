@@ -1,6 +1,9 @@
 # `qnx-mac trace`: kernel event traces viewable on a Mac
 
-Status: design, with an end-to-end spike. Not implemented. Size: **medium**.
+Status: **implemented** (`qnx-mac trace`, `libexec/qnx-mac/trace-json.pl`, the MCP tools `qnx_trace`
+and `qnx_trace_query`), as this design describes, with the changes listed in [What the
+implementation settled](#what-the-implementation-settled). The rest of the document is the design as
+it was written before, with its spike. Size: **medium**.
 
 `qnx-mac trace` runs a program in the persistent VM while QNX's `tracelogger` records kernel events,
 copies the `.kev` file back to the Mac, decodes it with the SDP's own `traceprinter` in the
@@ -23,6 +26,7 @@ seen, messages, pulses and user events.
 - [Tests](#tests)
 - [Risks and limits](#risks-and-limits)
 - [Decisions for the owner](#decisions-for-the-owner)
+- [What the implementation settled](#what-the-implementation-settled)
 - [Not verified](#not-verified)
 
 ## Sources and labels
@@ -401,9 +405,75 @@ failing the run, so a newer `traceprinter` degrades instead of breaking.
 4. **Where the trace goes by default**: the current directory (recommended, like `-o` of a compiler),
    or `$QNX_MAC_HOME/traces` with a list command like cores?
 
+## What the implementation settled
+
+The owner chose the recommended option for all four decisions: the persistent VM only, a 64 MB limit,
+kernel calls included, and the trace in the current directory (no store, no list command). Tried on
+2026-11-13 in a persistent VM of QNX 8.0.0 under QEMU 11.1.3, as in [Sources and labels](#sources-and-labels):
+
+- **`--max-mb` is `tracelogger -S <n>M`, not `-n`.** `use tracelogger` lists `-S`, the output file's
+  largest size, which `-c` honours: `-S 300k` stopped at 297,631 bytes and exited 0 [tested]. `-n`
+  counts tracelogger's own buffers, which aren't of a fixed size: `-n 10` logged 12 buffers, 171,914
+  bytes [tested]. So the limit is a file size, as the option says. `tests/trace-tests.sh` checks
+  `--max-mb 1` stops between 900,000 and 1,048,576 bytes with the program's start in the trace.
+- **`--ring` is `tracelogger -r -k <buffers per CPU>`.** In ring mode the ring is the kernel's
+  buffers, `-k` per CPU of about 16 KB each ("Seeking 4096 buffers" for `-k 2048` on two CPUs), so
+  `--max-mb` is divided by the CPUs that `getconf _SC_NPROCESSORS_ONLN` counts on QNX. `-r -k 2048`
+  (64 MB) started and wrote its ring at `SIGINT` [tested]. `-r` writes the file's header at once,
+  like `-c`, so the same readiness check works. A ring trace is `truncated` when the program's
+  `PROCCREATE` event isn't in it (its start was overwritten): `--ring --max-mb 1` of a program making
+  kernel calls for 3 seconds kept its end and not its start [tested].
+- **`-s`** works with `-c` and takes fractions (`-s 1.5`) [tested]. With a program it cuts the trace
+  if the program runs longer (`truncated`); without one it is the recording's length.
+- **`-F1 -F2`** together leave out kernel calls and interrupts [tested]; the summary says which classes
+  were recorded (`kernel_calls`, `interrupts`, read from the header's `TRACE_TRACELOGGER_ARGS`).
+- **Fast mode** (no `-w`): thread state events carry pid and tid only, so the states have no priority
+  and `priorities` is empty [tested]; the probe's trace in fast mode without kernel calls or interrupts
+  was 92,366 bytes, against 349,193 in the default wide mode.
+- **Longer traces**: 15 seconds in `tests/trace-tests.sh`, 20 seconds of a program by hand (1.7 MB,
+  44,633 events), and 3.8 seconds of a hung program at its timeout [tested]. A program making kernel
+  calls as fast as it can writes about 5 MB a second; a mostly idle VM about 120 KB a second.
+- **`/dev/shmem`** holds the `.kev` file [tested]: nothing is left there after a run, a timeout, a busy
+  `tracelogger` or Ctrl-C (`tests/trace-tests.sh`).
+- **A busy `tracelogger`** exits 255 with "tracelog_acquire: Resource busy" and writes no file
+  [tested]; qnx-mac gives 126 before the program starts. Its own lock is `$QNX_MAC_HOME/vm/trace.lock`.
+- **`INT_ENTR`/`INT_EXIT`**: still only `INT_DELIVER` in this kernel's traces [tested]. The converter
+  makes an instant of every interrupt class event anyway.
+
+Where the implementation departs from the design above, and why:
+
+- **A timeout still writes the trace.** The design had the timeout stop the trace like Ctrl-C. But a
+  program that hangs is one a trace explains best, so a timeout stops `tracelogger` first (with
+  `SIGINT`, which makes it write what it holds), then the program, and the run gives 124 with the
+  trace: a hung probe's trace ends with its main thread in `MUTEX` [tested]. Ctrl-C still stops both
+  and writes nothing.
+- **User events keep their words as numbers.** `traceprinter` prints a `trace_logi()` event and a
+  `trace_logf()` string that fills its words exactly in the same way (no `STR:`, only `d0`, `d1`), and
+  a `trace_logi()` value whose bytes are printable reads as text: the spike's converter showed the
+  values 32 to 126 as one-character strings. So each user event has `values` (its words) and `text`
+  only when the words read as a string with no zero byte; the trace names a numbers event
+  `user <code>: <a>, <b>`. Each user event also has its `pid`.
+- **More summary fields**, added rather than renamed: `kernel_calls`, `interrupts`, `unparsed_lines`,
+  and `running_seconds` for each of the busiest processes of a whole-system trace (the kernel's idle
+  threads aren't counted). `messages_sent` counts every message the process sent, the C library's to
+  QNX's servers included (108 for the probe, whose client sends 10).
+- **`longest_blocked`** is the longest stretch in any state but `RUNNING`, so it is `READY` when that
+  is the longest, as the design meant.
+- **Kernel calls that fail** (`KER_EXIT` with an `errno`) get an instant of their own, `<CALL> failed:
+  errno <n>`; other `KER_EXIT` events stay out, since the call is already on the thread's track.
+- **A thread leaves its CPU's track when it blocks**, not only when another thread starts running
+  there, and thread and process names with spaces (`io-sock main`) are read whole.
+- **The converter streams**, in two passes over `traceprinter`'s text (the names first, so that a
+  CPU's slices carry the name a thread gave itself later), writing the JSON a line per event, because
+  a 64 MB trace is about a million events. `qnx_trace_query` relies on that layout to read a trace a
+  line at a time, and refuses a file that doesn't start and end as qnx-mac writes it.
+- **Options**: `--env` and `--no-core` are accepted as for `run`; `--seconds` takes 0.1 to 3600 (the
+  MCP tool 0.1 to 600) and `--max-mb` 1 to 512. Without `--timeout`, a `--seconds` longer than 240
+  raises the timeout to `--seconds` plus a minute. `qnx_trace`'s `output` defaults to
+  `<program>-trace.json` next to the program, since the server has no current directory of its own.
+
 ## Not verified
 
-- The JSON opening and rendering in ui.perfetto.dev and `chrome://tracing` (see [The spike](#the-spike)).
-- `--ring`, `-s`, `-n`, `-F` and fast mode: documented, not run in the spike.
-- Traces longer than a few seconds, and tracing overhead.
-- `INT_ENTR`/`INT_EXIT` and interrupt handler events, which this kernel didn't log in the spike.
+- The JSON opening and rendering in ui.perfetto.dev and `chrome://tracing`: no browser here can hand a
+  file to Perfetto. The owner checks it with the probe's trace.
+- Tracing overhead: not measured.

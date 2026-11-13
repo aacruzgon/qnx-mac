@@ -111,8 +111,9 @@ Not tried:
 
 
 Three features for working on a QNX program from the Mac: seeing what its threads did, opening its
-crashes, and starting a new one. `core` is implemented (`qnx-mac core`; README, "Crashes and core
-files"). Spiked on 2026-11-12 against QNX 8.0.0 in the persistent VM; the
+crashes, and starting a new one. All three are implemented: `core` (`qnx-mac core`; README, "Crashes
+and core files"), `new` (`qnx-mac new`; README, "Starting a project") and `trace` (`qnx-mac trace`;
+README, "Tracing"). Spiked on 2026-11-12 against QNX 8.0.0 in the persistent VM; the
 spikes' programs are in [spikes/](spikes/).
 
 | Document | Feature | Size |
@@ -130,7 +131,8 @@ benefits), then `new` (independent), then `trace`.
   browser here could load it. Recording [the spike's trace](trace.md#the-spike) again (six
   commands) and dragging the JSON into the page settles it.
 - VS Code opening a core and a generated project (the GDB/MI path was tested, not the editor).
-- `tracelogger`'s ring and time-based modes, and `dumper`'s `-H` and `-z`: documented, not run.
+- `dumper`'s `-H` and `-z`: documented, not run. `tracelogger`'s ring and time-based modes were
+  settled by the implementation ([trace.md](trace.md#what-the-implementation-settled)).
 
 ## Networking, installing and memory checks
 

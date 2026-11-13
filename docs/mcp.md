@@ -214,7 +214,7 @@ Design consequences, the lowest common denominator:
 - tool names of letters, digits and `_`, prefixed `qnx_`, at most 25 characters, so
   `mcp__qnx-mac__<tool>` stays far below every limit and the names mean something in clients that
   show them without the server's name;
-- 26 tools by default, few enough for a client that caps the tools it shows (Cursor sends only 40,
+- 28 tools by default, few enough for a client that caps the tools it shows (Cursor sends only 40,
   for when it is supported);
 - an explicit `PATH` in every configuration, and a fallback in the server;
 - results as structured content and JSON text, with long text cut to a limit that fits Claude Code's

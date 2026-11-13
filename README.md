@@ -80,6 +80,7 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac serial record\|info` | Records what serial devices send, without the VM, as pcapng, and says what a recording holds. See [Recording and replay](#recording-and-replay). |
 | `qnx-mac debug [options] <program> [args...]` | Debugs a program running on QNX in the persistent VM with the SDP's GDB, stopped at `main`; `--file` and `--env` as for `run`; also `--attach <pid>`, `--core <file>` (refusing a program whose build ID isn't the one that crashed, unless `--force`) and `--interpreter mi2\|dap` for editors. Exits with GDB's status, or 126 if the session couldn't start, which includes arguments GDB can't pass as given. See [Debugging](#debugging). |
 | `qnx-mac core list\|show\|debug\|pull\|rm\|export` | The core files that crashes left, kept on the Mac with the binary that crashed: where every thread was, GDB at the crash, and the store's upkeep. See [Crashes and core files](#crashes-and-core-files). |
+| `qnx-mac trace [options] <program> [args...]` | Runs the program in the persistent VM while QNX records kernel events, and writes a trace for [ui.perfetto.dev](https://ui.perfetto.dev): thread states and priorities, messages, pulses, interrupts, kernel calls and the program's own events. `--seconds <s>` alone traces the whole system; `--json` adds a summary for coding agents. See [Tracing](#tracing). |
 | `qnx-mac cargo [options] <cargo command> [args...]` | Runs cargo for Rust's `aarch64-unknown-qnx`: std built from the toolchain's `rust-src`, linked by `qnx-clang`, C code from the `cc` crate compiled by `qnx-clang`, and `cargo run`, `test` and `bench` running each program on QNX with `qnx-mac run`. `--json` prints one result, `--timeout`, `--env` and `--file` go to `qnx-mac run`, `--print-config` prints the same settings for plain cargo, and `--help` prints this command's usage. See [Rust](#rust). |
 | `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces an existing `.clangd`, `--headers c\|c++` says how to read `.h` files, `--print` prints the configuration and writes nothing, `--vscode` also writes VS Code's settings for it (see [VS Code](#vs-code)), and `--zed` writes a Zed debug configuration (see [Debugging](#debugging)). |
 | `qnx-mac new [options] <template> <name> [<dir>]` | Writes a QNX project from a template into `<dir>` (default `./<name>`): CMake with a `qnx` preset, clangd's and VS Code's files, a README, and tests that `ctest` runs on QNX. `--list` lists the templates; `--json` prints one result. See [Starting a project](#starting-a-project). |
@@ -675,6 +676,100 @@ warning instead, as does a core that `coreinfo` can't read, its license check in
 libraries in the core are compared with the Mac's target files too: after an SDP update they may
 differ, and a warning names the ones whose frames may be wrong.
 
+## Tracing
+
+`qnx-mac trace` runs a program in the persistent VM while QNX's `tracelogger` records kernel events,
+and writes a trace you open in [ui.perfetto.dev](https://ui.perfetto.dev) or `chrome://tracing`: each
+thread's states over time (`RUNNING`, `READY`, `MUTEX`, `SEND`, `REPLY`, `RECEIVE`, ...) with its
+priority, which thread each CPU ran, arrows from each message to its receiver and from the reply
+back, pulses, signals, interrupts, kernel calls, and the program's own events.
+
+```text
+$ qnx-mac vm start
+$ qnx-mac trace ./app
+qnx-mac: recording a trace of app
+...the program's output...
+qnx-mac: exit status 0 after 0.7s
+qnx-mac: trace of 8578 events (0.5s, 2 CPUs) in app-trace.json: open it in https://ui.perfetto.dev
+qnx-mac: QEMU emulates the CPU: the trace shows order and priorities, not real-time durations
+```
+
+**Opening it.** Go to [ui.perfetto.dev](https://ui.perfetto.dev), choose **Open trace file** in the
+menu on the left (or drag the file onto the page) and pick `app-trace.json`. The file is read in your
+browser and isn't uploaded. Each QNX process is a group of tracks, the program's first, one track per
+thread named as the thread named itself (`pthread_setname_np`); a **CPUs** group shows which thread
+ran on each CPU. Click a slice to see its CPU and priority; `W`/`S` zoom, `A`/`D` pan. A slice named
+`MUTEX 30` is a thread of priority 30 blocked on a mutex; a thread whose `RUNNING` slices change
+priority, from `RUNNING 10` to `RUNNING 30`, inherited a higher priority, through a mutex or a message.
+
+**What the times mean.** QEMU emulates the CPU, so a trace in the VM shows the order of events and what
+caused what: which thread ran, blocked or waited, on which CPU, at which priority, priority
+inheritance and inversion, which messages and pulses went where. It doesn't show real-time
+behaviour: a duration in the trace says nothing about the same code on your board, nor about
+interrupt latency or jitter. Use it to understand scheduling and blocking, not to measure.
+
+**Your own events.** `trace_logf(code, "format", ...)` and `trace_logi(code, a, b)` from
+`<sys/trace.h>` (codes 0 to 1023) add instants to the trace, named `user <code>: <text>`; they cost
+nothing when nobody is tracing.
+
+| Option | What it does |
+| --- | --- |
+| `-o, --output <file>` | The trace to write, replaced if it exists (default `<program>-trace.json`, or `qnx-trace.json`, in the current directory). |
+| `--seconds <s>` | Stop recording after that long (0.1 to 3600), even if the program still runs. Without a program, record the whole system for that long. |
+| `--max-mb <n>` | Stop recording after about that many megabytes of raw trace (1 to 512, default 64), which QNX holds in RAM; the trace is then the run's first part. A busy program writes several megabytes a second, a mostly idle one about a hundred kilobytes. |
+| `--ring` | Keep only the last `--max-mb` instead, written when the program ends: a flight recorder for a long run whose end matters. |
+| `--fast` | Smaller events: no priorities, no kernel call arguments. |
+| `--no-kernel-calls`, `--no-interrupts` | Leave those out: kernel calls are about a third of a trace. |
+| `--kev <file>` | Also keep the raw `.kev` file, which QNX's System Profiler (Momentics) opens. |
+| `--file`, `--env`, `--timeout`, `--json`, `--max-output`, `--no-core` | As for `run`. |
+
+`trace` exits with the program's status, or with `run`'s 124, 125, 126, 129, 130, 141 and 143. A
+**timeout** stops `tracelogger` first, then the program, and still writes the trace: a hung program's
+trace ends with its threads where they were stuck (`MUTEX`, `REPLY`, ...). Ctrl-C stops both and
+writes nothing. Everything that could keep the trace from being made is checked before the program
+starts, with status 126: the persistent VM must be running (`qnx-mac vm start`; one-shot runs don't
+trace), the container runtime too (the SDP's `traceprinter` decodes the trace in it), and only one
+trace can be recorded at a time, so a second `qnx-mac trace`, or a `tracelogger` you started in `vm
+shell`, is refused. If the program ran but its trace couldn't be decoded, the status is 126 and the
+raw `.kev` file is kept next to the output. The trace is written in QNX's `/dev/shmem`, which is RAM,
+and removed from QNX however the run ends.
+
+**With `--json`**, `run`'s result gets a `trace` object, the summary a coding agent reads instead of a
+viewer:
+
+```json
+{"ok": true, "exit_code": 0, "vm": "persistent", "stdout": "...", ...,
+ "trace": {"path": "/Users/you/app/app-trace.json", "kev_path": null, "events": 8877, "seconds": 0.445,
+   "cpus": 2, "cycles_per_second": 62500000, "bytes_kev": 349193, "truncated": false, "mode": "wide",
+   "kernel_calls": true, "interrupts": true, "timing": "emulated", "unparsed_lines": 0,
+   "process": {"pid": 2678811, "name": "app", "messages_sent": 108, "pulses_received": 33,
+     "threads": [{"tid": 4, "name": "high-30", "priorities": [30],
+                  "seconds": {"RUNNING": 0.0003, "READY": 0.0005, "MUTEX": 0.1377, "NANOSLEEP": 0.0523},
+                  "longest_blocked": {"state": "MUTEX", "seconds": 0.1377}}, ...]},
+   "user_events": [{"seconds": 0.0001, "pid": 2678811, "tid": 1, "code": 0, "text": "app: start", "values": [...]}],
+   "user_events_omitted": 0, "error": null}}
+```
+
+`seconds` per state is time in QEMU's emulated clock; `longest_blocked` is the longest single stretch
+in a state other than `RUNNING` (a `READY` one means the thread could run but higher priorities held
+the CPUs). `priorities` includes inherited ones. `messages_sent` counts every message the process
+sent, the C library's to QNX's servers included. `user_events` keeps the first 200, each with its
+`text` when it holds one and its words as `values` (`trace_logi`'s two numbers; QNX's tools can't
+always tell a short string from numbers, so both are given). `truncated` says `--max-mb` or
+`--seconds` cut the recording, or a ring lost the program's start. Without a program, `process` is
+null and `processes` lists the ten busiest processes, each with `running_seconds`. `trace` is null
+when no trace was made (refused, interrupted); when the program ran but the trace failed,
+`trace.error` says why and `kev_path` names the raw file. `unparsed_lines` counts lines of
+`traceprinter`'s output that qnx-mac didn't understand and left out.
+
+**How it works.** `tracelogger` records wide events (`-w`) into `/dev/shmem` with `-c -S <max-mb>M`, or
+`-r` with a ring of the kernel's buffers (`-k`) for `--ring`, and `-s` for `--seconds`; qnx-mac waits
+for the file's header before it starts the program, so its first events are in the trace, and stops
+`tracelogger` with `SIGINT` when the program ends. The `.kev` file is copied back over SSH,
+`traceprinter -n` decodes it in the container, and `libexec/qnx-mac/trace-json.pl` converts that
+into the Chrome Trace Event Format and writes the summary. qnx-mac never reads the `.kev` format
+itself.
+
 ## Coding agents
 
 `doctor`, `build` and `run` take `--json` and print one result object, so a coding agent can build
@@ -707,7 +802,10 @@ shell commands, `qnx-mac mcp` serves qnx-mac's commands as MCP tools: `qnx_docto
 `qnx_debug_resume`, `qnx_debug_interrupt`, `qnx_debug_breakpoint`, `qnx_debug_stack`,
 `qnx_debug_variables`, `qnx_debug_evaluate`, `qnx_debug_memory` and `qnx_debug_stop`, and crashes'
 core files with `qnx_core_list`, `qnx_core_show` and `qnx_core_delete` (`qnx_debug_start` opens one
-with `core_id`; see [Crashes and core files](#crashes-and-core-files)). Two more are
+with `core_id`; see [Crashes and core files](#crashes-and-core-files)), and kernel event traces with
+`qnx_trace`, which returns the summary and writes the file you open in Perfetto, and
+`qnx_trace_query`, which reads a thread's or a time window's slices from it (see
+[Tracing](#tracing)). Two more are
 listed only if you turn them on: `qnx_vm_shell` (`--allow-vm-shell`) runs commands as root on QNX,
 `qnx_debug_console` (`--allow-gdb-console`) runs any GDB command, and the eight serial tools
 (`--allow-serial`), which reach the boards plugged into your Mac: `qnx_serial_list`,
@@ -1145,7 +1243,12 @@ so that `list` in a std frame shows its lines.
   scp, including the lock, stale state and Ctrl-C, and cores: a crash's core kept in both kinds of
   run (the one-shot run script itself runs on the Mac, its console transfer decoded, cut short
   too), `--no-core`, retention, `core pull`, and the dumper restart script against stand-ins for
-  QNX's tools. `tests/vm-tests.sh` tests the persistent VM on
+  QNX's tools, and `qnx-mac trace` with a fake `tracelogger` and `traceprinter`: its options, the
+  refusals, the lock, a timeout's trace, and the `.kev` file removed however the trace ends.
+  `tests/trace-json.sh` checks the trace converter on `traceprinter` output written by hand, and
+  `tests/trace-tests.sh` traces `tests/trace-probe.c` on real QNX in a VM of its own: named threads,
+  priority inheritance, message flows, user events, `--max-mb`, `--ring`, `--seconds`, fast events,
+  a busy `tracelogger`, a hung program, a 15-second trace and Ctrl-C. `tests/vm-tests.sh` tests the persistent VM on
   real QNX: deploy, statuses, timeouts, concurrent runs, shared libraries, `vm shell` and recovery
   after `kill -9`.
 - `tests/serial-host.sh` tests the serial ports, the bridge, recording and replay on the Mac with a
@@ -1190,13 +1293,14 @@ for QNX 8.0 aarch64le, running them on QNX in QEMU (one-shot or in a persistent 
 over SSH), source-level debugging with GDB, from a terminal and from VS Code or Zed, CMake projects
 with the toolchain file, Rust programs with `qnx-mac cargo`, editor support through clangd, serial
 devices on the Mac bridged into the VM, recorded and replayed, project templates (`qnx-mac new`),
-and an MCP server for coding agents.
+kernel event traces viewable in Perfetto (`qnx-mac trace`), and an MCP server for coding agents.
 
 Not yet:
 
 - Static linking (`-static`), LTO and sanitizers.
 - Symbols in Rust's own backtraces on QNX 8.0 (see [Rust](#rust)); `qnx-mac debug` has them.
 - x86-64 QNX targets.
+- Traces of one-shot runs: `qnx-mac trace` needs the persistent VM.
 - Debugging with LLDB, which can't talk to QNX's `pdebug`; debugging uses the SDP's GDB.
 - Seeing a program's output, and pausing it, when debugging from Zed (see
   [Debugging from an editor](#debugging-from-an-editor)).
