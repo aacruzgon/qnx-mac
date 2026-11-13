@@ -15,7 +15,7 @@
       "cpus" : 2,
       "cycles_per_second" : 1000000,
       "error" : null,
-      "events" : 105,
+      "events" : 110,
       "interrupts" : true,
       "kernel_calls" : true,
       "kev_path" : null,
@@ -135,6 +135,30 @@
                      "READY" : 2e-06,
                      "RECEIVE" : 0.001914,
                      "RUNNING" : 0.000129
+                  },
+                  "tid" : 1
+               }
+            ]
+         },
+         {
+            "messages_sent" : 0,
+            "name" : "exec of probe",
+            "pid" : 4242,
+            "pulses_received" : 0,
+            "running_seconds" : 1.9e-05,
+            "threads" : [
+               {
+                  "longest_blocked" : {
+                     "seconds" : 1.5,
+                     "state" : "READY"
+                  },
+                  "name" : null,
+                  "priorities" : [
+                     10
+                  ],
+                  "seconds" : {
+                     "READY" : 1e-06,
+                     "RUNNING" : 1.9e-05
                   },
                   "tid" : 1
                }

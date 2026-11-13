@@ -698,7 +698,8 @@ qnx-mac: QEMU emulates the CPU: the trace shows order and priorities, not real-t
 menu on the left (or drag the file onto the page) and pick `app-trace.json`. The file is read in your
 browser and isn't uploaded. Each QNX process is a group of tracks, the program's first, one track per
 thread named as the thread named itself (`pthread_setname_np`); a **CPUs** group shows which thread
-ran on each CPU. Click a slice to see its CPU and priority; `W`/`S` zoom, `A`/`D` pan. A slice named
+ran on each CPU. A short process named **exec of** your program is QNX's loader for the program's
+`exec`, which QNX doesn't name. Click a slice to see its CPU and priority; `W`/`S` zoom, `A`/`D` pan. A slice named
 `MUTEX 30` is a thread of priority 30 blocked on a mutex; a thread whose `RUNNING` slices change
 priority, from `RUNNING 10` to `RUNNING 30`, inherited a higher priority, through a mutex or a message.
 

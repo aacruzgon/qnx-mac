@@ -102,6 +102,8 @@ check "the trace file: every message flow has both ends" "yes 0" \
   "$(query "$trace_file" 'my %f; $f{$_->{id}}{$_->{ph}}++ for grep { $_->{ph} =~ /^[sf]$/ } @e; (keys %f >= 20 ? "yes" : "no") . " " . scalar(grep { !$_->{s} || !$_->{f} } values %f)')"
 check "the trace file: the CPUs' tracks" "CPU 0,CPU 1" \
   "$(query "$trace_file" 'map { $_->{args}{name} } grep { $_->{ph} eq "M" && $_->{pid} == 0 && $_->{name} eq "thread_name" } @e')"
+check "the trace file: the exec's loader is named, and ends before the program starts" "exec of trace-probe yes" \
+  "$(query "$trace_file" 'my ($l) = grep { $_->{ph} eq "M" && $_->{name} eq "process_name" && $_->{args}{name} =~ /^exec of trace-probe/ } @e; my ($u) = grep { $_->{ph} eq "i" && $_->{name} =~ /trace-probe: start/ } @e; my @s = grep { $_->{ph} eq "X" && $_->{pid} == $l->{pid} } @e; my $end = 0; for (@s) { $end = $_->{ts} + $_->{dur} if $_->{ts} + $_->{dur} > $end } ($l->{args}{name} =~ /^(exec of trace-probe)/)[0] . " " . (@s && $end < $u->{ts} ? "yes" : "no: ends at $end, start at $u->{ts}")')"
 check "the trace file: says its timing is emulated" emulated "$(query "$trace_file" '$j->{otherData}{timing}')"
 check "trace: nothing left in the VM" "" "$(vm_left)"
 (cd "$out" && "$qnx_mac" trace --no-core -o text.json "$probe" >/dev/null 2>"$out/trace.err")

@@ -149,7 +149,7 @@ sub thread_event {
 
 # The first pass: the header, and the final name of every process and thread, so that tracks and the
 # CPU slices written before a thread named itself still carry its name.
-my ($cps, $cpu_count, $logger_args, %proc_name, %thread_name, %created);
+my ($cps, $cpu_count, $logger_args, %proc_name, %thread_name, %created, %parent);
 open(my $in, '<', $input) or fail("trace-json: can't read $input: $!\n");
 while (my $line = <$in>) {
     if ($line =~ /^E /) {
@@ -164,6 +164,7 @@ while (my $line = <$in>) {
         my $p = params($rest);
         if ($event =~ /^PROCCREATE/ && defined $p->{pid}) {
             $created{$p->{pid}} = 1;
+            $parent{$p->{pid}} //= $p->{ppid} if defined $p->{ppid};
             my $name = name_param($rest);
             $proc_name{$p->{pid}} = $name if defined $name;
         } elsif ($event eq 'PROCTHREAD_NAME' && defined $p->{pid} && defined $p->{tid}) {
@@ -182,11 +183,18 @@ while (my $line = <$in>) {
 }
 fail("trace-json: no TRACE_CYCLES_PER_SEC in traceprinter's header: is $input traceprinter's output?\n") unless $cps;
 
-# The program as a process name: the last part of its path.
+# The program as a process name: the last part of its path. A process created in the trace that
+# never got a name is the loader of an exec: the shell that becomes the program creates it while it
+# execs, and it ends a few milliseconds later; QNX logs no name for it. It is named after its parent's
+# last name, the program the exec started.
 sub short_name {
     my ($pid) = @_;
     my $name = $proc_name{$pid};
-    return undef unless defined $name;
+    if (!defined $name) {
+        my $parent = $parent{$pid};
+        return undef unless $created{$pid} && defined $parent && defined $proc_name{$parent};
+        return 'exec of ' . short_name($parent);
+    }
     $name =~ s{.*/}{};
     return $name;
 }
@@ -220,7 +228,7 @@ sub emit {
 # each track's thread id before its events. Perfetto shows a process and a thread with the names
 # given here. A thread whose track id isn't its thread id (a reused one) gets a name in any case,
 # which says its thread id.
-for my $pid (sort { $a <=> $b } keys %proc_name) {
+for my $pid (sort { $a <=> $b } grep { defined short_name($_) } keys %proc_name, grep { !defined $proc_name{$_} } keys %created) {
     emit(sprintf '{"ph":"M","pid":%d,"name":"process_name","args":{"name":%s}}', $pid, json_string(short_name($pid) . " ($pid)"));
 }
 for my $key (sort { my @x = split /:/, $a; my @y = split /:/, $b; $x[0] <=> $y[0] || $x[1] <=> $y[1] } keys %tid_of) {
@@ -354,10 +362,19 @@ while (my $line = <$in>) {
         next;
     }
     if ($class eq 'PROCESS') {
+        my $p = params($rest);
         # A thread's name counts as seeing it, as in the first pass.
         if ($event eq 'PROCTHREAD_NAME') {
-            my $p = params($rest);
             thread_track($p->{pid}, $p->{tid}, 'NAME') if defined $p->{pid} && defined $p->{tid};
+        } elsif ($event eq 'PROCDESTROY' && defined $p->{pid}) {
+            # The process is gone: so are its threads, whatever state they were last in.
+            my $prefix = "$p->{pid}:";
+            thread_ends($p->{pid}, (split /:/)[1], $ts) for grep { index($_, $prefix) == 0 } keys %state;
+            for my $c (keys %running) {
+                next unless $running{$c}[0] == $p->{pid};
+                close_cpu($c, $ts);
+                delete $running{$c};
+            }
         }
         next;
     }

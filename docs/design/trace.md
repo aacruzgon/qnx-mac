@@ -439,6 +439,12 @@ kernel calls included, and the trace in the current directory (no store, no list
   [tested]; qnx-mac gives 126 before the program starts. Its own lock is `$QNX_MAC_HOME/vm/trace.lock`.
 - **`INT_ENTR`/`INT_EXIT`**: still only `INT_DELIVER` in this kernel's traces [tested]. The converter
   makes an instant of every interrupt class event anyway.
+- **The exec's loader.** Every traced program's trace has a short process with no name: the shell
+  that becomes the program creates it (`PROCCREATE` with the shell as parent) while it calls `exec`;
+  it opens the program, maps it and `ldqnx-64.so.2`, and is destroyed about 5 ms later, and QNX logs
+  no `PROCCREATE_NAME` for it [tested, found by the audit of 2026-11-13]. The converter names such a
+  process `exec of <its parent's last name>`, and ends every open state and CPU slice of a process at
+  its `PROCDESTROY`; before, the loader's last `REPLY` ran to the end of the trace.
 - **Thread ids are reused**, and a thread's events don't mark its start and end cleanly [tested, with
   `trace-probe sequence`, which creates and joins three threads that all get tid 2]. QNX logs a new
   thread's first `THREADY` just before its `THCREATE`; a joined thread logs `THDESTROY`, `THDEAD`,

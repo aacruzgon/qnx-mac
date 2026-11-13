@@ -101,6 +101,15 @@ check "a reused thread id: the later thread's states" "READY 10,RUNNING 10,NANOS
 check "a reused thread id: the CPU's slice names the later thread" "probe/shortlived,probe/shortlived" \
   "$(query "$trace" 'map { $_->{name} } grep { $_->{ph} eq "X" && $_->{cat} eq "cpu" && $_->{args}{pid} == 8200 && $_->{args}{tid} == 3 && $_->{ts} > 0x712 } @e')"
 
+# The loader of the program's exec: a process QNX names nowhere, named after the program, whose
+# thread and CPU time end where the process does.
+check "the exec loader is named after the program" "exec of probe (8201)" \
+  "$(query "$trace" 'map { $_->{args}{name} } grep { $_->{ph} eq "M" && $_->{name} eq "process_name" && $_->{pid} == 8201 } @e')"
+check "the exec loader's states end with it" "READY 10:289:1|RUNNING 10:290:19" \
+  "$(query "$trace" 'join "|", map { "$_->{name}:$_->{ts}:$_->{dur}" } grep { $_->{ph} eq "X" && $_->{pid} == 8201 } @e')"
+check "the exec loader's time on CPU 1 ends with it" "exec of probe/tid 1:290:19" \
+  "$(query "$trace" 'map { "$_->{name}:$_->{ts}:$_->{dur}" } grep { $_->{ph} eq "X" && $_->{cat} eq "cpu" && $_->{args}{pid} == 8201 } @e')"
+
 # Messages: a flow from the sender to the receiver, and from the replier back to the sender.
 check "the message's flow" "s:8200:1:1281,f:300:1:1286" \
   "$(query "$trace" 'map { "$_->{ph}:$_->{pid}:$_->{tid}:$_->{ts}" } grep { $_->{ph} =~ /^[sf]$/ && $_->{name} eq "message" } @e')"
@@ -171,7 +180,7 @@ check "ring, without the program's start: truncated" true "$(query "$out/ring-cu
 convert system --kev-path /tmp/x.kev
 check "system: converts" 0 "$status"
 check "system: no process" null "$(query "$out/system.summary.json" 'b($j->{process})')"
-check "system: the busiest processes" "8200 probe 0.002935,300 io-sock 0.000129" \
+check "system: the busiest processes" "8200 probe 0.002935,300 io-sock 0.000129,8201 exec of probe 1.9e-05" \
   "$(query "$out/system.summary.json" 'map { "$_->{pid} $_->{name} $_->{running_seconds}" } @{$j->{processes}}')"
 check "system: only threads that ran" "1,2,3,3,4" \
   "$(query "$out/system.summary.json" 'map { $_->{tid} } @{$j->{processes}[0]{threads}}')"
