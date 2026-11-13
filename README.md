@@ -162,7 +162,8 @@ functions and the libraries don't exist. Set `QNX_MAC_VERBOSE=1` to see the comm
 
 ## Starting a project
 
-`qnx-mac new` writes a small QNX project that builds, opens in an editor and tests on QNX at once:
+`qnx-mac new` writes a small QNX project that builds, opens in an editor and tests on QNX at once.
+Its build needs CMake 3.24 or later (`brew install cmake`):
 
 ```sh
 qnx-mac new resmgr temp-logger      # into ./temp-logger

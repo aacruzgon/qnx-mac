@@ -29,7 +29,7 @@ ctest --preset qnx              # run the tests on QNX, through qnx-mac run
 qnx-mac debug build/@name@      # debug it on QNX with GDB, stopped at main (needs the VM)
 ```
 
-If `qnx-mac` isn't on your `PATH`, `eval "$(<your qnx-mac checkout>/bin/qnx-mac env)"` puts it
+The build needs CMake 3.24 or later (`brew install cmake`). If `qnx-mac` isn't on your `PATH`, `eval "$(<your qnx-mac checkout>/bin/qnx-mac env)"` puts it
 there. `cmake/qnx-mac.cmake` finds qnx-mac's toolchain file: from `QNX_MAC_CMAKE_TOOLCHAIN` (which
 that command sets), from `cmake/qnx-mac.local.cmake` (the qnx-mac that made the project), or from
 `qnx-mac` on your `PATH`. The build type is Debug, so programs carry debug information.

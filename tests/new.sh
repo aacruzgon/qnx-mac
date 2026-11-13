@@ -181,7 +181,7 @@ for template in "${template_list[@]}"; do
       grep -qx 'build/' "$dir/.gitignore" && grep -qx 'cmake/qnx-mac.local.cmake' "$dir/.gitignore" &&
       grep -qF "$root/share/qnx-mac/qnx-mac.toolchain.cmake" "$dir/cmake/qnx-mac.local.cmake" &&
       grep -q '"default": "build/probe"' "$dir/.vscode/launch.json" &&
-      grep -q 'qnx-mac new' "$dir/README.md" && grep -q '0BSD' "$dir/README.md"
+      grep -q 'qnx-mac new' "$dir/README.md" && grep -q '0BSD' "$dir/README.md" && grep -q 'CMake 3.24' "$dir/README.md"
   }
   check "$template: placeholders replaced, records, .gitignore, launch.json's program" substituted
 
