@@ -51,7 +51,11 @@ int main(void) {
     check(r.elapsed_ns >= (uint64_t)TICKS * PERIOD_NS && r.elapsed_ns < (uint64_t)TICKS * PERIOD_NS + 1000000000u,
           "50 ticks of 10 ms take 500 ms, give or take a VM's delays");
 
-    // A run with no limit, stopped from another thread with the stop pulse.
+    // A run with no limit, stopped from another thread with the stop pulse. It starts 100 ms after
+    // the last run ended: a timer left armed would have queued ticks meanwhile, which would arrive
+    // at once, before they were due.
+    struct timespec pause = {0, 100 * 1000000L};
+    nanosleep(&pause, NULL);
     pthread_t thread;
     check(pthread_create(&thread, NULL, stop_later, &ticker) == 0, "a thread to stop the next run starts");
     last = 0;
@@ -59,6 +63,7 @@ int main(void) {
     pthread_join(thread, NULL);
     printf("# stopped after %u ticks in %.1f ms\n", r.ticks, r.elapsed_ns / 1e6);
     check(status == 0 && r.stopped && r.ticks >= 1 && r.ticks < TICKS, "@name_c@_stop() ends a run");
+    check(r.early_ns == 0, "the timer was disarmed after the last run: no tick came early");
 
     @name_c@_close(&ticker);
     printf("@name@_test: %d failure%s\n", failures, failures == 1 ? "" : "s");

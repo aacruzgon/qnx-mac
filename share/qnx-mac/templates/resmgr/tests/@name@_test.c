@@ -109,11 +109,21 @@ int main(int argc, char **argv) {
     errno = 0;
     check(fd != -1 && write(fd, big, sizeof big) == -1 && errno == EFBIG, "a write longer than the device gives EFBIG");
     if (fd != -1) close(fd);
+    // A write of exactly the capacity fits; then the reading is put back.
+    fd = open(path, O_WRONLY);
+    check(fd != -1 && write(fd, big, @NAME_C@_CAPACITY) == @NAME_C@_CAPACITY, "a write of exactly the capacity fits");
+    check(fd != -1 && write(fd, reading, strlen(reading)) == (ssize_t)strlen(reading), "a write replaces it again");
+    if (fd != -1) close(fd);
+    // The server checks that the client opened the device for writing.
+    fd = open(path, O_RDONLY);
+    errno = 0;
+    check(fd != -1 && write(fd, "x", 1) == -1 && errno == EBADF, "a write to a device opened read-only gives EBADF");
+    if (fd != -1) close(fd);
 
     struct @name_c@_stats stats;
     fd = open(path, O_RDWR);
     e = devctl(fd, DCMD_@NAME_C@_GET_STATS, &stats, sizeof stats, NULL);
-    check(e == EOK && stats.writes == 1 && stats.reads == 5 && stats.bytes == strlen(reading),
+    check(e == EOK && stats.writes == 3 && stats.reads == 5 && stats.bytes == strlen(reading),
           "DCMD_@NAME_C@_GET_STATS counts reads, writes and bytes");
     uint32_t small;
     check(devctl(fd, DCMD_@NAME_C@_GET_STATS, &small, sizeof small, NULL) == EINVAL,
@@ -125,6 +135,12 @@ int main(int argc, char **argv) {
     check(devctl(fd, DCMD_@NAME_C@_RESET, NULL, 0, NULL) == EOK, "DCMD_@NAME_C@_RESET is accepted");
     check(devctl(fd, __DION(_DCMD_MISC, 0x7f), NULL, 0, NULL) == ENOTTY, "an unknown command gives ENOTTY");
     close(fd);
+    fd = open(path, O_RDONLY);
+    struct @name_c@_stats after;
+    check(fd != -1 && devctl(fd, DCMD_@NAME_C@_GET_STATS, &after, sizeof after, NULL) == EOK && after.reads == 0 &&
+              after.writes == 0 && after.bytes == 0,
+          "after a reset the counters are 0");
+    if (fd != -1) close(fd);
     check(read_all(path, buf, sizeof buf) == 0, "after a reset the device is empty");
 
     kill(pid, SIGTERM);

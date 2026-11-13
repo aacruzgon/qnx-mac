@@ -588,6 +588,12 @@ if [[ "$run_on_qnx" == true && "$have_cmake" == true ]]; then
   mutation timer src/ticker.c 's/spec.it_interval = spec.it_value;/spec.it_interval = spec.it_value; spec.it_interval.tv_nsec *= 4;/' \
     probe_test "the timer's interval is four times too long"
   mutation sensor src/probe.c 's/if \(n > 0 && line\[n - 1\] == .\\r.\) n--;//' probe_test "a \\r is kept at the end of a reading"
+  mutation resmgr src/probe.c 's/if \(n > sizeof data\) return EFBIG;/if (n >= sizeof data) return EFBIG;/' probe_test \
+    "a write of exactly the capacity is refused"
+  mutation resmgr src/probe.c 's/        memset\(&stats, 0, sizeof stats\);\n//' probe_test "RESET leaves the counters"
+  mutation timer src/ticker.c 's/    timer_settime\(ticker->timer, 0, &off, NULL\);\n//' probe_test "the timer is never disarmed"
+  mutation sensor src/probe.c 's/ocb->base.offset \+= n;/ocb->base.offset = ocb->length;/' probe_test \
+    "a short read loses the rest of the reading"
   mutation c src/probe.c 's/\(double\)\(s->count - 1\)/(double)s->count/' probe_summary "the standard deviation divides by n"
   mutation cpp src/probe.cpp 's/static_cast<double>\(count_ - 1\)/static_cast<double>(count_)/' probe_test \
     "the standard deviation divides by n"
