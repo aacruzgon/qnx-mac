@@ -419,7 +419,19 @@ async fn on_real_qnx() {
             .call("qnx_debug_resume", json!({"session": id, "action": "next"}))
             .await,
     );
-    assert_eq!(next["stop"]["frame"]["line"], 23, "{next}");
+    // The other worker runs while this one steps, and may reach the breakpoint first: in GDB's
+    // all-stop mode that ends the step with a stop there instead (README, "A breakpoint that two
+    // threads reach at once").
+    let stepping = state["stop"]["thread"].clone();
+    let other_hit = |stop: &Value| {
+        stop["reason"] == "breakpoint-hit"
+            && stop["frame"]["line"] == 22
+            && stop["thread"] != stepping
+    };
+    assert!(
+        next["stop"]["frame"]["line"] == 23 || other_hit(&next["stop"]),
+        "{next}"
+    );
     let finished = content(
         &server
             .call(
@@ -428,7 +440,10 @@ async fn on_real_qnx() {
             )
             .await,
     );
-    assert!(finished["stop"]["return_value"].is_string(), "{finished}");
+    assert!(
+        finished["stop"]["return_value"].is_string() || other_hit(&finished["stop"]),
+        "{finished}"
+    );
     let list = content(
         &server
             .call(
