@@ -21,6 +21,7 @@ use warnings;
 use Cwd qw(getcwd);
 use Encode qw(decode encode);
 use Fcntl qw(O_WRONLY O_CREAT O_EXCL);
+use File::Path ();
 use File::Spec;
 use JSON::PP;
 
@@ -68,9 +69,19 @@ sub object {
 
 sub say_err { print STDERR encode('UTF-8', text("qnx-mac: $_[0]")), "\n" }
 
+# While the files are being written, what undoes a write that stopped part-way: fail() and the
+# signal handlers run it, so that a failure leaves no half project behind. It returns what to add
+# to the message.
+my $undo;
+
 # Stops with an error: a JSON result with --json, else a message. Usage: fail <status> <message>
 sub fail {
   my ($status, $message) = @_;
+  if ($undo) {
+    my $undone = $undo->();
+    $undo = undef;
+    $message .= $undone if defined $undone;
+  }
   if ($json_mode) {
     print object(ok => JSON::PP::false, error => text($message)), "\n";
   } else {
@@ -233,35 +244,69 @@ $generated{'cmake/qnx-mac.local.cmake'} = "# Written by qnx-mac new: the toolcha
   . "# cmake/qnx-mac.cmake uses when QNX_MAC_CMAKE_TOOLCHAIN isn't set. It is a path on this Mac, so\n"
   . "# .gitignore keeps it out of version control.\nset(_qnx_mac_toolchain \"$cmake_path\")\n";
 
-# Writes the files. A file that exists is never replaced (O_EXCL), and is listed as kept.
-my $created_dir = !-e $directory;
-if ($created_dir) {
-  mkdir($directory) or fail(126, "couldn't create $directory: $!");
+# Every file's content, read before anything is written, so that a template that can't be read
+# stops new with nothing written.
+my %content;
+for my $rel (keys %sources, keys %generated) {
+  $content{$rel} = exists $generated{$rel} ? $generated{$rel} : substitute(slurp($sources{$rel}));
 }
-my $absolute = Cwd::abs_path($directory) // fail(126, "couldn't find the path of $directory: $!");
-my (@written, @kept);
-for my $rel (sort(keys %sources, keys %generated)) {
-  my $out = "$directory/$rel";
+
+# Writes the files. A file that exists is never replaced (O_EXCL), and is listed as kept. A new
+# directory is written as a hidden one beside it and renamed into place at the end, so that it
+# appears whole or not at all; an existing one (empty, or any with --force) is written in place,
+# and what new wrote there is removed again if it fails part-way.
+my $directory_bare = $directory =~ s{(?<=.)/+\z}{}r;
+my ($staging, $target);
+my (@written, @kept, @made_dirs);
+if (!-e $directory) {
+  my ($volume, $parent_dir, $base) = File::Spec->splitpath($directory_bare);
+  my $parent = File::Spec->catpath($volume, $parent_dir, '');
+  $parent = '.' if $parent eq '';
+  $staging = File::Spec->catfile($parent, ".$base.qnx-mac-new.$$");
+  mkdir($staging) or fail(126, "couldn't create $directory: $!");
+  $target = $staging;
+  $undo = sub { File::Path::remove_tree($staging, { safe => 1 }); return undef };
+} else {
+  $target = $directory_bare;
+  $undo = sub {
+    unlink("$target/$_") for @written;
+    rmdir($_) for reverse @made_dirs;
+    return @written ? '. It removed the files it had written: ' . join(', ', @written) : undef;
+  };
+}
+for my $sig (qw(INT TERM HUP)) {
+  my $status = { INT => 130, TERM => 143, HUP => 129 }->{$sig};
+  $SIG{$sig} = sub { fail($status, "interrupted by SIG$sig while writing the project") };
+}
+for my $rel (sort keys %content) {
+  my $out = "$target/$rel";
   if (-e $out || -l $out) {
     push @kept, $rel;
     next;
   }
   my @parts = split m{/}, $rel;
-  my $dir = $directory;
+  my $dir = $target;
   for my $part (@parts[0 .. $#parts - 1]) {
     $dir .= "/$part";
     if (-l $dir || (-e $dir && !-d $dir)) {
-      fail(126, "couldn't write $out: $dir isn't a directory of the project");
+      fail(126, "couldn't write $directory_bare/$rel: $directory_bare/" . substr($dir, length($target) + 1)
+        . " isn't a directory");
     }
     next if -d $dir;
-    mkdir($dir) or fail(126, "couldn't create $dir: $!");
+    mkdir($dir) or fail(126, "couldn't create $directory_bare/" . substr($dir, length($target) + 1) . ": $!");
+    push @made_dirs, $dir;
   }
-  my $content = exists $generated{$rel} ? $generated{$rel} : substitute(slurp($sources{$rel}));
-  sysopen(my $f, $out, O_WRONLY | O_CREAT | O_EXCL, 0666) or fail(126, "couldn't write $out: $!");
+  sysopen(my $f, $out, O_WRONLY | O_CREAT | O_EXCL, 0666) or fail(126, "couldn't write $directory_bare/$rel: $!");
   binmode $f;
-  (print {$f} $content) && close($f) or fail(126, "couldn't write $out: $!");
+  (print {$f} $content{$rel}) && close($f) or fail(126, "couldn't write $directory_bare/$rel: $!");
   push @written, $rel;
 }
+if (defined $staging) {
+  rename($staging, $directory_bare) or fail(126, "couldn't create $directory: $!");
+}
+$undo = undef;
+$SIG{$_} = 'DEFAULT' for qw(INT TERM HUP);
+my $absolute = Cwd::abs_path($directory) // fail(126, "couldn't find the path of $directory: $!");
 
 if (!$json_mode) {
   my $shown = $directory =~ s{/*\z}{/}r;

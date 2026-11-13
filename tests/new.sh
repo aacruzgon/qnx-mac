@@ -402,6 +402,54 @@ write_failure() {
 }
 check "a directory that can't be written gives 126" write_failure
 
+# A failure part-way leaves nothing behind: a new directory appears whole or not at all, and what
+# new wrote into an existing one is removed again. The failures are made in a copy of the templates.
+broken_checkout="$work/broken-checkout"
+mkdir -p "$broken_checkout/share/qnx-mac"
+cp -R "$templates_dir" "$broken_checkout/share/qnx-mac/templates"
+new_from_copy() {
+  perl "$root/libexec/qnx-mac/new-project.pl" "$broken_checkout" --no-configure --no-editor "$@"
+}
+leftovers() {
+  find "$projects" -maxdepth 1 -name '.*qnx-mac-new*' | grep . && return 0
+  return 1
+}
+half_written() {
+  local status=0 out
+  chmod 000 "$broken_checkout/share/qnx-mac/templates/c/src/main.c"
+  out="$(new_from_copy c probe "$projects/half" 2>&1)" || status=$?
+  chmod 644 "$broken_checkout/share/qnx-mac/templates/c/src/main.c"
+  echo "unreadable template: $status $out"
+  [[ $status == 126 && "$out" == *"main.c"* && ! -e "$projects/half" ]] && ! leftovers || return 1
+  # A failure while writing: common/ given a file "src", which the template's src/ then can't use.
+  : > "$broken_checkout/share/qnx-mac/templates/common/src"
+  status=0
+  out="$(new_from_copy c probe "$projects/half" 2>&1)" || status=$?
+  echo "new directory: $status $out"
+  [[ $status == 126 && "$out" == *"isn't a directory"* && ! -e "$projects/half" ]] && ! leftovers || return 1
+  mkdir "$projects/half-empty"
+  status=0
+  out="$(new_from_copy c probe "$projects/half-empty" 2>&1)" || status=$?
+  rm "$broken_checkout/share/qnx-mac/templates/common/src"
+  echo "empty directory: $status $out"
+  [[ $status == 126 && "$out" == *"removed the files it had written: "*CMakeLists.txt* &&
+    -z "$(ls -A "$projects/half-empty")" ]] || return 1
+  # Again, with nothing in the way: it works.
+  new_from_copy c probe "$projects/half" >/dev/null 2>&1 && [[ -f "$projects/half/src/main.c" ]]
+}
+check "a failure part-way leaves no half project, and new works again afterwards" half_written
+
+force_failure() {
+  local status=0 out
+  mkdir -p "$projects/forced-fail"
+  echo mine > "$projects/forced-fail/src"
+  out="$("$qnx_mac" new --force --no-configure --no-editor c probe "$projects/forced-fail" 2>&1)" || status=$?
+  echo "$status $out"
+  [[ $status == 126 && "$out" == *"src isn't a directory"* && "$out" == *"removed the files it had written: "*".gitignore"* ]] &&
+    [[ "$(ls -A "$projects/forced-fail")" == src && "$(cat "$projects/forced-fail/src")" == mine ]]
+}
+check "--force: a failure names and removes what new wrote, and keeps the user's files" force_failure
+
 json_escaping() {
   local dir="$projects/quote\" tab	and \\ newline
 end"
