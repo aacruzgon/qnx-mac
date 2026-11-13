@@ -452,10 +452,12 @@ kernel calls included, and the trace in the current directory (no store, no list
 Where the implementation departs from the design above, and why:
 
 - **A timeout still writes the trace.** The design had the timeout stop the trace like Ctrl-C. But a
-  program that hangs is one a trace explains best, so a timeout stops `tracelogger` first (with
-  `SIGINT`, which makes it write what it holds), then the program, and the run gives 124 with the
-  trace: a hung probe's trace ends with its main thread in `MUTEX` [tested]. Ctrl-C still stops both
-  and writes nothing.
+  program that hangs is one a trace explains best, so a timeout sends `tracelogger` `SIGINT` (which
+  makes it write what it holds), kills the program, and only then waits for `tracelogger`; the run
+  gives 124 with the trace: a hung probe's trace shows its main thread in `MUTEX` until the end
+  [tested]. Ctrl-C kills `tracelogger` and the program at once and writes nothing: waiting for a
+  `tracelogger` that didn't answer (one stopped with `slay -s STOP`) used to leave the program running
+  on QNX, as the audit of 2026-11-13 found [tested, `tests/trace-tests.sh`].
 - **User events keep their words as numbers.** `traceprinter` prints a `trace_logi()` event and a
   `trace_logf()` string that fills its words exactly in the same way (no `STR:`, only `d0`, `d1`), and
   a `trace_logi()` value whose bytes are printable reads as text: the spike's converter showed the

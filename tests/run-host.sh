@@ -248,7 +248,8 @@ esac
 EOF
 # QNX's tracelogger, for qnx-mac trace: records its arguments and process id; writes a header to its
 # -f file at once, and the rest when SIGINT stops it or -s runs out. FAKE_TRACELOGGER=busy fails as
-# QNX does when another one runs; early writes a whole trace and exits at once, as when -S is reached.
+# QNX does when another one runs; early writes a whole trace and exits at once, as when -S is reached;
+# stuck ignores SIGINT, as one stopped with slay -s STOP does, until it is killed.
 cat > "$tmp/bin/tracelogger" <<'EOF'
 #!/bin/bash
 echo "$*" > "$FAKE_DIR/tracelogger-args"
@@ -264,6 +265,7 @@ case "${FAKE_TRACELOGGER:-record}" in
 esac
 printf 'KEV header' > "$file"
 trap 'printf ", then events" >> "$file"; exit 0' INT
+[[ "${FAKE_TRACELOGGER:-record}" != stuck ]] || trap '' INT
 if [[ -n "$seconds" ]]; then sleep "$seconds"; printf ', then events' >> "$file"; exit 0; fi
 while :; do sleep 0.05 & wait $!; done
 EOF
@@ -1377,6 +1379,25 @@ for signal in INT TERM; do
   check "SIG$signal during a trace: no trace" "null no" "$(json_field trace) $([[ -e "$tmp/traces/prog-trace.json" ]] && echo yes || echo no)"
   check "SIG$signal during a trace: nothing left" "" "$(trace_left)"
 done
+# A tracelogger that doesn't answer SIGINT (stopped, say): Ctrl-C still stops the program, at once, and
+# so does a timeout, which waits for tracelogger only after the program is gone.
+rm -f "$tmp/traces/prog-trace.json" "$tmp/fake-prog-pid" "$tmp/tracelogger-pid"
+# shellcheck disable=SC2016  # expanded by the inner bash
+perl -e 'setpgrp(0, 0); exec @ARGV' /bin/bash -c 'cd "$1" && QNX_MAC_HOME="$2" FAKE_PROG=sleep FAKE_TRACELOGGER=stuck exec "${@:3}"' _ "$tmp/traces" "$home" \
+  "$root/bin/qnx-mac" trace --json "$tmp/prog" >"$tmp/out" 2>"$tmp/err" &
+runner=$!
+for _ in $(seq 1 50); do [[ -s "$tmp/fake-prog-pid" ]] && break; sleep 0.1; done
+interrupted_at=$SECONDS
+kill -INT -- "-$runner"
+wait "$runner" 2>/dev/null
+status=$?
+check "Ctrl-C with tracelogger not answering: 130 within 5 seconds" "130 yes" "$status $([[ $((SECONDS - interrupted_at)) -le 5 ]] && echo yes || echo "no: $((SECONDS - interrupted_at))s")"
+check "Ctrl-C with tracelogger not answering: nothing left, the program first" "" "$(trace_left)"
+rm -f "$tmp/fake-prog-pid"
+FAKE_TRACELOGGER=stuck FAKE_PROG="sleep" trace --json --timeout 3 "$tmp/prog"
+check "a timeout with tracelogger not answering: 124" 124 "$status"
+check "a timeout with tracelogger not answering: nothing left" "" "$(trace_left)"
+
 # kill -9 of vm-run.pl during a trace: qnx-mac stops what it left on QNX, tracelogger and the .kev
 # file too, and reports its own failure.
 rm -f "$tmp/fake-prog-pid" "$tmp/tracelogger-pid"

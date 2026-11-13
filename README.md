@@ -724,9 +724,9 @@ nothing when nobody is tracing.
 | `--file`, `--env`, `--timeout`, `--json`, `--max-output`, `--no-core` | As for `run`. |
 
 `trace` exits with the program's status, or with `run`'s 124, 125, 126, 129, 130, 141 and 143. A
-**timeout** stops `tracelogger` first, then the program, and still writes the trace: a hung program's
-trace ends with its threads where they were stuck (`MUTEX`, `REPLY`, ...). Ctrl-C stops both and
-writes nothing. Everything that could keep the trace from being made is checked before the program
+**timeout** tells `tracelogger` to stop, kills the program, and still writes the trace: a hung
+program's trace ends with its threads where they were stuck (`MUTEX`, `REPLY`, ...). Ctrl-C kills
+both at once and writes nothing. Everything that could keep the trace from being made is checked before the program
 starts, with status 126: the persistent VM must be running (`qnx-mac vm start`; one-shot runs don't
 trace), the container runtime too (the SDP's `traceprinter` decodes the trace in it), and only one
 trace can be recorded at a time, so a second `qnx-mac trace`, or a `tracelogger` you started in `vm

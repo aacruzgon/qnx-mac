@@ -3,8 +3,9 @@
 # under build/tests, so that it doesn't touch yours): traces tests/trace-probe.c and checks the named
 # threads, a MUTEX slice in the high thread, the low thread running at the priority it inherited,
 # message flows, user events, the exit status, --max-mb, --ring, --seconds with and without a program,
-# fast events, threads that reuse a thread id, a busy tracelogger, a timeout, a trace of 15 seconds, Ctrl-C, and that nothing is left
-# in QNX's /dev/shmem. Takes about three minutes. Needs the installed SDP.
+# fast events, threads that reuse a thread id, a busy tracelogger, a timeout, a trace of 15 seconds,
+# Ctrl-C (also with tracelogger stopped), and that nothing is left in the VM: no program, no
+# tracelogger, nothing in QNX's /dev/shmem. Takes about four minutes. Needs the installed SDP.
 # The queries are Perl, in single quotes.
 # shellcheck disable=SC2016
 set -uo pipefail
@@ -53,12 +54,12 @@ trace() {
   status=$?
 }
 # What a trace may leave in the VM: files in /dev/shmem other than slogger2's, a running
-# tracelogger, deploy directories. Filtered on the Mac: QNX's image may have no grep.
+# tracelogger or trace-probe, deploy directories. Filtered on the Mac: QNX's image may have no grep.
 vm_left() {
   local listing
-  listing="$("$qnx_mac" vm shell -- /bin/sh -c 'ls /dev/shmem /tmp; pidin -p tracelogger -F "%N" 2>/dev/null' 2>&1)" ||
+  listing="$("$qnx_mac" vm shell -- /bin/sh -c 'ls /dev/shmem /tmp; pidin -F "%N" 2>/dev/null' 2>&1)" ||
     { echo "couldn't look: $listing"; return; }
-  listing="$(printf '%s\n' "$listing" | grep -E '\.kev$|tracelogger|qnx-mac-' || true)"
+  listing="$(printf '%s\n' "$listing" | grep -E '\.kev$|tracelogger|trace-probe|qnx-mac-' || true)"
   echo "${listing//$'\n'/ }"
 }
 
@@ -164,11 +165,12 @@ check "a busy tracelogger: says so" "tracelogger is already running in the VM (o
 check "a busy tracelogger: the program didn't run" "" "$(query "$result" '$j->{stdout}')"
 "$qnx_mac" vm shell -- /bin/sh -c 'slay -s INT tracelogger; sleep 1; rm -f /dev/shmem/other.kev' >/dev/null 2>&1
 
-# A hung program: the timeout stops tracelogger first, and the trace shows where it was stuck.
+# A hung program: at the timeout, tracelogger is told to stop, the program is killed, and the trace
+# shows where it was stuck: main blocked on the mutex until the end.
 trace --timeout 6 -o hang.json "$probe" hang
 check "a timeout: 124, with a trace" "124 yes" "$status $(query "$result" 'defined $t->{path} ? "yes" : "no"')"
-check "a timeout: main ends blocked on the mutex" "MUTEX 10" \
-  "$(query "$out/hang.json" 'my ($m) = grep { $_->{name} eq "thread_name" && $_->{args}{name} =~ /^main-hang / } @e; my @s = grep { $_->{ph} eq "X" && $_->{cat} eq "state" && $_->{pid} == $m->{pid} && $_->{tid} == $m->{tid} } @e; $s[-1]{name}')"
+check "a timeout: main blocked on the mutex for the rest of the run" "MUTEX 10 yes" \
+  "$(query "$out/hang.json" 'my ($m) = grep { $_->{name} eq "thread_name" && $_->{args}{name} =~ /^main-hang / } @e; my ($s) = sort { $b->{dur} <=> $a->{dur} } grep { $_->{ph} eq "X" && $_->{cat} eq "state" && $_->{pid} == $m->{pid} && $_->{tid} == $m->{tid} } @e; "$s->{name} " . ($s->{dur} > 4e6 ? "yes" : "no: $s->{dur}")')"
 check "a timeout: nothing left in the VM" "" "$(vm_left)"
 
 # A longer trace: 15 seconds of a program.
@@ -191,6 +193,21 @@ check "Ctrl-C: 130, one result, no trace" "130 interrupted null no" \
   "$status $(query "$result" '$j->{error} . " " . b($t)') $([[ -e "$out/int.json" ]] && echo yes || echo no)"
 sleep 1
 check "Ctrl-C: nothing left in the VM" "" "$(vm_left)"
+
+# Ctrl-C with tracelogger stopped (SIGSTOP), so that it can't answer SIGINT: the program is stopped
+# all the same, at once.
+perl -e '$SIG{INT} = "DEFAULT"; chdir(shift) or die; setpgrp(0, 0); exec @ARGV' "$out" \
+  "$qnx_mac" trace --json --no-core -o int.json "$probe" spin 40 >"$result" 2>"$out/trace.err" &
+runner=$!
+sleep 6
+"$qnx_mac" vm shell -- slay -s STOP tracelogger >/dev/null 2>&1
+interrupted_at=$SECONDS
+kill -INT -- "-$runner"
+wait "$runner"
+status=$?
+check "Ctrl-C, tracelogger stopped: 130 within 10 seconds" "130 yes" \
+  "$status $([[ $((SECONDS - interrupted_at)) -le 10 ]] && echo yes || echo "no: $((SECONDS - interrupted_at))s")"
+check "Ctrl-C, tracelogger stopped: the program and tracelogger are gone" "" "$(vm_left)"
 
 check "no core was kept" "" "$(ls -A "$QNX_MAC_CORE_STORE" 2>/dev/null)"
 check "the person's core store is unchanged" "$user_cores_before" "$(ls -A "$user_cores" 2>/dev/null)"

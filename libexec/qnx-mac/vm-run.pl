@@ -70,8 +70,8 @@ my ($status, $failure, $signal, $program_started, $program_ended, $program_pid, 
 # Then the .kev file is copied to the Mac and removed from QNX, decoded with the argv in
 # <run dir>/decode (traceprinter in the container, which writes <run dir>/trace.txt) and converted by
 # trace-json.pl into QNX_MAC_TRACE_OUTPUT. The .kev file is removed from QNX however the run ends. A
-# timeout stops tracelogger before the program, and still gives the trace: the state a hung program
-# was in is what it shows. With QNX_MAC_TRACE_SYSTEM=1 there is no program: tracelogger itself is
+# timeout tells tracelogger to stop before it kills the program, and still gives the trace: the state
+# a hung program was in is what it shows. With QNX_MAC_TRACE_SYSTEM=1 there is no program: tracelogger itself is
 # what runs, for --seconds.
 my $trace_kev = $mode eq 'stop' || $mode eq 'trace' ? ($ENV{QNX_MAC_TRACE_KEV} // '') : '';
 my $trace_system = ($ENV{QNX_MAC_TRACE_SYSTEM} // '') eq '1';
@@ -178,20 +178,27 @@ sub deploy {
 # then removes the deploy directory. A program killed this way leaves its status to the caller. The
 # shell is stopped first, so that it can't start the program meanwhile; if it started it but hadn't
 # yet written its process id, the program is found as the shell's child.
+# A trace's tracelogger: when the trace is discarded (an interrupt, a lost connection), it is killed
+# before anything else, so that nothing waits on it. When the trace is kept (a timeout), it is sent
+# SIGINT, which makes it write what it holds, so that the trace ends with the program as it was; then
+# the program is killed, and only then is tracelogger waited for, up to 10 seconds. The ssh command
+# has longer than that, so that it can't be cut short with the program still running.
 sub stop_remote_program {
     my ($keep_trace) = @_;
-    # A trace's tracelogger is stopped first, with SIGINT, which makes it write what it holds: after a
-    # timeout, the trace then ends with the program as it was. Unless the trace is kept for the Mac,
-    # it is removed.
-    my $trace = $trace_kev eq '' ? '' : join(' ',
-        q{t=$(cat "$d/.qnx-mac-tracelogger" 2>/dev/null);},
-        q{if [ -n "$t" ]; then kill -INT "$t" 2>/dev/null; i=0;},
-        q{while kill -0 "$t" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done;},
-        q{kill -KILL "$t" 2>/dev/null; fi;},
-        $keep_trace ? '' : qq{rm -f '$trace_kev';});
+    my $logger = q{t=$(cat "$d/.qnx-mac-tracelogger" 2>/dev/null);};
+    my ($before, $after) = ('', '');
+    if ($trace_kev ne '' && $keep_trace) {
+        $before = join(' ', $logger, q{[ -z "$t" ] || kill -INT "$t" 2>/dev/null;});
+        $after = join(' ',
+            q{if [ -n "$t" ]; then i=0;},
+            q{while kill -0 "$t" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done;},
+            q{kill -KILL "$t" 2>/dev/null; fi;});
+    } elsif ($trace_kev ne '') {
+        $before = join(' ', $logger, q{[ -z "$t" ] || kill -KILL "$t" 2>/dev/null;}, qq{rm -f '$trace_kev';});
+    }
     my $command = join(' ',
         qq{d='$remote_dir';},
-        $trace,
+        $before,
         q{s=$(cat "$d/.qnx-mac-shell" 2>/dev/null);},
         q{if [ -n "$s" ]; then},
         q{kill -STOP "$s" 2>/dev/null;},
@@ -200,8 +207,9 @@ sub stop_remote_program {
         q{if [ -n "$p" ]; then kill -KILL -- "-$p" 2>/dev/null; kill -KILL "$p" 2>/dev/null; fi;},
         q{kill -KILL "$s" 2>/dev/null;},
         q{fi;},
+        $after,
         q{rm -rf "$d"});
-    run_until(time + 10, undef, 0, ssh_argv($command));
+    run_until(time + 30, undef, 0, ssh_argv($command));
 }
 
 # Whether qnx-mac vm stop is shutting the VM down: it marks the state "stopping", then removes it.
