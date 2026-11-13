@@ -86,32 +86,48 @@ sub params {
     return \%p;
 }
 
-# The name of a PROCCREATE_NAME or PROCTHREAD_NAME event, which runs to the end of the line: thread
-# names hold spaces ("io-sock main").
-sub name_param { return $_[0] =~ /\bname:(.*\S)/ ? $1 : undef }
-
-# A user event's string: traceprinter shows STR:"..." unless the string fills its words exactly, with
-# no room for the terminating zero; then only the words d0, d1, ... hold it, little-endian, with no
-# zero byte. An event of numbers (trace_logi) looks the same to traceprinter, so a pair of numbers
-# whose bytes happen to be printable reads as text too: the summary keeps the numbers as well. Returns
-# undef for an event that doesn't hold text.
-sub user_string {
-    my ($p) = @_;
-    return length $p->{STR} ? $p->{STR} : undef if defined $p->{STR};
-    my $s = '';
-    for (my $i = 0; defined $p->{"d$i"}; $i++) {
-        return undef unless $p->{"d$i"} =~ /^0x[0-9a-fA-F]{1,8}$/;
-        $s .= pack 'V', hex $p->{"d$i"};
-    }
-    return $s ne '' && $s =~ /^[[:print:]]+$/ ? $s : undef;
+# A PROCESS event's parameters and name. A name runs to the end of the line and may hold anything,
+# spaces ("io-sock main") or text that looks like parameters ("evil pid:1 tid:1"), so the parameters
+# are read only before the first "name:", where traceprinter puts pid and tid.
+sub name_event {
+    my ($rest) = @_;
+    return (params($rest), undef) unless $rest =~ /^(.*?)\bname:(.*)$/s;
+    my ($head, $name) = ($1, $2);
+    $name =~ s/\s+\z//;
+    return (params($head), $name eq '' ? undef : $name);
 }
 
-# A user event's words as numbers.
-sub user_values {
-    my ($p) = @_;
-    my @v;
-    for (my $i = 0; defined $p->{"d$i"} && $p->{"d$i"} =~ /^0x[0-9a-fA-F]+$/; $i++) { push @v, hex $p->{"d$i"} }
-    return \@v;
+# A user event's words, d0, d1, ..., as numbers, and the string traceprinter shows (STR:"..."), if
+# any. The words end the line; the string comes before them and isn't escaped (it may hold quotes,
+# or text like " d0:0x1"), so the words are read from the end.
+sub user_event {
+    my ($rest) = @_;
+    my ($before, @words) = ($rest);
+    if ($rest =~ /^(.*?)((?:[,\s]+d\d+:0x[0-9a-fA-F]{1,8})+)\s*$/s) {
+        $before = $1;
+        my $w = $2;
+        @words = map { hex } $w =~ /d\d+:(0x[0-9a-fA-F]+)/g;
+    }
+    my $str = $before =~ /\bSTR:"(.*)"[,\s]*$/s ? $1 : undef;
+    return (\@words, $str);
+}
+
+# A user event's text, from its words: trace_logf's string, little-endian, up to its terminating
+# zero, then zeros to fill the event. traceprinter shows STR:"..." only for some (not for UTF-8, a tab
+# or a newline), and without escaping its quotes, so the words are what counts; STR only when there
+# are none. Numbers (trace_logi) look the same: words with a byte after their first zero, or control
+# characters, aren't text, but a number whose bytes happen to be printable followed by zeros reads as
+# text too, so the summary keeps the numbers as well. Returns bytes, or undef.
+sub user_string {
+    my ($words, $str) = @_;
+    return defined $str && $str ne '' ? $str : undef unless @$words;
+    my $bytes = join '', map { pack 'V', $_ } @$words;
+    my $end = index($bytes, "\0");
+    if ($end >= 0) {
+        return undef if substr($bytes, $end) =~ /[^\0]/;
+        $bytes = substr($bytes, 0, $end);
+    }
+    return $bytes ne '' && $bytes !~ /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/ ? $bytes : undef;
 }
 
 # Threads' lives. A thread id created again (THCREATE) after it was seen is a new thread, with a
@@ -165,15 +181,13 @@ while (my $line = <$in>) {
             next;
         }
         next unless $class eq 'PROCESS';
-        my $p = params($rest);
+        my ($p, $name) = name_event($rest);
         if ($event =~ /^PROCCREATE/ && defined $p->{pid}) {
             $created{$p->{pid}} = 1;
             $parent{$p->{pid}} //= $p->{ppid} if defined $p->{ppid};
-            my $name = name_param($rest);
             $proc_name{$p->{pid}} = $name if defined $name;
         } elsif ($event eq 'PROCTHREAD_NAME' && defined $p->{pid} && defined $p->{tid}) {
             my ($track) = thread_track($p->{pid}, $p->{tid}, 'NAME');
-            my $name = name_param($rest);
             $thread_name{"$p->{pid}:$track"} = $name if defined $name;
         }
         next;
@@ -366,7 +380,7 @@ while (my $line = <$in>) {
         next;
     }
     if ($class eq 'PROCESS') {
-        my $p = params($rest);
+        my ($p) = name_event($rest);
         # A thread's name counts as seeing it, as in the first pass.
         if ($event eq 'PROCTHREAD_NAME') {
             thread_track($p->{pid}, $p->{tid}, 'NAME') if defined $p->{pid} && defined $p->{tid};
@@ -417,12 +431,12 @@ while (my $line = <$in>) {
         next;
     }
     if ($class eq 'USREVENT') {
-        my $p = params($rest);
         my ($code) = $event =~ /(\d+)/;
-        my $text = user_string($p);
-        my $values = user_values($p);
+        my ($values, $str) = user_event($rest);
+        my $text = user_string($values, $str);
         my $shown = defined $text ? ": $text" : @$values ? ': ' . join(', ', @$values) : '';
-        instant($pid, $tid, $ts, 'user ' . ($code // '?') . $shown, 'user', args_json($p));
+        my %args = (map({ ("d$_" => sprintf '0x%08x', $values->[$_]) } 0 .. $#$values), (defined $text ? (text => $text) : ()));
+        instant($pid, $tid, $ts, 'user ' . ($code // '?') . $shown, 'user', args_json(\%args));
         if (@user_events < $USER_EVENTS_KEPT) {
             push @user_events, {seconds => seconds_between($first, $ts), pid => $pid + 0, tid => ($tid_of{"$pid:$tid"} // $tid) + 0,
                 code => defined $code ? $code + 0 : undef, text => $text, values => $values};

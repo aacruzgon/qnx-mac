@@ -161,6 +161,15 @@ check "sequence: three threads with one thread id, each of which ran" "0 first s
 check "sequence: a track for each in the trace file" "first second third 3" \
   "$(query "$out/sequence.json" 'my @n = grep { $_->{ph} eq "M" && $_->{name} eq "thread_name" && $_->{args}{name} =~ /^(first|second|third)\b/ } @e; my %track = map { $_->{tid} => 1 } @n; join(" ", map { $_->{args}{name} =~ /^(\w+)/ } sort { $a->{tid} <=> $b->{tid} } @n) . " " . scalar(keys %track)')"
 
+# Strings and names that could be misread: quotes, UTF-8, a tab and a newline, text that looks like an
+# event's fields, and a thread named "evil pid:1 tid:1", which must name itself and not pid 1's thread.
+trace -o strings.json "$probe" strings
+check "strings: the user events' text as the program logged it" \
+  '["say \"hi\" now","caf\u00e9 \u2713","a\tb\nc","x\" pid:5 tid:9 d0:0x1","ok"]' \
+  "$(query "$result" 'JSON::PP->new->ascii->encode([map { $_->{text} } grep { $_->{code} >= 10 && $_->{code} <= 14 } @{$t->{user_events}}])')"
+check "strings: the thread named like fields is the program's" "evil pid:1 tid:1 yes" \
+  "$(query "$out/strings.json" 'my @n = grep { $_->{ph} eq "M" && $_->{name} eq "thread_name" && $_->{args}{name} =~ /^evil/ } @e; my $p = $j->{otherData}{pid}; ($n[0]{args}{name} =~ /^(evil pid:1 tid:1)/)[0] . " " . (@n == 1 && $n[0]{pid} == $p ? "yes" : "no")')"
+
 # Another tracelogger running in the VM: refused before the program starts.
 "$qnx_mac" vm shell -- /bin/sh -c 'tracelogger -c -s 60 -f /dev/shmem/other.kev </dev/null >/dev/null 2>&1 &' 2>/dev/null
 sleep 1

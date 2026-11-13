@@ -433,6 +433,12 @@ kernel calls included, and the trace in the current directory (no store, no list
 - **traceprinter's container** is named `<run token>-traceprinter`: killing docker's client (at an
   interrupt, or a timeout while it decodes) leaves the container running, so qnx-mac `docker kill`s
   it by name [tested: before, it ran 8 to 10 seconds after the run had exited 130].
+- **Strings and names as traceprinter prints them** [tested, `trace-probe strings`]: a user
+  event's words come last on its line, zero-padded to an even count; `STR:"..."` comes before them,
+  only for some strings (not for UTF-8, a tab or a newline), with quotes unescaped; a thread's name
+  runs to the end of the line, whatever it holds. So the converter reads the words from the end and
+  rebuilds the text from them as UTF-8, up to the first zero byte, and reads pid and tid only before
+  `name:`: a thread named `evil pid:1 tid:1` names itself, not the kernel's thread 1.
 - **A ring QNX can't allocate**: `tracelogger -r` writes the file's header, then fails with
   "tracelog_start: Not enough memory" and status 255 [tested: `--ring --max-mb 512`, or 300 with
   600 MB of `/dev/shmem` taken]. The audit of 2026-11-13 found 384 MB the largest ring that works in

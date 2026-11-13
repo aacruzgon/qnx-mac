@@ -213,24 +213,44 @@ input="$out/filtered.txt" convert filtered --pid 8200
 check "filtered: classes off" "false false" \
   "$(query "$out/filtered.summary.json" 'join " ", map { b($j->{$_}) } qw(kernel_calls interrupts)')"
 
-# Anything a program logs stays valid JSON: invalid UTF-8, quotes, control characters.
-{ cat "$fixture"; printf 'E 1801 0 USREVENT|EVENT:9| STR:"bad \377 byte \\" and \001", d0:0x20646162\n'
-  printf 'E 1802 0 USREVENT|EVENT:10| STR:"caf\303\251", d0:0x82c3a9c3\n'; } > "$out/bytes.txt"
+# Anything a program logs stays valid JSON: invalid UTF-8, quotes, control characters. The text comes
+# from the words, which traceprinter prints after the string: "bad \377 "x" and "café".
+{ cat "$fixture"; printf 'E 1801 0 USREVENT|EVENT:9| STR:"bad \377 "x", d0:0x20646162 d1:0x782220ff d2:0x00000000 d3:0x00000000\n'
+  printf 'E 1802 0 USREVENT|EVENT:10|, d0:0xc3666163 d1:0x000000a9\n'; } > "$out/bytes.txt"
 input="$out/bytes.txt" convert bytes --pid 8200
 check "invalid bytes: converts" 0 "$status"
 check "invalid bytes: the trace is valid JSON" yes "$(query "$out/bytes.json" '@e ? "yes" : "no"')"
 check "invalid bytes: the summary is valid JSON" 6 "$(query "$out/bytes.summary.json" 'scalar @{$j->{user_events}}')"
-check "invalid bytes: a byte that isn't UTF-8 becomes U+FFFD, UTF-8 stays" "65533 233" \
-  "$(query "$out/bytes.summary.json" 'my ($bad, $ok) = map { $_->{text} } @{$j->{user_events}}[4, 5]; ord(substr($bad, 4, 1)) . " " . ord(substr($ok, 3, 1))')"
+check "invalid bytes: a byte that isn't UTF-8 becomes U+FFFD, a quote and UTF-8 stay" "65533 34 233" \
+  "$(query "$out/bytes.summary.json" 'my ($bad, $ok) = map { $_->{text} } @{$j->{user_events}}[4, 5]; ord(substr($bad, 4, 1)) . " " . ord(substr($bad, 6, 1)) . " " . ord(substr($ok, 3, 1))')"
 
-# Numbers (trace_logi) whose bytes include a zero aren't text, even when one byte is printable, as
-# traceprinter prints them with STR:"" or with no STR at all.
+# Strings as traceprinter prints them: quotes unescaped in STR, no STR for UTF-8, a tab or a newline,
+# a string that looks like the event's own fields, and a thread named like fields.
+{ cat "$fixture"
+  printf 'E 1801 0 USREVENT|EVENT:20| STR:"say "hi" now", d0:0x20796173 d1:0x22696822 d2:0x776f6e20 d3:0x00000000\n'
+  printf 'E 1802 0 USREVENT|EVENT:21|, d0:0x0a620961 d1:0x00000063\n'
+  printf 'E 1803 0 USREVENT|EVENT:22| STR:"x" pid:5 tid:9 d0:0x1", d0:0x70202278 d1:0x353a6469 d2:0x64697420 d3:0x6420393a d4:0x78303a30 d5:0x00000031\n'
+  printf 'E 1804 0 USREVENT|EVENT:23|, d0:0x00016162 d1:0x00000000\n'
+  printf 'E 1805 0 PROCESS|PROCTHREAD_NAME| pid:8200 tid:4 name:evil pid:1 tid:1\n'; } > "$out/strings.txt"
+input="$out/strings.txt" convert strings --pid 8200
+check "strings: quotes, a tab and a newline, a field-like string; a control character isn't text" \
+  '["say \"hi\" now","a\tb\nc","x\" pid:5 tid:9 d0:0x1",null]' \
+  "$(query "$out/strings.summary.json" 'JSON::PP->new->encode([map { $_->{text} } @{$j->{user_events}}[4 .. 7]])')"
+check "strings: a field-like string adds no fields to the event" "d0 d1 d2 d3 d4 d5 text" \
+  "$(query "$out/strings.json" 'map { join " ", sort keys %{$_->{args}} } grep { $_->{cat} eq "user" && $_->{name} =~ /^user 22:/ } @e')"
+check "strings: a thread named like fields names itself, not pid 1's thread 1" "evil pid:1 tid:1 (4)|idle_cpu_0 (1)" \
+  "$(query "$out/strings.json" 'join "|", map { $_->{args}{name} } grep { $_->{ph} eq "M" && $_->{name} eq "thread_name" && (($_->{pid} == 8200 && $_->{tid} == 4) || ($_->{pid} == 1 && $_->{tid} == 1)) } sort { $b->{pid} <=> $a->{pid} } @e')"
+check "strings: the trace is valid JSON" yes "$(query "$out/strings.json" '@e ? "yes" : "no"')"
+
+# Numbers (trace_logi) whose bytes include something after their first zero aren't text. A number
+# whose bytes are printable and followed by zeros (65, 0) reads as text, "A", as a string would: the
+# values say which it was.
 { cat "$fixture"; printf 'E 1801 0 USREVENT|EVENT:6|, d0:0x00000041 d1:0x00000000\n'
   printf 'E 1802 0 USREVENT|EVENT:6| STR:"", d0:0x00000000 d1:0x00000005\n'; } > "$out/numbers.txt"
 input="$out/numbers.txt" convert numbers --pid 8200
-check "numbers: not text" "null:65,0|null:0,5" \
+check "numbers: text only when they read as a string" "A:65,0|null:0,5" \
   "$(query "$out/numbers.summary.json" 'join "|", map { b($_->{text}) . ":" . join(",", @{$_->{values}}) } @{$j->{user_events}}[4, 5]')"
-check "numbers: named with their values" "user 6: 65, 0|user 6: 0, 5" \
+check "numbers: named with their text or their values" "user 6: A|user 6: 0, 5" \
   "$(query "$out/numbers.json" 'join "|", map { $_->{name} } grep { $_->{cat} eq "user" && $_->{ts} > 0x800 } @e')"
 
 # More than 200 user events: the first 200 are kept, the rest counted.

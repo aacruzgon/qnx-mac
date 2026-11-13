@@ -760,7 +760,8 @@ in a state other than `RUNNING` (a `READY` one means the thread could run but hi
 the CPUs). `priorities` includes inherited ones. `messages_sent` counts every message the process
 sent, the C library's to QNX's servers included. `user_events` keeps the first 200, each with its
 `text` when it holds one and its words as `values` (`trace_logi`'s two numbers; QNX's tools can't
-always tell a short string from numbers, so both are given). `truncated` says the recording was cut,
+always tell a short string from numbers, so both are given). `text` is rebuilt from the words as
+UTF-8, so quotes, accents, tabs and newlines come through as the program logged them. `truncated` says the recording was cut,
 and `truncated_by` why: `max_mb`, `seconds` (the end is missing, in a ring too), `memory` (QNX's
 `/dev/shmem`, which is RAM, filled up first: `tracelogger` stops without an error then, so qnx-mac
 tells it from `--max-mb` by the file's size), `tracelogger` (it failed; `tracelogger_error` has its
