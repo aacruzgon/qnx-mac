@@ -1,15 +1,16 @@
 #!/bin/bash
-# VS Code's "QNX: open a core file" configuration, driven through the Microsoft C/C++ extension's own
-# debug adapter (OpenDebugAD7) as VS Code drives it: the launch.json that qnx-mac editor --vscode
-# writes, with ${workspaceFolder} and the two prompts resolved as VS Code would, then initialize,
-# launch and configurationDone over the Debug Adapter Protocol (tests/vscode-dap.pl). It passes when
-# the adapter reports the program stopped, its threads and stack give main at the crash's line in
-# the project's source, main's variables read, and disconnecting leaves no process or container.
+# VS Code's "QNX: open a core file" and "QNX: debug a program" configurations, driven through the
+# Microsoft C/C++ extension's own debug adapter (OpenDebugAD7) as VS Code drives it: the launch.json
+# that qnx-mac editor --vscode writes, with ${workspaceFolder} and the two prompts resolved as VS Code
+# would, then initialize, launch and configurationDone over the Debug Adapter Protocol
+# (tests/vscode-dap.pl). It passes when the adapter reports the program stopped, its threads and stack
+# give main at the crash's line in the project's source, main's variables read, the Debug Console
+# shows no error from the adapter, and disconnecting leaves no process or container.
 #
 # Needs the installed SDP (a crash in qnx-mac run, then GDB in the container) and the extension: it
 # is skipped without it. QNX_MAC_TEST_CPPTOOLS names the adapter, if not the newest in
-# ~/.vscode/extensions. One run on QNX (a one-shot boot, or the persistent VM if one is up), then two
-# debug sessions: a minute or two.
+# ~/.vscode/extensions. One run on QNX and a program debugged there, in the persistent VM (started
+# for the test, and stopped at its end, if none is up), then three debug sessions: a minute or two.
 #
 # What it doesn't cover: VS Code itself, whose C/C++ extension (TypeScript) passes the configuration
 # to this adapter; the adapter is the part that decides whether a session stops.
@@ -53,6 +54,16 @@ if [[ -z "$adapter" || ! -x "$adapter" ]]; then
 fi
 echo "vscode-core: the adapter is $adapter"
 
+lacks_line() {  # Usage: lacks_line <name> <extended regular expression> <file>
+  if grep -qE -- "$2" "$3"; then
+    echo "FAIL: $1: a line matching [$2] in $3:"
+    grep -E -- "$2" "$3" | sed 's/^/    /' | head -5
+    failures=$((failures + 1))
+  else
+    echo "ok: $1"
+  fi
+}
+
 # Tests never write to the person's core store: a crash here is kept in a store of this test's own,
 # and the person's is checked to be unchanged at the end.
 user_cores="${QNX_MAC_CORE_STORE:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/cores}"
@@ -61,6 +72,13 @@ rm -rf "$out"
 mkdir -p "$out/a project"
 export QNX_MAC_CORE_STORE="$out/cores"
 project="$out/a project"
+
+# The persistent VM, for the program debugged on QNX: the one running, or one started for this test.
+vm_state="$("$qnx_mac" vm status --json 2>/dev/null)"
+if [[ "$vm_state" != *'"state":"running"'* ]]; then
+  trap '"$qnx_mac" vm stop >/dev/null 2>&1' EXIT
+  "$qnx_mac" vm start >"$out/vm.out" 2>&1 || { echo "vscode-core: couldn't start the persistent VM:"; tail -5 "$out/vm.out"; exit 1; }
+fi
 
 # The crash, kept by run.
 cp "$root/tests/debug/crash.c" "$project/crash.c"
@@ -75,10 +93,10 @@ check "the crash: its core is kept" yes "$([[ -n "$id" && -f "$QNX_MAC_CORE_STOR
 check "editor --vscode writes launch.json" yes "$([[ -f "$project/.vscode/launch.json" ]] && echo yes || echo no)"
 
 # The configuration as VS Code passes it to the adapter: comments gone, ${workspaceFolder} and the
-# prompts' answers in place. Usage: resolve <program answer> <core answer> <file>
+# prompts' answers in place. Usage: resolve <configuration> <program answer> <core answer> <file>
 resolve() {
   perl -MJSON::PP -e '
-    my ($file, $name, $folder, @answers) = @ARGV;
+    my ($name, $file, $folder, @answers) = @ARGV;
     my %input = map { split /=/, $_, 2 } @answers;
     open(my $f, "<", $file) or die "$file: $!\n";
     my $text = do { local $/; <$f> };
@@ -95,17 +113,17 @@ resolve() {
       return $v;
     };
     print JSON::PP->new->canonical->pretty->encode($walk->($c));
-  ' "$project/.vscode/launch.json" "QNX: open a core file" "$project" qnxProgram="$1" qnxCore="$2" >"$3"
+  ' "$1" "$project/.vscode/launch.json" "$project" qnxProgram="$2" qnxCore="$3" >"$4"
 }
 
 containers() { docker ps -q --filter name=qnx-mac-debug 2>/dev/null | sort; }
 adapters() { pgrep -x OpenDebugAD7 | sort; }
 before_containers="$(containers)" before_adapters="$(adapters)"
 
-# A session as VS Code runs it. Usage: session <name> <core answer>; leaves $out/<name>.out (what a
-# person would see) and $out/<name>.transcript (every message).
+# A session as VS Code runs it. Usage: session <name> <core answer> [<configuration>]; leaves
+# $out/<name>.out (what a person would see) and $out/<name>.transcript (every message).
 session() {
-  resolve crash "$2" "$out/$1.json"
+  resolve "${3:-QNX: open a core file}" crash "$2" "$out/$1.json"
   (cd "$project" && perl "$root/tests/vscode-dap.pl" "$adapter" "$out/$1.json" "$out/$1.transcript" 120) >"$out/$1.out" 2>&1
   echo "--- $1: the adapter's events"
   grep -E '^(launched|event |no |thread |frame |variable |disconnect|failed )' "$out/$1.out" | sed 's/^/  /'
@@ -119,12 +137,25 @@ has_line "latest: main at the crash's line, with its source" "frame [0-9]+ main 
 has_line "latest: main's variables: local" 'variable main local=7' "$out/latest.out"
 has_line "latest: main's variables: nowhere" 'variable main nowhere=0x0' "$out/latest.out"
 has_line "latest: disconnect" 'disconnect ok' "$out/latest.out"
+lacks_line "latest: no error from the adapter in the Debug Console" '^output .*(ERROR|Exception while processing)' "$out/latest.out"
 
 # By the start of the core's id, as qnx-mac core list shows it.
 session prefix "${id:0:12}"
 has_line "an id's start: the adapter reports the program stopped" 'event stopped reason=[a-z]+ thread=[0-9]+' "$out/prefix.out"
 has_line "an id's start: main at the crash's line" "frame [0-9]+ main $project/crash.c:18" "$out/prefix.out"
 has_line "an id's start: disconnect" 'disconnect ok' "$out/prefix.out"
+lacks_line "an id's start: no error from the adapter in the Debug Console" '^output .*(ERROR|Exception while processing)' "$out/prefix.out"
+
+# The same program debugged on QNX, from the start: GDB starts it, and it stops at the crash. GDB
+# reports the program's thread group as started twice there; the adapter, which keeps one entry per
+# group, printed "An item with the same key has already been added. Key: i1" at each start.
+session program unused "QNX: debug a program"
+has_line "debug a program: the adapter reports the crash" 'event stopped reason=exception thread=[0-9]+' "$out/program.out"
+has_line "debug a program: the crash's frame" "frame 0 depth $project/crash.c:9" "$out/program.out"
+has_line "debug a program: main at the crash's line" "frame [0-9]+ main $project/crash.c:18" "$out/program.out"
+has_line "debug a program: main's variables: local" 'variable main local=7' "$out/program.out"
+has_line "debug a program: disconnect" 'disconnect ok' "$out/program.out"
+lacks_line "debug a program: no error from the adapter in the Debug Console" '^output .*(ERROR|Exception while processing)' "$out/program.out"
 
 # Nothing is left: the adapter, qnx-gdb and qnx-mac debug, and GDB's container.
 sleep 2

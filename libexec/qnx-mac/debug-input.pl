@@ -24,6 +24,23 @@
 # resumes the program from one that is alive, as the command that ran asked: the same step from the
 # same thread if it still lives, or else a continue. The editor sees GDB's message and a note, and its
 # command goes on; the replies to these commands, with tokens of qnx-mac's own, are kept from it.
+#
+# A breakpoint trap reported late (MI only): when two threads reach breakpoints at the same moment, on
+# two CPUs, both trap, but GDB reports one stop and QNX keeps the other thread's trap. GDB removes its
+# breakpoints at each stop, and a breakpoint may be deleted, or a step's own breakpoint
+# (finish, next) dropped, before the program is resumed. On the resume pdebug reports the kept trap,
+# GDB finds no breakpoint there and stops the program with SIGTRAP, a stop nobody asked for. Seen here
+# while the program runs, the stop is held back and GDB asked for the thread's signal and instruction:
+# a breakpoint trap (si_code 1, TRAP_BRKPT) at an instruction that isn't a trap instruction (BRK) is
+# one GDB had already removed. The program is then resumed as the command that ran asked, as above,
+# and the editor gets a note instead of the stop. A SIGTRAP of the program's own (a BRK in its code,
+# raise or kill) is passed on.
+#
+# A thread group started twice (MI only): when GDB starts the program on QNX (-exec-run with the qnx
+# target), it reports =thread-group-started for the same group and process twice in a row. VS Code's
+# debugger keeps one entry per group and showed "An item with the same key has already been added.
+# Key: i1" in red at every start. The repeat, for a group already started with that process and not
+# exited since, is dropped; an attach or a core reports it once.
 # Every other line passes unchanged.
 #
 # Arguments (DAP only): GDB's DAP launch request sets the program's arguments from its "args", and to
@@ -117,6 +134,10 @@ sub replies {
     # The commands that resumed the program, by token, as the request side saw them; what is running
     # now; the thread of the last stop; and the recovery under way, if any.
     my (%resumed, $resumed_buffer, $running, $running_command, $last_thread, $recovering, $recoveries);
+    # A SIGTRAP stop held back while GDB is asked whether its breakpoint was removed.
+    my $held;
+    # The process of each thread group GDB has reported started, until it reports the group exited.
+    my %started;
     $resumed_buffer = '';
     $recoveries = 0;
     my $read_resumed = sub {
@@ -128,6 +149,12 @@ sub replies {
         }
     };
     my $note = sub { '&"qnx-mac: ' . $_[0] . '\n"' . "\n" };
+    # A stop that reaches the editor: the program is no longer being resumed.
+    my $stop_seen = sub {
+        $recoveries = 0;
+        $last_thread = $1 if $_[0] =~ /thread-id="(\d+)"/;
+        return $_[0];
+    };
     while (1) {
         my $n = sysread($from_gdb, my $chunk, 65536);
         if (!defined $n) {
@@ -151,6 +178,19 @@ sub replies {
                     $recovering = undef;
                 } elsif ($step eq '2' && $class eq 'error') {
                     $out .= $note->('the program could not be resumed; end the session');
+                } elsif ($step eq '3' && $held) {
+                    $held->{code} = $class eq 'done' && $rest =~ /\A,value="(-?\d+)"/ ? $1 : undef;
+                } elsif ($step eq '4' && $held) {
+                    my $word = $class eq 'done' && $rest =~ /contents="([0-9a-f]{8})"/ ? unpack('V', pack('H8', $1)) : undef;
+                    if (defined $held->{code} && $held->{code} == 1 && defined $word && ($word & 0xffe0001f) != 0xd4200000) {
+                        $recoveries++;
+                        $recovering = {command => $held->{command} // '-exec-continue', thread => $last_thread};
+                        $out .= $note->("thread $held->{thread} reported a breakpoint that GDB had already removed (it trapped as another thread stopped the program); resuming it");
+                        syswrite($inject_write, "${own}1-thread-info\n");
+                    } else {
+                        $out .= $stop_seen->($held->{line});
+                    }
+                    $held = undef;
                 }
                 next;
             }
@@ -168,20 +208,32 @@ sub replies {
                 syswrite($inject_write, "${own}1-thread-info\n");
                 next;
             }
+            if ($line =~ /\A=thread-group-started,id="([^"]*)",pid="(\d+)"/) {
+                next if defined $started{$1} && $started{$1} eq $2;
+                $started{$1} = $2;
+            } elsif ($line =~ /\A=thread-group-exited,id="([^"]*)"/) {
+                delete $started{$1};
+            }
             if ($line =~ /\A\d*\^done,/ && $line =~ /target-id="pid \d+ tid \d+"/) {
                 $line =~ s/target-id="pid \d+ tid (\d+)"/target-id="Thread $1"/g;
             }
             if ($line =~ /\A\d*\*stopped,/) {
+                my $was_running = $running;
                 $running = 0;
-                $recoveries = 0;
-                $last_thread = $1 if $line =~ /thread-id="(\d+)"/;
                 while (sysread($asked_read, my $bytes, 64)) {
                     $asked += length $bytes;
                 }
                 if ($asked > 0) {
                     $asked--;
                     $line =~ s/\A(\d*\*stopped,reason="signal-received",)signal-name="0",signal-meaning="Signal 0"/$1signal-name="SIGINT",signal-meaning="Interrupt"/;
+                } elsif ($was_running && !$recovering && !$held && $recoveries < 20
+                    && $line =~ /\A\d*\*stopped,reason="signal-received",signal-name="SIGTRAP",/ && $line =~ /thread-id="(\d+)"/) {
+                    $held = {line => $line, thread => $1, command => $running_command};
+                    syswrite($inject_write, "${own}3-data-evaluate-expression --thread $held->{thread} --frame 0 \"\$_siginfo.si_code\"\n");
+                    syswrite($inject_write, "${own}4-data-read-memory-bytes --thread $held->{thread} --frame 0 \$pc 4\n");
+                    next;
                 }
+                $line = $stop_seen->($line);
             }
             $out .= $line;
         }
