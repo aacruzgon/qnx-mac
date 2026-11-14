@@ -91,6 +91,7 @@ perl -Ilibexec/qnx-mac -c libexec/qnx-mac/trace-json.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/core-store.pl
 perl -c libexec/qnx-mac/new-project.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/serial-bridge.pl
+perl -Ilibexec/qnx-mac -c libexec/qnx-mac/vm-forward.pl
 perl -c tests/fake-serial-qemu
 perl -c tests/fake-serial-device
 perl -c mcp/tests/fake-qnx-mac
