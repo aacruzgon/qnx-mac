@@ -2,6 +2,9 @@
 // connection has a thread of its own, so that many can be open at once:
 //   - an HTTP request gets "hello from QNX, request <n>" (GET /sleep/<ms> answers after that long,
 //     to hold connections open together);
+//   - GET /bytes/<n> gets <n> bytes, for throughput;
+//   - GET /page/<n> gets an HTML page with <n> scripts and style sheets (GET /asset/<i>.js or .css),
+//     which counts in <pre id="result"> how many loaded and failed: a browser's page load;
 //   - a connection whose first line is "ECHO" gets each later line back as "echo: <line>" until it
 //     closes: a long-lived connection, as a WebSocket is.
 // It serves until <seconds> have passed, then exits 0.
@@ -68,7 +71,12 @@ static void* serve_connection(void* arg) {
         close(connection);
         return NULL;
     }
-    unsigned sleep_ms = 0;
+    unsigned sleep_ms = 0, page_assets = 0;
+    unsigned long long bytes = 0;
+    char asset_type[8] = "";
+    int is_bytes = sscanf(line, "GET /bytes/%llu", &bytes) == 1;
+    int is_page = sscanf(line, "GET /page/%u", &page_assets) == 1;
+    int is_asset = sscanf(line, "GET /asset/%*u.%7[a-z]", asset_type) == 1;
     sscanf(line, "GET /sleep/%u", &sleep_ms);
     // The rest of the request's head, up to its empty line.
     ssize_t got;
@@ -78,11 +86,48 @@ static void* serve_connection(void* arg) {
         struct timespec pause = {.tv_sec = sleep_ms / 1000, .tv_nsec = (long)(sleep_ms % 1000) * 1000000L};
         nanosleep(&pause, NULL);
     }
-    char body[128], reply[512];
-    snprintf(body, sizeof body, "hello from QNX, request %u\n", atomic_fetch_add(&requests, 1) + 1);
-    int length = snprintf(reply, sizeof reply,
-                          "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %zu\r\n\r\n%s", strlen(body), body);
-    send_all(connection, reply, (size_t)length);
+    unsigned n = atomic_fetch_add(&requests, 1) + 1;
+    char head[256];
+    if (is_bytes) {
+        int length = snprintf(head, sizeof head,
+                              "HTTP/1.0 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: %llu\r\n\r\n", bytes);
+        send_all(connection, head, (size_t)length);
+        static char block[65536];
+        memset(block, 'x', sizeof block);
+        while (bytes > 0) {
+            size_t chunk = bytes < sizeof block ? (size_t)bytes : sizeof block;
+            send_all(connection, block, chunk);
+            bytes -= chunk;
+        }
+        close(connection);
+        return NULL;
+    }
+    char body[16384];
+    const char* type = "text/plain";
+    if (is_page) {
+        int used = snprintf(body, sizeof body,
+                            "<!doctype html><html><head><script>var loaded = 0, failed = 0;</script>\n");
+        for (unsigned i = 0; i < page_assets && i < 100; i++) {
+            const char* tag = i % 2 ? "<link rel=\"stylesheet\" href=\"/asset/%u.css\"" : "<script src=\"/asset/%u.js\"";
+            used += snprintf(body + used, sizeof body - (size_t)used, tag, i);
+            used += snprintf(body + used, sizeof body - (size_t)used, " onload=\"loaded++\" onerror=\"failed++\">%s\n",
+                             i % 2 ? "" : "</script>");
+        }
+        snprintf(body + used, sizeof body - (size_t)used,
+                 "</head><body><pre id=\"result\"></pre><script>addEventListener('load', function () {"
+                 " document.getElementById('result').textContent = 'loaded ' + loaded + ' failed ' + failed; });"
+                 "</script></body></html>\n");
+        type = "text/html";
+    } else if (is_asset) {
+        snprintf(body, sizeof body, "/* asset of request %u */\n", n);
+        type = strcmp(asset_type, "css") == 0 ? "text/css" : "application/javascript";
+    } else {
+        snprintf(body, sizeof body, "hello from QNX, request %u\n", n);
+    }
+    int length = snprintf(head, sizeof head, "HTTP/1.0 200 OK\r\nContent-Type: %s\r\nContent-Length: %zu\r\n\r\n", type,
+                          strlen(body));
+    send_all(connection, head, (size_t)length);
+    send_all(connection, body, strlen(body));
     close(connection);
     return NULL;
 }
