@@ -122,7 +122,10 @@ esac
 case "$*" in
   *"shutdown -S reboot"*) kill "$(cat "$FAKE_DIR/qemu-pid")" 2>/dev/null; exit 255 ;;
   *"ls -d /tmp/qnx-mac-"*) echo 0 ;;
-  *netstat*) [[ -e "$FAKE_DIR/netstat" ]] || exit 1; cat "$FAKE_DIR/netstat" ;;
+  *netstat*)
+    # A QNX that is slow to answer, so that add can be interrupted while it asks.
+    [[ ! -e "$FAKE_DIR/guest-netstat-slow" ]] || { touch "$FAKE_DIR/guest-netstat-asked"; sleep 10; }
+    [[ -e "$FAKE_DIR/netstat" ]] || exit 1; cat "$FAKE_DIR/netstat" ;;
 esac
 exit 0
 EOF
@@ -490,6 +493,34 @@ check "master hung: vm status says it doesn't answer" \
 "$qnx_mac" vm forward list --json >"$result" 2>"$err"
 check "master hung: vm status left it, which carries on once it runs again" "0 active $master" \
   "$? $(state_of "$result" "$p1") $(master_pid)"
+
+# Ctrl-C (SIGINT to the foreground process group) during an add that started a new master: the
+# master isn't in that group, so it and every forward live on.
+kill -9 "$(master_pid)"
+sleep 0.2
+masters="$(grep -c -x -- -N "$FAKE_DIR/ssh-master-args")"
+touch "$FAKE_DIR/guest-netstat-slow"
+rm -f "$FAKE_DIR/guest-netstat-asked"
+# Its own process group, as a shell's foreground job has, with SIGINT not ignored as a background
+# job's is.
+perl -e '$SIG{INT} = "DEFAULT"; setpgrp(0, 0); exec @ARGV' "$qnx_mac" vm forward add --json "$p1" >"$result" 2>"$err" &
+adder=$!
+background+=" $adder"
+wait_for "$FAKE_DIR/guest-netstat-asked"
+master="$(master_pid)"
+kill -INT -- "-$adder"
+wait "$adder"
+status=$?
+background=""
+rm -f "$FAKE_DIR/guest-netstat-slow"
+check "Ctrl-C during add: add stops, after starting a new master" "yes yes" \
+  "$([[ $status -ne 0 ]] && echo yes || echo no) $([[ $((masters + 1)) == "$(grep -c -x -- -N "$FAKE_DIR/ssh-master-args")" ]] && echo yes || echo no)"
+check "Ctrl-C during add: the master lives on" alive "$(kill -0 "$master" 2>/dev/null && echo alive || echo gone)"
+check "Ctrl-C during add: curl still works through the forwards" "yes yes" \
+  "$([[ "$(get "$p1")" == "hello from QNX "* ]] && echo yes || echo no) $([[ "$(get "$p2")" == "hello from QNX "* ]] && echo yes || echo no)"
+"$qnx_mac" vm forward list --json >"$result" 2>"$err"
+check "Ctrl-C during add: list finds the same master, every forward active" "0 $master active active active" \
+  "$? $(master_pid) $(json "$result" forwards.0.state) $(json "$result" forwards.1.state) $(json "$result" forwards.2.state)"
 
 # Dying in the middle of an add: one JSON object, exit 1; the next command recovers.
 echo forward > "$FAKE_DIR/master-die"
