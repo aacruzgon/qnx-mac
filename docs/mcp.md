@@ -921,31 +921,33 @@ started with `--allow-vm-shell`, which the user puts in the client configuration
 
 Three tools over `qnx-mac vm forward` ([docs/design/forward.md](design/forward.md)): a port on the
 Mac's 127.0.0.1 that leads to a TCP port on QNX in the persistent VM, so that a QNX program's HTTP or
-WebSocket server can be reached from the Mac. QEMU does the forwarding (its `hostfwd` rules, through
-the VM's QMP socket), so there is no process to supervise. They are quick commands, not jobs, and
-are listed by default, the owner's choice: a forward only opens a loopback port to a program the
-model could already run with `qnx_run`. There is no `address` parameter, and no way to open a port
-to the network (qnx-mac's VM couldn't answer it anyway: QNX has no route back to other addresses).
+WebSocket server can be reached from the Mac. The VM's SSH carries the forwards (one ssh connection
+master per VM, `-L 127.0.0.1:<port>:127.0.0.1:<guest port>` added and removed with `ssh -O`). They
+are quick commands, not jobs, and are listed by default, the owner's choice: a forward only opens a
+loopback port to a program the model could already run with `qnx_run`. There is no `address`
+parameter, and no way to open a port to the network: the forward's bind to the Mac's 127.0.0.1 is
+the safeguard.
 `openWorldHint` is false. The types are in `mcp/src/forward.rs`; the goldens are `forward-*.json`
 and `vm-status-forwards.json`.
 
 Every output is `{ok, error?, holder?, ...}`: qnx-mac's JSON fields when `ok` is true; when it is
 false, qnx-mac couldn't (a port on the Mac in use, with `holder: {pid, command}`; a port that isn't
-forwarded; QEMU's own refusal), a failed operation. A forward is `{proto: tcp, address: 127.0.0.1,
+forwarded; ssh's own refusal; the VM's SSH not answering), a failed operation. A forward is `{proto: tcp, address: 127.0.0.1,
 host_port, guest_port, state: active|waiting|failed|removed, url, error}`. Refusals, as text, before
 qnx-mac runs: a guest port of 0, a host port from 1 to 1023 (macOS keeps those from ordinary users),
 `host_ports` empty or with more than 64, both or neither of `host_ports` and `all`.
 
 | Tool | Calls | Input | Output |
 | --- | --- | --- | --- |
-| `qnx_vm_forward_add` | `vm forward add --json [--host-port <n>] <guest port>` | `guest_port` (1 to 65535), `host_port?` (0 for any free one, or 1024 to 65535; default the guest port's number, or a free one below 1024) | `forward`, `already` (the same forward added again), `guest_listener` (`0.0.0.0`, `127.0.0.1`, or null when nothing listens or the VM is stopped), `warnings` (nothing listens yet; a listener on QNX's 127.0.0.1 only, which no forward reaches; a VM started by an older qnx-mac) |
-| `qnx_vm_forward_list` | `vm forward list --json` | none | `vm` (`stopped`, `starting`, `running`, `stopping`), `forwards`, `extra` (rules QEMU has that weren't saved: `proto`, `address`, `host_port`, `guest_port`), `warnings` |
+| `qnx_vm_forward_add` | `vm forward add --json [--host-port <n>] <guest port>` | `guest_port` (1 to 65535), `host_port?` (0 for any free one, or 1024 to 65535; default the guest port's number, or a free one below 1024) | `forward`, `already` (the same forward added again), `guest_listener` (`0.0.0.0` or `127.0.0.1`, both reachable, another address, or null when nothing listens or the VM is stopped), `warnings` (nothing listens yet; a listener on another address only, such as 10.0.2.15, which no forward reaches; a line of the saved list that was ignored). `host_port: 0` twice is one forward, so the tool is idempotent |
+| `qnx_vm_forward_list` | `vm forward list --json` | none | `vm` (`stopped`, `starting`, `running`, `stopping`), `forwards`, `extra` (forwards open that weren't saved, as a removal whose port didn't close leaves: `proto`, `address`, `host_port`, `guest_port`), `warnings`; with the VM running it first applies again any forward whose SSH connection ended |
 | `qnx_vm_forward_remove` | `vm forward rm --json <port>... \| --all` | exactly one of `host_ports` (1 to 64) or `all: true` | `removed` (each with state `removed`), `warnings` |
 
 A forward works with the VM stopped: it is saved, `waiting`, and applied at the next `qnx_vm_start`.
-The descriptions tell the model that the program on QNX must listen on 0.0.0.0, and that connections
-opened at the very same moment can be refused (QEMU's forward listens with a backlog of one), so a
-client should retry one that fails.
+The descriptions tell the model that the program on QNX must listen on 0.0.0.0 or 127.0.0.1, and
+that `qnx_vm_forward_list` reopens forwards whose connection ended. A forward command may take up
+to 90 seconds when the VM's SSH doesn't answer (each ssh call has a limit of its own); it normally
+takes a second.
 
 ### Serial tools (opt-in: `--allow-serial`)
 

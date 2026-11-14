@@ -1,7 +1,7 @@
 //! The port forward tools: `qnx_vm_forward_add`, `qnx_vm_forward_list` and
 //! `qnx_vm_forward_remove` (`qnx-mac vm forward`, docs/design/forward.md). A forward opens a port
-//! on the Mac's 127.0.0.1 that leads to a port on QNX in the persistent VM, so that the model, or a
-//! browser, reaches a QNX program's HTTP or WebSocket server. They are listed by default: a forward
+//! on the Mac's 127.0.0.1 that leads, through the VM's SSH, to a port on QNX in the persistent VM,
+//! so that the model, or a browser, reaches a QNX program's HTTP or WebSocket server. They are listed by default: a forward
 //! only opens a loopback port to a program the model could already run with `qnx_run`, and there
 //! is no way to open one to the network.
 
@@ -22,17 +22,17 @@ use crate::server::{Outcome, Server, refusal, structured};
 const REMOVE_PORTS_MAX: usize = 64;
 /// The lowest port on the Mac a forward may ask for: macOS keeps lower ones from ordinary users.
 const HOST_PORT_MIN: u16 = 1024;
-/// How long a forward command may take: a QMP round trip, and for add one over SSH to ask QNX
-/// who listens on the port.
-const FORWARD_COMMAND_TIMEOUT: Duration = Duration::from_secs(40);
+/// How long a forward command may take: opening the VM's SSH connection for the forwards, asking it
+/// for each one (each ssh call has a limit of its own), and for add asking QNX who listens.
+const FORWARD_COMMAND_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// `qnx_vm_forward_add`'s parameters.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AddParams {
-    /// The port on QNX, 1 to 65535, that the program listens on. It must listen on 0.0.0.0
-    /// (`INADDR_ANY`): a program bound to 127.0.0.1 on QNX can't be reached, which the result's
-    /// warnings say.
+    /// The port on QNX, 1 to 65535, that the program listens on, on 0.0.0.0 (`INADDR_ANY`) or
+    /// 127.0.0.1: the forward connects to 127.0.0.1 on QNX, so a program bound to 10.0.2.15 only
+    /// can't be reached, which the result's warnings say.
     #[schemars(range(min = 1, max = 65535))]
     pub guest_port: u16,
     /// The port on the Mac's 127.0.0.1: 0 for any free one, or 1024 to 65535 (default: the guest
@@ -115,10 +115,9 @@ impl Server {
     /// Forwards a port on the Mac's 127.0.0.1 to a TCP port on QNX in the persistent VM, so that
     /// the program there (an HTTP or WebSocket server) can be reached from the Mac at `url`. It
     /// applies now if the VM is running, and at every `qnx_vm_start` until removed. The program
-    /// must listen on 0.0.0.0; the result's `guest_listener` and `warnings` say when it listens on
-    /// 127.0.0.1 only (unreachable) or not yet. Adding the same forward again is a no-op. Several
-    /// connections opened at the very same moment may be refused: QEMU's forward accepts one at a
-    /// time, so retry one that fails. A second.
+    /// must listen on 0.0.0.0 or 127.0.0.1; the result's `guest_listener` and `warnings` say when
+    /// nothing listens yet, or it listens on another address only (unreachable). Adding the same
+    /// forward again is a no-op, `host_port: 0` included. A second or two.
     #[tool(
         name = "qnx_vm_forward_add",
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false),
@@ -142,8 +141,9 @@ impl Server {
     }
 
     /// Lists the port forwards: each one's port on the Mac, port on QNX, `url`, and `state`
-    /// (`active`, in QEMU now; `waiting`, for `qnx_vm_start`; `failed`, with the `error`), and any
-    /// rule QEMU has that wasn't saved (`extra`). Works with the VM stopped. A second.
+    /// (`active`, open now; `waiting`, for `qnx_vm_start`; `failed`, with the `error`). With the VM
+    /// running it first applies again any forward whose SSH connection ended. Works with the VM
+    /// stopped. A second.
     #[tool(
         name = "qnx_vm_forward_list",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false),
@@ -159,8 +159,7 @@ impl Server {
     }
 
     /// Removes port forwards: give `host_ports` (their ports on the Mac) or `all: true`. Their
-    /// ports on the Mac close at once; connections already open stay open until they end. A
-    /// second.
+    /// ports on the Mac close at once, which it checks. A second.
     #[tool(
         name = "qnx_vm_forward_remove",
         annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true, open_world_hint = false),
