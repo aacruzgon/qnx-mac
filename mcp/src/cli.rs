@@ -396,6 +396,9 @@ pub struct VmStatus {
     /// How many of them have a bridge or a replay attached.
     #[serde(default)]
     pub serial_attached: u32,
+    /// The saved port forwards (`vm forward`) and where each is.
+    #[serde(default)]
+    pub forwards: Vec<crate::forward::Forward>,
 }
 
 /// A `vm` subcommand that failed: `{"ok": false, "error": ...}`.

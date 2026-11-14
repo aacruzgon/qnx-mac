@@ -1,5 +1,6 @@
 {
    "console" : "/tmp/qnx-mac-golden/home/vm/persistent/console.log",
+   "forwards" : [],
    "healthy" : false,
    "image_stale" : false,
    "known_hosts" : "/tmp/qnx-mac-golden/home/vm/persistent/known_hosts",

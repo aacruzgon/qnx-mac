@@ -14,6 +14,7 @@ pub mod convert;
 pub mod core;
 pub mod deadline;
 pub mod debug;
+pub mod forward;
 pub mod ids;
 pub mod install;
 pub mod jobs;

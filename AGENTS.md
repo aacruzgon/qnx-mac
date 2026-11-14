@@ -175,9 +175,8 @@ bug gets a case in the matching test script. Check that the case fails without t
 - The persistent VM's state is `$QNX_MAC_HOME/vm/persistent/state`, one `key=value` per line (`state`:
   `starting`, `running` or `stopping`; `pid`, `started`, `owner` and `owner_started` while starting,
   `ssh_port`, `ssh_user`, `ssh_key`, `known_hosts`, `image`, `console`). A `starting` state whose
-  owner is gone is stale. `vm_forward_port`
-  and `vm_start_program` in `bin/qnx-mac` forward a port and start a program in the VM, for a later
-  `qnx-mac debug`. Sourcing `bin/qnx-mac` defines its functions without running a command, which
+  owner is gone is stale. `vm_start_program` in `bin/qnx-mac` starts a program in the VM, for a
+  later `qnx-mac debug`. Sourcing `bin/qnx-mac` defines its functions without running a command, which
   the tests use.
 - `qnx-mac debug` exits with GDB's status, or 126 if the session couldn't start. It must leave nothing
   behind however it ends: the program and `pdebug` on QNX, the container and its ssh, while the
