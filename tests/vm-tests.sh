@@ -72,6 +72,8 @@ cleanup() {
   for port in $test_forwards; do "$qnx_mac" vm forward rm "$port" >/dev/null 2>&1; done
   "$qnx_mac" vm stop >/dev/null 2>&1
   QNX_MAC_HOME="$out/home with space" "$qnx_mac" vm stop >/dev/null 2>&1
+  # The output of the servers it ran on QNX, one per port, which would otherwise pile up run by run.
+  for port in $test_forwards; do rm -f "$out/forward-serve.$port.out"; done
 }
 trap cleanup EXIT
 
