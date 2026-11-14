@@ -87,9 +87,15 @@ doesn't retry a failed asset, so the owner chose `ssh -L` on 2026-11-14.
   `restrict=on` stay.
 - **What is true is checked, not assumed**: a forward is `active` only when the master answers
   `-O check` and `lsof -p <master>` shows it listening on `127.0.0.1:<port>`. (Not netstat: under
-  the MCP server's end-to-end test, `netstat -an -f inet` printed only its headers and `netstat -s`
-  counted 0 packets, while `lsof` saw the master's listener; macOS evidently shows some processes no
-  sockets in netstat. The first version of this check failed every `add` there.) `rm` checks
+  the MCP server's end-to-end test, `netstat` listed no sockets and `netstat -s` counted 0 packets,
+  while `lsof` saw the master's listener. The first version of this check failed every `add` there.
+  The re-audit found the cause: macOS gives an empty `netstat`, with exit status 0, to any process
+  forked from an **ad-hoc-signed** program and to everything below it, such as the locally built
+  MCP server (cargo's linker signs it ad hoc), Homebrew's `python3` and a three-line clang program.
+  A Developer-ID-signed or Apple program is not affected, nor is the ad-hoc program when it `exec`s
+  netstat itself instead of forking; `env -i`, `setsid` and `ulimit` change nothing. Checked again
+  on 2026-11-14: a clang-built fork-and-exec wrapper gets 0 lines from `netstat -anv -p tcp`, and
+  359 when it execs netstat directly.) `rm` checks
   that the port closed (`ssh -O cancel` exits 0 even for a forward the master doesn't have, tested
   with OpenSSH 10.5p1), and fails, keeping the forward saved, if it didn't.
 
@@ -102,9 +108,18 @@ doesn't retry a failed asset, so the owner chose `ssh -L` on 2026-11-14.
 - `add`, `list` and `rm` with the VM running start a master if none answers: one that was killed,
   hung (`-O check` doesn't answer within 5 s), left a stale socket (connection refused), or belongs
   to an earlier VM counts as none and is ended. `list` then applies every saved forward that isn't
-  open, and closes any the master has that aren't saved: it is the command that restores forwards.
-  `vm status` only reports: `failed`, with "the VM's SSH connection that carries the forwards has
-  ended; qnx-mac vm forward list opens it again".
+  open, and closes any the master has that aren't saved: it is the command that restores forwards,
+  and so it isn't read-only (it can start a master and open ports; the MCP tool
+  `qnx_vm_forward_list` has `readOnlyHint` false).
+  `vm status` only reports: it takes no `forwards.lock`, and never starts, ends or signals a master
+  or removes its files, so polling it as fast as an agent can doesn't disturb an `add` or a `vm start`
+  beside it. (An earlier version ended a master that didn't match `fwd.master`, which is what a master
+  being started looks like for a few milliseconds: with `vm status` polled in a loop, `add` after a
+  killed master failed 4 times in 6 in the re-audit, 6 in 6 here; `forward-host.sh` now polls it
+  while adding.) It waits 2 s at most for `-O check`; a forward whose master is gone is `failed`,
+  with "the VM's SSH connection that carries the forwards has ended; qnx-mac vm forward list opens it
+  again", and one whose master doesn't answer (stopped, say) with "... doesn't answer; qnx-mac vm
+  forward list opens a new one", the master left as it is.
 - `add` saves first, then asks ssh: an `add` killed in between leaves a saved forward that the next
   command applies. `rm` removes from the list first, then cancels: an `rm` killed in between leaves
   an open port that the next command closes, never a removed forward that comes back. A new
@@ -113,7 +128,8 @@ doesn't retry a failed asset, so the owner chose `ssh -L` on 2026-11-14.
   makes `control/` (mode 700) if it is missing.
 - When QEMU dies, its SSH connection closes and the master exits at once (tested with `kill -9`).
 
-**Every path ends in one JSON object.** Each ssh call has a time limit (5 s for `-O check`, 10 s for
+**Every path ends in one JSON object.** Each ssh call has a time limit (5 s for `-O check`, 2 s under
+`vm status`, 10 s for
 `-O forward` and `-O cancel`, 20 s for the master to come up, 15 s for QNX's `netstat`), and any error
 underneath (ssh, netstat, a file) is caught and reported as `{"ok":false,"error":...}` with exit 1.
 `forward-host.sh` covers a master that dies during an `add` and one that never answers.
@@ -195,9 +211,12 @@ persistent VM under a scratch `QNX_MAC_HOME`, with `tests/forward-probe.c` servi
 - **Ports**: `add` checks a port on the Mac against every listener on `127.0.0.1` or on all
   addresses, then with a bind. *First with `lsof`, which without root doesn't show other users'
   listeners (audit finding F); now with `netstat -anv -p tcp` as well, which shows every user's, with
-  its pid and command, where macOS lets it (see above; there, lsof and the bind are what is left). A
-  bind with `SO_REUSEADDR` succeeds beside another listener on `*`, and ssh binds that way, so only
-  netstat catches another user's listener on `*`.* A port below 1024 is refused by macOS with
+  its pid and command, where macOS lets it (see above).* A bind with `SO_REUSEADDR` succeeds beside
+  another listener on `*`, and ssh binds that way, so only netstat catches another user's listener on
+  `*` for sure. A netstat that lists no sockets at all is therefore taken as "unknown", not as "no
+  listeners": the port is still checked with lsof (this user's listeners) and a bind (another user's
+  on `127.0.0.1` gives `EADDRINUSE`, tested with root's), and `add`, `list` and `vm start` warn that
+  another user's listener on the port can't be ruled out. A port below 1024 is refused by macOS with
   "Permission denied", which `add` reports as such.
 - **The saved list** is read strictly: a line with another address (`0.0.0.0`), protocol or a bad
   port is ignored with a warning and never applied.
@@ -552,8 +571,11 @@ for my $c (@ARGV) {
 
 ## Tests
 
-*As built: `tests/forward-host.sh` (140 checks) with `tests/fake-ssh-master`, a fake ssh master that
-really listens and relays and can be made to die, hang, refuse a forward or ignore a cancel;
+*As built: `tests/forward-host.sh` (155 checks) with `tests/fake-ssh-master`, a fake ssh master that
+really listens and relays and can be made to die, hang, refuse a forward or ignore a cancel (and,
+since the re-audit, `vm status` polled in two loops while adds start masters, a stopped master
+under `vm status`, Ctrl-C to an add's process group, a netstat that prints nothing, and lsof failing
+under `vm status --json`);
 `tests/vm-tests.sh` on real QNX (servers on `0.0.0.0`, `127.0.0.1` and `10.0.2.15`; 32 connections
 opened together and 16 at once in 5 rounds; a long-lived connection; a killed master; `vm stop` and
 `vm start`; `rm`; QNX still unable to reach the Mac), whose EXIT trap removes the forwards it added;

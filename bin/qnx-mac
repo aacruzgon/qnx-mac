@@ -102,10 +102,14 @@ Usage:
                                    guest port below 1024, which macOS keeps from ordinary users, a
                                    free port, kept for later starts); 0 picks a free one
   qnx-mac vm forward list [--json] Show the forwards: active (open now), waiting (the VM isn't
-                                   running) or failed (with the reason); applies again any whose
-                                   SSH connection ended
+                                   running) or failed (with the reason). With the VM running it
+                                   first re-opens every saved forward that isn't open (its SSH
+                                   connection ended, or an add was interrupted), starting a new
+                                   connection if needed, and closes any open that isn't saved
   qnx-mac vm forward rm [--json] <host port>... | --all
-                                   Remove forwards: their ports on the Mac close
+                                   Remove forwards: their ports on the Mac close, which rm checks;
+                                   one whose port stays open stays saved, and rm exits 1 (--json's
+                                   removed still lists the others)
   qnx-mac vm serial list [--json]  Show the VM's serial ports (/dev/ser2, a UART; /dev/ser3 to
                                    /dev/ser8, virtio ports, also /dev/vcon3 to /dev/vcon8), what
                                    is attached to each, and the Mac's /dev/cu.* devices

@@ -35,7 +35,8 @@ decisions on 2026-11-12 ([below](#decisions-for-the-owner)):
     13 assets lost 69 of 260 assets, and 16 parallel `curl`s lost 37 of 160 over 10 rounds, where
     `ssh -L` lost 0 of 260 and 0 of 300. Through `ssh -L` as built, 16 parallel `curl`s over 10 rounds
     and 20 Chrome loads lost nothing ([forward.md](forward.md#reversed-ssh--l-not-hostfwd-2026-11-14)).
-  - **A QNX service bound to `127.0.0.1`:** explained when the forward is added.
+  - **A QNX service bound to `127.0.0.1`:** reached, since `ssh -L` connects to `127.0.0.1` on QNX;
+    one bound to `10.0.2.15` only isn't, and `add` warns about it.
   - **UDP:** left out. It needs `restrict=off`, which also opens the Mac and the internet to QNX programs.
   - **QNX reaching the Mac:** documented as closed.
   - **MCP forward tools:** listed by default, loopback only.
@@ -186,7 +187,8 @@ Forwarding ([forward.md](forward.md#decisions-for-the-owner)):
 1. QEMU `hostfwd` through a QMP socket (recommended), or SSH `-L` processes. *Chosen, then
    reversed on 2026-11-14 for `ssh -L`.*
 2. A QNX service bound to `127.0.0.1`: explained when the forward is added (recommended), or also a
-   `--via ssh` forward that reaches it.
+   `--via ssh` forward that reaches it. *Settled by the reversal to `ssh -L`: such a service is
+   reached.*
 3. UDP: left out (recommended), or a `vm start --open-network` that sets `restrict=off` and so also
    opens the Mac and the internet to QNX programs.
 4. QNX to the Mac: documented as closed (recommended now); later `--reverse` through `ssh -R`.

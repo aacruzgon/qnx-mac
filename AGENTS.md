@@ -207,10 +207,13 @@ bug gets a case in the matching test script. Check that the case fails without t
   always binds `127.0.0.1` on the Mac, given explicitly (never an empty or `*` address, and
   `GatewayPorts=no`): that bind is the safeguard, and there is no option to open one to the network.
   Every ssh call has a time limit, and every path of `vm forward --json` ends in one JSON object; a
-  forward is `active` only when `lsof -p` shows the master listening on its port (netstat can show a
-  process no sockets at all: it did under the MCP end-to-end test), and `rm` checks that the port
-  closed. There is no QMP socket. `-monitor none` and `restrict=on` stay (UDP
-  forwarding and a way from QNX to the Mac would need `restrict=off`, which the owner declined).
+  forward is `active` only when `lsof -p` shows the master listening on its port (macOS gives netstat
+  no sockets at all in a process forked from an ad-hoc-signed program, such as the locally built MCP
+  server, so a netstat with no rows means "unknown", with a warning, never "no listeners"), and `rm`
+  checks that the port closed. `vm status` only reports: no lock, and it never starts, ends or
+  signals a master or removes its files; `vm forward list` restores forwards, so it isn't read-only.
+  There is no QMP socket. `-monitor none` and `restrict=on` stay (UDP forwarding and a way from QNX
+  to the Mac would need `restrict=off`, which the owner declined).
   `vm forward` exits 0, 1 when it couldn't, 2 for a usage error; its `--json`, and `forwards` in `vm
   start` and `vm status`, are interfaces like `run --json`.
 - A crash's core file is the user's data, and holds the process's memory: it goes only to the store,
