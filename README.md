@@ -76,6 +76,7 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac build [--json] <args>` | Compiles and links with `qnx-clang`, or `qnx-clang++` when there is a C++ source file or `-x c++`, then reports the binary's architecture, size and libraries. `--json` gives a machine-readable result, with the compiler's output, for scripts and coding agents. To link C++ object files with no C++ source on the command line, run `qnx-clang++` directly. |
 | `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--env <NAME>=<value>` sets an environment variable for the program (see [The program's environment](#the-programs-environment)), `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, `--no-core` keeps no core file of a crash (see [Crashes and core files](#crashes-and-core-files)), and `--json` prints one result object for scripts and coding agents. With `--json`, `--max-output <bytes>` (at least 256) keeps at most that many bytes of each of `output`, `stdout` and `stderr`: the first quarter and the last three quarters, with a line where the rest was left out, and `output_omitted_bytes`, `stdout_omitted_bytes` and `stderr_omitted_bytes` say how much. |
 | `qnx-mac vm start\|stop\|status\|shell` | Runs a persistent QNX VM, so that `qnx-mac run` deploys into it in under a second instead of booting. See [The persistent VM](#the-persistent-vm). |
+| `qnx-mac vm forward add\|list\|rm` | Opens a port on the Mac's `127.0.0.1` that leads to a TCP port on QNX in the persistent VM, so that a browser or `curl` on the Mac reaches a QNX program's HTTP or WebSocket server; kept across `vm stop` and `vm start` until removed. See [Reaching a QNX program from the Mac](#reaching-a-qnx-program-from-the-mac). |
 | `qnx-mac vm serial list\|attach\|detach\|reset\|replay\|step` | Bridges a serial device plugged into the Mac (`/dev/cu.*`) to a serial port in the persistent VM (`/dev/ser2` to `/dev/ser8`), records its traffic, reboots an ESP32-style board, and plays recordings back into a port, in real time, faster or a step at a time. See [Serial devices](#serial-devices). |
 | `qnx-mac serial record\|info` | Records what serial devices send, without the VM, as pcapng, and says what a recording holds. See [Recording and replay](#recording-and-replay). |
 | `qnx-mac debug [options] <program> [args...]` | Debugs a program running on QNX in the persistent VM with the SDP's GDB, stopped at `main`; `--file` and `--env` as for `run`; also `--attach <pid>`, `--core <file>` (refusing a program whose build ID isn't the one that crashed, unless `--force`) and `--interpreter mi2\|dap` for editors. Exits with GDB's status, or 126 if the session couldn't start, which includes arguments GDB can't pass as given. See [Debugging](#debugging). |
@@ -826,7 +827,9 @@ core files with `qnx_core_list`, `qnx_core_show` and `qnx_core_delete` (`qnx_deb
 with `core_id`; see [Crashes and core files](#crashes-and-core-files)), and kernel event traces with
 `qnx_trace`, which returns the summary and writes the file you open in Perfetto, and
 `qnx_trace_query`, which reads a thread's or a time window's slices from it (see
-[Tracing](#tracing)). Two more are
+[Tracing](#tracing)), and port forwards with `qnx_vm_forward_add`, `qnx_vm_forward_list` and
+`qnx_vm_forward_remove`, always on the Mac's `127.0.0.1` (see
+[Reaching a QNX program from the Mac](#reaching-a-qnx-program-from-the-mac)). Two more are
 listed only if you turn them on: `qnx_vm_shell` (`--allow-vm-shell`) runs commands as root on QNX,
 `qnx_debug_console` (`--allow-gdb-console`) runs any GDB command, and the eight serial tools
 (`--allow-serial`), which reach the boards plugged into your Mac: `qnx_serial_list`,
@@ -903,7 +906,10 @@ run takes about 8 seconds. QEMU emulates the CPU, so timings inside QNX don't re
 hardware. The program runs as root at the end of startup, from `/tmp` (which is `/data/var/tmp` on
 QNX), with no standard input. Sockets work: QNX has a virtual network card and a loopback
 interface, so a program can talk to itself over `127.0.0.1`, but the network is isolated
-(QEMU's `restrict=on`), so it can't reach the Mac or the internet. It and its `--file` files are
+(QEMU's `restrict=on`), so it can't reach the Mac or the internet: `10.0.2.2`, the address QEMU's
+network gives the Mac, refuses every connection (it would lead to the Mac's own `127.0.0.1` only with
+`restrict=off`, which qnx-mac doesn't use). The other way, from the Mac to a QNX program, is a port
+forward in the persistent VM ([below](#reaching-a-qnx-program-from-the-mac)). It and its `--file` files are
 in `/system/qnx-mac`, which is on `LD_LIBRARY_PATH` so that QNX's loader finds libraries installed
 with it;
 their names can only use letters, digits and `. _ + -`. qnx-mac stops reading the output when the
@@ -956,6 +962,52 @@ adds before each `\n` is removed, so a program's own `\r` stays in both. What st
 - `--console` has no effect.
 - Files the program writes outside its run directory stay on the VM's disk, also across `vm stop`
   and `vm start` (`/tmp` is on the persistent `/data` partition), until the image is rebuilt.
+
+### Reaching a QNX program from the Mac
+
+A QNX program in the persistent VM that serves TCP (an HTTP server, a WebSocket, your own protocol)
+can be reached from the Mac through a port forward: a port on the Mac's `127.0.0.1` that leads to a
+port on QNX. QEMU does the forwarding itself, so there is no process to keep alive.
+
+```sh
+qnx-mac vm forward add 8080              # 127.0.0.1:8080 on the Mac -> port 8080 on QNX
+curl http://127.0.0.1:8080/              # reaches the program on QNX
+qnx-mac vm forward add 80                # a free port on the Mac, printed (macOS keeps ports below 1024)
+qnx-mac vm forward add --host-port 9000 8080   # another port on the Mac; --host-port 0 picks a free one
+qnx-mac vm forward list [--json]         # each forward: active, waiting or failed (with the reason)
+qnx-mac vm forward rm 8080               # by the port on the Mac; or rm --all
+```
+
+- **Bind to `0.0.0.0` on QNX.** QEMU delivers a forwarded connection to QNX's network address
+  (`10.0.2.15`), so a server bound to `127.0.0.1` on QNX can't be reached. `add` asks QNX who
+  listens on the port and warns when the program listens on `127.0.0.1` only, or when nothing listens
+  yet (the forward is ready for when something does). Bind with `INADDR_ANY`, as a server meant to
+  be reached from outside would on any system.
+- **The port on the Mac** is the guest port's number by default, so a bookmark keeps working. A
+  guest port below 1024 gets a free port instead, since macOS doesn't let an ordinary user listen on
+  those; it is saved and asked for again at every `vm start`. A port that something else on the Mac
+  listens on is refused, naming the process (`holder` with `--json`), and qnx-mac never moves to
+  another port by itself.
+- **Lifecycle.** `add` works with the VM stopped too: forwards are saved in
+  `$QNX_MAC_HOME/vm/persistent/forwards` and applied at every `vm start` until removed. `vm stop`,
+  or QEMU dying, closes their ports on the Mac at once and keeps the list. If a forward's port is
+  taken when the VM starts, that forward is `failed` with the reason and `vm start` still succeeds;
+  `vm forward add` it again once the port is free. `vm start --json` and `vm status --json` list
+  them in `forwards`. `rm` closes the port at once; connections already open stay open until they
+  end. A VM started by an older qnx-mac has no control socket: `add` saves the forward and says to
+  restart the VM.
+- **What it isn't.** TCP only: forwarded UDP gets no replies while QEMU isolates the VM. Always on
+  `127.0.0.1`: QNX in the VM has no route back to any other address, so a connection from another
+  machine, or from the Mac's own network address, would never be answered. And QNX programs still
+  can't reach the Mac.
+- **Connections at once.** Many connections can be open together (24 open at once and a 65-second
+  idle connection were tested), but QEMU listens with a backlog of one, so connections opened at the
+  very same instant can be refused or reset: a client that opens several at once, as a browser does,
+  may see one fail and should retry it.
+
+QEMU's control socket, through which qnx-mac adds and removes the forwards, is
+`$QNX_MAC_HOME/vm/persistent/control/qmp.sock`, in a directory only you can open: it can stop the VM
+and read its memory.
 
 ### Serial devices
 
@@ -1272,6 +1324,14 @@ so that `list` in a std frame shows its lines.
   a busy `tracelogger`, a hung program, a 15-second trace and Ctrl-C. `tests/vm-tests.sh` tests the persistent VM on
   real QNX: deploy, statuses, timeouts, concurrent runs, shared libraries, `vm shell` and recovery
   after `kill -9`.
+- `tests/forward-host.sh` tests `qnx-mac vm forward` on the Mac with a fake QEMU that serves the QMP
+  socket and really listens and relays for each forward, so that `curl` through a forward works with
+  no QNX: add, list and rm with the VM running and stopped, the saved list, a taken port and its
+  holder, ports below 1024, warnings from QNX's `netstat`, rules QEMU has that weren't saved, `vm
+  start` with a taken port, a killed QEMU, a VM with no control socket, a second QMP client, and the
+  control directory's mode. `tests/vm-tests.sh` serves HTTP from QNX and fetches it from the Mac:
+  24 connections at once, a long-lived connection, the warning for a server on QNX's `127.0.0.1`,
+  `vm stop` and `vm start`, `rm`, and QNX still unable to reach the Mac.
 - `tests/serial-host.sh` tests the serial ports, the bridge, recording and replay on the Mac with a
   fake QEMU that plays the guest and fake boards made of pseudo-terminals: the QEMU command line,
   locks, unplugging, overruns, stale files, a socket path over macOS's 104 bytes, the pcapng files

@@ -139,7 +139,8 @@ benefits), then `new` (independent), then `trace`.
 Three designs for what remains before the positioning system: reaching a QNX program's network
 service from the Mac, installing and updating qnx-mac, and finding memory errors in QNX programs.
 Spiked on 2026-11-12 against QNX 8.0.0 in a persistent VM and one-shot runs under a scratch
-`QNX_MAC_HOME`; none is implemented. The spikes' programs are in [spikes/](spikes/): `netserve.c`
+`QNX_MAC_HOME`; `vm forward` has since been implemented, without `--address` (its document says
+why), and the others are not. The spikes' programs are in [spikes/](spikes/): `netserve.c`
 and `machttp.pl` (forwarding), `memerr.c`, `ubcheck.c` and `rmem.rs` (memory checks), and the draft
 formula `qnx-mac.rb`.
 

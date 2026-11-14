@@ -1,6 +1,8 @@
 # `qnx-mac vm forward`: reaching a QNX program's network service from the Mac
 
-Status: design, spiked end to end. Not implemented. Size: **medium**.
+Status: **implemented** on 2026-11-14 (`libexec/qnx-mac/vm-forward.pl`, `vm forward` in `bin/qnx-mac`,
+the MCP tools in `mcp/src/tools/forward.rs`), as designed here with the owner's decisions, except
+where [What implementation changed](#what-implementation-changed) says otherwise. Size: **medium**.
 
 A QNX program in the persistent VM can serve TCP, HTTP or WebSocket, but nothing on the Mac can reach
 it: the VM's only open doors are SSH and, through SSH, the debugger. `qnx-mac vm forward` opens a
@@ -15,6 +17,7 @@ tested and proposes an opt-in.
 
 ## Contents
 
+- [What implementation changed](#what-implementation-changed)
 - [Sources and labels](#sources-and-labels)
 - [What exists already](#what-exists-already)
 - [The spikes](#the-spikes)
@@ -33,6 +36,50 @@ tested and proposes an opt-in.
 - [Risks](#risks)
 - [Decisions for the owner](#decisions-for-the-owner)
 - [Not verified](#not-verified)
+
+## What implementation changed
+
+Tested on 2026-11-14 on this Mac (macOS 27.2, QEMU 11.1.3 with libslirp 4.9.7) against QNX 8.0.0 in a
+persistent VM under a scratch `QNX_MAC_HOME`, with `tests/forward-probe.c` serving on QNX.
+
+- **`--address` is dropped.** With `--address 0.0.0.0`, `curl` through the Mac's own LAN address
+  (`192.168.40.136`) was accepted by QEMU and then timed out (exit 28), while `127.0.0.1` answered.
+  `tcpdump -i vtnet0` on QNX showed the SYNs from `192.168.40.136` arriving and no SYN-ACK leaving:
+  QEMU passes the client's real address to the guest (only loopback is shown as `10.0.2.2`), and
+  QNX in qnx-mac's image has no default route, only `10.0.0.0/8`, so it can't answer. With a
+  temporary `route add default 10.0.2.2` in the VM, the same request was answered, `restrict=on`
+  still set: the 2017 report ([launchpad #1696746](https://bugs.launchpad.net/qemu/+bug/1696746))
+  doesn't hold in QEMU 11.1.3, and the obstacle is the image's routing. Making `--address` work would
+  mean a default route in the image, which changes what every outbound connection on QNX does; that
+  wasn't asked for, so a forward always listens on `127.0.0.1` and `--address` is refused with the
+  reason. Another machine wasn't tried (none reachable); it would meet the same missing route.
+- **Concurrent connections**: libslirp listens on a forward's port with a backlog of one (`netstat
+  -Lan` on the Mac shows `0/0/1` for every forward and for the SSH port). Connections opened at the
+  same instant overflow it: of 16 requests made 4 at a time, 7 were reset (`curl` 55 or 56), and
+  `tcpdump` on QNX saw only the other 9 SYNs; 6 at once (three rounds) lost 4 of 18, refused (`curl`
+  7) or reset; even 2 at once lost 2 of 6. The same 8 and 32 requests at once through `ssh -L` all
+  succeeded. Connections opened 50 ms apart are fine:
+  32 open at once, each held 4 s, all answered; 200 requests 50 at a time took 1.1 s. A browser,
+  which opens several connections to one host together, may see one fail. Documented (README,
+  SKILL.md, the MCP tool's description) rather than worked around: a relay or `ssh -L` with a real
+  backlog would fix it, at the cost of a process to supervise, which decision 1 chose against.
+- **A long-lived connection** (an echo session, as a WebSocket is) carried 200 lines in 0.24 s, then
+  a line after 65 s idle. `rm` keeps open connections open and refuses new ones at once.
+- **IPv6 is unsupported**: `hostfwd_add net0 tcp:[::1]:47082-:8080` gives "Invalid host forwarding
+  rule ... (Bad host address)" in QEMU 11.1.3.
+- **QNX's `netstat -an -f inet`** prints `tcp4` and `*.8080` for a listener on any address,
+  `127.0.0.1.9090` for a loopback one; `add` parses that.
+- **`vm_forward_port`** had no caller but its own test in `tests/run-host.sh`; it is removed.
+- **JSON**, in addition to the design's: `add` has `already` (the same forward added again is a
+  no-op that says so) and `warnings`; `list` and `rm` have `warnings` (a VM started by an older
+  qnx-mac); `list`'s `vm` is `stopped`, `starting`, `running` or `stopping`; a removed forward's
+  `state` is `removed`. A rule QEMU has but the list doesn't is `extra`; a saved forward QEMU lacks
+  while the VM runs is `failed` with the reason from the last `vm start`, or "QEMU doesn't have this
+  forward ... add it again".
+- **Ports**: `add` checks a port on the Mac with `lsof` (any listener on the same address or on all
+  addresses, which would take the forward's connections, is the holder) and a bind as QEMU does
+  (`SO_REUSEADDR`), before asking QEMU, at `add` and at `vm start`. A port below 1024 is refused by
+  macOS with "Permission denied", which `add` reports as such.
 
 ## Sources and labels
 
@@ -192,7 +239,7 @@ only if the owner wants it ([decision 4](#decisions-for-the-owner)), `vm forward
 ### Command line
 
 ```text
-qnx-mac vm forward add [--json] [--host-port <port>] [--address <ip>] <guest port>
+qnx-mac vm forward add [--json] [--host-port <port>] <guest port>
 qnx-mac vm forward list [--json]
 qnx-mac vm forward rm [--json] <host port>... | --all
 ```
@@ -208,8 +255,8 @@ qnx-mac vm forward rm [--json] <host port>... | --all
   round trip) and warns, without failing, when nothing does yet ("nothing listens on port 8080 on QNX
   yet; the forward is ready for when something does") or when the listener is bound to `127.0.0.1`
   only ("... listens on 127.0.0.1 only, which a forward can't reach: bind it to 0.0.0.0 (INADDR_ANY)").
-- `--address` defaults to `127.0.0.1`. Any other address of the Mac is accepted with a warning that
-  other machines can then connect to a program that runs as root on QNX. `0.0.0.0` counts as such.
+- ~~`--address`~~: dropped ([above](#what-implementation-changed)); a forward always listens on
+  `127.0.0.1`.
 - `list` shows each forward and whether it is active (in QEMU now), waiting (VM not running) or failed
   (the last `vm start` couldn't bind its port, with the reason).
 - `rm` takes host ports, as QEMU's `hostfwd_remove` does. `--all` removes every forward.
@@ -430,10 +477,15 @@ MCP: the three tools against the fake qnx-mac, goldens from the real one, and on
 
 ## Not verified
 
+Settled by the implementation ([above](#what-implementation-changed)): the commands, list and JSON;
+many concurrent connections; a long-lived connection; IPv6 (unsupported); `--address` (dropped). The
+list as it stood before:
+
 - The design's commands, the saved list and the JSON: designed, not built.
 - WebSocket: not tried; it is TCP, as HTTP is, and both mechanisms carry any TCP.
 - Many concurrent connections through `hostfwd` (only sequential requests were timed).
 - `guestfwd` with a `tcp:` chardev target (documented to hold one connection); only `cmd:` was run.
+  (Still not run: the reverse direction stays closed.)
 - IPv6 forwards (`::1`): not tried.
 - `--address 0.0.0.0` reached from another machine: not tried. A QEMU bug report from 2017
   ([launchpad #1696746](https://bugs.launchpad.net/qemu/+bug/1696746), QEMU 2.8, expired unfixed)
