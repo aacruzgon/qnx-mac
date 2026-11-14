@@ -341,6 +341,109 @@ check "serial: the next reader of a full virtio port gets every byte" "0 got 400
 kill "$filler" 2>/dev/null
 wait "$filler" 2>/dev/null
 
+# --------------------------------------------------------------------------------------- forwards
+
+# qnx-mac vm forward: a QNX server reached from the Mac through QEMU's forwards. Ports are free ones on
+# the Mac, used on QNX too so that the forward's default port is the same number.
+"$qnx_mac" build -std=gnu17 -O2 -Wall -Wextra "$root/tests/forward-probe.c" -o "$out/forward-probe" -lsocket || exit 1
+"$qnx_mac" build -std=gnu17 -O2 -Wall -Wextra "$root/tests/sockets.c" -o "$out/sockets" -lsocket || exit 1
+mac_free_port() {
+  perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => 0)->sockport'
+}
+fwd_open="$(mac_free_port)"
+fwd_loop="$(mac_free_port)"
+while [[ "$fwd_loop" == "$fwd_open" ]]; do fwd_loop="$(mac_free_port)"; done
+# Starts forward-probe on QNX in the background, listening on <address>:<port>, and waits until
+# QNX's netstat shows it. Usage: serve_on_qnx <address> <port>; sets serve_pid (a qnx-mac run).
+serve_on_qnx() {
+  "$qnx_mac" run --timeout 300 "$out/forward-probe" serve "$2" "$1" 240 >"$out/forward-serve.$2.out" 2>&1 &
+  serve_pid=$!
+  local _ shown
+  for _ in $(seq 1 60); do
+    shown="$("$qnx_mac" vm shell -- netstat -an -f inet 2>/dev/null)"
+    [[ "$shown" == *".$2 "*LISTEN* ]] && return 0
+    sleep 1
+  done
+  echo "(forward-probe didn't start listening on $1:$2)"
+}
+# The state of the forward from a port on the Mac, in a JSON result with a forwards array.
+forward_state() {  # Usage: forward_state <file> <host port>
+  perl -MJSON::PP -e 'local $/; open(my $f, "<", shift) or die; my ($e) = grep { $_->{host_port} == $ARGV[0] } @{decode_json(<$f>)->{forwards}};
+    print $e ? $e->{state} : "none"' "$1" "$2"
+}
+get() {  # What curl gets from a port on 127.0.0.1, or "curl <exit status>".
+  local body
+  body="$(curl -s -m 10 "http://127.0.0.1:$1/${2:-}")" && echo "$body" || echo "curl $?"
+}
+serve_on_qnx 0.0.0.0 "$fwd_open"
+open_server=$serve_pid
+"$qnx_mac" vm forward add --json "$fwd_open" >"$result" 2>"$out/vm-tests.err"
+check "forward: add for a server on 0.0.0.0" "0 active $fwd_open 0.0.0.0 0" \
+  "$? $(perl -MJSON::PP -e 'local $/; my $r = decode_json(<STDIN>); print join " ", $r->{forward}{state}, $r->{forward}{host_port}, $r->{guest_listener} // "null", scalar @{$r->{warnings}}' < "$result")"
+check "forward: curl from the Mac gets the program's answer" yes \
+  "$([[ "$(get "$fwd_open")" == "hello from QNX, request "* ]] && echo yes || echo no)"
+# Many connections open at once, opened 50 ms apart (QEMU listens with a backlog of one, so
+# connections opened at the same instant can be refused: see docs/design/forward.md).
+held=()
+for i in $(seq 1 24); do
+  (body="$(curl -s -m 30 "http://127.0.0.1:$fwd_open/sleep/3000")"; [[ "$body" == "hello from QNX"* ]] && echo ok > "$out/forward-held.$i") &
+  held+=($!)
+  sleep 0.05
+done
+wait "${held[@]}"
+check "forward: 24 connections open at once" 24 "$(cat "$out"/forward-held.* 2>/dev/null | grep -c ok)"
+rm -f "$out"/forward-held.*
+# A long-lived connection, as a WebSocket is: lines both ways, an idle pause, more lines.
+check "forward: a long-lived connection, with an idle pause" "echo: one|echo: two|echo: after a pause" \
+  "$(perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => shift, Timeout => 10) or die "connect: $!";
+    $s->autoflush(1); my @got; print $s "ECHO\none\ntwo\n"; for (1, 2) { my $l = <$s> // last; chomp $l; push @got, $l }
+    sleep 10; print $s "after a pause\n"; my $l = <$s>; chomp $l if defined $l; push @got, $l // "closed"; print join "|", @got' "$fwd_open")"
+
+# A server bound to QNX's 127.0.0.1: add says it can't be reached, and it can't.
+serve_on_qnx 127.0.0.1 "$fwd_loop"
+loop_server=$serve_pid
+"$qnx_mac" vm forward add --json "$fwd_loop" >"$result" 2>"$out/vm-tests.err"
+check "forward: add for a server on 127.0.0.1 warns" \
+  "0 127.0.0.1 the program on QNX listens on port $fwd_loop at 127.0.0.1 only, which a forward can't reach: bind it to 0.0.0.0 (INADDR_ANY) instead" \
+  "$? $(json "$result" guest_listener) $(perl -MJSON::PP -e 'local $/; print decode_json(<STDIN>)->{warnings}[0]' < "$result")"
+check "forward: a server on QNX's 127.0.0.1 isn't reached" "curl 56" "$(get "$fwd_loop")"
+kill -TERM "$loop_server" 2>/dev/null
+wait "$loop_server" 2>/dev/null
+"$qnx_mac" vm forward rm "$fwd_loop" >/dev/null 2>&1
+
+# The other way stays closed with a forward in place: QNX can't reach a listener on the Mac's
+# loopback, which QEMU shows QNX as 10.0.2.2.
+mac_listener="$(mac_free_port)"
+perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen => 5, LocalAddr => "127.0.0.1", LocalPort => shift, ReuseAddr => 1) or die $!;
+  while (my $c = $s->accept) { close $c }' "$mac_listener" &
+mac_listener_pid=$!
+run "$out/sockets" "$mac_listener"
+check "forward: QNX still can't reach the Mac" "0 1" "$status $(json "$result" stdout | grep -c "sockets: ok can't reach a listener on the Mac")"
+kill "$mac_listener_pid" 2>/dev/null
+wait "$mac_listener_pid" 2>/dev/null
+
+# vm stop keeps the forward, vm start applies it again; the program is started again too.
+kill -TERM "$open_server" 2>/dev/null
+wait "$open_server" 2>/dev/null
+"$qnx_mac" vm stop >/dev/null 2>&1
+check "forward: after vm stop, the port on the Mac is closed" "curl 7" "$(get "$fwd_open")"
+"$qnx_mac" vm forward list --json >"$result"
+check "forward: after vm stop, the forward waits" "stopped waiting" \
+  "$(json "$result" vm) $(forward_state "$result" "$fwd_open")"
+"$qnx_mac" vm start --json >"$result" 2>"$out/vm-tests.err"
+check "forward: vm start applies it" "0 active" "$? $(forward_state "$result" "$fwd_open")"
+qemu="$(json "$result" pid)"
+port="$(json "$result" ssh_port)"
+serve_on_qnx 0.0.0.0 "$fwd_open"
+open_server=$serve_pid
+check "forward: after vm stop and vm start, curl works again" yes \
+  "$([[ "$(get "$fwd_open")" == "hello from QNX, request "* ]] && echo yes || echo no)"
+"$qnx_mac" vm forward rm --json "$fwd_open" >"$result" 2>"$out/vm-tests.err"
+check "forward: rm" "0 removed" "$? $(perl -MJSON::PP -e 'local $/; print decode_json(<STDIN>)->{removed}[0]{state}' < "$result")"
+check "forward: after rm, curl fails" "curl 7" "$(get "$fwd_open")"
+kill -TERM "$open_server" 2>/dev/null
+wait "$open_server" 2>/dev/null
+
 # The user's own ssh setup is left alone.
 # shellcheck disable=SC2012  # only compared with itself
 check "the user's .ssh directory is unchanged" "$ssh_before" "$(ls -l "$HOME/.ssh" 2>/dev/null | shasum)"

@@ -110,6 +110,7 @@ perl -c tests/vscode-dap.pl
 /bin/bash tests/mcp-golden.sh    # qnx-mac's JSON for the MCP server: fails if mcp/tests/golden changed; needs LLVM and the target files
 /bin/bash tests/serial-host.sh   # vm serial, recording and replay with a fake QEMU and fake boards; a few minutes
 ```
+/bin/bash tests/forward-host.sh  # vm forward with a fake QEMU that serves QMP and relays TCP; needs curl
 
 These need the installed SDP (`bin/qnx-mac doctor` shows all `ok`). Run them when you change the
 drivers, `qnx-mac run`, the container or the image:
