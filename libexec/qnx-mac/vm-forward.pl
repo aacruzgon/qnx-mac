@@ -12,7 +12,8 @@
 #        vm-forward.pl list [--json]
 #        vm-forward.pl rm [--json] <host port>... | --all
 #        vm-forward.pl apply            (vm start: applies every saved forward; prints a JSON array)
-#        vm-forward.pl status [--json]  (vm status: the forwards as a JSON array, or a line of text)
+#        vm-forward.pl status [--json]  (vm status: the forwards as a JSON array, or a line of text;
+#                                        it only reports, ending, starting and locking nothing)
 #        vm-forward.pl stop             (vm stop and vm start: ends the master, if one runs)
 #
 # Files, in $QNX_MAC_HOME/vm/persistent:
@@ -63,6 +64,8 @@ my $guest_address = '127.0.0.1';
 # How long each ssh call may take before it counts as hung, in seconds.
 my $control_timeout = 10;
 my $check_timeout = 5;
+# vm status only reports, so it waits less for a master that doesn't answer, and then leaves it.
+my $status_check_timeout = 2;
 my $master_start_timeout = 20;
 my $guest_timeout = 15;
 my $json = 0;
@@ -435,21 +438,32 @@ sub end_master {
     unlink $master_socket, $master_file, $active_file;
 }
 
-# The process id of this VM's master, if one runs and answers on its control socket. A socket left
-# by a master that is gone, a master that doesn't answer, and one of an earlier VM all count as none:
-# the last two are ended.
-sub master_pid {
-    return undef unless -e $master_socket || -e $master_file;
+# Whether this VM's master runs and answers on its control socket within <seconds>. Returns its
+# process id, or undef and why not: "none" (no socket and no fwd.master), "silent" (it didn't answer
+# in time), or "ended" (a socket left by a master that is gone, one of an earlier VM, one that
+# fwd.master doesn't name, as while a master starts). Ends, signals and removes nothing.
+# Usage: probe_master(<seconds>)
+sub probe_master {
+    my ($seconds) = @_;
+    return (undef, 'none') unless -e $master_socket || -e $master_file;
     my $m = read_master();
-    if (($m->{qemu} // '') ne $qemu_pid || ($m->{ssh_port} // '') ne $ssh_port || !-S $master_socket) {
-        end_master();
-        return undef;
-    }
-    my $r = run_command($check_timeout, ssh_argv(['-O', 'check']));
+    return (undef, 'ended')
+        if ($m->{qemu} // '') ne $qemu_pid || ($m->{ssh_port} // '') ne $ssh_port || !-S $master_socket;
+    my $r = run_command($seconds, ssh_argv(['-O', 'check']));
+    return (undef, 'silent') if $r->{timed_out};
     if (defined $r->{status} && $r->{status} == 0 && $r->{err} =~ /pid=([0-9]+)/) {
         return 0 + $1 if $1 == ($m->{pid} // 0);
     }
-    end_master();
+    return (undef, 'ended');
+}
+
+# The process id of this VM's master, if one runs and answers on its control socket. A socket left
+# by a master that is gone, a master that doesn't answer, and one of an earlier VM all count as none:
+# the last two are ended. Only commands that hold forwards.lock call it.
+sub master_pid {
+    my ($pid, $why) = probe_master($check_timeout);
+    return $pid if $pid;
+    end_master() unless $why eq 'none';
     return undef;
 }
 
@@ -635,9 +649,10 @@ sub entry {
 
 # Each saved forward's entry, as things are: waiting while the VM isn't running; active when the
 # master listens on its port; failed, with why, otherwise. Also the master's forwards that aren't
-# saved (a cancel that failed). Usage: states(<master pid or undef>, <list>...)
+# saved (a cancel that failed). <silent> says that there is no master because the one there didn't
+# answer. Usage: states(<master pid or undef>, <silent>, <list>...)
 sub states {
-    my ($master, @list) = @_;
+    my ($master, $silent, @list) = @_;
     my (@entries, @extra);
     unless ($vm_state eq 'running') {
         return ([map { entry($_, 'waiting', undef) } @list], []);
@@ -651,6 +666,9 @@ sub states {
             push @entries, entry($fw, 'active', undef);
         } elsif (defined $failed->{$port}) {
             push @entries, entry($fw, 'failed', $failed->{$port});
+        } elsif (!$master && $silent) {
+            push @entries, entry($fw, 'failed', 'the VM\'s SSH connection that carries the forwards doesn\'t answer; '
+                . 'qnx-mac vm forward list opens a new one');
         } elsif (!$master) {
             push @entries, entry($fw, 'failed', 'the VM\'s SSH connection that carries the forwards has ended; '
                 . 'qnx-mac vm forward list opens it again');
@@ -792,7 +810,7 @@ sub cmd_list {
     my @list = read_list();
     # A forward whose connection ended, or that an interrupted command left unapplied, is applied again.
     my $master = $vm_state eq 'running' ? reconcile(@list) : undef;
-    my ($entries, $extra) = states($master, @list);
+    my ($entries, $extra) = states($master, 0, @list);
     close $lock if $lock;
     my $text = '';
     if (!@$entries) {
@@ -891,7 +909,7 @@ sub cmd_apply {
     my $lock = take_lock('forwards.lock', 30) or die "another qnx-mac vm forward is still changing the forwards\n";
     my @list = read_list();
     my $master = @list ? reconcile(@list) : undef;
-    my ($entries) = states($master, @list);
+    my ($entries) = states($master, 0, @list);
     close $lock;
     for my $e (@$entries) {
         my %e = @$e;
@@ -902,13 +920,15 @@ sub cmd_apply {
 }
 
 # vm status: the forwards, as a JSON array, or as one line of text (nothing if there are none). It
-# changes nothing: a forward whose connection ended is failed until a vm forward command applies it.
+# only reports: it takes no lock, starts and ends no master, signals none and removes no file, so it
+# can't upset an add or a vm start running beside it, however often it is called. A forward whose
+# connection ended, or whose master doesn't answer, is failed until a vm forward command applies it.
 sub cmd_status {
     my @args = @_;
     $json = grep { $_ eq '--json' } @args;
     my @list = read_list();
-    my $master = $vm_state eq 'running' && (-e $master_socket || -e $master_file) ? master_pid() : undef;
-    my ($entries) = states($master, @list);
+    my ($master, $why) = $vm_state eq 'running' ? probe_master($status_check_timeout) : (undef, 'none');
+    my ($entries) = states($master, ($why // '') eq 'silent', @list);
     if ($json) {
         print encode($entries), "\n";
         return;

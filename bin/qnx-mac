@@ -83,7 +83,9 @@ Usage:
                                    forwards (vm forward) apply; one whose port is taken fails
                                    without failing the start, and --json's forwards say so
   qnx-mac vm stop [--json]         Shut the persistent VM down, ending runs and debug sessions in it
-  qnx-mac vm status [--json]       Show the VM's state; exits 0 only if it is running and answering
+  qnx-mac vm status [--json]       Show the VM's state and its forwards; exits 0 only if it is
+                                   running and answering. It only reports: it never opens, ends or
+                                   waits long on the forwards' SSH connection
   qnx-mac vm shell [-- <command> [args...]]
                                    Open a shell on QNX, or run one command with its arguments as
                                    given, and exit with its status
@@ -2002,7 +2004,11 @@ vm_print_status() {
       "$(json_string "$VM_KEY")" "$(json_string "$VM_KNOWN_HOSTS")" "$(json_string "$VM_P/console.log")"
     printf ',"image_stale":%s' "$stale"
     printf ',"serial_ports":%d,"serial_attached":%d' "${#VM_SERIAL_PORTS[@]}" "$attached"
-    printf ',"forwards":%s' "${VM_FORWARDS_JSON:-$(forward_helper status --json 2>/dev/null || echo '[]')}"
+    # The helper prints [] itself when it can't check the forwards (and exits 1); [] here only if it
+    # printed nothing at all.
+    local forwards="${VM_FORWARDS_JSON:-}"
+    [[ -n "$forwards" ]] || forwards="$(forward_helper status --json 2>/dev/null)" || true
+    printf ',"forwards":%s' "${forwards:-[]}"
     [[ -z "$built" ]] || printf ',"image_built":%s' "$built"
     [[ -z "$already" ]] || printf ',"already_running":%s' "$already"
     [[ -z "$seconds" ]] || printf ',"seconds":%s' "$seconds"

@@ -19,7 +19,28 @@ tmp="$(mktemp -d)"
 # A QNX_MAC_HOME whose sockets' absolute paths are longer than macOS's 104-byte limit.
 home="$tmp/a-long-directory-name-so-that-the-socket-paths-pass-the-104-byte-limit-of-macos/home"
 mkdir -p "$home" "$tmp/bin" "$tmp/fake/guest/tcp"
-trap 'pkill -f "$tmp/" 2>/dev/null; rm -rf "$tmp"' EXIT
+# Background shells of the test's own (the vm status pollers, an add interrupted with SIGINT), which
+# pkill -f "$tmp/" wouldn't match.
+background=""
+# Ends what the test started and waits for it to be gone before removing $tmp: a fake master or
+# QEMU still running writes into it, and rm -rf would then leave it behind.
+cleanup() {
+  local _
+  touch "$tmp/stop-polling" 2>/dev/null
+  # shellcheck disable=SC2086  # process ids
+  [[ -z "$background" ]] || kill $background 2>/dev/null
+  pkill -f "$tmp/" 2>/dev/null
+  for _ in $(seq 1 50); do
+    pgrep -f "$tmp/" >/dev/null || break
+    sleep 0.1
+  done
+  pkill -KILL -f "$tmp/" 2>/dev/null
+  wait 2>/dev/null
+  rm -rf "$tmp" 2>/dev/null || { sleep 0.5; rm -rf "$tmp"; }
+}
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 failures=0
 
 check() {
@@ -419,6 +440,55 @@ check "master killed: list opens a new one and applies every forward" "0 active 
 check "master killed: a new master" yes "$([[ -n "$(master_pid)" && "$(master_pid)" != "$old" ]] && echo yes || echo no)"
 check "and curl works again" yes "$([[ "$(get "$p1")" == "hello from QNX "* ]] && echo yes || echo no)"
 
+# vm status only reports: it never ends, starts or signals a master, nor removes its files.
+# A master starting (its socket there, fwd.master not written yet) is left alone.
+master="$(master_pid)"
+mv "$vm_p/control/fwd.master" "$tmp/fwd.master"
+"$qnx_mac" vm status --json >"$result" 2>"$err"
+check "vm status while a master starts: leaves it and its socket alone" "0 valid alive yes" \
+  "$? $(valid_json "$result") $(kill -0 "$master" 2>/dev/null && echo alive || echo gone) $([[ -S "$vm_p/control/fwd.sock" ]] && echo yes || echo no)"
+mv "$tmp/fwd.master" "$vm_p/control/fwd.master"
+# Polled as fast as an agent can (vm-forward.pl status, which vm status runs, in two loops) while
+# add opens a new master after the old one was killed: every add succeeds.
+poll_status() {
+  # shellcheck source=/dev/null
+  source "$qnx_mac"
+  while [[ ! -e "$tmp/stop-polling" ]]; do forward_helper status --json >/dev/null 2>&1; done
+}
+rm -f "$tmp/stop-polling"
+poll_status &
+background+=" $!"
+poll_status &
+background+=" $!"
+added=0
+for _ in 1 2 3 4 5 6; do
+  kill -9 "$(master_pid)" 2>/dev/null
+  sleep 0.2
+  "$qnx_mac" vm forward add --json "$p1" >"$result" 2>"$err" && added=$((added + 1))
+done
+touch "$tmp/stop-polling"
+# shellcheck disable=SC2086  # process ids
+wait $background
+background=""
+check "vm status polled while add opens a new master: all six adds succeed" 6 "$added"
+check "and curl works through the last master" yes "$([[ "$(get "$p1")" == "hello from QNX "* ]] && echo yes || echo no)"
+# A master that hangs (stopped): vm status answers within a few seconds, says so, and leaves it.
+"$qnx_mac" vm forward list >/dev/null 2>&1
+master="$(master_pid)"
+kill -STOP "$master"
+start=$SECONDS
+within 60 "$qnx_mac" vm status --json >"$result" 2>"$err"
+status=$? took=$((SECONDS - start))
+kill -CONT "$master"
+check "master hung: vm status answers in a few seconds, one JSON object" "0 valid yes" \
+  "$status $(valid_json "$result") $([[ $took -le 5 ]] && echo yes || echo "no ($took s)")"
+check "master hung: vm status says it doesn't answer" \
+  "failed the VM's SSH connection that carries the forwards doesn't answer; qnx-mac vm forward list opens a new one" \
+  "$(json "$result" forwards.0.state) $(json "$result" forwards.0.error)"
+"$qnx_mac" vm forward list --json >"$result" 2>"$err"
+check "master hung: vm status left it, which carries on once it runs again" "0 active $master" \
+  "$? $(state_of "$result" "$p1") $(master_pid)"
+
 # Dying in the middle of an add: one JSON object, exit 1; the next command recovers.
 echo forward > "$FAKE_DIR/master-die"
 "$qnx_mac" vm forward add --json "$p3" >"$result" 2>"$err"
@@ -454,6 +524,9 @@ touch "$FAKE_DIR/mac-lsof-fail"
 check "lsof on the Mac fails: rm gives one JSON object, exit 1, and keeps the forward" \
   "1 valid couldn't remove the forward of 127.0.0.1:$p2: lsof on the Mac failed (it is still saved; qnx-mac vm stop closes every forward)" \
   "$? $(valid_json "$result") $(json "$result" error)"
+"$qnx_mac" vm status --json >"$result" 2>"$err"
+check "lsof on the Mac fails: vm status --json is still one JSON object, with no forwards" "0 valid true 0" \
+  "$? $(valid_json "$result") $(json "$result" ok) $(json "$result" forwards)"
 rm -f "$FAKE_DIR/mac-lsof-fail"
 check "netstat or lsof on the Mac failing: nothing was lost" "3 0" "$(grep -c . "$vm_p/forwards") $(grep -c "host_port=$p3 " "$vm_p/forwards")"
 
