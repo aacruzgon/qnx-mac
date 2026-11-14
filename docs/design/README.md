@@ -29,7 +29,12 @@ The owner chose the recommended option for each of the forwarding, install and m
 decisions on 2026-11-12 ([below](#decisions-for-the-owner)):
 
 - **Forwarding:**
-  - **Method:** QEMU's `hostfwd` through a QMP socket.
+  - **Method:** QEMU's `hostfwd` through a QMP socket at first; **reversed by the owner on
+    2026-11-14 for `ssh -L`** through the VM's own `sshd`, one ssh master per VM. An audit found
+    `hostfwd`'s backlog of one breaking browser page loads: 20 headless Chrome loads of a page with
+    13 assets lost 69 of 260 assets, and 16 parallel `curl`s lost 37 of 160 over 10 rounds, where
+    `ssh -L` lost 0 of 260 and 0 of 300. Through `ssh -L` as built, 16 parallel `curl`s over 10 rounds
+    and 20 Chrome loads lost nothing ([forward.md](forward.md#reversed-ssh--l-not-hostfwd-2026-11-14)).
   - **A QNX service bound to `127.0.0.1`:** explained when the forward is added.
   - **UDP:** left out. It needs `restrict=off`, which also opens the Mac and the internet to QNX programs.
   - **QNX reaching the Mac:** documented as closed.
@@ -139,14 +144,14 @@ benefits), then `new` (independent), then `trace`.
 Three designs for what remains before the positioning system: reaching a QNX program's network
 service from the Mac, installing and updating qnx-mac, and finding memory errors in QNX programs.
 Spiked on 2026-11-12 against QNX 8.0.0 in a persistent VM and one-shot runs under a scratch
-`QNX_MAC_HOME`; `vm forward` has since been implemented, without `--address` (its document says
-why), and the others are not. The spikes' programs are in [spikes/](spikes/): `netserve.c`
+`QNX_MAC_HOME`; `vm forward` has since been implemented, with `ssh -L` after the owner reversed
+the first mechanism and without `--address` (its document says why), and the others are not. The spikes' programs are in [spikes/](spikes/): `netserve.c`
 and `machttp.pl` (forwarding), `memerr.c`, `ubcheck.c` and `rmem.rs` (memory checks), and the draft
 formula `qnx-mac.rb`.
 
 | Document | Feature | Size |
 | --- | --- | --- |
-| [forward.md](forward.md) | `qnx-mac vm forward add\|list\|rm`: a port on the Mac's `127.0.0.1` leading to a QNX program's TCP port, through QEMU's `hostfwd` added over a QMP socket, kept across `vm stop` and `vm start`; MCP tools; the reverse direction (QNX to the Mac) tested and left closed by default | medium |
+| [forward.md](forward.md) | `qnx-mac vm forward add\|list\|rm`: a port on the Mac's `127.0.0.1` leading to a QNX program's TCP port, carried by the VM's SSH (one `ssh -L` master per VM; first built on QEMU's `hostfwd`, reversed 2026-11-14), kept across `vm stop` and `vm start`; MCP tools; the reverse direction (QNX to the Mac) tested and left closed by default | medium |
 | [install.md](install.md) | A Homebrew tap and formula (LLVM, lld, QEMU; the MCP server built at install), the fixes an installed layout needs, `--version`, releases and a changelog, `doctor` checks instead of a `qnx-mac update`, and `qnx-mac uninstall` | medium |
 | [memcheck.md](memcheck.md) | `run --memcheck`: QNX's librcheck preloaded, its findings parsed and symbolised on the Mac; UBSan in the drivers (trap mode, or the SDP's `libubsan`); why ASan isn't possible with Clang, with the evidence | medium |
 
@@ -178,7 +183,8 @@ The order to build them: `vm forward` first (the positioning system's dashboard 
 
 Forwarding ([forward.md](forward.md#decisions-for-the-owner)):
 
-1. QEMU `hostfwd` through a QMP socket (recommended), or SSH `-L` processes.
+1. QEMU `hostfwd` through a QMP socket (recommended), or SSH `-L` processes. *Chosen, then
+   reversed on 2026-11-14 for `ssh -L`.*
 2. A QNX service bound to `127.0.0.1`: explained when the forward is added (recommended), or also a
    `--via ssh` forward that reaches it.
 3. UDP: left out (recommended), or a `vm start --open-network` that sets `restrict=off` and so also
@@ -209,6 +215,8 @@ Memory checks ([memcheck.md](memcheck.md#decisions-for-the-owner)):
 - Anything inside Homebrew: installing the formula, `brew audit`, `brew style`, `brew test`, a tap,
   `brew trust`, a private repository's Git download, `brew upgrade` and `cleanup`.
 - Whether removing the `qnx-mac-sdp` volume uses up a license activation.
-- A forward reached from another machine (`--address 0.0.0.0`), IPv6, and many connections at once.
+- A forward reached from another machine (`--address 0.0.0.0`, dropped) and IPv6 (forwards listen on
+  `127.0.0.1` only). Many connections at once were settled by the implementation: they broke
+  `hostfwd`, and `ssh -L` carries them.
 - librcheck on stack and global bugs, threads and C++; UBSan with C++ and through Rust's `cc` crate;
   GCC-built ASan beyond the overflow and the use after free.

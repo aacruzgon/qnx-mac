@@ -1,8 +1,11 @@
 # `qnx-mac vm forward`: reaching a QNX program's network service from the Mac
 
 Status: **implemented** on 2026-11-14 (`libexec/qnx-mac/vm-forward.pl`, `vm forward` in `bin/qnx-mac`,
-the MCP tools in `mcp/src/tools/forward.rs`), as designed here with the owner's decisions, except
-where [What implementation changed](#what-implementation-changed) says otherwise. Size: **medium**.
+the MCP tools in `mcp/src/tools/forward.rs`). It was first built with QEMU's `hostfwd` through a QMP
+socket, as decision 1 chose; the same day, after an audit measured that mechanism breaking browser
+page loads, **the owner reversed decision 1 for `ssh -L` through the VM's own `sshd`**
+([Reversed: `ssh -L`](#reversed-ssh--l-not-hostfwd-2026-11-14)). The rest of this document is the
+design as first written, with notes where the reversal changed it. Size: **medium**.
 
 A QNX program in the persistent VM can serve TCP, HTTP or WebSocket, but nothing on the Mac can reach
 it: the VM's only open doors are SSH and, through SSH, the debugger. `qnx-mac vm forward` opens a
@@ -17,7 +20,8 @@ tested and proposes an opt-in.
 
 ## Contents
 
-- [What implementation changed](#what-implementation-changed)
+- [Reversed: `ssh -L`, not `hostfwd` (2026-11-14)](#reversed-ssh--l-not-hostfwd-2026-11-14)
+- [What the first implementation found](#what-the-first-implementation-found)
 - [Sources and labels](#sources-and-labels)
 - [What exists already](#what-exists-already)
 - [The spikes](#the-spikes)
@@ -28,7 +32,7 @@ tested and proposes an opt-in.
   - [Choosing the host port](#choosing-the-host-port)
   - [Lifecycle](#lifecycle)
   - [JSON output](#json-output)
-  - [The QMP socket](#the-qmp-socket)
+  - [The control socket](#the-control-socket)
   - [MCP tools](#mcp-tools)
 - [Implementation](#implementation)
 - [Tests](#tests)
@@ -37,7 +41,113 @@ tested and proposes an opt-in.
 - [Decisions for the owner](#decisions-for-the-owner)
 - [Not verified](#not-verified)
 
-## What implementation changed
+## Reversed: `ssh -L`, not `hostfwd` (2026-11-14)
+
+**Why.** QEMU's user network (libslirp 4.9.7) listens on each forward's port with a backlog of one
+(`netstat -Lan` shows `0/0/1`), so connections opened at the same moment are refused or reset. An
+independent audit of the `hostfwd` implementation measured it on this Mac:
+
+| Load, through `hostfwd` | Failed |
+| --- | --- |
+| 20 headless Chrome loads of a QNX page with 13 assets | 69 of 260 assets; 14 of the 20 loads broken |
+| 2 `curl`s at once, 10 rounds | 10 of 20 |
+| 4 at once, 10 rounds | 10 of 40 |
+| 8 at once, 10 rounds | 19 of 80 |
+| 16 at once, 10 rounds | 37 of 160 (`curl` 7, 55, 56) |
+
+The same server through `ssh -L` with the VM's key failed 0 of 300 `curl`s and 0 of 260 assets. A
+browser showing a dashboard, this feature's main use, opens connections exactly like that and
+doesn't retry a failed asset, so the owner chose `ssh -L` on 2026-11-14.
+
+**How it works now.**
+
+- One ssh connection master per persistent VM: `ssh -N -o ControlMaster=yes -S control/fwd.sock`
+  with qnx-mac's own options for the VM (`-F /dev/null`, the VM's key with `IdentitiesOnly`, no
+  agent, its own known-hosts file, `BatchMode=yes`), plus `ControlPersist=no`,
+  `ExitOnForwardFailure=yes`, `GatewayPorts=no` and keepalives (`ServerAliveInterval=10`,
+  `ServerAliveCountMax=3`: a VM that stops answering is noticed within 30 s). The options that
+  differ come first, since ssh takes the first value it is given. The master runs in a session of
+  its own with no descriptor of the caller's (so not vm start's lock), and its log is
+  `control/fwd.log`.
+- Each forward is `ssh -S control/fwd.sock -O forward -L 127.0.0.1:<port>:127.0.0.1:<guest port>`
+  and is removed with `-O cancel`. The Mac side is always given as `127.0.0.1`, never empty or `*`.
+  On QNX it connects to `127.0.0.1`, so a server bound to `0.0.0.0` or `127.0.0.1` is reached (the
+  old `0.0.0.0` advice is gone), and one bound only to QNX's network address `10.0.2.15` is not
+  (tested: `curl` 56, and `add` warns).
+- **The safeguard** against a forward reachable from the network is that bind, `-L 127.0.0.1:`,
+  with `GatewayPorts` off. (The first version gave QNX's missing default route as the reason other
+  addresses couldn't connect; the audit showed a QNX program, which runs as root, can add one.)
+- **The control socket**, `control/fwd.sock`, relative to `$QNX_MAC_HOME/vm/persistent` (macOS's
+  104-byte limit), in the mode-700 `control/` directory: whoever can connect to it can use the VM's
+  SSH as root. `control/fwd.master` records the master's pid, start time, QEMU's pid and the SSH
+  port; `control/fwd.active` the forwards asked of it, written before each is asked for (OpenSSH has
+  no request that lists a master's forwards).
+- **QMP is gone**: nothing needs `control/qmp.sock`, so `-qmp` and the QMP client were removed
+  rather than leaving a socket that can stop the VM and read its memory. `-monitor none` and
+  `restrict=on` stay.
+- **What is true is checked, not assumed**: a forward is `active` only when the master answers
+  `-O check` and `lsof -p <master>` shows it listening on `127.0.0.1:<port>`. (Not netstat: under
+  the MCP server's end-to-end test, `netstat -an -f inet` printed only its headers and `netstat -s`
+  counted 0 packets, while `lsof` saw the master's listener; macOS evidently shows some processes no
+  sockets in netstat. The first version of this check failed every `add` there.) `rm` checks
+  that the port closed (`ssh -O cancel` exits 0 even for a forward the master doesn't have, tested
+  with OpenSSH 10.5p1), and fails, keeping the forward saved, if it didn't.
+
+**Lifecycle choices.**
+
+- `vm start` starts the master once SSH answers, when there are saved forwards, and applies them;
+  with none, no master runs until an `add`. `vm stop` ends it (`-O exit`, then a signal to the
+  recorded pid if it is still that process) before QEMU, so the ports close at once; `vm start`
+  also ends any master of an earlier VM before it makes `control/` anew.
+- `add`, `list` and `rm` with the VM running start a master if none answers: one that was killed,
+  hung (`-O check` doesn't answer within 5 s), left a stale socket (connection refused), or belongs
+  to an earlier VM counts as none and is ended. `list` then applies every saved forward that isn't
+  open, and closes any the master has that aren't saved: it is the command that restores forwards.
+  `vm status` only reports: `failed`, with "the VM's SSH connection that carries the forwards has
+  ended; qnx-mac vm forward list opens it again".
+- `add` saves first, then asks ssh: an `add` killed in between leaves a saved forward that the next
+  command applies. `rm` removes from the list first, then cancels: an `rm` killed in between leaves
+  an open port that the next command closes, never a removed forward that comes back. A new
+  forward that can't be opened isn't kept; `add` fails with the reason.
+- **A VM started by an older qnx-mac just works**: only its SSH, key and state are needed. `add`
+  makes `control/` (mode 700) if it is missing.
+- When QEMU dies, its SSH connection closes and the master exits at once (tested with `kill -9`).
+
+**Every path ends in one JSON object.** Each ssh call has a time limit (5 s for `-O check`, 10 s for
+`-O forward` and `-O cancel`, 20 s for the master to come up, 15 s for QNX's `netstat`), and any error
+underneath (ssh, netstat, a file) is caught and reported as `{"ok":false,"error":...}` with exit 1.
+`forward-host.sh` covers a master that dies during an `add` and one that never answers.
+
+**Measured through `ssh -L`** on 2026-11-14, QNX 8.0.0 in a persistent VM (QEMU 11.1.3, TCG, two
+CPUs), OpenSSH 10.5p1, `tests/forward-probe.c` serving on QNX's `0.0.0.0`:
+
+| Load | Result |
+| --- | --- |
+| 16 `curl`s at once, 10 rounds | 160 of 160 answered |
+| 20 headless Chrome loads of `/page/13` (13 scripts and style sheets) | 260 of 260 assets loaded, every load whole |
+| a page and its 13 assets, 14 at once (`curl --parallel`), 20 rounds | 280 of 280 |
+| 32, then 64 connections opened together, each held 0.5 s | 32 of 32, 64 of 64 |
+| an echo connection: 500 lines, then 130 s idle, then a line | 500 lines in 1.2 s; answered after the pause |
+| 100 MB from QNX to the Mac, three times | 4.6 s each, about 22 MB/s |
+| 200 requests one after another | 4.1 s (about 21 ms each, `curl`'s own start included) |
+| `rm` with an echo connection open | the open connection still echoes; a new `curl` is refused (7) |
+| `curl http://localhost:<port>/` | answered (`curl` tries `::1`, then `127.0.0.1`) |
+| servers on QNX's `0.0.0.0`, `127.0.0.1`, `10.0.2.15` | answered, answered, `curl` 56 with `add`'s warning |
+| the master `kill -9`ed; then `SIGSTOP`ped | `vm status` says failed; `list` restores every forward (the stopped one is found in 14 s) |
+| QEMU `kill -9`ed | the master exits with it, the ports close, `list` says waiting, `vm start` applies them again |
+
+For comparison, the audit timed 200 sequential requests at 1.84 s through `hostfwd` and 2.64 s
+through `ssh -L`; bulk throughput through `hostfwd` wasn't measured. `ssh -L` costs some speed per
+request and an ssh process per VM; it gains every connection.
+
+**Limits that remain**: forwards listen on IPv4's `127.0.0.1` only (a client that tries `::1` first,
+as `curl http://localhost:...` does, falls back to it); TCP only; a server bound to `10.0.2.15` only
+isn't reached.
+
+## What the first implementation found
+
+These are the `hostfwd` implementation's findings, kept for the record; the reversal above changes
+some of them, as noted.
 
 Tested on 2026-11-14 on this Mac (macOS 27.2, QEMU 11.1.3 with libslirp 4.9.7) against QNX 8.0.0 in a
 persistent VM under a scratch `QNX_MAC_HOME`, with `tests/forward-probe.c` serving on QNX.
@@ -52,7 +162,10 @@ persistent VM under a scratch `QNX_MAC_HOME`, with `tests/forward-probe.c` servi
   doesn't hold in QEMU 11.1.3, and the obstacle is the image's routing. Making `--address` work would
   mean a default route in the image, which changes what every outbound connection on QNX does; that
   wasn't asked for, so a forward always listens on `127.0.0.1` and `--address` is refused with the
-  reason. Another machine wasn't tried (none reachable); it would meet the same missing route.
+  reason. Another machine wasn't tried (none reachable). *Under `ssh -L` the route no longer matters
+  (ssh makes the connection on QNX), and the audit showed a QNX program can add a default route
+  anyway: what keeps a forward off the network is its bind to `127.0.0.1` on the Mac. `--address`
+  stays refused.*
 - **Concurrent connections**: libslirp listens on a forward's port with a backlog of one (`netstat
   -Lan` on the Mac shows `0/0/1` for every forward and for the SSH port). Connections opened at the
   same instant overflow it: of 16 requests made 4 at a time, 7 were reset (`curl` 55 or 56), and
@@ -60,26 +173,34 @@ persistent VM under a scratch `QNX_MAC_HOME`, with `tests/forward-probe.c` servi
   7) or reset; even 2 at once lost 2 of 6. The same 8 and 32 requests at once through `ssh -L` all
   succeeded. Connections opened 50 ms apart are fine:
   32 open at once, each held 4 s, all answered; 200 requests 50 at a time took 1.1 s. A browser,
-  which opens several connections to one host together, may see one fail. Documented (README,
-  SKILL.md, the MCP tool's description) rather than worked around: a relay or `ssh -L` with a real
-  backlog would fix it, at the cost of a process to supervise, which decision 1 chose against.
+  which opens several connections to one host together, may see one fail. *This was first
+  documented rather than worked around; the audit then showed it breaks most browser page loads,
+  and it is why decision 1 was reversed.*
 - **A long-lived connection** (an echo session, as a WebSocket is) carried 200 lines in 0.24 s, then
-  a line after 65 s idle. `rm` keeps open connections open and refuses new ones at once.
+  a line after 65 s idle. `rm` keeps open connections open and refuses new ones at once. (Through
+  `ssh -L`: 500 lines, then a line after 130 s idle.)
 - **IPv6 is unsupported**: `hostfwd_add net0 tcp:[::1]:47082-:8080` gives "Invalid host forwarding
-  rule ... (Bad host address)" in QEMU 11.1.3.
+  rule ... (Bad host address)" in QEMU 11.1.3. (Through `ssh -L`, forwards still listen on
+  `127.0.0.1` only.)
 - **QNX's `netstat -an -f inet`** prints `tcp4` and `*.8080` for a listener on any address,
   `127.0.0.1.9090` for a loopback one; `add` parses that.
 - **`vm_forward_port`** had no caller but its own test in `tests/run-host.sh`; it is removed.
 - **JSON**, in addition to the design's: `add` has `already` (the same forward added again is a
-  no-op that says so) and `warnings`; `list` and `rm` have `warnings` (a VM started by an older
-  qnx-mac); `list`'s `vm` is `stopped`, `starting`, `running` or `stopping`; a removed forward's
-  `state` is `removed`. A rule QEMU has but the list doesn't is `extra`; a saved forward QEMU lacks
-  while the VM runs is `failed` with the reason from the last `vm start`, or "QEMU doesn't have this
-  forward ... add it again".
-- **Ports**: `add` checks a port on the Mac with `lsof` (any listener on the same address or on all
-  addresses, which would take the forward's connections, is the holder) and a bind as QEMU does
-  (`SO_REUSEADDR`), before asking QEMU, at `add` and at `vm start`. A port below 1024 is refused by
-  macOS with "Permission denied", which `add` reports as such.
+  no-op that says so; `--host-port 0` too, since the audit found two identical MCP calls with
+  `host_port: 0` made two forwards) and `warnings`; `list` and `rm` have `warnings` (under `ssh -L`,
+  a line of the saved list that was ignored); `list`'s `vm` is `stopped`, `starting`, `running` or
+  `stopping`; a removed forward's `state` is `removed`; a failure has `warnings` too. `extra` is,
+  under `ssh -L`, a forward the master has that isn't saved and whose cancel failed; a saved
+  forward that isn't open while the VM runs is `failed` with the reason.
+- **Ports**: `add` checks a port on the Mac against every listener on `127.0.0.1` or on all
+  addresses, then with a bind. *First with `lsof`, which without root doesn't show other users'
+  listeners (audit finding F); now with `netstat -anv -p tcp` as well, which shows every user's, with
+  its pid and command, where macOS lets it (see above; there, lsof and the bind are what is left). A
+  bind with `SO_REUSEADDR` succeeds beside another listener on `*`, and ssh binds that way, so only
+  netstat catches another user's listener on `*`.* A port below 1024 is refused by macOS with
+  "Permission denied", which `add` reports as such.
+- **The saved list** is read strictly: a line with another address (`0.0.0.0`), protocol or a bad
+  port is ignored with a warning and never applied.
 
 ## Sources and labels
 
@@ -190,6 +311,10 @@ So UDP forwarding needs `restrict=off`, which also opens the Mac and the interne
 | QEMU command line | unchanged | needs a QMP socket (`-qmp unix:...`) |
 | Image fingerprint | unchanged | unchanged (QEMU options aren't part of it) |
 | QNX side | `sshd` with `AllowTcpForwarding=local` (today's) | nothing |
+| Connections opened at the same moment | all answered (audit and 2026-11-14, [above](#reversed-ssh--l-not-hostfwd-2026-11-14)) | refused or reset: backlog of one |
+
+*Decided first for `hostfwd`, then reversed for `ssh -L`, one master per VM rather than one ssh per
+forward ([above](#reversed-ssh--l-not-hostfwd-2026-11-14)). The original recommendation:*
 
 **Recommendation: `hostfwd` through a QMP socket** for TCP. It has no process to supervise, so a
 forward can't half-die, and its lifetime is exactly QEMU's. The one thing it can't do, reach a
@@ -253,16 +378,20 @@ qnx-mac vm forward rm [--json] <host port>... | --all
 
 - Before adding, `add` asks QNX who listens on the guest port (`netstat -an -f inet` over SSH, one
   round trip) and warns, without failing, when nothing does yet ("nothing listens on port 8080 on QNX
-  yet; the forward is ready for when something does") or when the listener is bound to `127.0.0.1`
-  only ("... listens on 127.0.0.1 only, which a forward can't reach: bind it to 0.0.0.0 (INADDR_ANY)").
-- ~~`--address`~~: dropped ([above](#what-implementation-changed)); a forward always listens on
+  yet; the forward is ready for when something does") or, under `ssh -L`, when the listener is bound
+  to an address a forward can't reach, such as `10.0.2.15` ("... a forward connects to 127.0.0.1 on
+  QNX, so bind the program to 0.0.0.0 (INADDR_ANY) or 127.0.0.1"). (With `hostfwd` it was a
+  listener on `127.0.0.1`.)
+- ~~`--address`~~: dropped ([above](#what-the-first-implementation-found)); a forward always listens on
   `127.0.0.1`.
-- `list` shows each forward and whether it is active (in QEMU now), waiting (VM not running) or failed
-  (the last `vm start` couldn't bind its port, with the reason).
-- `rm` takes host ports, as QEMU's `hostfwd_remove` does. `--all` removes every forward.
+- `list` shows each forward and whether it is active (open now), waiting (VM not running) or failed
+  (with the reason); with the VM running it first applies again what isn't open.
+- `rm` takes host ports. `--all` removes every forward.
 - The VM needn't be running for `add`, `list` or `rm`: they edit the saved list, and apply it when it is.
-- Exit status: 0; 1 when it couldn't (a taken port, a VM started by an older qnx-mac, a QMP error);
-  2 for a usage error, as the other `vm` commands.
+- Exit status: 0; 1 when it couldn't (a taken port, ssh refusing or not answering, an `rm` whose port
+  stayed open); 2 for a usage error, as the other `vm` commands. A VM started by an older qnx-mac
+  is no error: under `ssh -L` its forwards apply (under `hostfwd`, `add` saved the forward, exited 0
+  and warned to restart the VM).
 - `vm status` and `vm start` report the forwards ([JSON](#json-output)). `vm start` succeeds even if a
   forward fails, and says so on standard error: the VM is still useful.
 
@@ -274,15 +403,18 @@ Protocol: TCP only at first. A `--udp` flag comes with [decision 3](#decisions-f
   `8080` on the Mac and a bookmark keeps working across restarts.
 - A guest port below 1024 (HTTP on 80) has no same-numbered default: macOS refuses ports below 1024
   to an ordinary user even on `127.0.0.1` (binding `127.0.0.1:81` as uid 501: "Permission denied"
-  [tested]). qnx-mac then lets QEMU pick a free port (`:0`), reads it back from `info usernet`, prints
-  it, and saves it, so the next `vm start` asks for the same one.
+  [tested]). qnx-mac then picks a free port (under `hostfwd`, QEMU did), prints it, and saves it, so
+  the next `vm start` asks for the same one.
 - `--host-port <n>` names one; `--host-port 0` asks for any free one.
-- If the chosen port is taken, `add` fails and names the holder (`lsof -nP -iTCP:<port>
-  -sTCP:LISTEN`), suggesting `--host-port`. It never moves to another port by itself, which would
+- If the chosen port is taken, `add` fails and names the holder (from `netstat -anv -p tcp`, which
+  shows every user's listeners, and `lsof`), suggesting `--host-port`. It never moves to another port by itself, which would
   break whatever expected the first.
 - Two forwards can't share a host port. Two forwards may lead to the same guest port.
 
 ### Lifecycle
+
+*As built under `ssh -L`, the [reversal](#reversed-ssh--l-not-hostfwd-2026-11-14) gives the
+lifecycle; this table is the `hostfwd` design.*
 
 The saved list, `$QNX_MAC_HOME/vm/persistent/forwards`, is what the user asked for; QEMU's rules are
 what is active. One forward per line, `key=value` words like the state file:
@@ -319,7 +451,7 @@ There is no forwarding process, so "the forwarding process dying" can't happen w
 - `guest_listener`: the address the QNX listener is bound to (`0.0.0.0`, `127.0.0.1`, another), or
   null when nothing listens or the VM isn't running.
 - On failure: `{"ok":false,"error":"..."}` and exit 1, with `holder` (`{"pid":..,"command":".."}`) when
-  the port is taken by a process `lsof` names.
+  the port is taken by a process netstat names.
 
 `vm forward list --json`: `{"ok":true,"vm":"running","forwards":[<forward>...],"extra":[...]}`.
 `vm forward rm --json`: `{"ok":true,"removed":[<forward>...]}`; removing a port that isn't forwarded
@@ -328,7 +460,11 @@ is an error naming it.
 `vm start --json` and `vm status --json` gain `"forwards":[<forward>...]`, as they gained
 `serial_ports` (fields added, none renamed).
 
-### The QMP socket
+### The control socket
+
+*Under `ssh -L` this is the ssh master's control socket, `control/fwd.sock`, in the same mode-700
+`control/` directory, and there is no QMP socket ([reversal](#reversed-ssh--l-not-hostfwd-2026-11-14)).
+The `hostfwd` design:*
 
 - `vm_start_qemu` adds `-qmp unix:control/qmp.sock,server=on,wait=off`, relative to
   `$QNX_MAC_HOME/vm/persistent` like the serial sockets (macOS limits socket paths to 104 bytes; the
@@ -385,6 +521,11 @@ qnx-mac vm forward add --reverse [--guest-port <port>] <mac port>
 
 ## Implementation
 
+*As built: `libexec/qnx-mac/vm-forward.pl` keeps the saved list, starts and checks the ssh master,
+asks it for forwards and checks the Mac's listeners with `netstat -anv` and `lsof`; `bin/qnx-mac` passes it the
+VM's state and `vm_ssh_options`, runs `apply` in `vm start`, `stop` in `vm start` and `vm stop`, and
+`status` in `vm status`. `vm_forward_port` is removed (no caller). The `hostfwd` plan:*
+
 - `libexec/qnx-mac/vm-forward.pl`: the QMP client (Perl core modules: `IO::Socket::UNIX`,
   `JSON::PP`), the saved list, `add`/`list`/`rm`/`apply`, and the JSON. The spike's client, below,
   greets, sends `qmp_capabilities`, then one `human-monitor-command` per
@@ -410,6 +551,13 @@ for my $c (@ARGV) {
 ```
 
 ## Tests
+
+*As built: `tests/forward-host.sh` (140 checks) with `tests/fake-ssh-master`, a fake ssh master that
+really listens and relays and can be made to die, hang, refuse a forward or ignore a cancel;
+`tests/vm-tests.sh` on real QNX (servers on `0.0.0.0`, `127.0.0.1` and `10.0.2.15`; 32 connections
+opened together and 16 at once in 5 rounds; a long-lived connection; a killed master; `vm stop` and
+`vm start`; `rm`; QNX still unable to reach the Mac), whose EXIT trap removes the forwards it added;
+and the MCP tests. The `hostfwd` plan:*
 
 On the host, in `tests/run-host.sh` or a new `tests/forward-host.sh` [untested]:
 
@@ -455,6 +603,12 @@ MCP: the three tools against the fake qnx-mac, goldens from the real one, and on
 
 ## Risks
 
+*Under `ssh -L`:* the master is a process, which can die or hang; every command checks it and
+`list` restores it, and `vm status` says when it is gone. OpenSSH's control protocol has no request
+that lists a master's forwards, so qnx-mac records what it asked for and checks `netstat`. `ssh -O
+cancel` exits 0 for a forward the master doesn't have, so `rm` checks the port. *The `hostfwd`
+risks, as written:*
+
 - **`hostfwd_add` is an HMP command**, reached through `human-monitor-command`, whose output is text
   meant for people. A QEMU release could change the wording ("Could not set up host forwarding
   rule"); the helper should treat any non-empty `return` from `hostfwd_add` as a failure and quote
@@ -468,6 +622,9 @@ MCP: the three tools against the fake qnx-mac, goldens from the real one, and on
 ## Decisions for the owner
 
 1. **Mechanism:** QEMU `hostfwd` through a QMP socket (recommended), or SSH `-L` processes.
+   *Chosen first as recommended; reversed by the owner on 2026-11-14 for `ssh -L` through one master
+   per VM, after the audit's browser and parallel `curl` measurements
+   ([above](#reversed-ssh--l-not-hostfwd-2026-11-14)).*
 2. **Loopback-bound QNX services:** explain at `add` time (recommended), or also offer `--via ssh`.
 3. **UDP:** leave it out (recommended), or allow `restrict=off` as a `vm start --open-network`
    option that also opens the Mac and the internet to QNX.
@@ -477,9 +634,12 @@ MCP: the three tools against the fake qnx-mac, goldens from the real one, and on
 
 ## Not verified
 
-Settled by the implementation ([above](#what-implementation-changed)): the commands, list and JSON;
-many concurrent connections; a long-lived connection; IPv6 (unsupported); `--address` (dropped). The
-list as it stood before:
+Settled by the implementation ([above](#what-the-first-implementation-found)) and the reversal
+([above](#reversed-ssh--l-not-hostfwd-2026-11-14)): the commands, list and JSON; many connections
+at once (through `ssh -L`, with a real browser); a long-lived connection; bulk throughput; IPv6
+(unsupported); `--address` (dropped). Still not tried: a connection from another machine (none was
+reachable, and nothing opens a forward to one), and another user's listener on the Mac (simulated in
+`forward-host.sh` by adding a line to netstat's output). The list as it stood before:
 
 - The design's commands, the saved list and the JSON: designed, not built.
 - WebSocket: not tried; it is TCP, as HTTP is, and both mechanisms carry any TCP.

@@ -32,8 +32,8 @@ runs QNX.
 | `libexec/qnx-mac/cargo-summary.pl` | Builds `qnx-mac cargo --json`'s result from cargo's messages and the runner's results |
 | `tests/rust/` | The Rust project `tests/cargo.sh`, `target-tests.sh` and `debug-tests.sh` build with `qnx-mac cargo` |
 | `libexec/qnx-mac/serial-bridge.pl` | `qnx-mac vm serial` and `qnx-mac serial`: the commands, and the helper that bridges a Mac serial device to a VM port, records, or replays; `SerialDevice.pm` opens a device (TIOCEXCL, termios, IOSSIOSPEED, the reset sequence), `Pcapng.pm` writes and reads recordings |
-| `tests/fake-serial-qemu`, `tests/fake-serial-device` | For the serial and forward tests: a QEMU that serves the ports' sockets and plays the guest, and serves QMP with forwards that really listen and relay TCP; and a board made of a pseudo-terminal that can be unplugged |
-| `libexec/qnx-mac/vm-forward.pl` | `qnx-mac vm forward`: the saved list of forwards, the QMP client that adds and removes QEMU's `hostfwd` rules, the port checks on the Mac (`lsof`, a bind) and the listener check on QNX (`netstat` over SSH); `vm start` and `vm status` run its `apply` and `status` |
+| `tests/fake-serial-qemu`, `tests/fake-serial-device`, `tests/fake-ssh-master` | For the serial and forward tests: a QEMU that serves the ports' sockets and plays the guest; a board made of a pseudo-terminal that can be unplugged; and an ssh connection master whose forwards really listen and relay TCP, and which can die, hang or refuse |
+| `libexec/qnx-mac/vm-forward.pl` | `qnx-mac vm forward`: the saved list of forwards, the VM's ssh connection master that carries them (`ssh -O forward`/`cancel` of `-L 127.0.0.1:<port>:127.0.0.1:<guest port>`), the port checks on the Mac (`netstat -anv`, `lsof`, a bind) and the listener check on QNX (`netstat` over SSH); `vm start`, `vm stop` and `vm status` run its `apply`, `stop` and `status` |
 | `libexec/qnx-mac/CoreStore.pm` | The core store (`QNX_MAC_CORE_STORE`, by default `$QNX_MAC_HOME/cores`): adding a crash's core with copies of its binaries and `info.json`, retention, ids and prefixes; shared by both `run` back ends and `core-store.pl` |
 | `libexec/qnx-mac/core-store.pl` | `qnx-mac core`'s work: list, rm, export, pull's add, and show, which reads GDB/MI from `qnx-mac debug --interpreter mi2` |
 | `libexec/qnx-mac/trace-json.pl` | `qnx-mac trace`'s converter: reads what `traceprinter` prints and writes the Chrome Trace Event Format (JSON) for ui.perfetto.dev, and the summary for `--json`; `tests/trace/traceprinter.txt` is its hand-written fixture |
@@ -110,7 +110,7 @@ perl -c tests/vscode-dap.pl
 /bin/bash tests/mcp-cli.sh       # qnx-mac mcp build, serve and install, with a fake cargo
 /bin/bash tests/mcp-golden.sh    # qnx-mac's JSON for the MCP server: fails if mcp/tests/golden changed; needs LLVM and the target files
 /bin/bash tests/serial-host.sh   # vm serial, recording and replay with a fake QEMU and fake boards; a few minutes
-/bin/bash tests/forward-host.sh  # vm forward with a fake QEMU that serves QMP and relays TCP; needs curl
+/bin/bash tests/forward-host.sh  # vm forward with a fake ssh master that relays TCP; needs curl; a minute and a half
 ```
 
 These need the installed SDP (`bin/qnx-mac doctor` shows all `ok`). Run them when you change the
@@ -198,15 +198,21 @@ bug gets a case in the matching test script. Check that the case fails without t
 - `qnx-mac vm forward`'s saved list is `$QNX_MAC_HOME/vm/persistent/forwards`, one forward per line
   of `key=value` words (`proto=tcp address=127.0.0.1 host_port=N guest_port=N created=<epoch>`),
   replaced atomically under `forwards.lock`; it outlives the VM, and `vm start` applies it after SSH
-  answers. A forward always listens on `127.0.0.1`: QNX in the VM has no default route, so no other
-  address could be answered, and there is no option to open one. QEMU's QMP socket is
-  `control/qmp.sock`, relative to `$QNX_MAC_HOME/vm/persistent` like the serial sockets, in a
-  `control/` directory of mode 700 that each `vm start` makes anew and `vm stop` removes: the socket
-  can stop the VM and read its memory. QMP serves one client, so `vm-forward.pl` holds
-  `control/qmp.lock` while it talks. `-monitor none` and `restrict=on` stay (UDP forwarding and a way
-  from QNX to the Mac would need `restrict=off`, which the owner declined). `hostfwd_add` reports a
-  failure only as text, so any text is one. `vm forward` exits 0, 1 when it couldn't, 2 for a usage
-  error; its `--json`, and `forwards` in `vm start` and `vm status`, are interfaces like `run --json`.
+  answers; a line that isn't one qnx-mac writes (another address, say) is ignored, never applied.
+  The VM's sshd carries the forwards (the owner chose `ssh -L` over QEMU's `hostfwd`, whose backlog
+  of one broke browser page loads; docs/design/forward.md): one ssh master per VM, with
+  `vm_ssh_options` (never the user's `~/.ssh/config`), its control socket `control/fwd.sock` relative
+  to `$QNX_MAC_HOME/vm/persistent` like the serial sockets, in a `control/` directory of mode 700
+  that each `vm start` makes anew and `vm stop` removes: the socket gives root on QNX. A forward
+  always binds `127.0.0.1` on the Mac, given explicitly (never an empty or `*` address, and
+  `GatewayPorts=no`): that bind is the safeguard, and there is no option to open one to the network.
+  Every ssh call has a time limit, and every path of `vm forward --json` ends in one JSON object; a
+  forward is `active` only when `lsof -p` shows the master listening on its port (netstat can show a
+  process no sockets at all: it did under the MCP end-to-end test), and `rm` checks that the port
+  closed. There is no QMP socket. `-monitor none` and `restrict=on` stay (UDP
+  forwarding and a way from QNX to the Mac would need `restrict=off`, which the owner declined).
+  `vm forward` exits 0, 1 when it couldn't, 2 for a usage error; its `--json`, and `forwards` in `vm
+  start` and `vm status`, are interfaces like `run --json`.
 - A crash's core file is the user's data, and holds the process's memory: it goes only to the store,
   `QNX_MAC_CORE_STORE` (`$QNX_MAC_HOME/cores`; mode 700, outside every project), never into a
   repository, a log or a test's output. Tests never write to the user's core store: each one that can

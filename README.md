@@ -967,7 +967,8 @@ adds before each `\n` is removed, so a program's own `\r` stays in both. What st
 
 A QNX program in the persistent VM that serves TCP (an HTTP server, a WebSocket, your own protocol)
 can be reached from the Mac through a port forward: a port on the Mac's `127.0.0.1` that leads to a
-port on QNX. QEMU does the forwarding itself, so there is no process to keep alive.
+port on QNX. The VM's own SSH carries the forwards: one ssh connection per VM, started when a forward
+needs it, with each forward added to it and removed from it.
 
 ```sh
 qnx-mac vm forward add 8080              # 127.0.0.1:8080 on the Mac -> port 8080 on QNX
@@ -978,36 +979,37 @@ qnx-mac vm forward list [--json]         # each forward: active, waiting or fail
 qnx-mac vm forward rm 8080               # by the port on the Mac; or rm --all
 ```
 
-- **Bind to `0.0.0.0` on QNX.** QEMU delivers a forwarded connection to QNX's network address
-  (`10.0.2.15`), so a server bound to `127.0.0.1` on QNX can't be reached. `add` asks QNX who
-  listens on the port and warns when the program listens on `127.0.0.1` only, or when nothing listens
-  yet (the forward is ready for when something does). Bind with `INADDR_ANY`, as a server meant to
-  be reached from outside would on any system.
+- **Where the program listens on QNX.** A forward connects to `127.0.0.1` on QNX, so a server bound
+  to `0.0.0.0` (`INADDR_ANY`) or to `127.0.0.1` is reached; one bound to QNX's network address
+  (`10.0.2.15`) only is not. `add` asks QNX who listens on the port and warns about that case, and
+  when nothing listens yet (the forward is ready for when something does). In C,
+  `addr.sin_addr.s_addr = htonl(INADDR_ANY)`; in Rust, `TcpListener::bind("0.0.0.0:8080")`.
 - **The port on the Mac** is the guest port's number by default, so a bookmark keeps working. A
   guest port below 1024 gets a free port instead, since macOS doesn't let an ordinary user listen on
   those; it is saved and asked for again at every `vm start`. A port that something else on the Mac
-  listens on is refused, naming the process (`holder` with `--json`), and qnx-mac never moves to
-  another port by itself.
+  listens on is refused, naming the process (other users' too, as far as `netstat -anv` shows them)
+  (`holder` with `--json`), and qnx-mac never moves to another port by itself. Adding the same
+  forward again, `--host-port 0` included, is a no-op that says `already`.
 - **Lifecycle.** `add` works with the VM stopped too: forwards are saved in
   `$QNX_MAC_HOME/vm/persistent/forwards` and applied at every `vm start` until removed. `vm stop`,
   or QEMU dying, closes their ports on the Mac at once and keeps the list. If a forward's port is
-  taken when the VM starts, that forward is `failed` with the reason and `vm start` still succeeds;
-  `vm forward add` it again once the port is free. `vm start --json` and `vm status --json` list
-  them in `forwards`. `rm` closes the port at once; connections already open stay open until they
-  end. A VM started by an older qnx-mac has no control socket: `add` saves the forward and says to
-  restart the VM.
-- **What it isn't.** TCP only: forwarded UDP gets no replies while QEMU isolates the VM. Always on
-  `127.0.0.1`: QNX in the VM has no route back to any other address, so a connection from another
-  machine, or from the Mac's own network address, would never be answered. And QNX programs still
-  can't reach the Mac.
-- **Connections at once.** Many connections can be open together (24 open at once and a 65-second
-  idle connection were tested), but QEMU listens with a backlog of one, so connections opened at the
-  very same instant can be refused or reset: a client that opens several at once, as a browser does,
-  may see one fail and should retry it.
+  taken when the VM starts, that forward is `failed` with the reason and `vm start` still succeeds.
+  If the ssh connection ends while the VM runs (killed, or the VM's SSH stopped answering for 30
+  seconds), `vm status` shows the forwards `failed`, and the next `vm forward` command, `list`
+  included, opens a new connection and applies them again; so does `list` for a port that has come
+  free. `vm start --json` and `vm status --json` list them in `forwards`. `rm` closes the port and
+  checks that it did; connections already open through it stay open until they end. A VM started
+  by an older qnx-mac works as it is: only its SSH is needed.
+- **What it isn't.** TCP only, and always on the Mac's `127.0.0.1`, so that only programs on this
+  Mac can reach it: there is no option to open a forward to the network. QNX programs still can't
+  reach the Mac.
+- **Many connections.** Connections opened at the same instant all get through: a browser loading a
+  page with its assets, 64 connections opened together, 16 at once in each of 10 rounds, and an
+  idle connection of 130 seconds were measured with no failure, at about 22 MB/s for a 100 MB
+  download (docs/design/forward.md has the numbers).
 
-QEMU's control socket, through which qnx-mac adds and removes the forwards, is
-`$QNX_MAC_HOME/vm/persistent/control/qmp.sock`, in a directory only you can open: it can stop the VM
-and read its memory.
+The ssh connection's control socket is `$QNX_MAC_HOME/vm/persistent/control/fwd.sock`, in a
+directory only you can open: whoever can connect to it can use the VM's SSH as root.
 
 ### Serial devices
 
@@ -1110,7 +1112,8 @@ SSH is forwarded on a free port on `127.0.0.1` only, never on other interfaces, 
 qnx-mac generates under `$QNX_MAC_HOME/vm/persistent` (mode 600) and a known-hosts file of its own, so
 your `~/.ssh` is neither read nor changed. The VM's `sshd` lets in only `root` with that key: password
 and keyboard-interactive logins are off, since anyone on the Mac can reach the port and the image's
-`qnxuser` account has a known password. Local port forwarding stays on, for `qnx-mac debug`.
+`qnxuser` account has a known password. Local port forwarding stays on, for `qnx-mac debug` and
+`qnx-mac vm forward`.
 `sshd-auth`, which the SDP's `sshd` needs and `mkqnximage` leaves out, is added from your SDP when the
 image is built.
 
@@ -1324,14 +1327,17 @@ so that `list` in a std frame shows its lines.
   a busy `tracelogger`, a hung program, a 15-second trace and Ctrl-C. `tests/vm-tests.sh` tests the persistent VM on
   real QNX: deploy, statuses, timeouts, concurrent runs, shared libraries, `vm shell` and recovery
   after `kill -9`.
-- `tests/forward-host.sh` tests `qnx-mac vm forward` on the Mac with a fake QEMU that serves the QMP
-  socket and really listens and relays for each forward, so that `curl` through a forward works with
-  no QNX: add, list and rm with the VM running and stopped, the saved list, a taken port and its
-  holder, ports below 1024, warnings from QNX's `netstat`, rules QEMU has that weren't saved, `vm
-  start` with a taken port, a killed QEMU, a VM with no control socket, a second QMP client, and the
-  control directory's mode. `tests/vm-tests.sh` serves HTTP from QNX and fetches it from the Mac:
-  24 connections at once, a long-lived connection, the warning for a server on QNX's `127.0.0.1`,
-  `vm stop` and `vm start`, `rm`, and QNX still unable to reach the Mac.
+- `tests/forward-host.sh` tests `qnx-mac vm forward` on the Mac with a fake ssh master
+  (`tests/fake-ssh-master`) that really listens and relays for each forward, so that `curl` through a
+  forward works with no QNX: add, list and rm with the VM running and stopped, the saved list (and a
+  line in it on another address, never applied), a taken port and its holder (another user's on any
+  address too), ports below 1024, warnings from QNX's `netstat`, the master's options, a master
+  killed, dying in the middle of an add or not answering, ssh refusing a forward, netstat showing no
+  sockets or failing, lsof failing, an `rm` whose port stays open, six adds at once, `vm start` with
+  a taken port, a killed QEMU, a VM started by an older qnx-mac, and the control directory's mode. `tests/vm-tests.sh` serves HTTP from QNX and fetches it
+  from the Mac: 32 connections opened at once, 16 at once in 5 rounds, a long-lived connection,
+  servers on QNX's `127.0.0.1` and `10.0.2.15`, a killed master, `vm stop` and `vm start`, `rm`, and
+  QNX still unable to reach the Mac; when interrupted, it removes the forwards it added.
 - `tests/serial-host.sh` tests the serial ports, the bridge, recording and replay on the Mac with a
   fake QEMU that plays the guest and fake boards made of pseudo-terminals: the QEMU command line,
   locks, unplugging, overruns, stale files, a socket path over macOS's 104 bytes, the pcapng files
