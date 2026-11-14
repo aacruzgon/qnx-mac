@@ -1,0 +1,5 @@
+{
+   "error" : "unknown trace option: --bogus",
+   "exit_code" : 126,
+   "ok" : false
+}

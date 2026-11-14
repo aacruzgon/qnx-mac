@@ -360,7 +360,7 @@ impl Server {
             .list()
             .into_iter()
             .filter(|view| {
-                view.kind == JobKind::Run
+                matches!(view.kind, JobKind::Run | JobKind::Trace)
                     && view.slot == Slot::Persistent
                     && view.state == JobState::Running
             })

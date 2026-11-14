@@ -15,6 +15,7 @@ pub mod project;
 pub mod run;
 pub mod serial;
 pub mod setup;
+pub mod trace;
 pub mod vm;
 
 use schemars::JsonSchema;
@@ -68,7 +69,8 @@ pub fn in_range(name: &'static str, value: u64, min: u64, max: u64) -> Result<u6
 pub struct JobReply<R> {
     /// The job's id: pass it to `qnx_job_wait` while `state` is `running`, or to `qnx_job_cancel`.
     pub job: JobId,
-    /// What the job does: `run`, `build`, `vm_start`, `cargo_build`, `cargo_test` or `serial_record`.
+    /// What the job does: `run`, `build`, `vm_start`, `cargo_build`, `cargo_test`, `serial_record`
+    /// or `trace`.
     pub kind: JobKind,
     /// `running` (call `qnx_job_wait`), `finished` or `cancelled`.
     pub state: JobState,

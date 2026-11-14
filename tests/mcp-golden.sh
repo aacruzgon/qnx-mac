@@ -1,6 +1,6 @@
 #!/bin/bash
 # Writes mcp/tests/golden/: the JSON that the real bin/qnx-mac prints with --json for doctor, build,
-# run, cargo, vm, serial and new, which the MCP server's Rust types parse (docs/rust-style.md, rule 30; mcp/tests/golden.rs
+# run, trace, cargo, vm, serial and new, which the MCP server's Rust types parse (docs/rust-style.md, rule 30; mcp/tests/golden.rs
 # checks that they keep every field). Like tests/cli.sh and tests/run-host.sh, it runs qnx-mac with
 # fake docker, QEMU, ssh and scp, so nothing boots; the build cases and the program the run cases
 # use need LLVM and the target files. Values that differ between runs and Macs (times, process ids,
@@ -37,7 +37,7 @@ write() {
     my $json = JSON::PP->new->utf8->canonical->pretty;
     my $value = $json->decode(<STDIN>);
     my %fixed = (seconds => 1.5, boot_seconds => 1.5, run_seconds => 0.5, deploy_seconds => 0.25,
-                 pid => 4242, ssh_port => 2222, bytes => 9999, bytes_total => 19999);
+                 pid => 4242, ssh_port => 2222, bytes => 9999, bytes_total => 19999, bytes_json => 29999);
     # Values that depend on timing even when they are 0, and times of day.
     my %always = (build_id => "0123456789abcdef0123456789abcdef", created_epoch => 1767225600,
                   created => "2026-01-01T00:00:00+0000", late_ms_max => 1.25, stalled_seconds => 0.5, attached_at => "2026-01-01T00:00:00Z",
@@ -129,6 +129,13 @@ if [[ "$*" == *"coreinfo -l"* ]]; then
   exit 0
 fi
 [[ "$*" != *gdb-session.sh* ]] || exec perl "$FAKE_DIR/fake-gdb-mi"
+# qnx-mac trace's decode: traceprinter's output is tests/trace/traceprinter.txt, whose program (pid
+# 8200) becomes the traced fake program, so that the summary describes it.
+if [[ "$*" == *traceprinter* ]]; then
+  dir="${*: -1}"
+  sed "s/pid:8200/pid:$(cat "$FAKE_DIR/fake-prog-pid" 2>/dev/null || echo 8200)/g" "$FAKE_TRACE_FIXTURE" > "$dir/trace.txt"
+  exit 0
+fi
 sleep "${FAKE_DOCKER_SLEEP:-0}"
 status="${FAKE_DOCKER_STATUS:-0}"
 if [[ "$status" == 0 && "$*" == *mkqnximage* ]]; then
@@ -201,6 +208,7 @@ case "$remote" in
 esac
 remote="${remote//\/tmp\/qnx-mac-/$FAKE_DIR/remote/qnx-mac-}"
 remote="${remote//\/data\/var\/dumper/$FAKE_DIR/dumper}"
+remote="${remote//\/dev\/shmem\//$FAKE_DIR/shmem/}"
 exec perl -MPOSIX -e 'POSIX::setsid(); exec "/bin/sh", "-c", $ARGV[0]' "$remote"
 EOF
 cat > "$tmp/bin/scp" <<'EOF'
@@ -237,6 +245,7 @@ case "${FAKE_PROG:-exit:0}" in
   streams) echo "to stdout"; echo "to stderr" >&2; exit 3 ;;
   bytes) printf 'a\377\001b\n' ;;
   sleep) echo "$$" > "$FAKE_DIR/fake-prog-pid"; echo waiting; sleep 120 ;;
+  traced) echo "$$" > "$FAKE_DIR/fake-prog-pid"; echo "traced"; sleep 0.5 ;;
   cwd) pwd ;;
   libpath) printf '%s\n%s\n' "$PWD" "$LD_LIBRARY_PATH" ;;
   lines) for ((i = 1; i <= 400; i++)); do echo "line $i"; done ;;
@@ -262,7 +271,25 @@ while (my $line = <STDIN>) {
     }
 }
 EOF
-chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog"
+# QNX's tracelogger, for qnx-mac trace (as in tests/run-host.sh): writes a header to its -f file,
+# and the rest when SIGINT stops it or -s runs out; FAKE_TRACELOGGER=busy fails as QNX does when
+# another one runs.
+cat > "$tmp/bin/tracelogger" <<'EOF'
+#!/bin/bash
+file="" seconds=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in -f) file="$2"; shift ;; -s) seconds="$2"; shift ;; esac
+  shift
+done
+[[ "${FAKE_TRACELOGGER:-record}" != busy ]] || { echo "tracelogger: tracelog_acquire: Resource busy" >&2; exit 255; }
+printf 'KEV header' > "$file"
+trap 'printf ", then events" >> "$file"; exit 0' INT
+if [[ -n "$seconds" ]]; then sleep "$seconds"; printf ', then events' >> "$file"; exit 0; fi
+while :; do sleep 0.05 & wait $!; done
+EOF
+chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog" "$tmp/bin/tracelogger"
+mkdir -p "$tmp/shmem"
+export FAKE_TRACE_FIXTURE="$root/tests/trace/traceprinter.txt"
 
 mkdir -p "$tmp/remote" "$tmp/sysroot"
 echo target > "$tmp/sysroot/libc.so"
@@ -337,6 +364,20 @@ qm core show --json nosuch
 write core-refused "$tmp/out"
 qm core rm --json latest
 write core-rm "$tmp/out"
+# qnx-mac trace: a program, the whole system, a timeout (which still gives the trace), refusals.
+rm -f "$tmp/fake-prog-pid"
+FAKE_PROG=traced qm trace --json -o "$tmp/trace.json" "$tmp/prog" one
+write trace-program "$tmp/out"
+rm -f "$tmp/fake-prog-pid"
+qm trace --json --seconds 0.5 -o "$tmp/system.json"
+write trace-system "$tmp/out"
+rm -f "$tmp/fake-prog-pid"
+FAKE_PROG="sleep" qm trace --json --timeout 2 -o "$tmp/timeout.json" "$tmp/prog"
+write trace-timeout "$tmp/out"
+FAKE_TRACELOGGER=busy qm trace --json -o "$tmp/busy.json" "$tmp/prog"
+write trace-refused-busy "$tmp/out"
+qm trace --json --bogus "$tmp/prog"
+write trace-refused "$tmp/out"
 rm -f "$tmp/fake-prog-pid"
 FAKE_PROG="sleep" interrupted INT run-persistent-interrupted "$tmp/fake-prog-pid" run --json "$tmp/prog"
 rm -f "$tmp/fake-prog-pid"

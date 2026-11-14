@@ -259,6 +259,49 @@ async fn on_real_qnx() {
         "{env_run}"
     );
 
+    // A trace of tests/trace-probe.c: the summary, then the high thread's states from the file.
+    let built = server
+        .call(
+            "qnx_build",
+            json!({"args": ["tests/trace-probe.c", "-std=gnu17", "-g", "-O1", "-o", "build/mcp-e2e/trace-probe"]}),
+        )
+        .await;
+    assert_eq!(content(&built)["result"]["ok"], true, "{}", text(&built));
+    let traced = server
+        .call("qnx_trace", json!({"program": "build/mcp-e2e/trace-probe"}))
+        .await;
+    let traced = finish_job(&server, content(&traced)).await;
+    let trace = &traced["result"]["trace"];
+    assert_eq!(traced["result"]["exit_code"], 0, "{traced}");
+    assert_eq!(trace["timing"], "emulated", "{traced}");
+    let high = trace["process"]["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|thread| thread["name"] == "high-30")
+        .unwrap_or_else(|| panic!("no high-30 thread: {traced}"));
+    assert_eq!(high["longest_blocked"]["state"], "MUTEX", "{traced}");
+    let path = trace["path"].as_str().unwrap().to_owned();
+    assert!(
+        path.ends_with("build/mcp-e2e/trace-probe-trace.json"),
+        "{traced}"
+    );
+    let states = server
+        .call(
+            "qnx_trace_query",
+            json!({"trace": path, "pid": trace["process"]["pid"], "tid": high["tid"], "kinds": ["state"]}),
+        )
+        .await;
+    assert!(
+        content(&states)["slices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|slice| slice["name"] == "MUTEX 30"),
+        "{}",
+        text(&states)
+    );
+
     // Rust: tests/rust built for QNX, run, and tested through qnx-mac cargo's runner in the VM.
     let built = server
         .call("qnx_cargo_build", json!({"cwd": "tests/rust"}))

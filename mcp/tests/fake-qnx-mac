@@ -1,5 +1,5 @@
 #!/usr/bin/perl
-# A stand-in for bin/qnx-mac in the MCP server's tests: doctor, vm, build, run, cargo, debug, new and mcp serve,
+# A stand-in for bin/qnx-mac in the MCP server's tests: doctor, vm, build, run, trace, cargo, debug, new and mcp serve,
 # each printing what the real script prints with --json, so the server can be tested without QNX,
 # docker or QEMU. debug --interpreter mi2 answers GDB/MI as GDB does through qnx-mac's
 # debug-input.pl, from a script of a two-thread program (tests/debug/threads.cpp).
@@ -15,6 +15,7 @@
 #                                run's program exits n, sleeps s seconds, prints n bytes, or
 #                                qnx-mac fails with 125 or 126 (default exit:0)
 #   FAKE_SHELL_STATUS=<n>        vm shell's command exits n
+#   FAKE_TRACE=busy              trace is refused, as when another tracelogger runs in the VM
 #   FAKE_CARGO=ok|error|refuse|testfail|big
 #                                cargo builds, fails to compile (101), is refused by qnx-mac (126),
 #                                has a failing test (101), or prints 100,000 bytes from a test
@@ -295,6 +296,43 @@ if ($command eq 'run') {
     $result{output} = $result{stdout};
     print $json->encode(\%result), "\n";
     exit $result{exit_code};
+}
+
+if ($command eq 'trace') {
+    # qnx-mac trace --json [options] [<program> args...]: the real converter on qnx-mac's
+    # hand-written traceprinter fixture (tests/trace/traceprinter.txt), whose program is pid 8200.
+    # FAKE_TRACE=busy refuses as when another tracelogger runs in the VM.
+    my ($max, $output, $seconds);
+    while (@ARGV && $ARGV[0] =~ /^--/) {
+        my $option = shift(@ARGV);
+        if ($option eq '--max-output') { $max = shift(@ARGV) }
+        elsif ($option eq '--output') { $output = shift(@ARGV) }
+        elsif ($option eq '--seconds') { $seconds = shift(@ARGV) }
+        elsif ($option =~ /^--(?:timeout|max-mb|file|env)$/) { shift(@ARGV) }
+    }
+    my ($program, @args) = @ARGV;
+    if (!vm_running()) {
+        print $json->encode({ ok => JSON::PP::false, exit_code => 126,
+            error => 'start the persistent VM first: qnx-mac vm start (qnx-mac trace records in the persistent VM only)' }), "\n";
+        exit 126;
+    }
+    my %run = (ok => JSON::PP::true, exit_code => 0, signal => undef, signal_source => undef, vm => 'persistent',
+        boot_seconds => 0.0, run_seconds => 0.2, deploy_seconds => 0.5, core => undef);
+    if (($ENV{FAKE_TRACE} // '') eq 'busy') {
+        print $json->encode({ %run, ok => JSON::PP::false, exit_code => 126, run_seconds => undef, output => '', stdout => '',
+            stderr => '', trace => undef, error => 'tracelogger is already running in the VM (only one trace can be recorded at a time)' }), "\n";
+        exit 126;
+    }
+    my $repo = ($ENV{FAKE_GOLDEN} // ((Cwd::abs_path(__FILE__) =~ s{/[^/]+$}{}r) . "/golden")) . '/../../..';
+    my $summary = "$dir/trace-summary.json";
+    system($^X, "$repo/libexec/qnx-mac/trace-json.pl", '--output', $output, '--path', $output, '--summary', $summary,
+        (defined $program ? ('--pid', 8200) : ()), "$repo/tests/trace/traceprinter.txt") == 0
+        or die "fake-qnx-mac: trace-json.pl failed\n";
+    open(my $fh, '<', $summary) or die "fake-qnx-mac: $summary: $!\n";
+    my $trace = $json->decode(do { local $/; <$fh> });
+    my $stdout = defined $program ? "hello from QNX\n" . join('', map { "[$_]\n" } @args) : '';
+    print $json->encode({ %run, output => $stdout, stdout => $stdout, stderr => '', trace => $trace }), "\n";
+    exit 0;
 }
 
 if ($command eq 'cargo') {

@@ -42,6 +42,8 @@ pub enum JobKind {
     CargoTest,
     /// `qnx-mac serial record`.
     SerialRecord,
+    /// `qnx-mac trace`.
+    Trace,
 }
 
 /// Where a job is in its life.
@@ -69,6 +71,8 @@ pub enum JobReport {
     Cargo(CargoReport),
     /// A serial recording's result.
     SerialRecord(crate::serial::SerialReply<crate::serial::SerialRecorded>),
+    /// A trace's result.
+    Trace(Box<crate::trace::TraceReport>),
 }
 
 /// Why a job has no report.
@@ -703,6 +707,9 @@ async fn run(
         JobKind::CargoBuild | JobKind::CargoTest => cli::parse("cargo", line).map(JobReport::Cargo),
         JobKind::SerialRecord => {
             crate::serial::parse("serial record", line).map(JobReport::SerialRecord)
+        }
+        JobKind::Trace => {
+            cli::parse("trace", line).map(|report| JobReport::Trace(Box::new(report)))
         }
     };
     let report = parsed.map_err(|error| match error {

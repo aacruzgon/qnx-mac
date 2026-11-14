@@ -1,0 +1,178 @@
+{
+   "boot_seconds" : 0,
+   "core" : null,
+   "deploy_seconds" : 0.25,
+   "error" : "the program didn't finish within 2s",
+   "exit_code" : 124,
+   "ok" : false,
+   "output" : "waiting",
+   "run_seconds" : 0.5,
+   "signal" : null,
+   "signal_source" : null,
+   "stderr" : "",
+   "stdout" : "waiting",
+   "trace" : {
+      "bytes_json" : 29999,
+      "bytes_kev" : 23,
+      "cpus" : 2,
+      "cycles_per_second" : 1000000,
+      "error" : null,
+      "events" : 110,
+      "interrupts" : true,
+      "kernel_calls" : true,
+      "kev_path" : null,
+      "mode" : "wide",
+      "path" : "/tmp/qnx-mac-golden/timeout.json",
+      "process" : {
+         "messages_sent" : 1,
+         "name" : "probe",
+         "pid" : 4242,
+         "pulses_received" : 1,
+         "threads" : [
+            {
+               "longest_blocked" : {
+                  "seconds" : 1.5,
+                  "state" : "READY"
+               },
+               "name" : "main",
+               "priorities" : [
+                  10
+               ],
+               "seconds" : {
+                  "READY" : 0.000321,
+                  "REPLY" : 0.000125,
+                  "RUNNING" : 0.001344,
+                  "SEND" : 2e-06
+               },
+               "tid" : 1
+            },
+            {
+               "longest_blocked" : {
+                  "seconds" : 1.5,
+                  "state" : "READY"
+               },
+               "name" : "low-10",
+               "priorities" : [
+                  10,
+                  30
+               ],
+               "seconds" : {
+                  "READY" : 1.5e-05,
+                  "RUNNING" : 0.001296
+               },
+               "tid" : 2
+            },
+            {
+               "longest_blocked" : {
+                  "seconds" : 1.5,
+                  "state" : "MUTEX"
+               },
+               "name" : "high-30",
+               "priorities" : [
+                  30
+               ],
+               "seconds" : {
+                  "MUTEX" : 0.000769,
+                  "READY" : 5e-06,
+                  "RUNNING" : 0.000265
+               },
+               "tid" : 3
+            },
+            {
+               "longest_blocked" : {
+                  "seconds" : 1.5,
+                  "state" : "NANOSLEEP"
+               },
+               "name" : "shortlived",
+               "priorities" : [
+                  10,
+                  15
+               ],
+               "seconds" : {
+                  "NANOSLEEP" : 5.8e-05,
+                  "READY" : 1e-06,
+                  "RUNNING" : 1.8e-05
+               },
+               "tid" : 3
+            },
+            {
+               "longest_blocked" : {
+                  "seconds" : 1.5,
+                  "state" : "RECEIVE"
+               },
+               "name" : "server-25",
+               "priorities" : [
+                  25
+               ],
+               "seconds" : {
+                  "READY" : 2e-06,
+                  "RECEIVE" : 0.001442,
+                  "RUNNING" : 1.2e-05
+               },
+               "tid" : 4
+            }
+         ]
+      },
+      "seconds" : 1.5,
+      "timing" : "emulated",
+      "tracelogger_error" : null,
+      "truncated" : false,
+      "truncated_by" : null,
+      "unparsed_lines" : 2,
+      "user_events" : [
+         {
+            "code" : 0,
+            "pid" : 4242,
+            "seconds" : 1.5,
+            "text" : "probe: start",
+            "tid" : 1,
+            "values" : [
+               1651470960,
+               1931491941,
+               1953653108
+            ]
+         },
+         {
+            "code" : 1,
+            "pid" : 4242,
+            "seconds" : 1.5,
+            "text" : "low: has the lock",
+            "tid" : 2,
+            "values" : [
+               980905836,
+               1935763488,
+               1701344288,
+               1668246560,
+               107
+            ]
+         },
+         {
+            "code" : 2,
+            "pid" : 4242,
+            "seconds" : 1.5,
+            "text" : "low: releasing",
+            "tid" : 2,
+            "values" : [
+               980905836,
+               1818587680,
+               1769169253,
+               26478
+            ]
+         },
+         {
+            "code" : 3,
+            "pid" : 4242,
+            "seconds" : 1.5,
+            "text" : null,
+            "tid" : 3,
+            "values" : [
+               7,
+               42
+            ]
+         }
+      ],
+      "user_events_omitted" : 0,
+      "warning" : null
+   },
+   "vm" : "persistent"
+}
