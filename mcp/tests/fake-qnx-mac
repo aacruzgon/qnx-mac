@@ -218,7 +218,8 @@ sub serial_answer {
 }
 
 # vm forward: the goldens forward-*.json. add --host-port 18082 is refused as a port in use, add
-# 18081 warns of a listener on QNX's 10.0.2.15 only, and rm 9 is refused as a port that isn't forwarded.
+# 18081 warns of a listener on QNX's 10.0.2.15 only, rm 9 is refused as a port that isn't forwarded,
+# and rm 18083 fails partway (18080's port stays open, 18083 is removed).
 sub forward_answer {
     my ($sub, @args) = @_;
     $sub //= '';
@@ -230,6 +231,7 @@ sub forward_answer {
     golden(vm_running() ? 'forward-list' : 'forward-list-stopped') if $sub eq 'list';
     if ($sub eq 'rm') {
         golden('forward-rm-unknown') if grep { $_ eq '9' } @args;
+        golden('forward-rm-partial') if grep { $_ eq '18083' } @args;
         golden('forward-rm');
     }
     print STDERR "fake-qnx-mac: unknown vm forward command $sub\n";

@@ -1239,6 +1239,13 @@ async fn forward_tools_are_listed_by_default_and_report_qnx_mac_s_results() {
         // Loopback only: no tool parameter can open a port to the network.
         let schema = serde_json::to_string(&tool.unwrap().input_schema).unwrap();
         assert!(!schema.contains("address"), "{name}: {schema}");
+        // None is read-only: list re-opens saved forwards that aren't open, and can start an ssh
+        // connection to do it, so a client mustn't approve it as one.
+        assert_eq!(
+            tool.unwrap().annotations.as_ref().unwrap().read_only_hint,
+            Some(false),
+            "{name}"
+        );
     }
 
     let list = server.call("qnx_vm_forward_list", json!({})).await;
@@ -1354,6 +1361,28 @@ async fn forward_tools_are_listed_by_default_and_report_qnx_mac_s_results() {
         .call("qnx_vm_forward_remove", json!({"host_ports": [9]}))
         .await;
     assert!(is_error(&unknown) && text(&unknown).contains("isn't forwarded"));
+    // A removal that fails partway still says which forwards it removed.
+    let partial = server
+        .call(
+            "qnx_vm_forward_remove",
+            json!({"host_ports": [18080, 18083]}),
+        )
+        .await;
+    assert!(is_error(&partial), "{}", text(&partial));
+    let reply = content(&partial);
+    assert_eq!(reply["ok"], false);
+    assert!(
+        reply["error"].as_str().unwrap().contains("still open"),
+        "{reply}"
+    );
+    assert_eq!(
+        reply["removed"].as_array().map(Vec::len),
+        Some(1),
+        "{reply}"
+    );
+    assert_eq!(reply["removed"][0]["host_port"], 18083);
+    assert_eq!(reply["removed"][0]["state"], "removed");
+    assert_eq!(reply["warnings"], json!([]));
     let all = server
         .call("qnx_vm_forward_remove", json!({"all": true}))
         .await;

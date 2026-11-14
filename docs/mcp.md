@@ -613,8 +613,8 @@ errors is the same (`ok: false`, `diagnostics`).
 
 | Tool | readOnly | destructive | idempotent |
 | --- | --- | --- | --- |
-| `qnx_doctor`, `qnx_status`, `qnx_vm_processes`, `qnx_job_wait`, `qnx_debug_wait`, `qnx_debug_stack`, `qnx_debug_variables`, `qnx_debug_memory`, `qnx_core_list`, `qnx_core_show`, `qnx_project_templates`, `qnx_trace_query`, `qnx_vm_forward_list` | true | false | true |
-| `qnx_vm_start` | false | false | true |
+| `qnx_doctor`, `qnx_status`, `qnx_vm_processes`, `qnx_job_wait`, `qnx_debug_wait`, `qnx_debug_stack`, `qnx_debug_variables`, `qnx_debug_memory`, `qnx_core_list`, `qnx_core_show`, `qnx_project_templates`, `qnx_trace_query` | true | false | true |
+| `qnx_vm_start`, `qnx_vm_forward_list` | false | false | true |
 | `qnx_vm_stop`, `qnx_debug_stop`, `qnx_core_delete`, `qnx_vm_forward_remove` | false | true | true |
 | `qnx_vm_forward_add` | false | false | true |
 | `qnx_job_cancel` | false | true | true |
@@ -932,7 +932,9 @@ and `vm-status-forwards.json`.
 
 Every output is `{ok, error?, holder?, ...}`: qnx-mac's JSON fields when `ok` is true; when it is
 false, qnx-mac couldn't (a port on the Mac in use, with `holder: {pid, command}`; a port that isn't
-forwarded; ssh's own refusal; the VM's SSH not answering), a failed operation. A forward is `{proto: tcp, address: 127.0.0.1,
+forwarded; ssh's own refusal; the VM's SSH not answering), a failed operation, with qnx-mac's
+fields too when it gave them all: a removal that failed partway keeps `removed`
+(`forward-rm-partial.json`). A forward is `{proto: tcp, address: 127.0.0.1,
 host_port, guest_port, state: active|waiting|failed|removed, url, error}`. Refusals, as text, before
 qnx-mac runs: a guest port of 0, a host port from 1 to 1023 (macOS keeps those from ordinary users),
 `host_ports` empty or with more than 64, both or neither of `host_ports` and `all`.
@@ -940,14 +942,18 @@ qnx-mac runs: a guest port of 0, a host port from 1 to 1023 (macOS keeps those f
 | Tool | Calls | Input | Output |
 | --- | --- | --- | --- |
 | `qnx_vm_forward_add` | `vm forward add --json [--host-port <n>] <guest port>` | `guest_port` (1 to 65535), `host_port?` (0 for any free one, or 1024 to 65535; default the guest port's number, or a free one below 1024) | `forward`, `already` (the same forward added again), `guest_listener` (`0.0.0.0` or `127.0.0.1`, both reachable, another address, or null when nothing listens or the VM is stopped), `warnings` (nothing listens yet; a listener on another address only, such as 10.0.2.15, which no forward reaches; a line of the saved list that was ignored). `host_port: 0` twice is one forward, so the tool is idempotent |
-| `qnx_vm_forward_list` | `vm forward list --json` | none | `vm` (`stopped`, `starting`, `running`, `stopping`), `forwards`, `extra` (forwards open that weren't saved, as a removal whose port didn't close leaves: `proto`, `address`, `host_port`, `guest_port`), `warnings`; with the VM running it first applies again any forward whose SSH connection ended |
-| `qnx_vm_forward_remove` | `vm forward rm --json <port>... \| --all` | exactly one of `host_ports` (1 to 64) or `all: true` | `removed` (each with state `removed`), `warnings` |
+| `qnx_vm_forward_list` | `vm forward list --json` | none | `vm` (`stopped`, `starting`, `running`, `stopping`), `forwards`, `extra` (forwards open that weren't saved, as a removal whose port didn't close leaves: `proto`, `address`, `host_port`, `guest_port`), `warnings`. **Not read-only**: with the VM running it first re-opens every saved forward that isn't open (its SSH connection ended, or an add or `vm start` was interrupted), starting a new ssh connection to the VM when none answers, and closes forwards open that aren't saved |
+| `qnx_vm_forward_remove` | `vm forward rm --json <port>... \| --all` | exactly one of `host_ports` (1 to 64) or `all: true` | `removed` (each with state `removed`), `warnings`. When a port stays open, `ok` is false, that forward stays saved, and `removed` still lists the ones it removed |
 
 A forward works with the VM stopped: it is saved, `waiting`, and applied at the next `qnx_vm_start`.
 The descriptions tell the model that the program on QNX must listen on 0.0.0.0 or 127.0.0.1, and
-that `qnx_vm_forward_list` reopens forwards whose connection ended. A forward command may take up
-to 90 seconds when the VM's SSH doesn't answer (each ssh call has a limit of its own); it normally
-takes a second.
+that `qnx_vm_forward_list` re-opens saved forwards that aren't open, which is why its `readOnlyHint`
+is false: a client that approves read-only tools by themselves mustn't take it for one. `qnx_status`
+(`vm status`) only reports the forwards: it takes no lock, and never starts, ends or signals the
+ssh connection. Under the MCP server, which macOS gives an empty `netstat` (it is ad-hoc signed when
+built locally), `add` still refuses a port lsof or a bind finds taken, and warns that another user's
+listener can't be ruled out. A forward command may take up to 90 seconds when the VM's SSH doesn't
+answer (each ssh call has a limit of its own); it normally takes a second.
 
 ### Serial tools (opt-in: `--allow-serial`)
 

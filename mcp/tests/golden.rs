@@ -185,6 +185,7 @@ fn the_types_read_every_golden_and_keep_every_field() {
         "forward-list",
         "forward-list-stopped",
         "forward-rm",
+        "forward-rm-partial",
         "vm-status-forwards",
         "new-list",
         "new-project",

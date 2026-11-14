@@ -2,8 +2,9 @@
 //! others: the golden files `forward-*.json` in `mcp/tests/golden/` are parsed with these types, so
 //! a renamed or retyped field fails a test. A forward is also part of `vm start` and `vm status`
 //! ([`crate::cli::VmStatus::forwards`]). A failure is `{"ok": false, "error": ...}`, with `holder`
-//! when a port on the Mac is taken; [`parse`] reads either into a [`ForwardReply`], which is also
-//! what the tools return.
+//! when a port on the Mac is taken, and with the command's own fields too when it did part of the
+//! work (`rm`'s `removed`); [`parse`] reads either into a [`ForwardReply`], which is also what the
+//! tools return.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -11,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::cli::CliError;
 
 /// A forward command's result as the tools return it: `ok`, qnx-mac's `error` (and the `holder` of
-/// a taken port) when it couldn't do it, and the command's own fields when it could.
+/// a taken port) when it couldn't do it, and the command's own fields when it could, or when it
+/// couldn't finish but says what it did: a removal that failed partway keeps `removed`.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct ForwardReply<T> {
     /// Whether qnx-mac did it.
@@ -24,10 +26,10 @@ pub struct ForwardReply<T> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub holder: Option<Holder>,
     /// When it couldn't: what else qnx-mac noticed, such as a line of the saved list it ignored.
-    /// (When it could, the result's own `warnings`.)
+    /// (When it could, or did part of it, the result's own `warnings`.)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warnings: Option<Vec<String>>,
-    /// The result.
+    /// The result: always when it could, and when it couldn't if qnx-mac gave every field of it.
     #[serde(flatten)]
     pub result: Option<T>,
 }
@@ -44,7 +46,8 @@ struct Status {
     warnings: Option<Vec<String>>,
 }
 
-/// Reads a forward command's JSON: its fields if `ok` is true, else its error.
+/// Reads a forward command's JSON: its fields if `ok` is true, else its error, with its fields too
+/// when they are all there (a removal that failed partway says which forwards it did remove).
 pub fn parse<T: serde::de::DeserializeOwned>(
     command: &'static str,
     line: &[u8],
@@ -61,12 +64,18 @@ pub fn parse<T: serde::de::DeserializeOwned>(
             result: Some(serde_json::from_value(value).map_err(bad)?),
         })
     } else {
+        let result: Option<T> = serde_json::from_value(value).ok();
         Ok(ForwardReply {
             ok: false,
             error: status.error,
             holder: status.holder,
-            warnings: status.warnings,
-            result: None,
+            // The result has its own, which would otherwise be written twice.
+            warnings: if result.is_some() {
+                None
+            } else {
+                status.warnings
+            },
+            result,
         })
     }
 }
@@ -128,7 +137,7 @@ pub struct Holder {
 /// close leaves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtraRule {
-    /// `tcp` or `udp`.
+    /// `tcp`: a forward is only ever TCP.
     pub proto: String,
     /// The address it listens on, on the Mac.
     pub address: String,
@@ -184,7 +193,8 @@ pub struct ForwardList {
 /// `qnx-mac vm forward rm --json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ForwardRemoved {
-    /// The forwards removed, each with state `removed`.
+    /// The forwards removed, each with state `removed`. Also when the removal failed partway (`ok`
+    /// false): the ones it did remove; the others are still saved.
     pub removed: Vec<Forward>,
     /// A line of the saved list that was ignored.
     pub warnings: Vec<String>,

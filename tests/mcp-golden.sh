@@ -523,7 +523,7 @@ write serial-list-last-replay "$tmp/out"
 golden_free_port() {
   perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => 0)->sockport'
 }
-fw_guest="$(golden_free_port)" fw_taken="$(golden_free_port)"
+fw_guest="$(golden_free_port)" fw_taken="$(golden_free_port)" fw_saved="$(golden_free_port)"
 perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => shift, ReuseAddr => 1) or die $!;
   open(my $f, ">", shift) or die; close $f; sleep 120' "$fw_taken" "$sd/taken-ready" &
 fw_holder=$!
@@ -532,7 +532,7 @@ printf 'Proto Recv-Q Send-Q Local Address          Foreign Address        (state
   "$fw_guest" > "$sd/fake/netstat"
 sq vm forward add --json 80
 fw_low="$(perl -MJSON::PP -e 'local $/; print decode_json(<STDIN>)->{forward}{host_port}' < "$tmp/out")"
-export GOLDEN_PORTS="$fw_low=18080 $fw_guest=18081 $fw_taken=18082"
+export GOLDEN_PORTS="$fw_low=18080 $fw_guest=18081 $fw_taken=18082 $fw_saved=18083"
 write forward-add "$tmp/out"
 sq vm forward add --json "$fw_guest"
 write forward-add-warning "$tmp/out"
@@ -546,6 +546,13 @@ sq vm forward rm --json "$fw_guest"
 write forward-rm "$tmp/out"
 sq vm forward rm --json 9
 write forward-rm-unknown "$tmp/out"
+# A removal that fails partway: the forward of port 80, whose port ssh leaves open, stays saved, and
+# the result still lists the one it removed, saved but never applied. The forwards are as before.
+echo "proto=tcp address=127.0.0.1 host_port=$fw_saved guest_port=$fw_saved created=1" >> "$sd/home/vm/persistent/forwards"
+touch "$sd/fake/cancel-ignore"
+sq vm forward rm --json "$fw_low" "$fw_saved"
+write forward-rm-partial "$tmp/out"
+rm -f "$sd/fake/cancel-ignore"
 kill "$fw_holder" 2>/dev/null
 wait "$fw_holder" 2>/dev/null
 sq vm stop --json

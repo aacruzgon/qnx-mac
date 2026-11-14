@@ -141,12 +141,13 @@ impl Server {
     }
 
     /// Lists the port forwards: each one's port on the Mac, port on QNX, `url`, and `state`
-    /// (`active`, open now; `waiting`, for `qnx_vm_start`; `failed`, with the `error`). With the VM
-    /// running it first applies again any forward whose SSH connection ended. Works with the VM
-    /// stopped. A second.
+    /// (`active`, open now; `waiting`, for `qnx_vm_start`; `failed`, with the `error`). Not
+    /// read-only: with the VM running it first re-opens every saved forward that isn't open (its
+    /// SSH connection ended, or an add was interrupted), starting a new SSH connection to the VM
+    /// if needed, and closes forwards that aren't saved. Works with the VM stopped. A second.
     #[tool(
         name = "qnx_vm_forward_list",
-        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false),
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false),
         input_schema = schema::input::<NoParams>(),
         output_schema = schema::output::<ForwardReply<ForwardList>>()
     )]
@@ -159,7 +160,8 @@ impl Server {
     }
 
     /// Removes port forwards: give `host_ports` (their ports on the Mac) or `all: true`. Their
-    /// ports on the Mac close at once, which it checks. A second.
+    /// ports on the Mac close at once, which it checks. If one stays open the call fails, and
+    /// `removed` still lists the ones it did remove. A second.
     #[tool(
         name = "qnx_vm_forward_remove",
         annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true, open_world_hint = false),

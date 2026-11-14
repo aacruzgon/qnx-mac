@@ -434,7 +434,7 @@ mod tests {
         ("qnx_serial_replay", false, false, false),
         ("qnx_serial_step", false, false, false),
         ("qnx_vm_forward_add", false, false, true),
-        ("qnx_vm_forward_list", true, false, true),
+        ("qnx_vm_forward_list", false, false, true),
         ("qnx_vm_forward_remove", false, true, true),
     ];
 
