@@ -9,15 +9,6 @@
          "proto" : "tcp",
          "state" : "removed",
          "url" : "http://127.0.0.1:18081/"
-      },
-      {
-         "address" : "127.0.0.1",
-         "error" : null,
-         "guest_port" : 7000,
-         "host_port" : 18083,
-         "proto" : "tcp",
-         "state" : "removed",
-         "url" : "http://127.0.0.1:18083/"
       }
    ],
    "warnings" : []

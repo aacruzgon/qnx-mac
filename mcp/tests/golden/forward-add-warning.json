@@ -9,9 +9,9 @@
       "state" : "active",
       "url" : "http://127.0.0.1:18081/"
    },
-   "guest_listener" : "127.0.0.1",
+   "guest_listener" : "10.0.2.15",
    "ok" : true,
    "warnings" : [
-      "the program on QNX listens on port 18081 at 127.0.0.1 only, which a forward can't reach: bind it to 0.0.0.0 (INADDR_ANY) instead"
+      "the program on QNX listens on port 18081 at 10.0.2.15 only, which a forward can't reach: a forward connects to 127.0.0.1 on QNX, so bind the program to 0.0.0.0 (INADDR_ANY) or 127.0.0.1"
    ]
 }

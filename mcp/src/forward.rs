@@ -17,12 +17,16 @@ pub struct ForwardReply<T> {
     /// Whether qnx-mac did it.
     pub ok: bool,
     /// Why it couldn't, in qnx-mac's words: a port on the Mac in use (naming the process), a port
-    /// that isn't forwarded, QEMU's own refusal.
+    /// that isn't forwarded, ssh's own refusal, the VM's SSH not answering.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// The process that has the port on the Mac, when that is why.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub holder: Option<Holder>,
+    /// When it couldn't: what else qnx-mac noticed, such as a line of the saved list it ignored.
+    /// (When it could, the result's own `warnings`.)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warnings: Option<Vec<String>>,
     /// The result.
     #[serde(flatten)]
     pub result: Option<T>,
@@ -36,6 +40,8 @@ struct Status {
     error: Option<String>,
     #[serde(default)]
     holder: Option<Holder>,
+    #[serde(default)]
+    warnings: Option<Vec<String>>,
 }
 
 /// Reads a forward command's JSON: its fields if `ok` is true, else its error.
@@ -51,6 +57,7 @@ pub fn parse<T: serde::de::DeserializeOwned>(
             ok: true,
             error: None,
             holder: None,
+            warnings: None,
             result: Some(serde_json::from_value(value).map_err(bad)?),
         })
     } else {
@@ -58,13 +65,14 @@ pub fn parse<T: serde::de::DeserializeOwned>(
             ok: false,
             error: status.error,
             holder: status.holder,
+            warnings: status.warnings,
             result: None,
         })
     }
 }
 
-/// A forward's protocol: TCP only (QEMU's user network drops the replies of forwarded UDP while
-/// the VM is isolated).
+/// A forward's protocol: TCP only (SSH carries TCP; the VM's network stays isolated, with no UDP
+/// way in).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Proto {
@@ -76,11 +84,12 @@ pub enum Proto {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ForwardState {
-    /// In QEMU now: connections to the port on the Mac reach QNX.
+    /// Open now: connections to the port on the Mac reach QNX.
     Active,
-    /// Saved, for when the persistent VM runs (it isn't, or it was started by an older qnx-mac).
+    /// Saved, for when the persistent VM runs.
     Waiting,
-    /// The VM runs but QEMU couldn't listen on the port on the Mac; `error` says why.
+    /// The VM runs but the forward isn't open: its port on the Mac is taken, or its SSH connection
+    /// ended (`qnx_vm_forward_list` opens it again); `error` says why.
     Failed,
     /// `qnx_vm_forward_remove`: just removed.
     Removed,
@@ -95,8 +104,8 @@ pub struct Forward {
     pub address: String,
     /// The port on the Mac.
     pub host_port: u16,
-    /// The port on QNX it leads to. The program must listen on 0.0.0.0 (`INADDR_ANY`): one bound to
-    /// 127.0.0.1 on QNX can't be reached.
+    /// The port on QNX it leads to, at 127.0.0.1 there: the program must listen on 0.0.0.0
+    /// (`INADDR_ANY`) or 127.0.0.1.
     pub guest_port: u16,
     /// `active`, `waiting`, `failed` or `removed`.
     pub state: ForwardState,
@@ -111,11 +120,12 @@ pub struct Forward {
 pub struct Holder {
     /// Its process id.
     pub pid: u32,
-    /// Its command name, as `lsof` shows it.
+    /// Its command name, as `netstat -anv` or `lsof` shows it.
     pub command: String,
 }
 
-/// A rule QEMU has that qnx-mac didn't save, as an interrupted add leaves.
+/// A forward the VM's SSH connection has that qnx-mac didn't save, as a removal whose port didn't
+/// close leaves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtraRule {
     /// `tcp` or `udp`.
@@ -149,10 +159,12 @@ pub struct ForwardAdded {
     pub forward: Forward,
     /// Whether it was there already (the same ports added again).
     pub already: bool,
-    /// The address the program on QNX listens on: `0.0.0.0` (reachable), `127.0.0.1` (not
-    /// reachable through a forward), or null when nothing listens yet or the VM isn't running.
+    /// The address the program on QNX listens on: `0.0.0.0` or `127.0.0.1` (reachable), another
+    /// such as `10.0.2.15` (not reachable through a forward), or null when nothing listens yet or
+    /// the VM isn't running.
     pub guest_listener: Option<String>,
-    /// What to fix: nothing listening on QNX yet, a listener on 127.0.0.1 only, a VM to restart.
+    /// What to fix: nothing listening on QNX yet, a listener on another address only, a line of
+    /// the saved list that was ignored.
     pub warnings: Vec<String>,
 }
 
@@ -163,9 +175,9 @@ pub struct ForwardList {
     pub vm: ForwardVm,
     /// The saved forwards, oldest first.
     pub forwards: Vec<Forward>,
-    /// Rules QEMU has that weren't saved.
+    /// Forwards open that weren't saved.
     pub extra: Vec<ExtraRule>,
-    /// A VM to restart before its forwards apply.
+    /// A line of the saved list that was ignored.
     pub warnings: Vec<String>,
 }
 
@@ -174,6 +186,6 @@ pub struct ForwardList {
 pub struct ForwardRemoved {
     /// The forwards removed, each with state `removed`.
     pub removed: Vec<Forward>,
-    /// A VM started by an older qnx-mac.
+    /// A line of the saved list that was ignored.
     pub warnings: Vec<String>,
 }

@@ -1332,7 +1332,8 @@ async fn forward_tools_are_listed_by_default_and_report_qnx_mac_s_results() {
     assert!(content(&started)["result"]["forwards"].is_array());
     let list = server.call("qnx_vm_forward_list", json!({})).await;
     assert_eq!(content(&list)["vm"], "running");
-    assert_eq!(content(&list)["extra"][0]["host_port"], 18083);
+    assert_eq!(content(&list)["forwards"][1]["state"], "active");
+    assert_eq!(content(&list)["extra"], json!([]));
     let status = server.call("qnx_status", json!({})).await;
     assert!(
         content(&status)["vm"]["forwards"].is_array(),
@@ -1341,16 +1342,13 @@ async fn forward_tools_are_listed_by_default_and_report_qnx_mac_s_results() {
     );
 
     let removed = server
-        .call(
-            "qnx_vm_forward_remove",
-            json!({"host_ports": [18081, 18083]}),
-        )
+        .call("qnx_vm_forward_remove", json!({"host_ports": [18081]}))
         .await;
     assert!(!is_error(&removed), "{}", text(&removed));
     assert_eq!(content(&removed)["removed"][0]["state"], "removed");
     assert_eq!(
         fixture.calls().last().unwrap(),
-        &["vm", "forward", "rm", "--json", "18081", "18083"]
+        &["vm", "forward", "rm", "--json", "18081"]
     );
     let unknown = server
         .call("qnx_vm_forward_remove", json!({"host_ports": [9]}))

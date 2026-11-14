@@ -1,10 +1,12 @@
 #!/bin/bash
-# Checks qnx-mac vm forward on the Mac alone, without QNX: a fake QEMU (tests/fake-serial-qemu) serves
-# the QMP socket and really listens and relays for each forward, to a local server that stands in for
-# the QNX program, so that curl through a forward works. Fake docker and ssh stand in for the image
-# build and the VM's SSH; the fake ssh answers netstat with $FAKE_DIR/netstat. Covers add, list and
-# rm with the VM running and stopped, the saved list, vm start and vm status, the QMP socket's
-# directory, and the errors. Needs nothing but macOS and curl.
+# Checks qnx-mac vm forward on the Mac alone, without QNX. The fake ssh hands the forwards' connection
+# master and its -O requests to tests/fake-ssh-master, which really listens for each forward and
+# relays to a local server that stands in for the QNX program, so that curl through a forward works;
+# for anything else it answers as the VM would, netstat with $FAKE_DIR/netstat. The fake QEMU
+# (tests/fake-serial-qemu) and docker stand in for the VM and the image build, and a netstat wrapper
+# adds listeners of "other users" that only netstat shows. Covers add, list and rm with the VM
+# running and stopped, the saved list, vm start, vm stop and vm status, the master's options and
+# control socket, a master that dies or hangs, and the errors. Needs nothing but macOS and curl.
 set -uo pipefail
 # Ctrl-C, or SIGINT to this script alone, ends the test: bash would otherwise only end the
 # command running and carry on. The EXIT trap still cleans up.
@@ -34,8 +36,14 @@ json() {
     for my $k (split /\./, shift) { $v = ref $v eq "ARRAY" ? $v->[$k] : $v->{$k} }
     print defined $v ? (JSON::PP::is_bool($v) ? ($v ? "true" : "false") : ref $v eq "ARRAY" ? scalar @$v : $v) : "null"' "$1" "$2"
 }
+# "valid" if a file holds exactly one JSON object, on one line.
 valid_json() {
-  perl -MJSON::PP -e 'local $/; JSON::PP->new->utf8->decode(<STDIN>); print "valid"' < "$1" 2>/dev/null
+  perl -MJSON::PP -e 'local $/; my $t = <STDIN>; $t =~ /\A[^\n]*\n\z/ or exit; ref JSON::PP->new->utf8->decode($t) eq "HASH" and print "valid"' < "$1" 2>/dev/null
+}
+# The state of the forward from a port on the Mac, in a result with a forwards array.
+state_of() {  # Usage: state_of <file> <host port>
+  perl -MJSON::PP -e 'local $/; open(my $f, "<", shift) or die; my ($e) = grep { $_->{host_port} == $ARGV[0] } @{decode_json(<$f>)->{forwards}};
+    print $e ? $e->{state} : "absent"' "$1" "$2"
 }
 # A free port on 127.0.0.1, other than any already given out by this script.
 given=" "
@@ -53,6 +61,22 @@ get() {
   local body
   body="$(curl -s -m 5 "http://127.0.0.1:$1/")" && echo "$body" || echo "curl $?"
 }
+# Who listens on 127.0.0.1:<port> on the Mac, any user: the command names, or "nobody".
+listener_of() {
+  local who
+  who="$(/usr/sbin/netstat -anv -p tcp | awk -v p="$1" '$6 == "LISTEN" && ($4 == "127.0.0.1." p || $4 == "*." p) { print $11 }' | sed 's/:.*//' | sort -u | tr '\n' ' ')"
+  echo "${who:-nobody}"
+}
+# Every listener on <port> on the Mac, any address and user, as <address>:<pid> words.
+listening_on() {
+  /usr/sbin/netstat -anv -p tcp | awk -v p="$1" '$6 == "LISTEN" { n = split($4, a, "."); if (a[n] == p) { sub("\\." p "$", "", $4); sub(".*:", "", $11); printf "%s%s:%s", sep, $4, $11; sep = " " } }'
+}
+# Waits up to five seconds for a file to appear.
+wait_for() {
+  local _
+  for _ in $(seq 1 50); do [[ -e "$1" ]] && return 0; sleep 0.1; done
+  return 1
+}
 
 cat > "$tmp/bin/docker" <<'EOF'
 #!/bin/bash
@@ -67,9 +91,13 @@ echo image > "$2/output/ifs.bin"
 echo disk > "$2/output/disk-qemu"
 echo descriptor > "$2/output/disk-qemu.vmdk"
 EOF
-# The VM's SSH: netstat prints what the test wrote; a shutdown stops the fake QEMU.
+# The VM's SSH: the forwards' master and its requests go to fake-ssh-master; netstat prints what the
+# test wrote; a shutdown stops the fake QEMU.
 cat > "$tmp/bin/ssh" <<'EOF'
 #!/bin/bash
+case " $* " in
+  *" -O "* | *" ControlMaster=yes "*) exec perl "$FAKE_SSH_MASTER" "$@" ;;
+esac
 case "$*" in
   *"shutdown -S reboot"*) kill "$(cat "$FAKE_DIR/qemu-pid")" 2>/dev/null; exit 255 ;;
   *"ls -d /tmp/qnx-mac-"*) echo 0 ;;
@@ -77,9 +105,26 @@ case "$*" in
 esac
 exit 0
 EOF
+# The Mac's netstat, with the listeners of other users in $FAKE_DIR/mac-netstat-extra added: lsof
+# wouldn't show those, and a bind with SO_REUSEADDR beside a listener on any address succeeds.
+cat > "$tmp/bin/netstat" <<'EOF'
+#!/bin/bash
+[[ ! -e "$FAKE_DIR/mac-netstat-fail" ]] || { echo "netstat: sysctl: Cannot allocate memory" >&2; exit 1; }
+# As macOS shows some processes (the MCP end-to-end test's server, for one): headers, no sockets.
+[[ ! -e "$FAKE_DIR/mac-netstat-blind" ]] || { /usr/sbin/netstat "$@" | head -2; exit 0; }
+/usr/sbin/netstat "$@" || exit
+[[ ! -e "$FAKE_DIR/mac-netstat-extra" ]] || cat "$FAKE_DIR/mac-netstat-extra"
+EOF
+# The Mac's lsof, which can be made to fail.
+cat > "$tmp/bin/lsof" <<'EOF'
+#!/bin/bash
+[[ ! -e "$FAKE_DIR/mac-lsof-fail" ]] || { echo "lsof: can't read the kernel's process table" >&2; exit 2; }
+exec /usr/sbin/lsof "$@"
+EOF
 ln -s "$root/tests/fake-serial-qemu" "$tmp/bin/qemu-system-aarch64"
-chmod +x "$tmp/bin/docker" "$tmp/bin/ssh"
+chmod +x "$tmp/bin/docker" "$tmp/bin/ssh" "$tmp/bin/netstat" "$tmp/bin/lsof"
 export PATH="$tmp/bin:$PATH" QNX_MAC_HOME="$home" FAKE_DIR="$tmp/fake" FAKE_TEST_PID=$$
+export FAKE_SSH_MASTER="$root/tests/fake-ssh-master"
 vm_p="$home/vm/persistent"
 result="$tmp/result.json"
 err="$tmp/err"
@@ -103,11 +148,29 @@ listening() {
   my $n = 0; while (my $c = $s->accept) { while (my $l = <$c>) { last if $l =~ /^\r?$/ } $n++;
   print $c "HTTP/1.0 200 OK\r\nContent-Length: ", length("hello from QNX $n\n"), "\r\n\r\nhello from QNX $n\n"; close $c }' \
   "$tmp/guest-port" "$tmp/" &)
-for _ in $(seq 1 50); do [[ -s "$tmp/guest-port" ]] && break; sleep 0.1; done
+wait_for "$tmp/guest-port"
 guest_server="$(cat "$tmp/guest-port")"
 serve() { echo "$guest_server" > "$FAKE_DIR/guest/tcp/$1"; }
+# Listens on 127.0.0.1:<port> until killed, and prints its process id once it does.
+hold() {
+  rm -f "$tmp/held"
+  perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => shift, ReuseAddr => 1) or die $!;
+    open(my $f, ">", shift) or die; close $f; sleep 600' "$1" "$tmp/held" </dev/null >/dev/null 2>&1 &
+  local pid=$!
+  wait_for "$tmp/held"
+  echo "$pid"
+}
+master_pid() { sed -n 's/^pid=//p' "$vm_p/control/fwd.master" 2>/dev/null; }
+# The fake master's last arguments, one per line.
+master_args() { awk 'BEGIN { RS = ""; FS = "\n" } { last = $0 } END { print last }' "$FAKE_DIR/ssh-master-args"; }
+# Runs a command with a time limit, printing nothing but its own output. Usage: within <seconds> <command...>
+within() {
+  perl -e 'my $s = shift; my $pid = fork; if (!$pid) { exec @ARGV } local $SIG{ALRM} = sub { kill "KILL", $pid; exit 124 };
+    alarm $s; waitpid $pid, 0; exit($? >> 8)' "$@"
+}
 
-p1="$(free_port)" p2="$(free_port)" p3="$(free_port)" taken="$(free_port)" spare="$(free_port)"
+p1="$(free_port)" p2="$(free_port)" p3="$(free_port)" taken="$(free_port)" spare="$(free_port)" wild="$(free_port)"
+refused="$(free_port)" zero_guest=7070
 
 # ---------------------------------------------------------------------------- with the VM stopped
 
@@ -124,6 +187,7 @@ check "add with the VM stopped: waiting, on the same port" "waiting 127.0.0.1 $p
 check "add with the VM stopped: saved" "proto=tcp address=127.0.0.1 host_port=$p1 guest_port=$p1" \
   "$(sed -E 's/ created=[0-9]+$//' "$vm_p/forwards")"
 check "the saved list is private" 600 "$(stat -f %Lp "$vm_p/forwards")"
+check "add with the VM stopped: no ssh master" absent "$([[ -e "$FAKE_DIR/ssh-master-args" ]] && echo started || echo absent)"
 check "add with the VM stopped: says it applies at vm start" \
   "qnx-mac: saved 127.0.0.1:$p3 on the Mac to port $p3 on QNX, for when the persistent VM runs (qnx-mac vm start): http://127.0.0.1:$p3/" \
   "$("$qnx_mac" vm forward add "$p3" 2>&1)"
@@ -137,6 +201,13 @@ check "add 80: saved with that port" 1 "$(grep -c "host_port=$low guest_port=80 
 "$qnx_mac" vm forward add --json 80 >"$result" 2>"$err"
 check "add 80 again: the same forward, already there" "0 $low true" "$? $(json "$result" forward.host_port) $(json "$result" already)"
 check "add 80 again: not saved twice" 1 "$(grep -c "guest_port=80 " "$vm_p/forwards")"
+# --host-port 0 asks for any port, as qnx_vm_forward_add does: twice is still one forward.
+"$qnx_mac" vm forward add --json --host-port 0 "$zero_guest" >"$result" 2>"$err"
+zero="$(json "$result" forward.host_port)"
+"$qnx_mac" vm forward add --json --host-port 0 "$zero_guest" >"$result" 2>"$err"
+check "add --host-port 0 twice: the same forward, already there" "0 $zero true 1" \
+  "$? $(json "$result" forward.host_port) $(json "$result" already) $(grep -c "guest_port=$zero_guest " "$vm_p/forwards")"
+"$qnx_mac" vm forward rm "$zero" >/dev/null 2>&1
 
 # Usage errors: exit 2, and a JSON result with --json.
 usage_case() {  # Usage: usage_case <what> <expected error start> <vm forward arguments...>
@@ -151,7 +222,7 @@ usage_case "add 65536" "the guest port must be a port number from 1 to 65535" ad
 usage_case "add two ports" "vm forward add takes one guest port" add 8080 8081
 usage_case "--host-port 70000" "--host-port must be a port number from 0 to 65535" add --host-port 70000 8080
 usage_case "--host-port with no value" "--host-port must be a port number" add 8080 --host-port
-usage_case "--address" "a forward always listens on 127.0.0.1" add --address 0.0.0.0 8080
+usage_case "--address" "a forward always listens on 127.0.0.1, so that only programs on this Mac can reach it" add --address 0.0.0.0 8080
 usage_case "an unknown option" "unknown option for vm forward add: --udp" add --udp 8080
 usage_case "rm needs ports or --all" "usage: qnx-mac vm forward rm" rm
 usage_case "rm ports and --all" "usage: qnx-mac vm forward rm" rm --all 8080
@@ -161,10 +232,7 @@ check "an unknown vm forward command: exit 2 and the usage" "2 1" "$? $(grep -c 
 check "the usage errors saved nothing" 2 "$(wc -l < "$vm_p/forwards" | tr -d ' ')"
 
 # A port on the Mac that something else listens on: exit 1, who holds it, and nothing saved.
-perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => shift, ReuseAddr => 1) or die $!;
-  open(my $f, ">", shift) or die; close $f; sleep 600' "$taken" "$tmp/taken-ready" &
-holder=$!
-for _ in $(seq 1 50); do [[ -e "$tmp/taken-ready" ]] && break; sleep 0.1; done
+holder="$(hold "$taken")"
 "$qnx_mac" vm forward add --json --host-port "$taken" 8080 >"$result" 2>"$err"
 check "add to a taken port, VM stopped: exit 1, the holder" "1 false $holder perl" \
   "$? $(json "$result" ok) $(json "$result" holder.pid) $(json "$result" holder.command)"
@@ -172,9 +240,25 @@ check "add to a taken port: says who and what to do" \
   "can't forward 127.0.0.1:$taken to port 8080 on QNX: port $taken on the Mac is in use by perl (process $holder, listening on 127.0.0.1:$taken); choose another port with --host-port" \
   "$(json "$result" error)"
 check "add to a taken port: nothing saved" 0 "$(grep -c "host_port=$taken " "$vm_p/forwards")"
+# Another user's listener on any address, which only netstat shows: a 127.0.0.1 bind would succeed
+# beside it and take its connections from 127.0.0.1.
+printf 'tcp46      0      0  *.%-20s *.*                    LISTEN                 0            0  131072  131072          sshd:1    00100 00000006 0000000000000001 00000000 00000800      1      0 000000\n' \
+  "$wild" > "$FAKE_DIR/mac-netstat-extra"
+"$qnx_mac" vm forward add --json --host-port "$wild" 8080 >"$result" 2>"$err"
+check "add to a port another user listens on at *: refused, with the holder" \
+  "1 1 sshd can't forward 127.0.0.1:$wild to port 8080 on QNX: port $wild on the Mac is in use by sshd (process 1, listening on *:$wild); choose another port with --host-port" \
+  "$? $(json "$result" holder.pid) $(json "$result" holder.command) $(json "$result" error)"
+rm -f "$FAKE_DIR/mac-netstat-extra"
 "$qnx_mac" vm forward add --host-port "$p1" 9090 >/dev/null 2>"$err"
 check "add to a port already forwarded: exit 1" "1 qnx-mac: port $p1 on the Mac is already forwarded, to port $p1 on QNX; choose another with --host-port, or remove that one: qnx-mac vm forward rm $p1" \
   "$? $(cat "$err")"
+
+# A saved list with a line qnx-mac never writes, such as one on another address: never applied.
+echo "proto=tcp address=0.0.0.0 host_port=$spare guest_port=$spare created=1" >> "$vm_p/forwards"
+"$qnx_mac" vm forward list --json >"$result" 2>"$err"
+check "list: a line on another address is ignored, with a warning" \
+  "0 2 ignored line 3 of $vm_p/forwards, which isn't a forward qnx-mac makes (a forward always listens on 127.0.0.1): proto=tcp address=0.0.0.0 host_port=$spare guest_port=$spare created=1" \
+  "$? $(json "$result" forwards) $(json "$result" warnings.0)"
 
 # ------------------------------------------------------------------------------ vm start applies
 
@@ -183,15 +267,27 @@ serve 80
 "$qnx_mac" vm start --json >"$result" 2>"$err"
 check "vm start: ok, with the forwards active" "0 true 2 active active" \
   "$? $(json "$result" ok) $(json "$result" forwards) $(json "$result" forwards.0.state) $(json "$result" forwards.1.state)"
-check "vm start: QEMU has a QMP socket, relative to the VM's directory" 1 \
-  "$(grep -c -x 'unix:control/qmp.sock,server=on,wait=off' "$FAKE_DIR/qemu-args")"
-check "vm start: the -qmp option" 1 "$(grep -c -x -- -qmp "$FAKE_DIR/qemu-args")"
+check "vm start: the 0.0.0.0 line is still not applied" "absent nobody 0" \
+  "$(state_of "$result" "$spare") $(listener_of "$spare") $(grep -c ":$spare:" "$FAKE_DIR/ssh-control-log")"
+check "vm start: QEMU has no QMP socket" 0 "$(grep -c -x -- -qmp "$FAKE_DIR/qemu-args")"
 check "vm start: no human monitor" none "$(grep -A1 -x -- -monitor "$FAKE_DIR/qemu-args" | tail -1)"
+check "vm start: one ssh master" 1 "$(grep -c -x -- -N "$FAKE_DIR/ssh-master-args")"
+args="$(master_args)"
+for option in ControlMaster=yes ControlPersist=no ExitOnForwardFailure=yes GatewayPorts=no BatchMode=yes \
+  ServerAliveInterval=10 ServerAliveCountMax=3 IdentityAgent=none PasswordAuthentication=no; do
+  check "the master: -o $option" 1 "$(grep -c -x -- "$option" <<<"$args")"
+done
+check "the master: -F /dev/null, so that the user's ssh config is left out" /dev/null "$(grep -x -A1 -- -F <<<"$args" | tail -1)"
+check "the master: its control socket, relative to the VM's directory" control/fwd.sock "$(grep -x -A1 -- -S <<<"$args" | tail -1)"
+check "the master: the VM's own key" "$vm_p/id_ed25519" "$(grep -x -A1 -- -i <<<"$args" | tail -1)"
 check "the control directory is mode 700" 700 "$(stat -f %Lp "$vm_p/control")"
-check "the QMP socket's absolute path is over 104 bytes" yes \
-  "$([[ -S "$vm_p/control/qmp.sock" && ${#vm_p} -gt 90 ]] && echo yes || echo no)"
-check "vm start: the chosen port is asked for again" 1 \
-  "$(grep -c -x "human-monitor-command hostfwd_add net0 tcp:127.0.0.1:$low-:80" "$FAKE_DIR/qmp-log")"
+check "the control socket's absolute path is over 104 bytes" yes \
+  "$([[ -S "$vm_p/control/fwd.sock" && ${#vm_p} -gt 90 ]] && echo yes || echo no)"
+check "every forward asked of ssh binds 127.0.0.1 on the Mac and connects to 127.0.0.1 on QNX" "2 0" \
+  "$(grep -c '^forward' "$FAKE_DIR/ssh-control-log") $(grep '^forward' "$FAKE_DIR/ssh-control-log" | grep -vcE '^forward 127\.0\.0\.1:[0-9]+:127\.0\.0\.1:[0-9]+$')"
+check "vm start: the chosen port is asked for again" 1 "$(grep -c -x "forward 127.0.0.1:$low:127.0.0.1:80" "$FAKE_DIR/ssh-control-log")"
+check "the forwards listen on 127.0.0.1 only, held by the master" "127.0.0.1:$(master_pid) 127.0.0.1:$(master_pid)" \
+  "$(listening_on "$p1") $(listening_on "$low")"
 check "curl through a forward reaches the program" "hello from QNX 1" "$(get "$p1")"
 check "curl through the forward of port 80" "hello from QNX 2" "$(get "$low")"
 
@@ -201,16 +297,18 @@ check "vm status: a line for the forwards" "forwards: 2 (2 active) (qnx-mac vm f
   "$("$qnx_mac" vm status 2>&1 | grep '^forwards:')"
 "$qnx_mac" vm start --json >"$result" 2>"$err"
 check "vm start, already running: the forwards" "true 2" "$(json "$result" already_running) $(json "$result" forwards)"
+check "vm start, already running: the same master" 1 "$(grep -c -x -- -N "$FAKE_DIR/ssh-master-args")"
+sed -i '' '/address=0.0.0.0/d' "$vm_p/forwards"
 
 # ---------------------------------------------------------------------------- with the VM running
 
-# What QNX listens on decides the warnings.
+# What QNX listens on decides the warnings: a forward reaches 0.0.0.0 and 127.0.0.1, not 10.0.2.15.
 serve "$p2"
 listening "*.$p2"
 "$qnx_mac" vm forward add --json "$p2" >"$result" 2>"$err"
-check "add, VM running, listener on 0.0.0.0: active, no warning" "0 active 0.0.0.0 0 false" \
-  "$? $(json "$result" forward.state) $(json "$result" guest_listener) $(json "$result" warnings) $(json "$result" already)"
-check "add, VM running: QEMU got the rule" 1 "$(grep -c -x "human-monitor-command hostfwd_add net0 tcp:127.0.0.1:$p2-:$p2" "$FAKE_DIR/qmp-log")"
+check "add, VM running, listener on 0.0.0.0: active, no warning" "0 valid active 0.0.0.0 0 false" \
+  "$? $(valid_json "$result") $(json "$result" forward.state) $(json "$result" guest_listener) $(json "$result" warnings) $(json "$result" already)"
+check "add, VM running: ssh was asked for it" 1 "$(grep -c -x "forward 127.0.0.1:$p2:127.0.0.1:$p2" "$FAKE_DIR/ssh-control-log")"
 check "add, VM running: saved" 1 "$(grep -c "host_port=$p2 guest_port=$p2 " "$vm_p/forwards")"
 check "add, VM running: curl works at once" "hello from QNX 3" "$(get "$p2")"
 check "add, VM running: the result on standard output" \
@@ -219,19 +317,20 @@ check "add, VM running: the result on standard output" \
 
 listening "127.0.0.1.$p3"
 "$qnx_mac" vm forward add --json "$p3" >"$result" 2>"$err"
-check "add, listener on 127.0.0.1 only: active, with a warning" \
-  "0 active 127.0.0.1 the program on QNX listens on port $p3 at 127.0.0.1 only, which a forward can't reach: bind it to 0.0.0.0 (INADDR_ANY) instead" \
-  "$? $(json "$result" forward.state) $(json "$result" guest_listener) $(json "$result" warnings.0)"
-"$qnx_mac" vm forward rm "$p3" >/dev/null 2>&1
-"$qnx_mac" vm forward add "$p3" >/dev/null 2>"$err"
-check "the 127.0.0.1 warning, without --json, on standard error" \
-  "qnx-mac: the program on QNX listens on port $p3 at 127.0.0.1 only, which a forward can't reach: bind it to 0.0.0.0 (INADDR_ANY) instead" \
-  "$(cat "$err")"
+check "add, listener on 127.0.0.1 only: active, no warning" "0 active 127.0.0.1 0" \
+  "$? $(json "$result" forward.state) $(json "$result" guest_listener) $(json "$result" warnings)"
 "$qnx_mac" vm forward rm "$p3" >/dev/null 2>&1
 
 listening "10.0.2.15.$p3"
 "$qnx_mac" vm forward add --json "$p3" >"$result" 2>"$err"
-check "add, listener on the VM's own address: as good as 0.0.0.0" "0.0.0.0 0" "$(json "$result" guest_listener) $(json "$result" warnings)"
+check "add, listener on the VM's own address only: a warning" \
+  "0 active 10.0.2.15 the program on QNX listens on port $p3 at 10.0.2.15 only, which a forward can't reach: a forward connects to 127.0.0.1 on QNX, so bind the program to 0.0.0.0 (INADDR_ANY) or 127.0.0.1" \
+  "$? $(json "$result" forward.state) $(json "$result" guest_listener) $(json "$result" warnings.0)"
+"$qnx_mac" vm forward rm "$p3" >/dev/null 2>&1
+"$qnx_mac" vm forward add "$p3" >/dev/null 2>"$err"
+check "the 10.0.2.15 warning, without --json, on standard error" \
+  "qnx-mac: the program on QNX listens on port $p3 at 10.0.2.15 only, which a forward can't reach: a forward connects to 127.0.0.1 on QNX, so bind the program to 0.0.0.0 (INADDR_ANY) or 127.0.0.1" \
+  "$(cat "$err")"
 "$qnx_mac" vm forward rm "$p3" >/dev/null 2>&1
 
 listening
@@ -239,7 +338,7 @@ listening
 check "add, nothing listening yet: active, with a warning" \
   "0 active null nothing listens on port $p3 on QNX yet; the forward is ready for when something does" \
   "$? $(json "$result" forward.state) $(json "$result" guest_listener) $(json "$result" warnings.0)"
-check "nothing listening on QNX: curl is reset" "curl 56" "$(get "$p3")"
+check "nothing listening on QNX: the connection is closed at once" "curl 56" "$(get "$p3")"
 "$qnx_mac" vm forward rm "$p3" >/dev/null 2>&1
 
 rm -f "$FAKE_DIR/netstat"
@@ -250,43 +349,147 @@ check "add, QNX can't be asked: active, with a warning" "0 active null couldn't 
 listening "*.$p2"
 
 "$qnx_mac" vm forward add --json --host-port "$taken" 8080 >"$result" 2>"$err"
-check "add to a taken port, VM running: exit 1, the holder, nothing in QEMU" "1 $holder 0" \
-  "$? $(json "$result" holder.pid) $(grep -c "hostfwd_add net0 tcp:127.0.0.1:$taken-" "$FAKE_DIR/qmp-log")"
+check "add to a taken port, VM running: exit 1, the holder, nothing asked of ssh" "1 $holder 0" \
+  "$? $(json "$result" holder.pid) $(grep -c ":$taken:" "$FAKE_DIR/ssh-control-log")"
 
-# A rule QEMU has that the list doesn't, as a vm forward add killed at the wrong moment leaves.
-qmp() {  # Sends monitor commands to the fake QEMU through its QMP socket.
-  (cd "$vm_p" && perl -MIO::Socket::UNIX -e 'my $s = IO::Socket::UNIX->new(Peer => "control/qmp.sock") or die "$!";
-    <$s>; print $s qq({"execute":"qmp_capabilities"}\n); <$s>;
-    for my $c (@ARGV) { print $s qq({"execute":"human-monitor-command","arguments":{"command-line":"$c"}}\n);
-      while (my $r = <$s>) { last if $r =~ /"return"|"error"/ } }' "$@")
-}
-qmp "hostfwd_add net0 tcp:127.0.0.1:$spare-:7000"
+# ssh refusing the forward: its words in the error, exit 1, and the forward not kept.
+echo "$refused" > "$FAKE_DIR/forward-refuse"
+"$qnx_mac" vm forward add --json "$refused" >"$result" 2>"$err"
+check "add that ssh refuses: exit 1 with ssh's reason" \
+  "1 valid couldn't forward 127.0.0.1:$refused to port $refused on QNX: ssh: Port forwarding failed" \
+  "$? $(valid_json "$result") $(json "$result" error)"
+check "add that ssh refuses: not saved" 0 "$(grep -c "host_port=$refused " "$vm_p/forwards")"
+rm -f "$FAKE_DIR/forward-refuse"
+
+# Two adds at once, both of new forwards: the list lock keeps both.
+for port in $(free_port) $(free_port) $(free_port) $(free_port) $(free_port) $(free_port); do
+  "$qnx_mac" vm forward add --json "$port" >"$tmp/race.$port" 2>&1 &
+done
+wait
+check "six adds at once: all six saved" 9 "$(grep -c . "$vm_p/forwards")"
+check "six adds at once: all six active" "6" "$(cat "$tmp"/race.* | grep -c '"state":"active"')"
+for f in "$tmp"/race.*; do "$qnx_mac" vm forward rm "${f##*.}" >/dev/null 2>&1; done
+rm -f "$tmp"/race.*
+
+# A forward saved but never applied, as an add killed before it asked ssh leaves: list applies it.
+serve "$spare"
+echo "proto=tcp address=127.0.0.1 host_port=$spare guest_port=$spare created=1" >> "$vm_p/forwards"
+"$qnx_mac" vm status --json >"$result" 2>"$err"
+check "vm status: a saved forward not applied is failed, saying what to do" \
+  "failed nothing listens on 127.0.0.1:$spare on the Mac (an add or a vm start was interrupted); qnx-mac vm forward list applies it again" \
+  "$(state_of "$result" "$spare") $(json "$result" forwards.3.error)"
 "$qnx_mac" vm forward list --json >"$result" 2>"$err"
-check "list: a rule QEMU has but the list doesn't is extra" "0 running 3 1 $spare 7000" \
-  "$? $(json "$result" vm) $(json "$result" forwards) $(json "$result" extra) $(json "$result" extra.0.host_port) $(json "$result" extra.0.guest_port)"
-check "list: the extra rule, in the text" 1 "$("$qnx_mac" vm forward list 2>&1 | grep -c "127.0.0.1:$spare .*-> QNX port 7000")"
-"$qnx_mac" vm forward add --host-port "$spare" 7001 >/dev/null 2>"$err"
-check "add over an extra rule to another port: refused" \
-  "1 qnx-mac: QEMU already forwards port $spare on the Mac, to port 7000 on QNX, but qnx-mac doesn't have it saved; remove it first: qnx-mac vm forward rm $spare" \
-  "$? $(cat "$err")"
+check "list applies a saved forward that wasn't" "0 active" "$? $(state_of "$result" "$spare")"
+check "and curl reaches it" yes "$([[ "$(get "$spare")" == "hello from QNX "* ]] && echo yes || echo no)"
+
+# A forward the master has that isn't saved, as an rm killed after it changed the list leaves:
+# list closes it.
+sed -i '' "/host_port=$spare /d" "$vm_p/forwards"
+"$qnx_mac" vm forward list --json >"$result" 2>"$err"
+check "list closes a forward that isn't saved" "0 0 absent curl 7" \
+  "$? $(json "$result" extra) $(state_of "$result" "$spare") $(get "$spare")"
+
+# rm checks that the port really closed: an ssh that says ok but keeps it open fails the rm.
+"$qnx_mac" vm forward add "$spare" >/dev/null 2>&1
+touch "$FAKE_DIR/cancel-ignore"
 "$qnx_mac" vm forward rm --json "$spare" >"$result" 2>"$err"
-check "rm of an extra rule removes it from QEMU" "0 1 $spare 0" \
-  "$? $(json "$result" removed) $(json "$result" removed.0.host_port) $("$qnx_mac" vm forward list --json | perl -MJSON::PP -e 'local $/; print scalar @{decode_json(<STDIN>)->{extra}}')"
-check "after rm, the port on the Mac is closed" "curl 7" "$(get "$spare")"
+check "rm whose port stays open: exit 1, saying so" \
+  "1 valid couldn't remove the forward of 127.0.0.1:$spare: port $spare on the Mac is still open (it is still saved; qnx-mac vm stop closes every forward)" \
+  "$? $(valid_json "$result") $(json "$result" error)"
+check "rm whose port stays open: still saved" 1 "$(grep -c "host_port=$spare " "$vm_p/forwards")"
+rm -f "$FAKE_DIR/cancel-ignore"
+"$qnx_mac" vm forward rm --json "$spare" >"$result" 2>"$err"
+check "rm, once ssh closes it: removed, the port closed" "0 removed curl 7" "$? $(json "$result" removed.0.state) $(get "$spare")"
 
-# A rule the list has but QEMU lost: failed, with what to do.
-qmp "hostfwd_remove net0 tcp:127.0.0.1:$p2"
+# ------------------------------------------------------------------ the master dies or hangs
+
+# Killed: its socket stays behind. vm status tells the truth; the next command opens a new master.
+old="$(master_pid)"
+kill -9 "$old"
+sleep 0.2
+check "master killed: its socket is left" yes "$([[ -S "$vm_p/control/fwd.sock" ]] && echo yes || echo no)"
+check "master killed: the ports are closed" "curl 7" "$(get "$p1")"
+"$qnx_mac" vm status --json >"$result" 2>"$err"
+check "master killed: vm status says failed, and what to do" \
+  "0 failed the VM's SSH connection that carries the forwards has ended; qnx-mac vm forward list opens it again" \
+  "$? $(json "$result" forwards.0.state) $(json "$result" forwards.0.error)"
 "$qnx_mac" vm forward list --json >"$result" 2>"$err"
-check "list: a saved forward QEMU lacks is failed" "failed QEMU doesn't have this forward (an add or a vm start was interrupted); add it again" \
-  "$(json "$result" forwards.2.state) $(json "$result" forwards.2.error)"
-"$qnx_mac" vm forward add --json "$p2" >"$result" 2>"$err"
-check "add again puts it back" "0 active true" "$? $(json "$result" forward.state) $(json "$result" already)"
-check "and curl works again" "hello from QNX 4" "$(get "$p2")"
+check "master killed: list opens a new one and applies every forward" "0 active active active" \
+  "$? $(json "$result" forwards.0.state) $(json "$result" forwards.1.state) $(json "$result" forwards.2.state)"
+check "master killed: a new master" yes "$([[ -n "$(master_pid)" && "$(master_pid)" != "$old" ]] && echo yes || echo no)"
+check "and curl works again" yes "$([[ "$(get "$p1")" == "hello from QNX "* ]] && echo yes || echo no)"
+
+# Dying in the middle of an add: one JSON object, exit 1; the next command recovers.
+echo forward > "$FAKE_DIR/master-die"
+"$qnx_mac" vm forward add --json "$p3" >"$result" 2>"$err"
+check "master dies during add: exit 1, one JSON object, ssh's words" "1 valid ssh: mux_client_request_session: read from master failed: Broken pipe" \
+  "$? $(valid_json "$result") $(json "$result" error | sed 's/^.*on QNX: //')"
+check "master dies during add: the forward isn't kept" 0 "$(grep -c "host_port=$p3 " "$vm_p/forwards")"
+"$qnx_mac" vm forward list --json >"$result" 2>"$err"
+check "after the master died: list recovers" "0 active active active" \
+  "$? $(json "$result" forwards.0.state) $(json "$result" forwards.1.state) $(json "$result" forwards.2.state)"
+
+# A netstat that shows no sockets at all, as macOS shows some processes: the forwards are still
+# seen through lsof, and so is this user's holder of a port.
+touch "$FAKE_DIR/mac-netstat-blind"
+"$qnx_mac" vm forward list --json >"$result" 2>"$err"
+check "netstat shows nothing: list still sees the forwards active" "0 active active active" \
+  "$? $(json "$result" forwards.0.state) $(json "$result" forwards.1.state) $(json "$result" forwards.2.state)"
+"$qnx_mac" vm forward add --json --host-port "$taken" 8080 >"$result" 2>"$err"
+check "netstat shows nothing: a taken port is still refused, with its holder" "1 $holder perl" \
+  "$? $(json "$result" holder.pid) $(json "$result" holder.command)"
+rm -f "$FAKE_DIR/mac-netstat-blind"
+
+# Anything else failing underneath, such as the Mac's netstat: one JSON object, exit 1.
+touch "$FAKE_DIR/mac-netstat-fail"
+for command in "add $p3" list; do
+  # shellcheck disable=SC2086  # the command's words
+  "$qnx_mac" vm forward $command --json >"$result" 2>"$err"
+  check "netstat on the Mac fails: ${command%% *} gives one JSON object, exit 1" "1 valid vm forward ${command%% *} couldn't finish: netstat on the Mac failed" \
+    "$? $(valid_json "$result") $(json "$result" error)"
+done
+rm -f "$FAKE_DIR/mac-netstat-fail"
+touch "$FAKE_DIR/mac-lsof-fail"
+"$qnx_mac" vm forward rm --json "$p2" >"$result" 2>"$err"
+check "lsof on the Mac fails: rm gives one JSON object, exit 1, and keeps the forward" \
+  "1 valid couldn't remove the forward of 127.0.0.1:$p2: lsof on the Mac failed (it is still saved; qnx-mac vm stop closes every forward)" \
+  "$? $(valid_json "$result") $(json "$result" error)"
+rm -f "$FAKE_DIR/mac-lsof-fail"
+check "netstat or lsof on the Mac failing: nothing was lost" "3 0" "$(grep -c . "$vm_p/forwards") $(grep -c "host_port=$p3 " "$vm_p/forwards")"
+
+# Hanging: every command still ends in time with one JSON object.
+echo forward > "$FAKE_DIR/master-hang"
+start=$SECONDS
+within 60 "$qnx_mac" vm forward add --json "$p3" >"$result" 2>"$err"
+check "master hangs during add: exit 1 in time, one JSON object" \
+  "1 valid couldn't forward 127.0.0.1:$p3 to port $p3 on QNX: ssh -O forward didn't answer within 10 seconds yes" \
+  "$? $(valid_json "$result") $(json "$result" error) $([[ $((SECONDS - start)) -le 25 ]] && echo yes || echo no)"
+echo check forward cancel exit > "$FAKE_DIR/master-hang"
+for command in list rm; do
+  start=$SECONDS
+  if [[ "$command" == rm ]]; then within 90 "$qnx_mac" vm forward rm --json "$p2" >"$result" 2>"$err"; status=$?
+  else within 90 "$qnx_mac" vm forward list --json >"$result" 2>"$err"; status=$?; fi
+  took=$((SECONDS - start)) in_time=no
+  [[ ($status == 0 || $status == 1) && $took -le 60 ]] && in_time=yes
+  check "master doesn't answer at all: $command still gives one JSON object in time" "valid yes" \
+    "$(valid_json "$result") $in_time"
+done
+check "master doesn't answer at all: list says failed, with why" "failed" \
+  "$("$qnx_mac" vm forward list --json >"$result" 2>"$err"; state_of "$result" "$p1")"
+rm -f "$FAKE_DIR/master-hang"
+"$qnx_mac" vm forward list --json >"$result" 2>"$err"
+check "master answers again: list recovers" "0 active" "$? $(state_of "$result" "$p1")"
+check "the hung masters are gone" 1 "$(pgrep -f "$FAKE_SSH_MASTER" | wc -l | tr -d ' ')"
+"$qnx_mac" vm forward add "$p2" >/dev/null 2>&1
 
 # ------------------------------------------------------------------- vm stop, vm start, a crash
 
+master="$(master_pid)"
+: > "$FAKE_DIR/ssh-control-log"
 "$qnx_mac" vm stop --json >"$result" 2>"$err"
 check "vm stop: ok" true "$(json "$result" ok)"
+check "vm stop: asks the master to exit, rather than waiting for QEMU to take it along" 1 "$(grep -c '^exit' "$FAKE_DIR/ssh-control-log")"
+check "vm stop: the master is gone" gone "$(kill -0 "$master" 2>/dev/null && echo alive || echo gone)"
 check "vm stop: the forwards are kept, waiting" "stopped waiting waiting waiting" \
   "$("$qnx_mac" vm forward list --json >"$result"; json "$result" vm) $(json "$result" forwards.0.state) $(json "$result" forwards.1.state) $(json "$result" forwards.2.state)"
 check "vm stop: the ports on the Mac are closed" "curl 7" "$(get "$p1")"
@@ -297,33 +500,35 @@ check "vm status, stopped: the forwards wait" "forwards: 3 (3 waiting) (qnx-mac 
 # One forward's port taken while the VM was down: that one fails, the others apply, vm start succeeds.
 kill "$holder"
 wait "$holder" 2>/dev/null
-perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => shift, ReuseAddr => 1) or die $!;
-  open(my $f, ">", shift) or die; close $f; sleep 600' "$p2" "$tmp/p2-ready" &
-holder=$!
-for _ in $(seq 1 50); do [[ -e "$tmp/p2-ready" ]] && break; sleep 0.1; done
+holder="$(hold "$p2")"
 "$qnx_mac" vm start --json >"$result" 2>"$err"
 check "vm start with a forward's port taken: still succeeds" "0 true" "$? $(json "$result" ok)"
 check "vm start: that forward failed, the others are active" "active active failed" \
-  "$(json "$result" forwards.0.state) $(json "$result" forwards.1.state) $(json "$result" forwards.2.state)"
+  "$(state_of "$result" "$p1") $(state_of "$result" "$low") $(state_of "$result" "$p2")"
 check "vm start: the failure's reason" "port $p2 on the Mac is in use by perl (process $holder, listening on 127.0.0.1:$p2)" \
   "$(json "$result" forwards.2.error)"
 check "vm start: says so on standard error" \
   "qnx-mac: couldn't forward 127.0.0.1:$p2 to port $p2 on QNX: port $p2 on the Mac is in use by perl (process $holder, listening on 127.0.0.1:$p2)" \
   "$(cat "$err")"
-check "list after that vm start: failed, with the reason" "failed port $p2 on the Mac is in use by perl (process $holder, listening on 127.0.0.1:$p2)" \
-  "$("$qnx_mac" vm forward list --json >"$result"; json "$result" forwards.2.state) $(json "$result" forwards.2.error)"
 check "vm status: counts the failed one" "forwards: 3 (2 active, 1 failed) (qnx-mac vm forward list)" \
   "$("$qnx_mac" vm status 2>&1 | grep '^forwards:')"
 kill "$holder"
 wait "$holder" 2>/dev/null
-"$qnx_mac" vm forward add --json "$p2" >"$result" 2>"$err"
-check "once the port is free, add applies it" "0 active" "$? $(json "$result" forward.state)"
-"$qnx_mac" vm forward list --json >"$result"
-check "and list no longer has the old reason" "active null" "$(json "$result" forwards.2.state) $(json "$result" forwards.2.error)"
+"$qnx_mac" vm forward list --json >"$result" 2>"$err"
+check "once the port is free, list applies it" "0 active null" "$? $(state_of "$result" "$p2") $(json "$result" forwards.2.error)"
+check "and its old reason is cleared" 0 "$(grep -c "^$p2 " "$vm_p/control/forwards.failed")"
+kill -9 "$(master_pid)"
+sleep 0.2
+"$qnx_mac" vm status --json >"$result" 2>"$err"
+check "a later failure says what it is, not the old reason" "failed the VM's SSH connection that carries the forwards has ended; qnx-mac vm forward list opens it again" \
+  "$(state_of "$result" "$p2") $(json "$result" forwards.2.error)"
+"$qnx_mac" vm forward list >/dev/null 2>&1
 
-# QEMU killed outright: its ports close at once, and list says waiting.
+# QEMU killed outright: its master ends, the ports close, and list says waiting.
+master="$(master_pid)"
 kill -9 "$(cat "$FAKE_DIR/qemu-pid")"
-sleep 0.3
+sleep 0.6
+check "QEMU killed: the master ends with it" gone "$(kill -0 "$master" 2>/dev/null && echo alive || echo gone)"
 check "QEMU killed: the port on the Mac is closed" "curl 7" "$(get "$p1")"
 "$qnx_mac" vm forward list --json >"$result" 2>"$err"
 check "QEMU killed: list says waiting" "0 stopped waiting" "$? $(json "$result" vm) $(json "$result" forwards.0.state)"
@@ -332,28 +537,19 @@ check "vm start after a crash applies the list again" "0 active active active" \
   "$? $(json "$result" forwards.0.state) $(json "$result" forwards.1.state) $(json "$result" forwards.2.state)"
 check "and curl works again" yes "$([[ "$(get "$p1")" == "hello from QNX "* ]] && echo yes || echo no)"
 
-# A VM started by an older qnx-mac has no QMP socket: add saves the forward and says to restart.
-mv "$vm_p/control/qmp.sock" "$tmp/qmp.sock"
+# A VM started by an older qnx-mac has no control directory and no master: only SSH is needed.
+kill "$(master_pid)" 2>/dev/null
+sleep 0.2
+rm -rf "$vm_p/control"
+check "an older VM: the ports are closed" "curl 7" "$(get "$p1")"
+serve "$p3"
+listening "*.$p2" "*.$p3"
 "$qnx_mac" vm forward add --json "$p3" >"$result" 2>"$err"
-check "add, VM without a QMP socket: saved, waiting, exit 0" "0 waiting" "$? $(json "$result" forward.state)"
-check "add, VM without a QMP socket: says to restart the VM" \
-  "this VM was started by an older qnx-mac, which gave QEMU no control socket; restart it to apply forwards: qnx-mac vm stop && qnx-mac vm start" \
-  "$(json "$result" warnings.0)"
-check "vm status, VM without a QMP socket: still answers" "0 waiting" \
-  "$("$qnx_mac" vm status --json >"$result"; echo $?) $(json "$result" forwards.3.state)"
-mv "$tmp/qmp.sock" "$vm_p/control/qmp.sock"
-
-# Another program connected to the QMP socket: QEMU serves one client, so qnx-mac says so in time.
-(cd "$vm_p/control" && exec perl -MIO::Socket::UNIX -e 'my $s = IO::Socket::UNIX->new(Peer => "qmp.sock") or die; open(my $f, ">", shift); close $f; sleep 30' "$tmp/qmp-held") &
-squatter=$!
-for _ in $(seq 1 50); do [[ -e "$tmp/qmp-held" ]] && break; sleep 0.1; done
-start=$SECONDS
-"$qnx_mac" vm forward list --json >"$result" 2>"$err"
-check "another QMP client: list fails in a few seconds, saying why" \
-  "1 couldn't reach the VM's QEMU: QEMU's control socket didn't answer within 5 seconds (is another program connected to it?) yes" \
-  "$? $(json "$result" error) $([[ $((SECONDS - start)) -le 10 ]] && echo yes || echo no)"
-kill "$squatter"
-wait "$squatter" 2>/dev/null
+check "add, VM started by an older qnx-mac: active, no warning" "0 active 0" \
+  "$? $(json "$result" forward.state) $(json "$result" warnings)"
+check "an older VM: the control directory is made, mode 700" 700 "$(stat -f %Lp "$vm_p/control")"
+check "an older VM: every forward applies" "active active active active" \
+  "$("$qnx_mac" vm forward list --json >"$result"; state_of "$result" "$p1") $(state_of "$result" "$low") $(state_of "$result" "$p2") $(state_of "$result" "$p3")"
 
 # ------------------------------------------------------------------------------------- rm
 
@@ -363,22 +559,24 @@ check "rm of a port that isn't forwarded: exit 1" "1 port 9 on the Mac isn't for
 check "rm of an unknown port with a known one removes neither" 4 "$("$qnx_mac" vm forward rm "$p1" 9 >/dev/null 2>&1; wc -l < "$vm_p/forwards" | tr -d ' ')"
 "$qnx_mac" vm forward rm --json "$p1" >"$result" 2>"$err"
 check "rm: the removed forward" "0 1 $p1 removed" "$? $(json "$result" removed) $(json "$result" removed.0.host_port) $(json "$result" removed.0.state)"
-check "rm: QEMU removed the rule" 1 "$(grep -c -x "human-monitor-command hostfwd_remove net0 tcp:127.0.0.1:$p1" "$FAKE_DIR/qmp-log")"
+check "rm: ssh was asked to cancel it" 1 "$(grep -c -x "cancel 127.0.0.1:$p1:127.0.0.1:$p1" "$FAKE_DIR/ssh-control-log")"
 check "rm: the port on the Mac is closed" "curl 7" "$(get "$p1")"
 check "rm: says what it removed" "qnx-mac: removed the forward from 127.0.0.1:$low on the Mac to port 80 on QNX" "$("$qnx_mac" vm forward rm "$low" 2>&1)"
 "$qnx_mac" vm forward rm --all --json >"$result" 2>"$err"
 check "rm --all: the rest" "0 2" "$? $(json "$result" removed)"
 check "rm --all: an empty list" "" "$(cat "$vm_p/forwards")"
 check "rm --all with none: ok" "qnx-mac: there were no forwards" "$("$qnx_mac" vm forward rm --all 2>&1)"
+check "rm --all: nothing listens any more" "nobody nobody" "$(listener_of "$p2") $(listener_of "$p3")"
 
 # A VM stopped by vm stop: a forward removed while it was down isn't applied at the next start.
 "$qnx_mac" vm forward add "$p1" >/dev/null 2>&1
 "$qnx_mac" vm stop >/dev/null 2>&1
 "$qnx_mac" vm forward rm "$p1" >/dev/null 2>&1
-: > "$FAKE_DIR/qmp-log"
+: > "$FAKE_DIR/ssh-control-log"
 "$qnx_mac" vm start --json >"$result" 2>"$err"
-check "a forward removed while the VM was down isn't applied" "0 0 0" "$? $(json "$result" forwards) $(grep -c hostfwd_add "$FAKE_DIR/qmp-log")"
+check "a forward removed while the VM was down isn't applied" "0 0 0" "$? $(json "$result" forwards) $(grep -c '^forward' "$FAKE_DIR/ssh-control-log")"
 "$qnx_mac" vm stop >/dev/null 2>&1
+check "nothing of the fake ssh is left" 0 "$(pgrep -f "$FAKE_SSH_MASTER" | wc -l | tr -d ' ')"
 
 if [[ $failures -gt 0 ]]; then
   echo "forward-host: $failures FAILED"

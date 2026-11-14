@@ -90,19 +90,20 @@ Usage:
   qnx-mac vm forward add [--json] [--host-port <port>] <guest port>
                                    Open a TCP port on the Mac's 127.0.0.1 that leads to a port on
                                    QNX, now if the VM is running and at every later vm start, until
-                                   removed; prints its URL. The program on QNX must listen on
-                                   0.0.0.0 (INADDR_ANY): one bound to 127.0.0.1 can't be reached,
-                                   which add warns about, as it does when nothing listens yet.
-                                   TCP only; QNX programs still can't reach the Mac. Each vm
-                                   forward command exits 0, 1 when it couldn't (a port taken, as
-                                   the error and --json's holder say), or 2 for a usage error
+                                   removed; prints its URL. The VM's SSH carries it, to 127.0.0.1
+                                   on QNX: a program listening on 0.0.0.0 or 127.0.0.1 is reached,
+                                   and add warns when nothing listens yet. TCP only; QNX programs
+                                   still can't reach the Mac. Each vm forward command exits 0, 1
+                                   when it couldn't (a port taken, as the error and --json's
+                                   holder say), or 2 for a usage error
       --host-port <port>           The port on the Mac (default: the guest port's number; for a
                                    guest port below 1024, which macOS keeps from ordinary users, a
                                    free port, kept for later starts); 0 picks a free one
-  qnx-mac vm forward list [--json] Show the forwards: active (in QEMU now), waiting (the VM isn't
-                                   running) or failed (with the reason)
+  qnx-mac vm forward list [--json] Show the forwards: active (open now), waiting (the VM isn't
+                                   running) or failed (with the reason); applies again any whose
+                                   SSH connection ended
   qnx-mac vm forward rm [--json] <host port>... | --all
-                                   Remove forwards; connections already open stay open
+                                   Remove forwards: their ports on the Mac close
   qnx-mac vm serial list [--json]  Show the VM's serial ports (/dev/ser2, a UART; /dev/ser3 to
                                    /dev/ser8, virtio ports, also /dev/vcon3 to /dev/vcon8), what
                                    is attached to each, and the Mac's /dev/cu.* devices
@@ -1730,7 +1731,7 @@ VM_SNIPPETS=(system_files.custom post_start.custom)
 # Prints one of the image's snippets; vm_build_image writes them and vm_fingerprint hashes them.
 # sshd lets in root with this VM's key and nothing else: mkqnximage's image also has a qnxuser
 # account with a known password, and anyone on the Mac can reach the forwarded port. Local TCP
-# forwarding stays on, for qnx-mac debug. Usage: vm_snippet <name from VM_SNIPPETS>
+# forwarding stays on, for qnx-mac debug and qnx-mac vm forward. Usage: vm_snippet <name from VM_SNIPPETS>
 vm_snippet() {
   case "$1" in
     system_files.custom)
@@ -2156,9 +2157,11 @@ vm_start_qemu() {
   rm -rf "$VM_P/serial"
   mkdir -m 700 "$VM_P/serial"
   vm_serial_qemu_options
-  # QEMU's control socket (QMP), through which qnx-mac vm forward adds and removes port forwards. It
-  # can stop the VM, read its memory and change its devices, so its directory is mode 700 like
-  # serial/. It starts empty, as serial/ does, and its path is relative for the same reason.
+  # The control socket of the ssh connection that carries qnx-mac vm forward's forwards: whoever can
+  # connect to it can use the VM's SSH as root, so its directory is mode 700 like serial/. It starts
+  # empty, as serial/ does, after the master of an earlier VM (killed, so the master may not have
+  # noticed yet) is ended, and the socket's path is relative for the same reason.
+  forward_helper stop </dev/null >/dev/null 2>&1 6>&- 7>&- 9>&- || true
   rm -rf "$VM_P/control"
   mkdir -m 700 "$VM_P/control"
   (
@@ -2172,7 +2175,6 @@ vm_start_qemu() {
       -netdev "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:$port-:22" -device virtio-net-device,netdev=net0 \
       -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-device,rng=rng0 \
       -kernel "$VM_P/image/output/ifs.bin" -serial file:"$VM_P/console.log" \
-      -qmp unix:control/qmp.sock,server=on,wait=off \
       "${VM_SERIAL_QEMU_OPTIONS[@]}" </dev/null >"$VM_P/qemu.log" 2>&1
   ) &
   VM_QEMU_PID=$!
@@ -2215,8 +2217,10 @@ vm_stop() {
   VM_JSON=0
   vm_parse_options "$@"
   local pid clean=1 was_running=false active=0 detached
-  # The serial bridges first: each closes its device and recording before the VM goes.
+  # The serial bridges first: each closes its device and recording before the VM goes. Then the
+  # forwards' ssh connection, so that their ports close at once.
   detached="$(vm_serial_stop_all)"
+  forward_helper stop </dev/null >/dev/null 2>&1 6>&- 7>&- 9>&- || true
   pid="$(vm_find_qemu)"
   if [[ -n "$pid" ]]; then
     was_running=true
@@ -2241,8 +2245,8 @@ vm_stop() {
       vm_fail "couldn't stop the VM's QEMU (process $pid)"
     fi
   fi
-  # QEMU removes its sockets when it stops cleanly, but not when it is killed. The forwards stay saved;
-  # their rules went with QEMU.
+  # QEMU removes its sockets when it stops cleanly, but not when it is killed. The forwards stay
+  # saved; their ssh connection was ended above.
   rm -rf "$VM_P/serial" "$VM_P/control"
   rm -f "$VM_STATE" "$VM_KNOWN_HOSTS"
   if [[ "$json" == 1 ]]; then
@@ -2298,12 +2302,14 @@ vm_command() {
 }
 
 # Runs libexec/qnx-mac/vm-forward.pl, which does the work of vm forward, with the VM's directory and
-# state, and bin/qnx-mac for its vm_ssh. Usage: forward_helper <command> [args...]
+# state, and the ssh options of vm_ssh, one per line. Usage: forward_helper <command> [args...]
 forward_helper() {
   local health pid="" port=""
   health="$(vm_health_quick)"
   if [[ "$health" != stopped ]]; then pid="$(state_get pid)" port="$(state_get ssh_port)"; fi
-  QNX_MAC_FORWARD_VM_DIR="$VM_P" QNX_MAC_FORWARD_VM="$health" QNX_MAC_FORWARD_QNX_MAC="$root/bin/qnx-mac" \
+  vm_ssh_options
+  QNX_MAC_FORWARD_VM_DIR="$VM_P" QNX_MAC_FORWARD_VM="$health" QNX_MAC_FORWARD_SSH_USER="$VM_USER" \
+    QNX_MAC_FORWARD_SSH_OPTIONS="$(printf '%s\n' "${VM_SSH_OPTIONS[@]}")" \
     QNX_MAC_FORWARD_QEMU_PID="$pid" QNX_MAC_FORWARD_SSH_PORT="$port" QNX_MAC_HOME="$QNX_MAC_HOME" \
     perl "$root/libexec/qnx-mac/vm-forward.pl" "$@"
 }

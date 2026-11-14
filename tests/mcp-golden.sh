@@ -464,6 +464,9 @@ echo image > "$2/output/ifs.bin"; echo disk > "$2/output/disk-qemu"; echo descri
 EOF
 cat > "$sd/bin/ssh" <<'EOF'
 #!/bin/bash
+case " $* " in
+  *" -O "* | *" ControlMaster=yes "*) exec perl "$FAKE_SSH_MASTER" "$@" ;;
+esac
 case "$*" in
   *"shutdown -S reboot"*) kill "$(cat "$FAKE_DIR/qemu-pid")" 2>/dev/null; exit 255 ;;
   *"ls -d /tmp/qnx-mac-"*) echo 0 ;;
@@ -474,7 +477,8 @@ EOF
 ln -s "$root/tests/fake-serial-qemu" "$sd/bin/qemu-system-aarch64"
 chmod +x "$sd/bin/docker" "$sd/bin/ssh"
 sq() {
-  env PATH="$sd/bin:$PATH" QNX_MAC_HOME="$sd/home" FAKE_DIR="$sd/fake" FAKE_QEMU=serve FAKE_TEST_PID=$$ "$qnx_mac" "$@" > "$tmp/out" 2>/dev/null
+  env PATH="$sd/bin:$PATH" QNX_MAC_HOME="$sd/home" FAKE_DIR="$sd/fake" FAKE_QEMU=serve FAKE_TEST_PID=$$ \
+    FAKE_SSH_MASTER="$root/tests/fake-ssh-master" "$qnx_mac" "$@" > "$tmp/out" 2>/dev/null
 }
 FAKE_TEST_PID=$$ "$root/tests/fake-serial-device" "$sd/a0" "$sd/a0.d" &
 for _ in $(seq 50); do [[ -e "$sd/a0" ]] && break; sleep 0.1; done
@@ -514,35 +518,31 @@ sq vm serial list --json
 write serial-list-last-replay "$tmp/out"
 
 # ------------------------------------------------------------------------------------------ forward
-# vm forward, with the same fake QEMU serving QMP and listening for each forward. The ports on the
-# Mac are free ones, written as fixed ones in the goldens.
+# vm forward, with the fake ssh master (tests/fake-ssh-master) listening for each forward. The ports
+# on the Mac are free ones, written as fixed ones in the goldens.
 golden_free_port() {
   perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => 0)->sockport'
 }
-fw_guest="$(golden_free_port)" fw_taken="$(golden_free_port)" fw_extra="$(golden_free_port)"
+fw_guest="$(golden_free_port)" fw_taken="$(golden_free_port)"
 perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => shift, ReuseAddr => 1) or die $!;
   open(my $f, ">", shift) or die; close $f; sleep 120' "$fw_taken" "$sd/taken-ready" &
 fw_holder=$!
 for _ in $(seq 50); do [[ -e "$sd/taken-ready" ]] && break; sleep 0.1; done
-printf 'Proto Recv-Q Send-Q Local Address          Foreign Address        (state)\ntcp4       0      0 *.80                   *.*                    LISTEN\ntcp4       0      0 127.0.0.1.%s        *.*                    LISTEN\n' \
+printf 'Proto Recv-Q Send-Q Local Address          Foreign Address        (state)\ntcp4       0      0 *.80                   *.*                    LISTEN\ntcp4       0      0 10.0.2.15.%s        *.*                    LISTEN\n' \
   "$fw_guest" > "$sd/fake/netstat"
 sq vm forward add --json 80
 fw_low="$(perl -MJSON::PP -e 'local $/; print decode_json(<STDIN>)->{forward}{host_port}' < "$tmp/out")"
-export GOLDEN_PORTS="$fw_low=18080 $fw_guest=18081 $fw_taken=18082 $fw_extra=18083"
+export GOLDEN_PORTS="$fw_low=18080 $fw_guest=18081 $fw_taken=18082"
 write forward-add "$tmp/out"
 sq vm forward add --json "$fw_guest"
 write forward-add-warning "$tmp/out"
 sq vm forward add --json --host-port "$fw_taken" 8080
 write forward-add-refused "$tmp/out"
-(cd "$sd/home/vm/persistent" && perl -MIO::Socket::UNIX -e 'my $s = IO::Socket::UNIX->new(Peer => "control/qmp.sock") or die "$!";
-  <$s>; print $s qq({"execute":"qmp_capabilities"}\n); <$s>;
-  print $s qq({"execute":"human-monitor-command","arguments":{"command-line":"hostfwd_add net0 tcp:127.0.0.1:$ARGV[0]-:7000"}}\n);
-  while (my $r = <$s>) { last if $r =~ /"return"|"error"/ }' "$fw_extra")
 sq vm forward list --json
 write forward-list "$tmp/out"
 sq vm status --json
 write vm-status-forwards "$tmp/out"
-sq vm forward rm --json "$fw_extra" "$fw_guest"
+sq vm forward rm --json "$fw_guest"
 write forward-rm "$tmp/out"
 sq vm forward rm --json 9
 write forward-rm-unknown "$tmp/out"

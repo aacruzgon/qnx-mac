@@ -1,4 +1,5 @@
 {
    "error" : "port 9 on the Mac isn't forwarded (qnx-mac vm forward list shows the forwards)",
-   "ok" : false
+   "ok" : false,
+   "warnings" : []
 }

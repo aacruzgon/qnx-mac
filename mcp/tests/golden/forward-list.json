@@ -1,12 +1,5 @@
 {
-   "extra" : [
-      {
-         "address" : "127.0.0.1",
-         "guest_port" : 7000,
-         "host_port" : 18083,
-         "proto" : "tcp"
-      }
-   ],
+   "extra" : [],
    "forwards" : [
       {
          "address" : "127.0.0.1",

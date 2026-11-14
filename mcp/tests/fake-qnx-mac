@@ -218,7 +218,7 @@ sub serial_answer {
 }
 
 # vm forward: the goldens forward-*.json. add --host-port 18082 is refused as a port in use, add
-# 18081 warns of a listener on QNX's 127.0.0.1, and rm 9 is refused as a port that isn't forwarded.
+# 18081 warns of a listener on QNX's 10.0.2.15 only, and rm 9 is refused as a port that isn't forwarded.
 sub forward_answer {
     my ($sub, @args) = @_;
     $sub //= '';

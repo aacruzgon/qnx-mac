@@ -1,6 +1,6 @@
 #!/usr/bin/perl
-# A stand-in for qemu-system-aarch64 in tests/serial-host.sh and tests/forward-host.sh, linked as
-# bin/qemu-system-aarch64 on the test's PATH. It records its arguments, listens on the serial ports' sockets as QEMU does
+# A stand-in for qemu-system-aarch64 in tests/serial-host.sh, linked as bin/qemu-system-aarch64 on the
+# test's PATH. It records its arguments, listens on the serial ports' sockets as QEMU does
 # (-chardev socket,...,path=<relative path>,server=on), and plays the QNX side of each port. What the
 # guest does on port N is set by files in $FAKE_DIR/guest:
 #   N.in       every byte the Mac side sent to the port, appended
@@ -13,23 +13,14 @@
 #              "%07d\n" counting from 0, as fast as the Mac side takes them; then removed
 #   N.flooded  how many of them have been written so far
 #   N.clients  how many clients have connected
-# Like QEMU, one client per port at a time: a second waits until the first has gone.
-# It also serves QEMU's control socket (-qmp unix:<path>,server=on), one client at a time, with the
-# monitor commands qnx-mac vm forward uses: hostfwd_add and hostfwd_remove really listen on the Mac
-# and stop, and each connection to a forward is relayed to the guest's port P, which is the local
-# port written in $FAKE_DIR/guest/tcp/P (a server the test runs); with no such file, or nothing
-# listening there, the connection is reset, as QEMU does when nothing listens on QNX. info usernet
-# lists the rules, -netdev's SSH rule first, as QEMU 11 does. Each command is appended to
-# $FAKE_DIR/qmp-log. SIGTERM removes
+# Like QEMU, one client per port at a time: a second waits until the first has gone. SIGTERM removes
 # the sockets and exits; SIGKILL leaves them. It exits by itself once $FAKE_TEST_PID is gone.
 use strict;
 use warnings;
 use IO::Socket::UNIX;
 use IO::Select;
 use POSIX qw(EAGAIN EWOULDBLOCK);
-use IO::Socket::INET;
-use JSON::PP ();
-use Socket qw(SOCK_STREAM SOMAXCONN SOL_SOCKET SO_LINGER);
+use Socket qw(SOCK_STREAM SOMAXCONN);
 use Time::HiRes ();
 
 my $dir = $ENV{FAKE_DIR} or die "FAKE_DIR isn't set\n";
@@ -52,21 +43,6 @@ for my $i (0 .. $#ARGV - 1) {
     $listener{$port} = $l;
     $port_of{fileno $l} = $port;
     push @paths, $path;
-}
-# QEMU's control socket and the forwards.
-my ($qmp_listener, $qmp_client, $qmp_path, $qmp_ready, $qmp_buffer, @rules, %relay);
-for my $i (0 .. $#ARGV - 1) {
-    if ($ARGV[$i] eq '-qmp' && $ARGV[$i + 1] =~ /^unix:([^,]+),server=on/) {
-        $qmp_path = $1;
-        unlink $qmp_path;
-        $qmp_listener = IO::Socket::UNIX->new(Type => SOCK_STREAM, Local => $qmp_path, Listen => SOMAXCONN)
-            or die "qemu-system-aarch64: -qmp $ARGV[$i + 1]: Failed to bind socket to $qmp_path: $!\n";
-        push @paths, $qmp_path;
-    }
-    if ($ARGV[$i] eq '-netdev' && $ARGV[$i + 1] =~ /hostfwd=tcp:([0-9.]*):([0-9]+)-:([0-9]+)/) {
-        # The SSH rule: listed, not served (the test's ssh is a fake).
-        push @rules, { address => $1 || '0.0.0.0', port => $2, guest => $3, fd => 12 };
-    }
 }
 my $quit = 0;
 $SIG{$_} = sub { $quit = 1 } for qw(TERM INT HUP);
@@ -91,13 +67,7 @@ until ($quit) {
             $read->add($listener{$port});
         }
     }
-    if ($qmp_client) { $read->add($qmp_client) } elsif ($qmp_listener) { $read->add($qmp_listener) }
-    $read->add($_->{listener}) for grep { $_->{listener} } @rules;
-    $read->add($_) for map { $_->{socket} } values %relay;
     my @ready = $read->can_read(0.02);
-    my @forward_ready = grep { forward_event($_) } @ready;
-    my %handled = map { fileno($_) => 1 } @forward_ready;
-    @ready = grep { !$handled{fileno $_} } @ready;
     for my $h (@ready) {
         my $port = $port_of{fileno $h};
         if ($listener{$port} && $h == $listener{$port}) {
@@ -160,119 +130,5 @@ until ($quit) {
         last if $test && !kill(0, $test);
     }
 }
-$_->{listener} && close $_->{listener} for @rules;
 unlink @paths;
 exit 0;
-
-# Handles a socket of the control socket or the forwards, if it is one. Returns whether it was.
-sub forward_event {
-    my ($h) = @_;
-    if ($qmp_listener && $h == $qmp_listener) {
-        $qmp_client = $qmp_listener->accept or return 1;
-        ($qmp_ready, $qmp_buffer) = (0, '');
-        qmp_send({ QMP => { version => { qemu => { major => 11, minor => 1, micro => 3 }, package => '' },
-            capabilities => ['oob'] } });
-        return 1;
-    }
-    if ($qmp_client && $h == $qmp_client) {
-        my $got = sysread($h, my $data, 65536);
-        unless ($got) { close $qmp_client; undef $qmp_client; return 1 }
-        $qmp_buffer .= $data;
-        while ($qmp_buffer =~ s/^([^\n]*)\n//) { qmp_command($1) }
-        return 1;
-    }
-    for my $rule (@rules) {
-        next unless $rule->{listener} && $h == $rule->{listener};
-        my $client = $rule->{listener}->accept or return 1;
-        my $port = '';
-        if (open(my $f, '<', "$dir/guest/tcp/$rule->{guest}")) { $port = <$f> // ''; chomp $port; close $f }
-        my $guest = $port =~ /^[0-9]+$/ && IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => $port, Proto => 'tcp');
-        unless ($guest) {
-            setsockopt($client, SOL_SOCKET, SO_LINGER, pack('ii', 1, 0));
-            close $client;
-            return 1;
-        }
-        $relay{fileno $client} = { socket => $client, peer => $guest, rule => $rule };
-        $relay{fileno $guest} = { socket => $guest, peer => $client, rule => $rule };
-        return 1;
-    }
-    my $r = $relay{fileno $h} or return 0;
-    my $got = sysread($h, my $data, 65536);
-    if (!$got) {
-        my $peer = $r->{peer};
-        delete $relay{fileno $h};
-        delete $relay{fileno $peer};
-        close $h;
-        close $peer;
-        return 1;
-    }
-    my $off = 0;
-    while ($off < length $data) {
-        my $w = syswrite($r->{peer}, $data, length($data) - $off, $off);
-        last unless $w;
-        $off += $w;
-    }
-    return 1;
-}
-
-sub qmp_send {
-    my ($message) = @_;
-    return unless $qmp_client;
-    syswrite($qmp_client, JSON::PP->new->canonical->encode($message) . "\r\n");
-}
-
-sub qmp_command {
-    my ($line) = @_;
-    my $request = eval { JSON::PP->new->decode($line) };
-    return qmp_send({ error => { class => 'GenericError', desc => 'JSON parse error' } }) unless ref $request eq 'HASH';
-    my $command = $request->{execute} // '';
-    append("$dir/qmp-log", "$command" . (ref $request->{arguments} eq 'HASH' ? " $request->{arguments}{'command-line'}" : '') . "\n");
-    if ($command eq 'qmp_capabilities') {
-        $qmp_ready = 1;
-        return qmp_send({ return => {} });
-    }
-    return qmp_send({ error => { class => 'CommandNotFound', desc => "Expecting capabilities negotiation with 'qmp_capabilities'" } })
-        unless $qmp_ready;
-    return qmp_send({ error => { class => 'CommandNotFound', desc => "The command $command has not been found" } })
-        unless $command eq 'human-monitor-command';
-    # An event before the answer, as QEMU may send at any time.
-    qmp_send({ event => 'NIC_RX_FILTER_CHANGED', data => { path => '/machine/peripheral-anon/device[1]' },
-        timestamp => { seconds => time, microseconds => 0 } });
-    qmp_send({ return => hmp($request->{arguments}{'command-line'} // '') });
-}
-
-sub hmp {
-    my ($line) = @_;
-    if ($line =~ /^hostfwd_add (\S+) (tcp:([0-9.]*):([0-9]+)-:([0-9]+))$/) {
-        my ($netdev, $spec, $address, $port, $guest) = ($1, $2, $3 || '0.0.0.0', $4, $5);
-        return "unrecognized netdev id '$netdev'\r\n" unless $netdev eq 'net0';
-        my $l = IO::Socket::INET->new(LocalAddr => $address, LocalPort => $port, Proto => 'tcp', ReuseAddr => 1,
-            Listen => SOMAXCONN) or return "Could not set up host forwarding rule '$spec'\r\n";
-        unshift @rules, { address => $address, port => $l->sockport, guest => $guest, listener => $l, fd => fileno $l };
-        return '';
-    }
-    if ($line =~ /^hostfwd_remove (\S+) (tcp:([0-9.]*):([0-9]+))$/) {
-        my ($netdev, $spec, $address, $port) = ($1, $2, $3 || '0.0.0.0', $4);
-        return "unrecognized netdev id '$netdev'\r\n" unless $netdev eq 'net0';
-        my ($rule) = grep { $_->{listener} && $_->{address} eq $address && $_->{port} == $port } @rules;
-        return "host forwarding rule for $spec not found\r\n" unless $rule;
-        close $rule->{listener};
-        @rules = grep { $_ != $rule } @rules;
-        return "host forwarding rule for $spec removed\r\n";
-    }
-    if ($line eq 'info usernet') {
-        my $text = "Hub -1 (net0):\r\n  Protocol[State]    FD  Source Address  Port   Dest. Address  Port RecvQ SendQ\r\n";
-        for my $rule (@rules) {
-            $text .= sprintf("%-19s %3d %15s %5d %15s %5d %5d %5d\r\n", '  TCP[HOST_FORWARD]', $rule->{fd},
-                $rule->{address} eq '0.0.0.0' ? '*' : $rule->{address}, $rule->{port}, '10.0.2.15', $rule->{guest}, 0, 0);
-        }
-        # A connection through a forward, as QEMU lists it, which isn't a rule.
-        for my $r (grep { $_->{socket}->sockhost eq '127.0.0.1' && $_->{socket}->peerport != 0 } values %relay) {
-            next unless $r->{socket}->sockport == $r->{rule}{port};
-            $text .= sprintf("%-19s %3d %15s %5d %15s %5d %5d %5d\r\n", '  TCP[ESTABLISHED]', fileno $r->{socket},
-                '127.0.0.1', $r->{socket}->peerport, '10.0.2.15', $r->{rule}{guest}, 0, 0);
-        }
-        return $text;
-    }
-    return "unknown command: '$line'\r\n";
-}

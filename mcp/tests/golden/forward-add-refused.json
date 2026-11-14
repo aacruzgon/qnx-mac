@@ -4,5 +4,6 @@
       "command" : "perl",
       "pid" : 4242
    },
-   "ok" : false
+   "ok" : false,
+   "warnings" : []
 }
