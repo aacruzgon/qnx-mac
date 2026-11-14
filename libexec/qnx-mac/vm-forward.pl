@@ -70,6 +70,10 @@ my $master_start_timeout = 20;
 my $guest_timeout = 15;
 my $json = 0;
 my @warnings;
+# Whether the last netstat listed no sockets at all, which says nothing about who listens; and the
+# ports a warning was given for.
+my $netstat_blind = 0;
+my %blind_warned;
 
 # Socket paths are relative to the VM's directory: macOS limits a socket's path to 104 bytes, and
 # QNX_MAC_HOME can be longer.
@@ -321,18 +325,33 @@ sub lsof_listeners {
 }
 
 # Every listening TCP socket on the Mac that can be seen: netstat -anv's, which include other users'
-# (lsof without root shows only this user's), and lsof's, since macOS shows some processes an empty
-# list in netstat (seen under the MCP server's end-to-end test). Hashes as lsof_listeners gives.
+# (lsof without root shows only this user's), and lsof's. macOS gives netstat an empty list, with
+# exit status 0, in any process descended from an ad-hoc-signed program, such as a locally built MCP
+# server: no rows at all then means that other users' listeners can't be seen, which sets
+# $netstat_blind. Hashes as lsof_listeners gives.
 sub mac_listeners {
     my @found = lsof_listeners();
     my $r = run_command(10, 'netstat', '-anv', '-p', 'tcp');
     die "netstat on the Mac failed\n" unless defined $r->{status} && $r->{status} == 0;
+    my $rows = 0;
     for my $line (split /\n/, $r->{out}) {
+        $rows++ if $line =~ /^tcp/;
         # tcp4 0 0 127.0.0.1.8080 *.* LISTEN rxbytes txbytes rhiwat shiwat command:pid state ...
         next unless $line =~ /^(tcp[46]*)\s+[0-9]+\s+[0-9]+\s+(\S+)\.([0-9]+)\s+\S+\s+LISTEN\s+[0-9]+\s+[0-9]+\s+[0-9]+\s+[0-9]+\s+(.*?):([0-9]+)\s/;
         push @found, { proto => $1, address => $2, port => 0 + $3, command => $4, pid => 0 + $5 };
     }
+    $netstat_blind = !$rows;
     return \@found;
+}
+
+# Warns, once per port, that a port lsof and a bind found free may still have another user's
+# listener on it, when netstat listed nothing.
+sub blind_warning {
+    my ($port) = @_;
+    return unless $netstat_blind && !$blind_warned{$port}++;
+    say_warning('netstat on the Mac listed no sockets, as macOS does in a process started from an ad-hoc-signed '
+        . "program (such as a locally built MCP server), so another user's listener on port $port can't be "
+        . "ruled out; lsof and a bind on $mac_address found none");
 }
 
 # The ports the master listens on at 127.0.0.1, as a hash. lsof always sees the master: it is this
@@ -366,6 +385,7 @@ sub port_problem {
     my $s = IO::Socket::INET->new(Proto => 'tcp', LocalAddr => $mac_address, LocalPort => $port, ReuseAddr => 1, Listen => 1);
     if ($s) {
         close $s;
+        blind_warning($port);
         return undef;
     }
     my $errno = 0 + $!;
@@ -747,6 +767,7 @@ sub cmd_add {
         } else {
             $wanted = free_port($listeners, map { $_->{host_port} } @list)
                 or fail("couldn't find a free port on $mac_address");
+            blind_warning($wanted);
         }
         $fw = { proto => 'tcp', address => $mac_address, host_port => $wanted, guest_port => $guest_port,
             created => int time };

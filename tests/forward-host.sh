@@ -131,8 +131,10 @@ EOF
 cat > "$tmp/bin/netstat" <<'EOF'
 #!/bin/bash
 [[ ! -e "$FAKE_DIR/mac-netstat-fail" ]] || { echo "netstat: sysctl: Cannot allocate memory" >&2; exit 1; }
-# As macOS shows some processes (the MCP end-to-end test's server, for one): headers, no sockets.
+# As macOS shows a process descended from an ad-hoc-signed program (a locally built MCP server, for
+# one): headers and no sockets, or nothing at all, with exit status 0.
 [[ ! -e "$FAKE_DIR/mac-netstat-blind" ]] || { /usr/sbin/netstat "$@" | head -2; exit 0; }
+[[ ! -e "$FAKE_DIR/mac-netstat-empty" ]] || exit 0
 /usr/sbin/netstat "$@" || exit
 [[ ! -e "$FAKE_DIR/mac-netstat-extra" ]] || cat "$FAKE_DIR/mac-netstat-extra"
 EOF
@@ -508,7 +510,25 @@ check "netstat shows nothing: list still sees the forwards active" "0 active act
 "$qnx_mac" vm forward add --json --host-port "$taken" 8080 >"$result" 2>"$err"
 check "netstat shows nothing: a taken port is still refused, with its holder" "1 $holder perl" \
   "$? $(json "$result" holder.pid) $(json "$result" holder.command)"
+check "netstat shows nothing: list, which checks no port, warns of nothing" 0 \
+  "$("$qnx_mac" vm forward list --json >"$result" 2>"$err"; json "$result" warnings)"
 rm -f "$FAKE_DIR/mac-netstat-blind"
+# No rows from netstat means it can't be told what listens, not that nothing does: a port lsof and a
+# bind find free is taken, with a warning that another user's listener can't be ruled out.
+blind="netstat on the Mac listed no sockets, as macOS does in a process started from an ad-hoc-signed program (such as a locally built MCP server), so another user's listener on port $p3 can't be ruled out; lsof and a bind on 127.0.0.1 found none"
+for how in empty blind; do
+  touch "$FAKE_DIR/mac-netstat-$how"
+  "$qnx_mac" vm forward add --json "$p3" >"$result" 2>"$err"
+  check "netstat prints $([[ $how == empty ]] && echo nothing || echo "only its headers"): add works, with a warning" "0 active $blind" \
+    "$? $(json "$result" forward.state) $(json "$result" warnings.0)"
+  rm -f "$FAKE_DIR/mac-netstat-$how"
+  "$qnx_mac" vm forward rm "$p3" >/dev/null 2>&1
+done
+touch "$FAKE_DIR/mac-netstat-empty"
+"$qnx_mac" vm forward add "$p3" >/dev/null 2>"$err"
+check "the netstat warning, without --json, on standard error" "qnx-mac: $blind" "$(head -1 "$err")"
+"$qnx_mac" vm forward rm "$p3" >/dev/null 2>&1
+rm -f "$FAKE_DIR/mac-netstat-empty"
 
 # Anything else failing underneath, such as the Mac's netstat: one JSON object, exit 1.
 touch "$FAKE_DIR/mac-netstat-fail"
