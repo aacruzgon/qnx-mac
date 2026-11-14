@@ -70,6 +70,9 @@ pub struct VmStartResult {
     pub already_running: Option<bool>,
     /// How long the start took.
     pub seconds: Option<f64>,
+    /// The port forwards it applied, each `active`, or `failed` with the reason (a port on the Mac
+    /// taken); the VM is up either way.
+    pub forwards: Option<Vec<crate::forward::Forward>>,
     /// Why it failed: another run holds the VM, QEMU stopped, or the image build failed.
     pub error: Option<String>,
 }
@@ -90,6 +93,7 @@ impl VmStartResult {
                     image_built: status.image_built,
                     already_running: status.already_running,
                     seconds: status.seconds,
+                    forwards: Some(view.forwards),
                     error: None,
                 }
             }
@@ -103,6 +107,7 @@ impl VmStartResult {
                 image_built: None,
                 already_running: None,
                 seconds: None,
+                forwards: None,
                 error: Some(failure.error.clone()),
             },
         }

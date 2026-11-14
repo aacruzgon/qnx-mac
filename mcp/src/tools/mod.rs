@@ -10,6 +10,7 @@ pub mod build;
 pub mod cargo;
 pub mod core;
 pub mod debug;
+pub mod forward;
 pub mod jobs;
 pub mod project;
 pub mod run;
@@ -119,6 +120,8 @@ pub struct VmView {
     pub console: Option<String>,
     /// Whether its image is out of date: `qnx_vm_stop` and `qnx_vm_start` rebuild it.
     pub image_stale: bool,
+    /// The port forwards (`qnx_vm_forward_add`) and their state: `active`, `waiting` or `failed`.
+    pub forwards: Vec<crate::forward::Forward>,
 }
 
 impl From<&VmStatus> for VmView {
@@ -129,6 +132,7 @@ impl From<&VmStatus> for VmView {
             pid: status.pid,
             console: (status.state != VmState::Stopped).then(|| status.console.clone()),
             image_stale: status.image_stale,
+            forwards: status.forwards.clone(),
         }
     }
 }

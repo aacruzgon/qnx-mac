@@ -116,6 +116,7 @@ impl Server {
             + Self::debug_tools()
             + Self::core_tools()
             + Self::serial_tools()
+            + Self::forward_tools()
             + Self::project_tools();
         if context.serial == OptIn::Disabled {
             for tool in SERIAL_TOOLS {
@@ -432,6 +433,9 @@ mod tests {
         ("qnx_serial_info", true, false, true),
         ("qnx_serial_replay", false, false, false),
         ("qnx_serial_step", false, false, false),
+        ("qnx_vm_forward_add", false, false, true),
+        ("qnx_vm_forward_list", true, false, true),
+        ("qnx_vm_forward_remove", false, true, true),
     ];
 
     pub(crate) fn context(vm_shell: OptIn, gdb_console: OptIn, serial: OptIn) -> Arc<Context> {
@@ -541,15 +545,15 @@ mod tests {
             assert!(all.contains(&tool.to_owned()));
             assert!(!default.contains(&tool.to_owned()));
         }
-        // The design's counts: 28 by default, 38 with the opt-in tools (two, and eight serial ones).
-        assert_eq!((default.len(), all.len()), (28, 38));
+        // The design's counts: 31 by default, 41 with the opt-in tools (two, and eight serial ones).
+        assert_eq!((default.len(), all.len()), (31, 41));
         let serial_only: Vec<String> =
             Server::new(context(OptIn::Disabled, OptIn::Disabled, OptIn::Enabled))
                 .tools()
                 .into_iter()
                 .map(|t| t.name.into_owned())
                 .collect();
-        assert_eq!(serial_only.len(), 36);
+        assert_eq!(serial_only.len(), 39);
         assert!(
             SERIAL_TOOLS
                 .iter()

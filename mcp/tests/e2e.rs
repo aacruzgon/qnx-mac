@@ -259,6 +259,72 @@ async fn on_real_qnx() {
         "{env_run}"
     );
 
+    // A port forward: tests/forward-probe.c serves HTTP on QNX, and the test fetches from the Mac.
+    let built = server
+        .call(
+            "qnx_build",
+            json!({"args": ["tests/forward-probe.c", "-std=gnu17", "-O2", "-o", "build/mcp-e2e/forward-probe", "-lsocket"]}),
+        )
+        .await;
+    assert_eq!(content(&built)["result"]["ok"], true, "{}", text(&built));
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let serving = server
+        .call(
+            "qnx_run",
+            json!({"program": "build/mcp-e2e/forward-probe", "args": ["serve", port.to_string(), "0.0.0.0", "120"], "wait_seconds": 0}),
+        )
+        .await;
+    let serving = content(&serving)["job"].as_str().unwrap().to_owned();
+    let listening = format!(".{port} ");
+    let mut ready = false;
+    for _ in 0..60 {
+        if shell(&server, &["netstat", "-an", "-f", "inet"])
+            .await
+            .lines()
+            .any(|line| line.contains(&listening) && line.contains("LISTEN"))
+        {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert!(ready, "forward-probe didn't start listening on QNX");
+    let added = server
+        .call("qnx_vm_forward_add", json!({"guest_port": port}))
+        .await;
+    let added = content(&added);
+    assert_eq!(
+        (
+            added["forward"]["state"].clone(),
+            added["guest_listener"].clone()
+        ),
+        (json!("active"), json!("0.0.0.0")),
+        "{added}"
+    );
+    let fetch = move || -> std::io::Result<String> {
+        use std::io::{Read as _, Write as _};
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))?;
+        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+        stream.write_all(b"GET / HTTP/1.0\r\nHost: qnx\r\n\r\n")?;
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply)?;
+        Ok(reply)
+    };
+    let reply = tokio::task::spawn_blocking(fetch).await.unwrap().unwrap();
+    assert!(reply.contains("hello from QNX, request 1"), "{reply}");
+    let removed = server
+        .call("qnx_vm_forward_remove", json!({"host_ports": [port]}))
+        .await;
+    assert_eq!(content(&removed)["removed"][0]["host_port"], port);
+    let closed = tokio::task::spawn_blocking(fetch).await.unwrap();
+    assert!(closed.is_err(), "the port stayed open: {closed:?}");
+    let cancelled = server.call("qnx_job_cancel", json!({"job": serving})).await;
+    assert!(!is_error(&cancelled), "{}", text(&cancelled));
+
     // A trace of tests/trace-probe.c: the summary, then the high thread's states from the file.
     let built = server
         .call(

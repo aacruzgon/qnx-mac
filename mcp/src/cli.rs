@@ -653,6 +653,36 @@ impl QnxMac {
         crate::core::parse(command, line)
     }
 
+    /// Runs `qnx-mac <args>` (a `vm forward` command, with `--json` among them) within `timeout`
+    /// and reads its result.
+    pub async fn forward<T: serde::de::DeserializeOwned>(
+        &self,
+        command: &'static str,
+        args: Vec<String>,
+        timeout: Duration,
+    ) -> Result<crate::forward::ForwardReply<T>, CliError> {
+        let captured = self
+            .capture(
+                command,
+                self.command(args),
+                timeout,
+                limits::CLI_JSON_MAX_BYTES,
+            )
+            .await?;
+        if captured.stdout_overflow == Overflow::Yes {
+            return Err(CliError::TooLarge {
+                command,
+                max: limits::CLI_JSON_MAX_BYTES,
+            });
+        }
+        let line = last_line(&captured.stdout).ok_or_else(|| CliError::NoResult {
+            command,
+            status: captured.status,
+            stderr_tail: captured.stderr.last_lines(5),
+        })?;
+        crate::forward::parse(command, line)
+    }
+
     /// `qnx-mac doctor --json`.
     pub async fn doctor(&self) -> Result<DoctorReport, CliError> {
         let line = self.json_line("doctor", &["doctor", "--json"]).await?;

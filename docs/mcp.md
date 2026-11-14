@@ -63,7 +63,7 @@ bundled code (Claude Desktop 5.1231.2's, on 2026-11-11), and **[unverified]** me
 - The server calls `bin/qnx-mac` for everything, reading its `--json` output, and reimplements
   nothing. The debugger is `qnx-mac debug --interpreter mi2`, one child process per session, driven
   by a GDB/MI parser and a sans-I/O state machine.
-- 28 tools by default, 38 with the opt-in ones: a root command on QNX (`qnx_vm_shell`), raw GDB
+- 31 tools by default, 41 with the opt-in ones: a root command on QNX (`qnx_vm_shell`), raw GDB
   commands (`qnx_debug_console`) and the eight serial tools, which reach the user's hardware
   (`--allow-serial`), are listed only when the user turns them on in the server's command line.
 - `qnx-mac mcp build` builds it with cargo; `qnx-mac mcp serve` is what clients run;
@@ -214,7 +214,7 @@ Design consequences, the lowest common denominator:
 - tool names of letters, digits and `_`, prefixed `qnx_`, at most 25 characters, so
   `mcp__qnx-mac__<tool>` stays far below every limit and the names mean something in clients that
   show them without the server's name;
-- 28 tools by default, few enough for a client that caps the tools it shows (Cursor sends only 40,
+- 31 tools by default, few enough for a client that caps the tools it shows (Cursor sends only 40,
   for when it is supported);
 - an explicit `PATH` in every configuration, and a fallback in the server;
 - results as structured content and JSON text, with long text cut to a limit that fits Claude Code's
@@ -613,9 +613,10 @@ errors is the same (`ok: false`, `diagnostics`).
 
 | Tool | readOnly | destructive | idempotent |
 | --- | --- | --- | --- |
-| `qnx_doctor`, `qnx_status`, `qnx_vm_processes`, `qnx_job_wait`, `qnx_debug_wait`, `qnx_debug_stack`, `qnx_debug_variables`, `qnx_debug_memory`, `qnx_core_list`, `qnx_core_show`, `qnx_project_templates`, `qnx_trace_query` | true | false | true |
+| `qnx_doctor`, `qnx_status`, `qnx_vm_processes`, `qnx_job_wait`, `qnx_debug_wait`, `qnx_debug_stack`, `qnx_debug_variables`, `qnx_debug_memory`, `qnx_core_list`, `qnx_core_show`, `qnx_project_templates`, `qnx_trace_query`, `qnx_vm_forward_list` | true | false | true |
 | `qnx_vm_start` | false | false | true |
-| `qnx_vm_stop`, `qnx_debug_stop`, `qnx_core_delete` | false | true | true |
+| `qnx_vm_stop`, `qnx_debug_stop`, `qnx_core_delete`, `qnx_vm_forward_remove` | false | true | true |
+| `qnx_vm_forward_add` | false | false | true |
 | `qnx_job_cancel` | false | true | true |
 | `qnx_build`, `qnx_cargo_build` | false | false | true |
 | `qnx_cargo_test` | false | false | false |
@@ -654,14 +655,15 @@ What is running: the persistent VM, this server's jobs and debug sessions. Calls
 
 - **Input**: none.
 - **Output**:
-  `{vm: {state: stopped|starting|running|unhealthy, healthy, pid?, console?, image_stale},
+  `{vm: {state: stopped|starting|running|unhealthy, healthy, pid?, console?, image_stale, forwards},
   jobs: [{job, kind: run|build|vm_start|cargo_build|cargo_test|serial_record, state, elapsed_seconds, program?}],
   sessions: [{session, state, mode: launch|attach|core, program, pid?, idle_seconds}],
   serial: [{port, guest_device, mode: bridge|replay|null, device?, device_state?}]?,
   server: {version, roots: [path], vm_shell: enabled|disabled, gdb_console: enabled|disabled,
   serial: enabled|disabled}, vm_error?}`, where `vm` is null and `vm_error` says why when the VM's
   state couldn't be read, and `serial` is null unless `--allow-serial` is on and the VM runs (it
-  comes from `qnx-mac vm serial list --json`).
+  comes from `qnx-mac vm serial list --json`). `forwards` are the port forwards, as
+  [qnx_vm_forward_list](#port-forwards) shows them.
   The VM's SSH port, user, key and known-hosts paths are left out: the tools are the way in.
 
 ### qnx_vm_start
@@ -672,7 +674,8 @@ The VM keeps running after the client exits; `qnx_vm_stop` stops it.
 
 - **Input**: `timeout_seconds` (1 to 900, default 120: image build and boot), `wait_seconds`.
 - **Output**: a job reply; `result` is the VM status above plus `image_built?`, `already_running?`,
-  `seconds?` and `error?`, as `vm start --json` prints them.
+  `seconds?`, `forwards?` (the saved port forwards it applied: `active`, or `failed` with the reason,
+  a taken port on the Mac, without failing the start) and `error?`, as `vm start --json` prints them.
 - **Errors**: failed operation if `ok` is false (another run holds the VM, QEMU stopped, the image
   build failed: qnx-mac's message says which).
 
@@ -913,6 +916,36 @@ started with `--allow-vm-shell`, which the user puts in the client configuration
   prints gigabytes costs no more memory.
 - On timeout the local `ssh` is stopped; a command that ignores the hang-up may keep running on
   QNX. The description says so.
+
+### Port forwards
+
+Three tools over `qnx-mac vm forward` ([docs/design/forward.md](design/forward.md)): a port on the
+Mac's 127.0.0.1 that leads to a TCP port on QNX in the persistent VM, so that a QNX program's HTTP or
+WebSocket server can be reached from the Mac. QEMU does the forwarding (its `hostfwd` rules, through
+the VM's QMP socket), so there is no process to supervise. They are quick commands, not jobs, and
+are listed by default, the owner's choice: a forward only opens a loopback port to a program the
+model could already run with `qnx_run`. There is no `address` parameter, and no way to open a port
+to the network (qnx-mac's VM couldn't answer it anyway: QNX has no route back to other addresses).
+`openWorldHint` is false. The types are in `mcp/src/forward.rs`; the goldens are `forward-*.json`
+and `vm-status-forwards.json`.
+
+Every output is `{ok, error?, holder?, ...}`: qnx-mac's JSON fields when `ok` is true; when it is
+false, qnx-mac couldn't (a port on the Mac in use, with `holder: {pid, command}`; a port that isn't
+forwarded; QEMU's own refusal), a failed operation. A forward is `{proto: tcp, address: 127.0.0.1,
+host_port, guest_port, state: active|waiting|failed|removed, url, error}`. Refusals, as text, before
+qnx-mac runs: a guest port of 0, a host port from 1 to 1023 (macOS keeps those from ordinary users),
+`host_ports` empty or with more than 64, both or neither of `host_ports` and `all`.
+
+| Tool | Calls | Input | Output |
+| --- | --- | --- | --- |
+| `qnx_vm_forward_add` | `vm forward add --json [--host-port <n>] <guest port>` | `guest_port` (1 to 65535), `host_port?` (0 for any free one, or 1024 to 65535; default the guest port's number, or a free one below 1024) | `forward`, `already` (the same forward added again), `guest_listener` (`0.0.0.0`, `127.0.0.1`, or null when nothing listens or the VM is stopped), `warnings` (nothing listens yet; a listener on QNX's 127.0.0.1 only, which no forward reaches; a VM started by an older qnx-mac) |
+| `qnx_vm_forward_list` | `vm forward list --json` | none | `vm` (`stopped`, `starting`, `running`, `stopping`), `forwards`, `extra` (rules QEMU has that weren't saved: `proto`, `address`, `host_port`, `guest_port`), `warnings` |
+| `qnx_vm_forward_remove` | `vm forward rm --json <port>... \| --all` | exactly one of `host_ports` (1 to 64) or `all: true` | `removed` (each with state `removed`), `warnings` |
+
+A forward works with the VM stopped: it is saved, `waiting`, and applied at the next `qnx_vm_start`.
+The descriptions tell the model that the program on QNX must listen on 0.0.0.0, and that connections
+opened at the very same moment can be refused (QEMU's forward listens with a backlog of one), so a
+client should retry one that fails.
 
 ### Serial tools (opt-in: `--allow-serial`)
 
@@ -1472,7 +1505,9 @@ image and target files), refusing to run if a VM is already up there. In a few m
 VM: `qnx_vm_start`; `qnx_build` and `qnx_run` of `tests/gonogo.c`; a run longer than one wait; a
 cancelled run; `qnx_debug_start` on `tests/debug/threads.cpp` with a breakpoint, stack, variables,
 evaluate, memory, step, finish, continue to exit; a pause of a running program; attach to a process
-started with `qnx_vm_shell` (opt-in enabled for the test); a core file; the `$_shell` guard; then the
+started with `qnx_vm_shell` (opt-in enabled for the test); a core file; `tests/forward-probe.c`
+serving on QNX, `qnx_vm_forward_add`, a fetch from the test through the forward, and
+`qnx_vm_forward_remove`, after which the port is closed; the `$_shell` guard; then the
 leftover checks of [Shutdown](#shutdown-and-cleanup), each first shown to see the thing while it
 exists; then the same after closing the server's input mid-session and after `SIGKILL`;
 `qnx_vm_stop`. `AGENTS.md` lists it with the other real-QNX checks.

@@ -1,0 +1,8 @@
+{
+   "error" : "can't forward 127.0.0.1:18082 to port 8080 on QNX: port 18082 on the Mac is in use by perl (process 4242, listening on 127.0.0.1:18082); choose another port with --host-port",
+   "holder" : {
+      "command" : "perl",
+      "pid" : 4242
+   },
+   "ok" : false
+}

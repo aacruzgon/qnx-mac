@@ -14,6 +14,7 @@ use qnx_mac_mcp::cli::{
     self, BuildReport, CargoReport, DoctorReport, RunReport, VmOutcome, VmStatus, VmStopped,
 };
 use qnx_mac_mcp::core::{self as core_json, CoreList, CoreRemoved, CoreShow};
+use qnx_mac_mcp::forward::{self as forward_json, ForwardAdded, ForwardList, ForwardRemoved};
 use qnx_mac_mcp::project::{self, ProjectCreated, TemplateList};
 use qnx_mac_mcp::serial::{
     self as serial_json, SerialAttached, SerialDetached, SerialInfo, SerialList, SerialRecorded,
@@ -118,6 +119,20 @@ fn reserialized(name: &str, bytes: &[u8]) -> Value {
             )),
             other => panic!("{name}: no type reads serial {other}; add one to this test"),
         }
+    } else if let Some(forward) = name.strip_prefix("forward-") {
+        let reply = |value: Result<Value, serde_json::Error>| value.unwrap();
+        match forward.split(['-', '.']).next().unwrap() {
+            "add" => reply(serde_json::to_value(
+                forward_json::parse::<ForwardAdded>("vm forward add", bytes).unwrap(),
+            )),
+            "list" => reply(serde_json::to_value(
+                forward_json::parse::<ForwardList>("vm forward list", bytes).unwrap(),
+            )),
+            "rm" => reply(serde_json::to_value(
+                forward_json::parse::<ForwardRemoved>("vm forward rm", bytes).unwrap(),
+            )),
+            other => panic!("{name}: no type reads vm forward {other}; add one to this test"),
+        }
     } else if name.starts_with("new-list") {
         to_value(serde_json::to_value(
             project::parse::<TemplateList>("new --list", bytes).unwrap(),
@@ -165,6 +180,12 @@ fn the_types_read_every_golden_and_keep_every_field() {
         "serial-info",
         "serial-replay",
         "serial-step",
+        "forward-add",
+        "forward-add-refused",
+        "forward-list",
+        "forward-list-stopped",
+        "forward-rm",
+        "vm-status-forwards",
         "new-list",
         "new-project",
         "new-refused",
