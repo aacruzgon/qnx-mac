@@ -157,7 +157,7 @@ async fn tools_are_listed_in_both_eras_with_schemas_and_annotations() {
         launch.era = era;
         let server = Server::start(launch).await;
         let tools = server.client.list_all_tools().await.unwrap();
-        assert_eq!(tools.len(), 28, "{era:?}");
+        assert_eq!(tools.len(), 31, "{era:?}");
         for tool in &tools {
             assert!(tool.output_schema.is_some(), "{}", tool.name);
             assert_eq!(
@@ -214,7 +214,7 @@ async fn opt_in_tools_need_their_flags() {
         .into_iter()
         .map(|t| t.name.into_owned())
         .collect();
-    assert_eq!(names.len(), 30);
+    assert_eq!(names.len(), 33);
     assert!(names.contains(&"qnx_vm_shell".into()) && names.contains(&"qnx_debug_console".into()));
     assert!(!names.iter().any(|name| name.starts_with("qnx_serial_")));
     server.close().await;
@@ -1222,6 +1222,178 @@ async fn the_vm_starts_stops_and_shows_its_processes() {
     server.close().await;
 }
 
+// ------------------------------------------------------------------------------- forward
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forward_tools_are_listed_by_default_and_report_qnx_mac_s_results() {
+    let fixture = fixture();
+    let server = fixture.start(&[], &[]).await;
+    let tools = server.client.list_all_tools().await.unwrap();
+    for name in [
+        "qnx_vm_forward_add",
+        "qnx_vm_forward_list",
+        "qnx_vm_forward_remove",
+    ] {
+        let tool = tools.iter().find(|tool| tool.name == name);
+        assert!(tool.is_some(), "{name} isn't listed");
+        // Loopback only: no tool parameter can open a port to the network.
+        let schema = serde_json::to_string(&tool.unwrap().input_schema).unwrap();
+        assert!(!schema.contains("address"), "{name}: {schema}");
+        // None is read-only: list re-opens saved forwards that aren't open, and can start an ssh
+        // connection to do it, so a client mustn't approve it as one.
+        assert_eq!(
+            tool.unwrap().annotations.as_ref().unwrap().read_only_hint,
+            Some(false),
+            "{name}"
+        );
+    }
+
+    let list = server.call("qnx_vm_forward_list", json!({})).await;
+    assert!(!is_error(&list), "{}", text(&list));
+    assert_eq!(content(&list)["vm"], "stopped");
+    assert_eq!(content(&list)["forwards"][0]["state"], "waiting");
+
+    // The server refuses what qnx-mac would, before running it.
+    let before = fixture.calls().len();
+    for params in [
+        json!({"guest_port": 0}),
+        json!({"guest_port": 8080, "host_port": 80}),
+        json!({"guest_port": 8080, "address": "0.0.0.0"}),
+    ] {
+        let refused = server.call("qnx_vm_forward_add", params.clone()).await;
+        assert!(is_error(&refused), "{params} was taken");
+    }
+    let low = server
+        .call(
+            "qnx_vm_forward_add",
+            json!({"guest_port": 8080, "host_port": 1023}),
+        )
+        .await;
+    assert!(text(&low).contains("1024"), "{}", text(&low));
+    for params in [
+        json!({}),
+        json!({"host_ports": [], "all": false}),
+        json!({"host_ports": [8080], "all": true}),
+        json!({"host_ports": [0]}),
+    ] {
+        let refused = server.call("qnx_vm_forward_remove", params.clone()).await;
+        assert!(is_error(&refused), "{params} was taken");
+    }
+    assert_eq!(fixture.calls().len(), before, "a refusal ran qnx-mac");
+
+    let added = server
+        .call(
+            "qnx_vm_forward_add",
+            json!({"guest_port": 80, "host_port": 0}),
+        )
+        .await;
+    assert!(!is_error(&added), "{}", text(&added));
+    let reply = content(&added);
+    assert_eq!(
+        (reply["ok"].clone(), reply["forward"]["state"].clone()),
+        (json!(true), json!("active"))
+    );
+    assert_eq!(reply["forward"]["url"], "http://127.0.0.1:18080/");
+    assert_eq!(reply["guest_listener"], "0.0.0.0");
+    assert_eq!(
+        fixture.calls().last().unwrap(),
+        &["vm", "forward", "add", "--json", "--host-port", "0", "80"]
+    );
+    let warned = server
+        .call("qnx_vm_forward_add", json!({"guest_port": 18081}))
+        .await;
+    assert!(!is_error(&warned));
+    assert!(
+        content(&warned)["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("0.0.0.0 (INADDR_ANY)"),
+        "{}",
+        content(&warned)
+    );
+    assert_eq!(
+        fixture.calls().last().unwrap(),
+        &["vm", "forward", "add", "--json", "18081"]
+    );
+    // qnx-mac couldn't: a failed operation with its error and who holds the port.
+    let taken = server
+        .call(
+            "qnx_vm_forward_add",
+            json!({"guest_port": 8080, "host_port": 18082}),
+        )
+        .await;
+    assert!(is_error(&taken));
+    assert_eq!(content(&taken)["ok"], false);
+    assert_eq!(content(&taken)["holder"]["command"], "perl");
+    assert!(
+        content(&taken)["error"]
+            .as_str()
+            .unwrap()
+            .contains("in use by perl"),
+        "{}",
+        content(&taken)
+    );
+
+    let started = server.call("qnx_vm_start", json!({})).await;
+    assert_eq!(content(&started)["result"]["state"], "running");
+    assert!(content(&started)["result"]["forwards"].is_array());
+    let list = server.call("qnx_vm_forward_list", json!({})).await;
+    assert_eq!(content(&list)["vm"], "running");
+    assert_eq!(content(&list)["forwards"][1]["state"], "active");
+    assert_eq!(content(&list)["extra"], json!([]));
+    let status = server.call("qnx_status", json!({})).await;
+    assert!(
+        content(&status)["vm"]["forwards"].is_array(),
+        "{}",
+        content(&status)
+    );
+
+    let removed = server
+        .call("qnx_vm_forward_remove", json!({"host_ports": [18081]}))
+        .await;
+    assert!(!is_error(&removed), "{}", text(&removed));
+    assert_eq!(content(&removed)["removed"][0]["state"], "removed");
+    assert_eq!(
+        fixture.calls().last().unwrap(),
+        &["vm", "forward", "rm", "--json", "18081"]
+    );
+    let unknown = server
+        .call("qnx_vm_forward_remove", json!({"host_ports": [9]}))
+        .await;
+    assert!(is_error(&unknown) && text(&unknown).contains("isn't forwarded"));
+    // A removal that fails partway still says which forwards it removed.
+    let partial = server
+        .call(
+            "qnx_vm_forward_remove",
+            json!({"host_ports": [18080, 18083]}),
+        )
+        .await;
+    assert!(is_error(&partial), "{}", text(&partial));
+    let reply = content(&partial);
+    assert_eq!(reply["ok"], false);
+    assert!(
+        reply["error"].as_str().unwrap().contains("still open"),
+        "{reply}"
+    );
+    assert_eq!(
+        reply["removed"].as_array().map(Vec::len),
+        Some(1),
+        "{reply}"
+    );
+    assert_eq!(reply["removed"][0]["host_port"], 18083);
+    assert_eq!(reply["removed"][0]["state"], "removed");
+    assert_eq!(reply["warnings"], json!([]));
+    let all = server
+        .call("qnx_vm_forward_remove", json!({"all": true}))
+        .await;
+    assert!(!is_error(&all));
+    assert_eq!(
+        fixture.calls().last().unwrap(),
+        &["vm", "forward", "rm", "--json", "--all"]
+    );
+    server.close().await;
+}
+
 // ------------------------------------------------------------------------------- serial
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1260,7 +1432,7 @@ async fn serial_tools_are_listed_only_with_allow_serial() {
         .into_iter()
         .map(|t| t.name.into_owned())
         .collect();
-    assert_eq!(names.len(), 36, "{names:?}");
+    assert_eq!(names.len(), 39, "{names:?}");
     assert_eq!(
         names
             .iter()
@@ -2744,7 +2916,7 @@ async fn claude_desktop_starts_what_install_writes() {
             started.elapsed() < Duration::from_secs(5),
             "start-up is fast"
         );
-        assert_eq!(server.client.list_all_tools().await.unwrap().len(), 28);
+        assert_eq!(server.client.list_all_tools().await.unwrap().len(), 31);
         let doctor = server.call("qnx_doctor", json!({})).await;
         let checks = content(&doctor)["checks"].clone();
         let roots = checks

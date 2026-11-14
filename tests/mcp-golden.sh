@@ -42,6 +42,7 @@ write() {
     my %always = (build_id => "0123456789abcdef0123456789abcdef", created_epoch => 1767225600,
                   created => "2026-01-01T00:00:00+0000", late_ms_max => 1.25, stalled_seconds => 0.5, attached_at => "2026-01-01T00:00:00Z",
                   finished_at => "2026-01-01T00:00:05Z");
+    my %port = map { split /=/ } split " ", $ENV{GOLDEN_PORTS} // "";
     sub walk {
         my ($v) = @_;
         if (ref $v eq "HASH") {
@@ -59,8 +60,13 @@ write() {
             return $v;
         }
         return [map { walk($_) } @$v] if ref $v eq "ARRAY";
+        # Ports on the Mac that the test found free, as fixed ones (GOLDEN_PORTS: real=fixed ...).
+        if (defined $v && !ref $v && %port) {
+            if ($v =~ /^[0-9]+$/) { return exists $port{$v} ? 0 + $port{$v} : $v }
+            $v =~ s/\b([0-9]+)\b/exists $port{$1} ? $port{$1} : $1/ge;
+        }
         $v =~ s/\Q$tmp\E/\/tmp\/qnx-mac-golden/g if defined $v && !ref $v;
-        $v =~ s/\(process \d+\)/(process 4242)/g if defined $v && !ref $v;
+        $v =~ s/\(process \d+([,)])/(process 4242$1/g if defined $v && !ref $v;
         # A kept core'"'"'s id: the program, the time and the process id.
         $v =~ s/\b(prog|threads)-\d{8}-\d{6}-\d+/$1-20260101-000000-4242/g if defined $v && !ref $v;
         return $v;
@@ -458,16 +464,21 @@ echo image > "$2/output/ifs.bin"; echo disk > "$2/output/disk-qemu"; echo descri
 EOF
 cat > "$sd/bin/ssh" <<'EOF'
 #!/bin/bash
+case " $* " in
+  *" -O "* | *" ControlMaster=yes "*) exec perl "$FAKE_SSH_MASTER" "$@" ;;
+esac
 case "$*" in
   *"shutdown -S reboot"*) kill "$(cat "$FAKE_DIR/qemu-pid")" 2>/dev/null; exit 255 ;;
   *"ls -d /tmp/qnx-mac-"*) echo 0 ;;
+  *netstat*) cat "$FAKE_DIR/netstat" 2>/dev/null ;;
 esac
 exit 0
 EOF
 ln -s "$root/tests/fake-serial-qemu" "$sd/bin/qemu-system-aarch64"
 chmod +x "$sd/bin/docker" "$sd/bin/ssh"
 sq() {
-  env PATH="$sd/bin:$PATH" QNX_MAC_HOME="$sd/home" FAKE_DIR="$sd/fake" FAKE_QEMU=serve FAKE_TEST_PID=$$ "$qnx_mac" "$@" > "$tmp/out" 2>/dev/null
+  env PATH="$sd/bin:$PATH" QNX_MAC_HOME="$sd/home" FAKE_DIR="$sd/fake" FAKE_QEMU=serve FAKE_TEST_PID=$$ \
+    FAKE_SSH_MASTER="$root/tests/fake-ssh-master" "$qnx_mac" "$@" > "$tmp/out" 2>/dev/null
 }
 FAKE_TEST_PID=$$ "$root/tests/fake-serial-device" "$sd/a0" "$sd/a0.d" &
 for _ in $(seq 50); do [[ -e "$sd/a0" ]] && break; sleep 0.1; done
@@ -505,7 +516,50 @@ sq vm serial replay --json "$sd/a0.pcapng" --port 6 --max
 for _ in $(seq 50); do [[ -e "$sd/home/vm/persistent/serial/6.last" ]] && ! [[ -e "$sd/home/vm/persistent/serial/6.state" ]] && break; sleep 0.1; done
 sq vm serial list --json
 write serial-list-last-replay "$tmp/out"
+
+# ------------------------------------------------------------------------------------------ forward
+# vm forward, with the fake ssh master (tests/fake-ssh-master) listening for each forward. The ports
+# on the Mac are free ones, written as fixed ones in the goldens.
+golden_free_port() {
+  perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => 0)->sockport'
+}
+fw_guest="$(golden_free_port)" fw_taken="$(golden_free_port)" fw_saved="$(golden_free_port)"
+perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => shift, ReuseAddr => 1) or die $!;
+  open(my $f, ">", shift) or die; close $f; sleep 120' "$fw_taken" "$sd/taken-ready" &
+fw_holder=$!
+for _ in $(seq 50); do [[ -e "$sd/taken-ready" ]] && break; sleep 0.1; done
+printf 'Proto Recv-Q Send-Q Local Address          Foreign Address        (state)\ntcp4       0      0 *.80                   *.*                    LISTEN\ntcp4       0      0 10.0.2.15.%s        *.*                    LISTEN\n' \
+  "$fw_guest" > "$sd/fake/netstat"
+sq vm forward add --json 80
+fw_low="$(perl -MJSON::PP -e 'local $/; print decode_json(<STDIN>)->{forward}{host_port}' < "$tmp/out")"
+export GOLDEN_PORTS="$fw_low=18080 $fw_guest=18081 $fw_taken=18082 $fw_saved=18083"
+write forward-add "$tmp/out"
+sq vm forward add --json "$fw_guest"
+write forward-add-warning "$tmp/out"
+sq vm forward add --json --host-port "$fw_taken" 8080
+write forward-add-refused "$tmp/out"
+sq vm forward list --json
+write forward-list "$tmp/out"
+sq vm status --json
+write vm-status-forwards "$tmp/out"
+sq vm forward rm --json "$fw_guest"
+write forward-rm "$tmp/out"
+sq vm forward rm --json 9
+write forward-rm-unknown "$tmp/out"
+# A removal that fails partway: the forward of port 80, whose port ssh leaves open, stays saved, and
+# the result still lists the one it removed, saved but never applied. The forwards are as before.
+echo "proto=tcp address=127.0.0.1 host_port=$fw_saved guest_port=$fw_saved created=1" >> "$sd/home/vm/persistent/forwards"
+touch "$sd/fake/cancel-ignore"
+sq vm forward rm --json "$fw_low" "$fw_saved"
+write forward-rm-partial "$tmp/out"
+rm -f "$sd/fake/cancel-ignore"
+kill "$fw_holder" 2>/dev/null
+wait "$fw_holder" 2>/dev/null
 sq vm stop --json
+sq vm forward list --json
+write forward-list-stopped "$tmp/out"
+sq vm forward rm --all --json
+unset GOLDEN_PORTS
 sq serial record --json "$sd/a0" --output "$sd/record.pcapng" --baud 460800 --label A0 --duration 1
 write serial-record "$tmp/out"
 

@@ -396,6 +396,9 @@ pub struct VmStatus {
     /// How many of them have a bridge or a replay attached.
     #[serde(default)]
     pub serial_attached: u32,
+    /// The saved port forwards (`vm forward`) and where each is.
+    #[serde(default)]
+    pub forwards: Vec<crate::forward::Forward>,
 }
 
 /// A `vm` subcommand that failed: `{"ok": false, "error": ...}`.
@@ -648,6 +651,36 @@ impl QnxMac {
             stderr_tail: captured.stderr.last_lines(5),
         })?;
         crate::core::parse(command, line)
+    }
+
+    /// Runs `qnx-mac <args>` (a `vm forward` command, with `--json` among them) within `timeout`
+    /// and reads its result.
+    pub async fn forward<T: serde::de::DeserializeOwned>(
+        &self,
+        command: &'static str,
+        args: Vec<String>,
+        timeout: Duration,
+    ) -> Result<crate::forward::ForwardReply<T>, CliError> {
+        let captured = self
+            .capture(
+                command,
+                self.command(args),
+                timeout,
+                limits::CLI_JSON_MAX_BYTES,
+            )
+            .await?;
+        if captured.stdout_overflow == Overflow::Yes {
+            return Err(CliError::TooLarge {
+                command,
+                max: limits::CLI_JSON_MAX_BYTES,
+            });
+        }
+        let line = last_line(&captured.stdout).ok_or_else(|| CliError::NoResult {
+            command,
+            status: captured.status,
+            stderr_tail: captured.stderr.last_lines(5),
+        })?;
+        crate::forward::parse(command, line)
     }
 
     /// `qnx-mac doctor --json`.

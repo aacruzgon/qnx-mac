@@ -1,6 +1,7 @@
 {
    "already_running" : true,
    "console" : "/tmp/qnx-mac-golden/home/vm/persistent/console.log",
+   "forwards" : [],
    "healthy" : true,
    "image_built" : false,
    "image_stale" : false,

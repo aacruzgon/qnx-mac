@@ -1,0 +1,15 @@
+{
+   "ok" : true,
+   "removed" : [
+      {
+         "address" : "127.0.0.1",
+         "error" : null,
+         "guest_port" : 18081,
+         "host_port" : 18081,
+         "proto" : "tcp",
+         "state" : "removed",
+         "url" : "http://127.0.0.1:18081/"
+      }
+   ],
+   "warnings" : []
+}

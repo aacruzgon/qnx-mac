@@ -1,0 +1,210 @@
+#!/usr/bin/perl
+# A stand-in for ssh's connection sharing in tests/forward-host.sh and tests/mcp-golden.sh, which
+# their fake ssh runs for a master (-o ControlMaster=yes) and for its clients (-O check, forward,
+# cancel, exit). The master listens on its control socket (-S <path>, relative to the directory it
+# starts in) and speaks a line protocol of its own to the clients; each -O forward really listens on
+# the Mac, and each connection to it is relayed to the guest's port G: the local port written in
+# $FAKE_DIR/guest/tcp/G (a server the test runs). With no such file, the connection is closed at
+# once, as ssh does when QNX refuses it. The master exits when the fake QEMU ($FAKE_DIR/qemu-pid) is
+# gone, as ssh does when QEMU closes its connection, and leaves its socket only when killed.
+#
+# What the test can make go wrong, by files in $FAKE_DIR:
+#   ssh-down          the master can't connect: "Connection refused", exit 255
+#   master-hang       the requests it names (check, forward, cancel, exit; one or more words) are
+#                     never answered, as a stopped master does; the master goes on otherwise
+#   master-die        the master exits at the first request it names, leaving its socket behind, as
+#                     a master that is killed does; the file is removed then
+#   forward-refuse    host ports, one per line, that -O forward fails for (Port forwarding failed)
+#   cancel-ignore     -O cancel answers ok but the port stays open
+# And what it records there:
+#   ssh-master-args   each master's arguments, one per line, then a blank line
+#   ssh-control-log   each client request: "<op> <spec>"
+use strict;
+use warnings;
+use IO::Select;
+use IO::Socket::INET;
+use IO::Socket::UNIX;
+use POSIX ();
+use Socket qw(SOCK_STREAM SOMAXCONN);
+
+my $dir = $ENV{FAKE_DIR} or die "fake-ssh-master: FAKE_DIR isn't set\n";
+my @all = @ARGV;
+my %takes = map { $_ => 1 } qw(p i F o S L O l E R D J W b c e m Q w);
+my ($socket, $op, $master, @specs);
+while (@ARGV) {
+    my $a = shift @ARGV;
+    if ($a =~ /^-([A-Za-z])(.*)$/ && $takes{$1}) {
+        my ($flag, $value) = ($1, length $2 ? $2 : shift @ARGV);
+        if ($flag eq 'o') {
+            $socket //= $1 if $value =~ /^ControlPath=(.*)$/;
+            $master = 1 if $value =~ /^ControlMaster=yes$/i;
+        }
+        elsif ($flag eq 'S') { $socket = $value }
+        elsif ($flag eq 'O') { $op = $value }
+        elsif ($flag eq 'L') { push @specs, $value }
+    } elsif ($a eq '-M') {
+        $master = 1;
+    }
+}
+die "fake-ssh-master: no control socket\n" unless defined $socket;
+
+sub append {
+    my ($file, $text) = @_;
+    open(my $f, '>>', $file) or return;
+    print $f $text;
+    close $f;
+}
+
+sub flag { return -e "$dir/$_[0]" }
+
+# Whether a file in $FAKE_DIR names <request>.
+sub names {
+    my ($file, $request) = @_;
+    open(my $f, '<', "$dir/$file") or return 0;
+    local $/;
+    my $words = <$f> // '';
+    close $f;
+    return scalar grep { $_ eq $request } split ' ', $words;
+}
+
+if (defined $op) {
+    # A client: one request, one answer, and the messages real ssh prints.
+    my $spec = $specs[0] // '';
+    append("$dir/ssh-control-log", "$op $spec\n");
+    my $s = IO::Socket::UNIX->new(Type => SOCK_STREAM, Peer => $socket);
+    unless ($s) {
+        print STDERR "Control socket connect($socket): $!\r\n";
+        exit 255;
+    }
+    print $s "$op $spec\n";
+    my $answer = <$s>;
+    unless (defined $answer) {
+        print STDERR "mux_client_request_session: read from master failed: Broken pipe\r\n";
+        exit 255;
+    }
+    chomp $answer;
+    if ($answer =~ /^ok ?(.*)$/) {
+        print STDERR "Master running (pid=$1)\r\n" if $op eq 'check';
+        print STDERR "Exit request sent.\r\n" if $op eq 'exit';
+        exit 0;
+    }
+    $answer =~ s/^fail //;
+    print STDERR "mux_client_forward: forwarding request failed: $answer\r\n";
+    exit 255;
+}
+
+die "fake-ssh-master: neither a master nor a client\n" unless $master;
+append("$dir/ssh-master-args", join("\n", @all) . "\n\n");
+if (flag('ssh-down')) {
+    print STDERR "ssh: connect to host 127.0.0.1 port 22: Connection refused\r\n";
+    exit 255;
+}
+if (-e $socket) {
+    print STDERR "ControlSocket $socket already exists, disabling multiplexing\r\n";
+    sleep 3600;
+    exit 0;
+}
+my $control = IO::Socket::UNIX->new(Type => SOCK_STREAM, Local => $socket, Listen => SOMAXCONN)
+    or die "fake-ssh-master: can't listen on $socket: $!\n";
+$SIG{TERM} = $SIG{INT} = $SIG{HUP} = sub { unlink $socket; exit 0 };
+$SIG{CHLD} = 'IGNORE';
+$SIG{PIPE} = 'IGNORE';
+
+my %forward;    # host port => { listener, guest }
+sub qemu_alive {
+    open(my $f, '<', "$dir/qemu-pid") or return 0;
+    my $pid = <$f> // '';
+    chomp $pid;
+    return $pid =~ /^[0-9]+$/ && kill 0, $pid;
+}
+
+sub request {
+    my ($line) = @_;
+    my ($what, $spec) = split ' ', $line, 2;
+    $spec //= '';
+    if (names('master-die', $what)) {
+        unlink "$dir/master-die";
+        POSIX::_exit(255);
+    }
+    sleep 3600 if names('master-hang', $what);
+    return "ok $$" if $what eq 'check';
+    if ($what eq 'exit') {
+        unlink $socket;
+        return 'exit';
+    }
+    my ($bind, $host_port, $to, $guest_port) = split /:/, $spec;
+    return 'fail bad forwarding specification' unless defined $guest_port && $bind eq '127.0.0.1';
+    if ($what eq 'forward') {
+        return 'ok' if $forward{$host_port};
+        if (open(my $f, '<', "$dir/forward-refuse")) {
+            while (my $refused = <$f>) { chomp $refused; return 'fail Port forwarding failed' if $refused eq $host_port }
+        }
+        my $l = IO::Socket::INET->new(Listen => 64, LocalAddr => $bind, LocalPort => $host_port, ReuseAddr => 1, Proto => 'tcp')
+            or return 'fail Port forwarding failed';
+        $forward{$host_port} = { listener => $l, guest => $guest_port };
+        return 'ok';
+    }
+    if ($what eq 'cancel') {
+        my $fw = $forward{$host_port};
+        return 'fail port not forwarded' unless $fw && $fw->{guest} == $guest_port;
+        return 'ok' if flag('cancel-ignore');
+        close $fw->{listener};
+        delete $forward{$host_port};
+        return 'ok';
+    }
+    return "fail unknown request $what";
+}
+
+# One connection to a forward: relayed to the guest's port in a process of its own.
+sub relay {
+    my ($client, $guest_port) = @_;
+    my $pid = fork();
+    return unless defined $pid;
+    if ($pid) { close $client; return }
+    my $port;
+    if (open(my $f, '<', "$dir/guest/tcp/$guest_port")) { $port = <$f> // ''; chomp $port; close $f }
+    my $guest = $port ? IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => $port, Proto => 'tcp') : undef;
+    POSIX::_exit(0) unless $guest;
+    my $select = IO::Select->new($client, $guest);
+    while (my @ready = $select->can_read) {
+        for my $h (@ready) {
+            my $n = sysread($h, my $data, 65536);
+            POSIX::_exit(0) unless $n;
+            my $other = $h == $client ? $guest : $client;
+            syswrite($other, $data) // POSIX::_exit(0);
+        }
+    }
+    POSIX::_exit(0);
+}
+
+my @clients;
+while (1) {
+    unless (qemu_alive()) {
+        print STDERR "Connection to 127.0.0.1 closed by remote host.\r\n";
+        unlink $socket;
+        exit 255;
+    }
+    my $select = IO::Select->new($control, @clients, map { $_->{listener} } values %forward);
+    for my $h ($select->can_read(0.2)) {
+        if ($h == $control) {
+            my $c = $control->accept;
+            push @clients, $c if $c;
+            next;
+        }
+        if (grep { $_ == $h } @clients) {
+            my $line = <$h>;
+            @clients = grep { $_ != $h } @clients;
+            unless (defined $line) { close $h; next }
+            chomp $line;
+            my $answer = request($line);
+            print $h ($answer eq 'exit' ? 'ok' : $answer), "\n";
+            close $h;
+            exit 0 if $answer eq 'exit';
+            next;
+        }
+        my ($fw) = grep { $_->{listener} == $h } values %forward;
+        next unless $fw;
+        my $c = $h->accept or next;
+        relay($c, $fw->{guest});
+    }
+}

@@ -1,0 +1,16 @@
+{
+   "error" : "couldn't remove the forward of 127.0.0.1:18080: port 18080 on the Mac is still open (it is still saved; qnx-mac vm stop closes every forward)",
+   "ok" : false,
+   "removed" : [
+      {
+         "address" : "127.0.0.1",
+         "error" : null,
+         "guest_port" : 18083,
+         "host_port" : 18083,
+         "proto" : "tcp",
+         "state" : "removed",
+         "url" : "http://127.0.0.1:18083/"
+      }
+   ],
+   "warnings" : []
+}

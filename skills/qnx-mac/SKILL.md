@@ -1,6 +1,6 @@
 ---
 name: qnx-mac
-description: Build C, C++ and Rust programs for QNX 8.0 (aarch64le) natively on an Apple Silicon Mac and run them on QNX in QEMU with the qnx-mac CLI, reading JSON results. Use when asked to write, port, compile, link, test or debug a QNX program on a Mac; when a project uses qnx-clang, qnx-clang++, qnx-ar, `qnx-mac run` or `qnx-mac cargo` (Rust's aarch64-unknown-qnx); or when checking that code works on QNX (message passing, pulses, resource managers, threads, POSIX on QNX Neutrino); or when a QNX program must read a serial board plugged into the Mac, or a recording of one (`qnx-mac vm serial`); or when starting a new QNX project from a template (`qnx-mac new`: resource manager, message passing, pulse timer, serial sensor, C, C++); or when tracing why threads block, at which priority, with QNX kernel event traces (`qnx-mac trace`). Not for installing the QNX SDP, which the person does themselves.
+description: Build C, C++ and Rust programs for QNX 8.0 (aarch64le) natively on an Apple Silicon Mac and run them on QNX in QEMU with the qnx-mac CLI, reading JSON results. Use when asked to write, port, compile, link, test or debug a QNX program on a Mac; when a project uses qnx-clang, qnx-clang++, qnx-ar, `qnx-mac run` or `qnx-mac cargo` (Rust's aarch64-unknown-qnx); or when checking that code works on QNX (message passing, pulses, resource managers, threads, POSIX on QNX Neutrino); or when a QNX program must read a serial board plugged into the Mac, or a recording of one (`qnx-mac vm serial`); or when starting a new QNX project from a template (`qnx-mac new`: resource manager, message passing, pulse timer, serial sensor, C, C++); or when tracing why threads block, at which priority, with QNX kernel event traces (`qnx-mac trace`); or when a QNX program's HTTP or WebSocket server must be reached from the Mac (`qnx-mac vm forward`). Not for installing the QNX SDP, which the person does themselves.
 license: Apache-2.0
 compatibility: macOS on Apple Silicon with qnx-mac set up (QNX SDP 8.0 installed under the person's license), Homebrew LLVM and lld, QEMU and a Docker-compatible container runtime.
 ---
@@ -241,8 +241,9 @@ How a run works, and what it means for testing:
 - The program runs as root from `/data/var/tmp`, with no standard input (reads get end of file).
   Arguments after the program are passed to it.
 - Sockets work (link with `-lsocket`): a program can use `127.0.0.1` for local TCP and UDP. The
-  network is isolated, so it can't reach the Mac or the internet, and it never gets a request from
-  outside.
+  network is isolated, so it can't reach the Mac or the internet (`10.0.2.2`, QEMU's address for the
+  Mac, refuses every connection), and it gets no request from outside unless you forward a port to
+  it in the persistent VM (below).
 - The program and each `--file` are installed in `/system/qnx-mac/` (one-shot) or a directory of
   their own in `/tmp` that is also the working directory (persistent VM). File names may only use
   letters, digits and `. _ + -`. To find a data file in both modes, open `<dirname of argv[0]>/<name>`.
@@ -317,6 +318,32 @@ struggle: then trace again with `--seconds` or a lower `--max-mb`. Other options
 why: `max_mb`, `seconds`, `memory`, `tracelogger` with `tracelogger_error`, or `ring`), `--ring`
 (only the last part; `--max-mb` at most 384), `--fast`, `--no-kernel-calls`, `--no-interrupts`, `-o <file>`. Exit 126 with
 `tracelogger is already running` means another trace is being recorded: wait and retry.
+
+### Port forwards: reaching a QNX server from the Mac
+
+A QNX program in the persistent VM that serves TCP (HTTP, WebSocket) is reached from the Mac through
+a port on the Mac's `127.0.0.1`:
+
+```sh
+qnx-mac vm forward add <guest port> [--host-port N] --json   # default: the same number; below 1024, a free port
+curl -s http://127.0.0.1:<host port>/                         # the result's "url"
+qnx-mac vm forward list --json                                 # state: active, waiting (VM stopped) or failed; re-opens any that isn't open
+qnx-mac vm forward rm <host port>... | --all --json
+```
+
+- The forward connects to `127.0.0.1` on QNX: a server bound to `0.0.0.0` (`INADDR_ANY`) or
+  `127.0.0.1` is reached, one bound to `10.0.2.15` only is not. `add` warns about that, or that
+  nothing listens yet, in `warnings` (`guest_listener` says where it listens); fix the program, the
+  forward can stay.
+- Start the server with `qnx-mac run` in the background (it runs until it exits or the run's
+  `--timeout`), then add the forward; or add it first, it waits for a listener. Forwards are saved
+  and applied at every `vm start` until removed; `vm stop` closes them. A `failed` forward whose
+  SSH connection ended, or whose port came free, is applied again by `vm forward list` (so it isn't
+  read-only); `vm status` only reports.
+- A port on the Mac already in use fails with `"ok": false` and `holder`; pick another
+  `--host-port` (or 0 for any free one), don't stop the holder.
+- TCP only, and only on the Mac's `127.0.0.1`: no option opens it to the network. Many connections
+  at once, as a browser opens them, are fine.
 
 ### Serial devices: a board on the Mac as /dev/serN in QNX
 
@@ -405,6 +432,8 @@ they reach their hardware; `qnx_serial_record` is a job like a run. After `qnx_r
 `qnx_trace` is `qnx-mac trace` (a job like a run, persistent VM only), and `qnx_trace_query` reads the
 trace file it wrote: the slices of one thread (`pid`, `tid`), a time window or some `kinds` (`state`,
 `cpu`, `ipc`, `user`, `interrupt`, `kernel`), at most 500.
+`qnx_vm_forward_add`, `qnx_vm_forward_list` and `qnx_vm_forward_remove` are `qnx-mac vm forward`,
+always on the Mac's `127.0.0.1`; they are listed by default.
 `qnx_project_templates` and `qnx_project_new` are `qnx-mac new --list` and `qnx-mac new` (into a
 directory that doesn't exist or is empty, never with `--force`); build and test the project with the
 CMake commands in `next`.

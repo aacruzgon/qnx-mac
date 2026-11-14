@@ -1507,15 +1507,8 @@ check "ssh ignores the user's config" no "$(grep -qv -- '-F /dev/null' "$tmp/ssh
 check "ssh uses only the VM's key" no "$(grep -qv -- 'IdentitiesOnly=yes' "$tmp/ssh-raw" && echo yes || echo no)"
 check "ssh uses the VM's known hosts" no "$(grep -qv -- "UserKnownHostsFile=\"$vm/known_hosts\"" "$tmp/ssh-raw" && echo yes || echo no)"
 
-# The internal helpers a later qnx-mac debug needs, called by sourcing qnx-mac (helper).
+# The internal helper a later qnx-mac debug needs, called by sourcing qnx-mac (helper).
 : > "$tmp/ssh-raw"
-line="$(helper vm_forward_port 8000)"
-read -r fwd_port fwd_pid <<< "$line"
-check "vm_forward_port: a port and a process" yes "$([[ "$fwd_port" =~ ^[0-9]+$ && "$fwd_pid" =~ ^[0-9]+$ ]] && echo yes || echo no)"
-# The forwarding ssh runs in the background: its line in the log may take a moment.
-for _ in $(seq 1 30); do grep -q -- "-L 127.0.0.1:$fwd_port:" "$tmp/ssh-raw" && break; sleep 0.1; done
-check "vm_forward_port: 127.0.0.1 to the guest port" 1 "$(grep -c -- "-L 127.0.0.1:$fwd_port:127.0.0.1:8000" "$tmp/ssh-raw")"
-kill "$fwd_pid" 2>/dev/null
 check "vm_start_program: starts in the background" 1 "$(helper vm_start_program "/proc/boot/foo a" | grep -c .)"
 check "vm_start_program: sends the command" 1 "$(grep -c '/proc/boot/foo a </dev/null >/dev/null 2>&1 & echo' "$tmp/ssh-raw")"
 

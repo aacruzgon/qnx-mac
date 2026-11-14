@@ -1,0 +1,26 @@
+{
+   "extra" : [],
+   "forwards" : [
+      {
+         "address" : "127.0.0.1",
+         "error" : null,
+         "guest_port" : 80,
+         "host_port" : 18080,
+         "proto" : "tcp",
+         "state" : "active",
+         "url" : "http://127.0.0.1:18080/"
+      },
+      {
+         "address" : "127.0.0.1",
+         "error" : null,
+         "guest_port" : 18081,
+         "host_port" : 18081,
+         "proto" : "tcp",
+         "state" : "active",
+         "url" : "http://127.0.0.1:18081/"
+      }
+   ],
+   "ok" : true,
+   "vm" : "running",
+   "warnings" : []
+}
