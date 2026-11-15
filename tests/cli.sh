@@ -292,6 +292,8 @@ while (my $line = <STDIN>) {
         print qq(^done,threads=[{id="1",target-id="Thread 1",frame={level="0",func="SignalKill"},state="stopped"},{id="2",target-id="Thread 2",name="worker \\"w\\"",state="stopped"}],current-thread-id="1"\n(gdb) \n);
     } elsif ($line =~ /^-stack-list-frames --thread 1 / && $ENV{FAKE_SHOW_STRIPPED}) {
         print qq(^done,stack=[frame={level="0",addr="0x0000004989edc288",func="??"},frame={level="1",addr="0x0000002e428ce8a0",func="??"}]\n(gdb) \n);
+    } elsif ($line =~ /^-stack-list-frames --thread 1 / && $ENV{FAKE_SHOW_TRAP}) {
+        print qq(^done,stack=[frame={level="0",addr="0x0000002e428ce8a0",func="__clang_trap_msg\$Undefined Behavior Sanitizer\$Array index out of bounds",file="ubcheck.c",fullname="/w/ubcheck.c",line="22",arch="aarch64"},frame={level="1",addr="0x0000002e428ce8a0",func="main",file="ubcheck.c",fullname="/w/ubcheck.c",line="22",arch="aarch64"}]\n(gdb) \n);
     } elsif ($line =~ /^-stack-list-frames --thread 1 /) {
         print qq(^done,stack=[frame={level="0",addr="0x0000004989edc288",func="SignalKill",file="/builds/lib/c/SignalKill.S",fullname="/builds/lib/c/SignalKill.S",line="7",arch="aarch64"},frame={level="1",addr="0x0000002e428ce8a0",func="main",file="tests/debug/threads.cpp",fullname="/w/tests/debug/threads.cpp",line="49",arch="aarch64"}]\n(gdb) \n);
     } elsif ($line =~ /^-stack-list-frames --thread 2 0 (\d+)/) {
@@ -322,8 +324,20 @@ assert t1["frames"][1] == {"level": 1, "function": "main", "file": "tests/debug/
 assert t2["name"] == 'worker "w"' and len(t2["frames"]) == 3 and t2["more_frames"] is True and t2["frames"][0]["library"] == "/proc/boot/libc.so.6", t2
 assert r["warnings"] == ["QNX's libc.so.6 in the core differ from the Mac's copies", "warning: exec file is newer than core file."], r["warnings"]
 assert r["binary"].endswith("/prog-20261112-100004-44/program/prog") and r["program"] == "/work/prog", r
+assert t1["ubsan_check"] is None and t2["ubsan_check"] is None, r
 EOF
 verdict "core show --json: threads, frames, the faulting thread, warnings, from GDB/MI"
+# A UBSan check built with -fsanitize-trap: the thread that trapped names it.
+FAKE_SHOW_TRAP=1 show 1 3 "$work/fake-qnx-mac" latest >"$out" 2>"$work/core.err"
+is_json && python3 - "$out" <<'EOF'
+import json, sys
+t1, t2 = json.load(open(sys.argv[1]))["threads"]
+assert t1["ubsan_check"] == "Array index out of bounds" and t2["ubsan_check"] is None, (t1, t2)
+EOF
+verdict "core show --json: a UBSan trap's check, on its thread"
+FAKE_SHOW_TRAP=1 show 0 3 "$work/fake-qnx-mac" latest >"$out" 2>"$work/core.err" &&
+  grep -q "^  UBSan's check that trapped: Array index out of bounds$" "$out"
+verdict "core show: a UBSan trap's check, in the text"
 [[ "$(tr '\0' ' ' < "$work/show.args")" == "debug --interpreter mi2 --core $corehome/cores/prog-20261112-100004-44/core --file $corehome/cores/prog-20261112-100004-44/program/libx.so $corehome/cores/prog-20261112-100004-44/program/prog" ]]
 verdict "core show: opens the kept core with the kept binary and its files"
 show 0 50 "$work/fake-qnx-mac" latest >"$out" 2>"$work/core.err"

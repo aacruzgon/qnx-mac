@@ -217,6 +217,56 @@ while [[ $# -gt 0 ]]; do
 done
 set -- ${args[@]+"${args[@]}"}
 
+# UBSan: the checks that work on QNX, with GCC 12's libubsan.so.1 from the SDP as their runtime, or
+# trapping (SIGTRAP) with no runtime. Clang's undefined group is these and function, which is left out
+# (-fno-sanitize=function after the user's flags): its handler isn't the one GCC's libubsan has, so a
+# program with an indirect call wouldn't link. vptr needs the C++ runtime's type information, and
+# GCC's libubsan expects libstdc++'s, while qnx-clang++ programs use libc++.
+ubsan_checks="alignment array-bounds bool builtin enum float-cast-overflow integer-divide-by-zero"
+ubsan_checks+=" local-bounds nonnull-attribute null pointer-overflow return returns-nonnull-attribute"
+ubsan_checks+=" shift-base shift-exponent signed-integer-overflow unreachable vla-bound"
+# The checks a -fsanitize= name stands for, separated by spaces. Usage: sanitize_checks <name>
+sanitize_checks() {
+  case "$1" in
+    undefined | all) printf '%s' "$ubsan_checks" ;;
+    bounds) printf 'array-bounds local-bounds' ;;
+    shift) printf 'shift-base shift-exponent' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+# Why a sanitizer that -fsanitize= names isn't available, or nothing if it is. Usage: sanitize_refusal <name>
+sanitize_refusal() {
+  case "$1" in
+    undefined | bounds | shift) return 0 ;;
+    address | kernel-address | hwaddress | kernel-hwaddress | leak | pointer-compare | pointer-subtract)
+      printf '%s' "-fsanitize=$1 isn't available for programs built with Clang for QNX: QNX's AddressSanitizer runtime is GCC's, which uses another shadow memory layout than Clang's code, and Homebrew's LLVM has no runtime for QNX. Use qnx-mac run --memcheck (QNX's heap checker, librcheck) for heap errors and leaks, and -fsanitize=undefined for undefined behaviour"
+      return 0 ;;
+    thread) printf '%s' "-fsanitize=thread isn't available for QNX: neither the SDP nor Homebrew's LLVM has a ThreadSanitizer runtime for it"; return 0 ;;
+    memory) printf '%s' "-fsanitize=memory isn't available for QNX: neither the SDP nor Homebrew's LLVM has a MemorySanitizer runtime for it"; return 0 ;;
+    vptr)
+      printf '%s' "-fsanitize=vptr isn't supported with QNX's libubsan, which is GCC's and expects libstdc++'s type information, while qnx-clang++ programs use libc++"
+      return 0 ;;
+    function)
+      printf '%s' "-fsanitize=function isn't supported with QNX's libubsan, which is GCC 12's and lacks the handler Clang calls for it, so the program wouldn't link; -fsanitize=undefined leaves it out"
+      return 0 ;;
+  esac
+  case " $ubsan_checks " in
+    *" $1 "*) return 0 ;;
+  esac
+  printf '%s' "-fsanitize=$1 isn't supported: $name takes UBSan's checks that QNX's libubsan has (undefined, or any of bounds shift $ubsan_checks)"
+}
+# Removes the words of $2 from the list $1, printing the rest. Usage: words_without <list> <words>
+words_without() {
+  local word out=""
+  for word in $1; do
+    case " $2 " in *" $word "*) ;; *) out+=" $word" ;; esac
+  done
+  printf '%s' "${out# }"
+}
+sanitize_on=""
+sanitize_trap=""
+sanitize_undefined=false
+
 # Look for -shared and for the options that stop before linking, and take out the user's -isystem
 # directories. Skip option values: in `-Xlinker -E`, -E is for the linker, not a request to
 # preprocess.
@@ -251,11 +301,51 @@ for arg in "$@"; do
       -fPIC | -fPIE) pic_level=2 ;;
       -fno-pic | -fno-PIC | -fno-pie | -fno-PIE) pic_level=0 ;;
       -mcmodel=*) code_model="${arg#-mcmodel=}" ;;
+      -fsanitize=*)
+        names=()
+        IFS=, read -r -a names <<< "${arg#-fsanitize=}"
+        [[ ${#names[@]} -gt 0 ]] || die "-fsanitize= needs a sanitizer, such as -fsanitize=undefined"
+        for sanitizer in "${names[@]}"; do
+          problem="$(sanitize_refusal "$sanitizer")"
+          [[ -z "$problem" ]] || die "$problem"
+          [[ "$sanitizer" != undefined ]] || sanitize_undefined=true
+          sanitize_on="$(words_without "$sanitize_on" "$(sanitize_checks "$sanitizer")") $(sanitize_checks "$sanitizer")"
+        done ;;
+      -fno-sanitize=*)
+        names=()
+        IFS=, read -r -a names <<< "${arg#-fno-sanitize=}"
+        for sanitizer in ${names[@]+"${names[@]}"}; do
+          sanitize_on="$(words_without "$sanitize_on" "$(sanitize_checks "$sanitizer")")"
+        done ;;
+      -fsanitize-trap | -fsanitize-trap=*)
+        names=(all)
+        [[ "$arg" == -fsanitize-trap ]] || IFS=, read -r -a names <<< "${arg#-fsanitize-trap=}"
+        for sanitizer in ${names[@]+"${names[@]}"}; do
+          sanitize_trap="$(words_without "$sanitize_trap" "$(sanitize_checks "$sanitizer")") $(sanitize_checks "$sanitizer")"
+        done ;;
+      -fno-sanitize-trap | -fno-sanitize-trap=*)
+        names=(all)
+        [[ "$arg" == -fno-sanitize-trap ]] || IFS=, read -r -a names <<< "${arg#-fno-sanitize-trap=}"
+        for sanitizer in ${names[@]+"${names[@]}"}; do
+          sanitize_trap="$(words_without "$sanitize_trap" "$(sanitize_checks "$sanitizer")")"
+        done ;;
+      -fsanitize-recover | -fsanitize-recover=* | -fno-sanitize-recover | -fno-sanitize-recover=* | \
+        -fsanitize-merge | -fsanitize-merge=* | -fno-sanitize-merge | -fno-sanitize-merge=* | \
+        -fsanitize-ignorelist=* | -fno-sanitize-ignorelist) ;;
+      -fsanitize-minimal-runtime)
+        die "$arg isn't available for QNX: Clang's minimal UBSan runtime isn't built for it; use -fsanitize-trap=all for UBSan without a runtime" ;;
+      -fsanitize-* | -fno-sanitize-*) die "$arg is not supported" ;;
     esac
   fi
   args+=("$arg")
 done
 [[ "$isystem_value" == false ]] || die "-isystem needs a directory"
+# Clang's undefined group has function, which QNX's libubsan can't take (above): it is left out. A link
+# needs libubsan.so.1 unless every check is trapped (local-bounds always traps).
+sanitize_after=()
+[[ "$sanitize_undefined" == false ]] || sanitize_after=(-fno-sanitize=function)
+sanitize_runtime=false
+[[ -z "$(words_without "$sanitize_on" "$sanitize_trap local-bounds")" ]] || sanitize_runtime=true
 set -- ${args[@]+"${args[@]}"}
 
 # qcc searches the user's -isystem directories, in their order, before its own: before libc++'s and
@@ -281,7 +371,7 @@ fi
 # Without a link step, every argument goes to Clang unchanged.
 if [[ "$compile_only" == true ]]; then
   [[ "$verbose" != 0 ]] && set -- -v "$@"
-  exec "$driver" "${compile_flags[@]}" "$@"
+  exec "$driver" "${compile_flags[@]}" "$@" ${sanitize_after[@]+"${sanitize_after[@]}"}
 fi
 
 [[ -x "$lld" ]] || die "ld.lld not found at $lld. Install it with: brew install llvm lld"
@@ -318,7 +408,7 @@ while [[ $# -gt 0 ]]; do
     -MF*) dep_file="${arg#-MF}" ;;
     -MT | -MQ) dep_target_given=true; compile_args+=("$arg" "${2:?$arg needs a value}"); shift ;;
     -MT* | -MQ*) dep_target_given=true; compile_args+=("$arg") ;;
-    -static | -no-pie | -flto* | -fsanitize=*)
+    -static | -no-pie | -flto*)
       die "$arg is not supported yet" ;;
     -lpthread | -lrt | -ldl)
       # QNX's libc provides POSIX threads, real-time and dynamic loading; these libraries don't exist.
@@ -375,7 +465,7 @@ for item in "${link_items[@]}"; do
       [[ "$dep_target_given" == true ]] || dep_args+=(-MQ "$output")
       dep_parts+=("$workdir/$index.d")
     fi
-    run "$driver" "${compile_flags[@]}" ${compile_args[@]+"${compile_args[@]}"} -c \
+    run "$driver" "${compile_flags[@]}" ${compile_args[@]+"${compile_args[@]}"} ${sanitize_after[@]+"${sanitize_after[@]}"} -c \
       ${dep_args[@]+"${dep_args[@]}"} ${lang_args[@]+"${lang_args[@]}"} "$source" -o "$object"
     link_inputs+=("$object")
   else
@@ -404,7 +494,10 @@ if [[ "$start_files" == true ]]; then
 fi
 libs=()
 if [[ "$default_libs" == true ]]; then
-  [[ "$lang" == c++ ]] && libs=(-lc++ -lm)
+  # UBSan's runtime, as qcc links it: GCC's libubsan.so.1, which needs libstdc++.so.6. qnx-mac run
+  # installs both on QNX, whose image has neither.
+  [[ "$sanitize_runtime" == false ]] || libs=(-lubsan)
+  [[ "$lang" == c++ ]] && libs+=(-lc++ -lm)
   libs+=(-lc -lcS -lgcc_s -lgcc_eh)
 fi
 

@@ -34,7 +34,8 @@
          ],
          "id" : 1,
          "more_frames" : false,
-         "name" : null
+         "name" : null,
+         "ubsan_check" : null
       }
    ],
    "warnings" : []

@@ -121,6 +121,10 @@ pub struct CoreThread {
     pub frames: Vec<CoreFrame>,
     /// Whether it had more frames than were asked for.
     pub more_frames: bool,
+    /// The `UBSan` check that trapped in it, for a program built with `-fsanitize-trap`
+    /// (`Array index out of bounds`), or null.
+    #[serde(default)]
+    pub ubsan_check: Option<String>,
 }
 
 /// `qnx-mac core show --json`.

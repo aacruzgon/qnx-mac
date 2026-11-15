@@ -593,8 +593,99 @@ check "an option's value isn't taken for a target" "$bin/qnx-clang" -c -MD -MT -
 check "-static is refused" refused -static a.c b.c -o t
 check "-no-pie is refused" refused -no-pie a.c b.c -o t
 check "-flto is refused" refused -flto a.c b.c -o t
-check "-fsanitize=address is refused" refused -fsanitize=address a.c b.c -o t
 check "-shared -static is refused" refused -shared -static b.c -o t
+
+# UBSan: -fsanitize=undefined and its checks are taken, with QNX's libubsan.so.1 as the runtime, or
+# none with -fsanitize-trap; the sanitizers that have no runtime for QNX are refused, each saying why.
+# Usage: refused_with <message part> <driver arguments...>
+refused_with() {
+  local want="$1"
+  shift
+  ! "$bin/qnx-clang" "$@" > refused.log 2>&1 && grep -qF -- "$want" refused.log
+}
+# Usage: needs <file> <library>: whether the program or library needs <library>.
+needs() {
+  local dynamic
+  dynamic="$("$bin/qnx-readelf" -d "$1")"
+  [[ "$dynamic" == *"(NEEDED)"*"[$2]"* ]]
+}
+# Links, and checks whether the output needs libubsan.so.1, and that every UBSan handler it calls is
+# one QNX's libubsan has (none in trap mode). Usage: ubsan_link <output> <yes|no> <driver> <arguments...>
+ubsan_link() {
+  local output="$1" want="$2" driver="$3" symbol missing="" undefined defined
+  shift 3
+  "$bin/$driver" "$@" -o "$output" || return 1
+  if [[ "$want" == yes ]]; then needs "$output" libubsan.so.1; else ! needs "$output" libubsan.so.1; fi || {
+    echo "libubsan.so.1 needed: expected $want"
+    "$bin/qnx-readelf" -d "$output" | grep NEEDED
+    return 1
+  }
+  undefined="$("$bin/qnx-nm" -u "$output" | awk '/__ubsan_/ { print $2 }')"
+  defined="$("$bin/qnx-nm" -D --defined-only "$sysroot/target/qnx/aarch64le/lib/libubsan.so.1" | awk '{ print $3 }')"
+  for symbol in $undefined; do
+    [[ $'\n'"$defined"$'\n' == *$'\n'"$symbol"$'\n'* ]] || missing+=" $symbol"
+  done
+  [[ -z "$missing" ]] || { echo "not in libubsan.so.1:$missing"; return 1; }
+  [[ "$want" == yes || -z "$undefined" ]] || { echo "trap mode calls the runtime: $undefined"; return 1; }
+}
+cat > "$work/ub.c" <<'EOF'
+#include <stdlib.h>
+static int twice(int x) { return 2 * x; }
+int main(int argc, char **argv) {
+  int (*f)(int) = twice;            /* an indirect call: what -fsanitize=function checks */
+  int table[4] = {1, 2, 3, 4};
+  return f(argc) + table[argc + 2] + (atoi(argv[0]) << argc);
+}
+EOF
+cat > "$work/ub.cpp" <<'EOF'
+struct Shape { virtual ~Shape() = default; virtual int sides() const = 0; };
+struct Square : Shape { int sides() const override { return 4; } };
+int main(int argc, char **) { Shape *s = new Square; int n = s->sides() << argc; delete s; return n; }
+EOF
+check "-fsanitize=undefined links with libubsan.so.1, though the program calls through a pointer" \
+  ubsan_link ub-runtime yes qnx-clang -O0 -g -fsanitize=undefined ub.c
+check "some of undefined's checks: -fsanitize=signed-integer-overflow,shift" ubsan_link ub-check yes qnx-clang -fsanitize=signed-integer-overflow,shift ub.c
+check "-fsanitize=undefined -fsanitize-trap=all needs no runtime" ubsan_link ub-trap no qnx-clang -fsanitize=undefined -fsanitize-trap=all ub.c
+check "-fsanitize-trap alone traps every check" ubsan_link ub-trap-bare no qnx-clang -fsanitize=undefined -fsanitize-trap ub.c
+check "-fsanitize-trap=undefined traps -fsanitize=bounds" ubsan_link ub-trap-group no qnx-clang -fsanitize=bounds -fsanitize-trap=undefined ub.c
+check "a check left untrapped still needs the runtime" ubsan_link ub-trap-part yes qnx-clang -fsanitize=undefined -fsanitize-trap=signed-integer-overflow ub.c
+check "-fno-sanitize-trap= after -fsanitize-trap=all needs the runtime" ubsan_link ub-untrap yes qnx-clang -fsanitize=undefined -fsanitize-trap=all -fno-sanitize-trap=shift ub.c
+check "-fno-sanitize=undefined after it: no runtime" ubsan_link ub-off no qnx-clang -fsanitize=undefined -fno-sanitize=undefined ub.c
+check "-fsanitize-recover and -fno-sanitize-merge are taken" ubsan_link ub-recover yes qnx-clang -fsanitize=undefined \
+  -fno-sanitize-recover=all -fsanitize-recover=signed-integer-overflow -fno-sanitize-merge ub.c
+check "qnx-clang++ -fsanitize=undefined, with virtual calls" ubsan_link ub-cpp yes qnx-clang++ -fsanitize=undefined ub.cpp
+check "a shared library with -fsanitize=undefined needs the runtime" ubsan_link libub.so yes qnx-clang -shared -fPIC -fsanitize=undefined b.c
+nodefault() { "$bin/qnx-clang" -fsanitize=undefined -nodefaultlibs a.c b.c -lc -o ub-nodefault && ! needs ub-nodefault libubsan.so.1; }
+check "-nodefaultlibs: no runtime added, as with qcc" nodefault
+compiled_object() {
+  local undefined
+  "$bin/qnx-clang" -c -fsanitize=undefined ub.c -o ub.o || return 1
+  undefined="$("$bin/qnx-nm" -u ub.o)"
+  [[ "$undefined" == *__ubsan_handle_* && "$undefined" != *function_type_mismatch* ]]
+}
+check "-c -fsanitize=undefined: an object without the function check" compiled_object
+two_step() { "$bin/qnx-clang" -c -fsanitize=undefined ub.c -o ub2.o && ubsan_link ub-two-step yes qnx-clang -fsanitize=undefined ub2.o; }
+check "-fsanitize=undefined compiled, then linked" two_step
+asan="AddressSanitizer runtime is GCC's, which uses another shadow memory layout than Clang's code"
+for sanitizer in address kernel-address hwaddress leak; do
+  check "-fsanitize=$sanitizer is refused, with the reason" refused_with "$asan" "-fsanitize=$sanitizer" a.c b.c -o t
+done
+check "-c -fsanitize=address is refused too, naming qnx-mac run --memcheck" refused_with "Use qnx-mac run --memcheck" -c -fsanitize=address b.c -o t.o
+check "-fsanitize=undefined,address is refused" refused_with "-fsanitize=address isn't available" -fsanitize=undefined,address a.c b.c -o t
+check "-fsanitize=thread is refused" refused_with "has a ThreadSanitizer runtime for it" -fsanitize=thread a.c b.c -o t
+check "-c -fsanitize=memory is refused" refused_with "has a MemorySanitizer runtime for it" -c -fsanitize=memory b.c -o t.o
+check "-fsanitize=vptr is refused" refused_with "expects libstdc++'s type information" -fsanitize=vptr a.c b.c -o t
+check "-fsanitize=function is refused" refused_with "lacks the handler Clang calls" -fsanitize=function a.c b.c -o t
+check "-fsanitize=cfi is refused" refused_with "takes UBSan's checks that QNX's libubsan has" -fsanitize=cfi a.c b.c -o t
+check "-fsanitize-minimal-runtime is refused" refused_with "minimal UBSan runtime" -fsanitize=undefined -fsanitize-minimal-runtime a.c b.c -o t
+check "-fsanitize-coverage= is refused" refused -fsanitize-coverage=trace-pc a.c b.c -o t
+check "an empty -fsanitize= is refused" refused_with "needs a sanitizer" -fsanitize= a.c b.c -o t
+print_flags_plain() {
+  local flags
+  flags="$("$bin/qnx-clang" --print-compile-flags)" || return 1
+  [[ "$flags" != *sanitize* ]] && ! "$bin/qnx-clang" --print-compile-flags -fsanitize=undefined 2>/dev/null
+}
+check "--print-compile-flags is unchanged and takes no -fsanitize" print_flags_plain
 
 if [[ ${#failed[@]} -gt 0 ]]; then
   echo "driver-args: FAILED ${#failed[@]} of $((passed + ${#failed[@]}))"

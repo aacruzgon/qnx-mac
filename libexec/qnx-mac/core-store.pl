@@ -378,7 +378,8 @@ sub show {
                 my $t = $_;
                 CoreStore::obj(id => $t->{id} + 0, name => $t->{name},
                     frames => [map { frame_json($_) } @{ $t->{frames} }],
-                    more_frames => $t->{more} ? JSON::PP::true() : JSON::PP::false())
+                    more_frames => $t->{more} ? JSON::PP::true() : JSON::PP::false(),
+                    ubsan_check => ubsan_check($t->{frames}))
             } @threads],
             warnings => [@warnings],
         )), "\n";
@@ -396,6 +397,8 @@ sub show {
             my %args = map { ($_->{level} => $_->{args}) } @{ $t->{args} };
             print "\nThread $t->{id}", (defined $t->{name} ? " \"$t->{name}\"" : ''),
                 (defined $faulting && $t->{id} eq $faulting ? ' (the one that crashed)' : ''), ":\n";
+            my $check = ubsan_check($t->{frames});
+            print "  UBSan's check that trapped: $check\n" if defined $check;
             for my $f (@{ $t->{frames} }) {
                 my $args = join(', ', map { defined $_->{value} ? "$_->{name}=$_->{value}" : $_->{name} } @{ $args{$f->{level}} || [] });
                 printf "  #%-2s %s %s (%s)%s\n", $f->{level}, $f->{addr} // '', $f->{func} // '??', $args,
@@ -405,6 +408,17 @@ sub show {
         }
     }
     exit 0;
+}
+
+# The UBSan check that trapped in a thread, built with -fsanitize-trap: Clang names it in the debug
+# information as a function of its own, __clang_trap_msg$Undefined Behavior Sanitizer$<check>, which
+# GDB shows as the innermost frame. Usage: ubsan_check(<frames>)
+sub ubsan_check {
+    my ($frames) = @_;
+    for my $f (@$frames) {
+        return $1 if ($f->{func} // '') =~ /\A__clang_trap_msg\$Undefined Behavior Sanitizer\$(.+)\z/s;
+    }
+    return undef;
 }
 
 sub frame_json {
