@@ -293,7 +293,8 @@ while (my $line = <STDIN>) {
     } elsif ($line =~ /^-stack-list-frames --thread 1 / && $ENV{FAKE_SHOW_STRIPPED}) {
         print qq(^done,stack=[frame={level="0",addr="0x0000004989edc288",func="??"},frame={level="1",addr="0x0000002e428ce8a0",func="??"}]\n(gdb) \n);
     } elsif ($line =~ /^-stack-list-frames --thread 1 / && $ENV{FAKE_SHOW_TRAP}) {
-        print qq(^done,stack=[frame={level="0",addr="0x0000002e428ce8a0",func="__clang_trap_msg\$Undefined Behavior Sanitizer\$Array index out of bounds",file="ubcheck.c",fullname="/w/ubcheck.c",line="22",arch="aarch64"},frame={level="1",addr="0x0000002e428ce8a0",func="main",file="ubcheck.c",fullname="/w/ubcheck.c",line="22",arch="aarch64"}]\n(gdb) \n);
+        my $check = $ENV{FAKE_SHOW_TRAP} eq 'shift' ? 'Shift exponent is too large for the type' : 'Array index out of bounds';
+        print qq(^done,stack=[frame={level="0",addr="0x0000002e428ce8a0",func="__clang_trap_msg\$Undefined Behavior Sanitizer\$$check",file="ubcheck.c",fullname="/w/ubcheck.c",line="22",arch="aarch64"},frame={level="1",addr="0x0000002e428ce8a0",func="main",file="ubcheck.c",fullname="/w/ubcheck.c",line="22",arch="aarch64"}]\n(gdb) \n);
     } elsif ($line =~ /^-stack-list-frames --thread 1 /) {
         print qq(^done,stack=[frame={level="0",addr="0x0000004989edc288",func="SignalKill",file="/builds/lib/c/SignalKill.S",fullname="/builds/lib/c/SignalKill.S",line="7",arch="aarch64"},frame={level="1",addr="0x0000002e428ce8a0",func="main",file="tests/debug/threads.cpp",fullname="/w/tests/debug/threads.cpp",line="49",arch="aarch64"}]\n(gdb) \n);
     } elsif ($line =~ /^-stack-list-frames --thread 2 0 (\d+)/) {
@@ -338,6 +339,14 @@ verdict "core show --json: a UBSan trap's check, on its thread"
 FAKE_SHOW_TRAP=1 show 0 3 "$work/fake-qnx-mac" latest >"$out" 2>"$work/core.err" &&
   grep -q "^  UBSan's check that trapped: Array index out of bounds$" "$out"
 verdict "core show: a UBSan trap's check, in the text"
+# Clang gives shift-base and shift-exponent one trap, named after the exponent: named for both.
+FAKE_SHOW_TRAP="shift" show 1 3 "$work/fake-qnx-mac" latest >"$out" 2>"$work/core.err"
+is_json && python3 - "$out" <<'EOF'
+import json, sys
+t1 = json.load(open(sys.argv[1]))["threads"][0]
+assert t1["ubsan_check"] == "Shift out of bounds: an exponent too large or negative, or a set bit shifted out of a signed base", t1
+EOF
+verdict "core show --json: a shift trap, named for both shift checks"
 [[ "$(tr '\0' ' ' < "$work/show.args")" == "debug --interpreter mi2 --core $corehome/cores/prog-20261112-100004-44/core --file $corehome/cores/prog-20261112-100004-44/program/libx.so $corehome/cores/prog-20261112-100004-44/program/prog" ]]
 verdict "core show: opens the kept core with the kept binary and its files"
 show 0 50 "$work/fake-qnx-mac" latest >"$out" 2>"$work/core.err"

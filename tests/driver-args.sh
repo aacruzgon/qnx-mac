@@ -645,6 +645,11 @@ EOF
 check "-fsanitize=undefined links with libubsan.so.1, though the program calls through a pointer" \
   ubsan_link ub-runtime yes qnx-clang -O0 -g -fsanitize=undefined ub.c
 check "some of undefined's checks: -fsanitize=signed-integer-overflow,shift" ubsan_link ub-check yes qnx-clang -fsanitize=signed-integer-overflow,shift ub.c
+check "-fsanitize=object-size, undefined's from -O1" ubsan_link ub-object-size yes qnx-clang -O2 -fsanitize=object-size "$root/tests/ubcheck.c"
+check "checks beyond undefined: -fsanitize=unsigned-integer-overflow,float-divide-by-zero" \
+  ubsan_link ub-more yes qnx-clang -fsanitize=unsigned-integer-overflow,float-divide-by-zero "$root/tests/ubcheck.c"
+check "-fsanitize-trap=all traps the checks beyond undefined too" ubsan_link ub-more-trap no qnx-clang -O2 \
+  -fsanitize=undefined,unsigned-integer-overflow,float-divide-by-zero -fsanitize-trap=all "$root/tests/ubcheck.c"
 check "-fsanitize=undefined -fsanitize-trap=all needs no runtime" ubsan_link ub-trap no qnx-clang -fsanitize=undefined -fsanitize-trap=all ub.c
 check "-fsanitize-trap alone traps every check" ubsan_link ub-trap-bare no qnx-clang -fsanitize=undefined -fsanitize-trap ub.c
 check "-fsanitize-trap=undefined traps -fsanitize=bounds" ubsan_link ub-trap-group no qnx-clang -fsanitize=bounds -fsanitize-trap=undefined ub.c
@@ -676,7 +681,8 @@ check "-fsanitize=thread is refused" refused_with "has a ThreadSanitizer runtime
 check "-c -fsanitize=memory is refused" refused_with "has a MemorySanitizer runtime for it" -c -fsanitize=memory b.c -o t.o
 check "-fsanitize=vptr is refused" refused_with "expects libstdc++'s type information" -fsanitize=vptr a.c b.c -o t
 check "-fsanitize=function is refused" refused_with "lacks the handler Clang calls" -fsanitize=function a.c b.c -o t
-check "-fsanitize=cfi is refused" refused_with "takes UBSan's checks that QNX's libubsan has" -fsanitize=cfi a.c b.c -o t
+check "-fsanitize=cfi is refused" refused_with "takes the UBSan checks that have been tried with QNX's libubsan" -fsanitize=cfi a.c b.c -o t
+check "-fsanitize=implicit-conversion is refused, as not tried" refused_with "takes the UBSan checks that have been tried with QNX's libubsan" -fsanitize=implicit-conversion a.c b.c -o t
 check "-fsanitize-minimal-runtime is refused" refused_with "minimal UBSan runtime" -fsanitize=undefined -fsanitize-minimal-runtime a.c b.c -o t
 check "-fsanitize-coverage= is refused" refused -fsanitize-coverage=trace-pc a.c b.c -o t
 check "an empty -fsanitize= is refused" refused_with "needs a sanitizer" -fsanitize= a.c b.c -o t

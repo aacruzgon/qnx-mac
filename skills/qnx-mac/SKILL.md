@@ -319,7 +319,8 @@ functions a lot (100 times or more): give a heavy program a longer `--timeout`. 
 --json --memcheck test` does the same for every Rust test binary (`memcheck` sums them up).
 
 For undefined behaviour (signed overflow, shifts, out-of-bounds indexes, null and misaligned
-accesses), build with `qnx-clang -g -O0 -fsanitize=undefined`: each bug prints `file:line:column:
+accesses; `unsigned-integer-overflow` and `float-divide-by-zero` on request, `object-size` from `-O1`),
+build with `qnx-clang -g -O0 -fsanitize=undefined`: each bug prints `file:line:column:
 runtime error: ...` on stderr, the program goes on, and `run --json`'s `ubsan` lists them; `run`
 installs the runtime it needs on QNX itself. With `-fsanitize-trap=all` too, the first bug stops the
 program with `SIGTRAP` (exit 133) and `qnx-mac core show --json` gives the check as `ubsan_check` on

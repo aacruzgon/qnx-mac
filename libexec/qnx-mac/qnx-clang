@@ -221,14 +221,18 @@ set -- ${args[@]+"${args[@]}"}
 # trapping (SIGTRAP) with no runtime. Clang's undefined group is these and function, which is left out
 # (-fno-sanitize=function after the user's flags): its handler isn't the one GCC's libubsan has, so a
 # program with an indirect call wouldn't link. vptr needs the C++ runtime's type information, and
-# GCC's libubsan expects libstdc++'s, while qnx-clang++ programs use libc++.
+# GCC's libubsan expects libstdc++'s, while qnx-clang++ programs use libc++. object-size is in the
+# group from -O1 (Clang leaves it out at -O0); float-divide-by-zero and unsigned-integer-overflow
+# aren't in it, and use the handlers its checks do.
 ubsan_checks="alignment array-bounds bool builtin enum float-cast-overflow integer-divide-by-zero"
-ubsan_checks+=" local-bounds nonnull-attribute null pointer-overflow return returns-nonnull-attribute"
-ubsan_checks+=" shift-base shift-exponent signed-integer-overflow unreachable vla-bound"
+ubsan_checks+=" local-bounds nonnull-attribute null object-size pointer-overflow return"
+ubsan_checks+=" returns-nonnull-attribute shift-base shift-exponent signed-integer-overflow unreachable vla-bound"
+ubsan_more="float-divide-by-zero unsigned-integer-overflow"
 # The checks a -fsanitize= name stands for, separated by spaces. Usage: sanitize_checks <name>
 sanitize_checks() {
   case "$1" in
-    undefined | all) printf '%s' "$ubsan_checks" ;;
+    undefined) printf '%s' "$ubsan_checks" ;;
+    all) printf '%s' "$ubsan_checks $ubsan_more" ;;
     bounds) printf 'array-bounds local-bounds' ;;
     shift) printf 'shift-base shift-exponent' ;;
     *) printf '%s' "$1" ;;
@@ -250,10 +254,10 @@ sanitize_refusal() {
       printf '%s' "-fsanitize=function isn't supported with QNX's libubsan, which is GCC 12's and lacks the handler Clang calls for it, so the program wouldn't link; -fsanitize=undefined leaves it out"
       return 0 ;;
   esac
-  case " $ubsan_checks " in
+  case " $ubsan_checks $ubsan_more " in
     *" $1 "*) return 0 ;;
   esac
-  printf '%s' "-fsanitize=$1 isn't supported: $name takes UBSan's checks that QNX's libubsan has (undefined, or any of bounds shift $ubsan_checks)"
+  printf '%s' "-fsanitize=$1 isn't supported: $name takes the UBSan checks that have been tried with QNX's libubsan, GCC 12's (undefined, or any of bounds shift $ubsan_checks $ubsan_more)"
 }
 # Removes the words of $2 from the list $1, printing the rest. Usage: words_without <list> <words>
 words_without() {

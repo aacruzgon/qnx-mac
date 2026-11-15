@@ -412,11 +412,15 @@ sub show {
 
 # The UBSan check that trapped in a thread, built with -fsanitize-trap: Clang names it in the debug
 # information as a function of its own, __clang_trap_msg$Undefined Behavior Sanitizer$<check>, which
-# GDB shows as the innermost frame. Usage: ubsan_check(<frames>)
+# GDB shows as the innermost frame. Clang gives both shift checks (shift-base and shift-exponent) one
+# trap and the exponent's words, so that one is named for both. Usage: ubsan_check(<frames>)
 sub ubsan_check {
     my ($frames) = @_;
     for my $f (@$frames) {
-        return $1 if ($f->{func} // '') =~ /\A__clang_trap_msg\$Undefined Behavior Sanitizer\$(.+)\z/s;
+        next unless ($f->{func} // '') =~ /\A__clang_trap_msg\$Undefined Behavior Sanitizer\$(.+)\z/s;
+        my $check = $1;
+        return $check eq 'Shift exponent is too large for the type'
+            ? 'Shift out of bounds: an exponent too large or negative, or a set bit shifted out of a signed base' : $check;
     }
     return undef;
 }

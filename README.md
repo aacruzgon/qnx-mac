@@ -163,7 +163,8 @@ in a CMake `SYSTEM` include directory, replaces the SDP's of the same name, as i
 functions and the libraries don't exist. Set `QNX_MAC_VERBOSE=1` to see the commands that run.
 
 `-fsanitize=undefined` and its checks (`signed-integer-overflow`, `bounds`, `shift`, `null`,
-`alignment` and the others of Clang's undefined group) build with UBSan, linked with the SDP's
+`alignment` and the others of Clang's undefined group, and `unsigned-integer-overflow` and
+`float-divide-by-zero`) build with UBSan, linked with the SDP's
 `libubsan` as qcc links it, or with no runtime at all under `-fsanitize-trap=all`; AddressSanitizer
 and the other sanitizers are refused, with the reason. See
 [Finding memory errors](#finding-memory-errors).
@@ -778,7 +779,9 @@ fails only with `--memcheck-status`.
 ### UBSan
 
 `qnx-clang -fsanitize=undefined` (or any of its checks, such as `-fsanitize=signed-integer-overflow,bounds`)
-builds the checks into the program. Two modes:
+builds the checks into the program. `object-size` is one of them from `-O1` (Clang leaves it out
+at `-O0`); `unsigned-integer-overflow` and `float-divide-by-zero`, which aren't, are taken too, and
+the checks that haven't been tried with QNX's `libubsan` are refused. Two modes:
 
 - **Runtime mode**, the default, as qcc builds it: the program links the SDP's GCC `libubsan.so.1`,
   prints `file:line:column: runtime error: ...` on standard error at each bug, and goes on. QNX's
@@ -789,8 +792,9 @@ builds the checks into the program. Two modes:
   message}`, or null).
 - **Trap mode**, `-fsanitize-trap=all` (or `-fsanitize-trap` alone), needs no runtime: the first bug
   stops the program with `SIGTRAP`, its core is kept, and `qnx-mac core show` names the check
-  (`UBSan's check that trapped: Array index out of bounds`, and `ubsan_check` in `--json`). Build
-  with `-O0` for the exact line.
+  (`UBSan's check that trapped: Array index out of bounds`, and `ubsan_check` in `--json`). Clang
+  gives the two shift checks one trap, so either is named `Shift out of bounds: ...`. Build with
+  `-O0` for the exact line.
 
 `-fsanitize=undefined` leaves out `function`, whose handler isn't the one GCC 12's `libubsan` has
 (so a program with an indirect call wouldn't link), and `-fsanitize=function` and `vptr` are refused
