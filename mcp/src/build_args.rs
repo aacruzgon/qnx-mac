@@ -153,9 +153,13 @@ const F_FLAGS: &[&str] = &[
     "trapping-math",
     "honor-nans",
     "honor-infinities",
-    // Sanitizer and debug information settings.
+    // Sanitizer and debug information settings: UBSan's trap, recover and merge settings bare, as
+    // qnx-clang takes them (-fsanitize-trap is -fsanitize-trap=all).
     "sanitize-address-use-after-scope",
     "sanitize-minimal-runtime",
+    "sanitize-trap",
+    "sanitize-recover",
+    "sanitize-merge",
     "standalone-debug",
     "limit-debug-info",
     "eliminate-unused-debug-types",
@@ -727,6 +731,11 @@ mod tests {
             "-fno-sanitize=vptr",
             "-fno-sanitize-recover=all",
             "-fsanitize-trap=signed-integer-overflow",
+            "-fsanitize=undefined",
+            "-fsanitize-trap",
+            "-fno-sanitize-trap",
+            "-fsanitize-recover",
+            "-fno-sanitize-merge",
             "-fdiagnostics-color=always",
             "-fcolor-diagnostics",
             "-fno-strict-aliasing",

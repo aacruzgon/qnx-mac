@@ -258,6 +258,17 @@ case "${FAKE_PROG:-exit:0}" in
   # A core named as dumper names it, and the status of a program killed by SIGSEGV.
   crash) mkdir -p "$FAKE_DIR/dumper"; echo "core of $$" > "$FAKE_DIR/dumper/prog-$$.core"; exit 139 ;;
   harness) printf '\nrunning 2 tests\ntest adds ... ok\ntest fails ... FAILED\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n'; exit 101 ;;
+  # As a program under librcheck (qnx-mac run --memcheck), as in tests/run-host.sh: librcheck's line on
+  # standard error, an error and a leak in MALLOC_FILE, UBSan's report, and a test harness's summary.
+  memcheck) echo "MALLOC_VERBOSE=1" >&2
+    echo "src/ub.c:3:14: runtime error: signed integer overflow: 2147483647 + 1 cannot be represented in type 'int'" >&2
+    printf '\nrunning 1 test\ntest checks ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n'
+    { echo "APPSTREAM={ver=1.0,pid=$$,app=M}"
+      echo "EV={1,1,1,0x10,LIB,$$,type=load,lib={file=\"/proc/boot/libc.so.6\",text=0x2000000000,sz=65536}}"
+      echo "EV={2,1,1,0x11,ERR,$$,merrno=10,merrstr=\"pointer points to heap but not to a user writable area\",loc={fn=memset,fnid=0xc,bt={0x3000000010}},dh={uptr=0x5000,fn=malloc,sz=40,usz=32,flag={use}}}"
+      echo "EV={3,1,1,0x12,LEAK,$$,dh={uptr=0x6000,fn=malloc,sz=104,usz=100,flag={use}}}"
+      echo "ENDAPPSTREAM={ver=1.0,pid=$$,app=M}"; } > "$MALLOC_FILE"
+    echo "info: rcheck, dumping memory leaks..." >&2 ;;
 esac
 EOF
 cat > "$tmp/fake-gdb-mi" <<'EOF'
@@ -361,6 +372,8 @@ FAKE_PROG=lines qm run --json --max-output 1024 "$tmp/prog"
 write run-persistent-max-output "$tmp/out"
 FAKE_PROG=crash qm run --json "$tmp/prog" crash
 write run-persistent-core "$tmp/out"
+FAKE_PROG=memcheck qm run --json --memcheck --memcheck-status 3 "$tmp/prog"
+write run-persistent-memcheck "$tmp/out"
 # The core that run kept: listed, shown (GDB is fake-gdb-mi), and removed.
 qm core list --json
 write core-list "$tmp/out"
@@ -438,6 +451,8 @@ chmod +x "$tmp/bin/rustup" "$tmp/bin/rustc" "$tmp/bin/cargo"
 write cargo-build "$tmp/out"
 (cd "$tmp" && FAKE_PROG=harness qm cargo --json --max-output 1024 --env RUST_BACKTRACE=1 test)
 write cargo-test "$tmp/out"
+(cd "$tmp" && FAKE_PROG=memcheck qm cargo --json --memcheck test)
+write cargo-test-memcheck "$tmp/out"
 (cd "$tmp" && FAKE_RUST_SYSROOT="$tmp/no-rust" qm cargo --json build)
 write cargo-refused "$tmp/out"
 

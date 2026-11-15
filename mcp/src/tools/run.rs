@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::jobs::start_and_wait;
 use super::{JobReply, advice, default_wait, in_range};
-use crate::cli::{RunCore, RunReport, RunVm};
+use crate::cli::{Memcheck, RunCore, RunReport, RunVm, UbsanReport};
 use crate::jobs::{JobKind, JobSpec, Slot, persistent_vm_running};
 use crate::limits;
 use crate::paths::Use;
@@ -26,6 +26,61 @@ const fn default_timeout() -> u64 {
 const fn default_output() -> u64 {
     // limits::RUN_OUTPUT_DEFAULT_BYTES, as a u64; a test checks they agree.
     16 * 1024
+}
+
+/// Whether and how `qnx-mac run --memcheck` checks the program's heap with QNX's librcheck.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum MemcheckChoice {
+    /// No heap checking (the default).
+    #[default]
+    Off,
+    /// Report every error and leak, and let the program go on.
+    Report,
+    /// Stop the program at the first error, with a core file whose stack shows where.
+    Abort,
+}
+
+/// The heap-checking parameters `qnx_run` and `qnx_cargo_test` share.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MemcheckParams {
+    /// The mode.
+    pub memcheck: MemcheckChoice,
+    /// `--memcheck-stacks`.
+    pub stacks: bool,
+    /// `--memcheck-status`.
+    pub status: Option<u64>,
+}
+
+/// The largest `memcheck_status`: 124 to 126 are qnx-mac's own statuses, and from 128 a status
+/// reads as a signal.
+const MEMCHECK_STATUS_MAX: u64 = 123;
+
+/// qnx-mac's options for the heap-checking parameters, or why they can't be given.
+pub(crate) fn memcheck_args(params: MemcheckParams) -> Result<Vec<String>, String> {
+    let mut args = match params.memcheck {
+        MemcheckChoice::Off => {
+            if params.stacks || params.status.is_some() {
+                return Err(
+                    "memcheck_stacks and memcheck_status need memcheck: report or abort."
+                        .to_owned(),
+                );
+            }
+            return Ok(Vec::new());
+        }
+        MemcheckChoice::Report => vec!["--memcheck".to_owned()],
+        MemcheckChoice::Abort => vec!["--memcheck=abort".to_owned()],
+    };
+    if params.stacks {
+        args.push("--memcheck-stacks".to_owned());
+    }
+    if let Some(status) = params.status {
+        let status = in_range("memcheck_status", status, 1, MEMCHECK_STATUS_MAX)
+            .map_err(|error| format!("{error}: 124 to 126 are qnx-mac's own statuses, and from 128 a status reads as a signal."))?;
+        args.push("--memcheck-status".to_owned());
+        args.push(status.to_string());
+    }
+    Ok(args)
 }
 
 /// `qnx_run`'s parameters.
@@ -61,6 +116,23 @@ pub struct RunParams {
     #[serde(default = "default_output")]
     #[schemars(range(min = 1024, max = 262_144))]
     pub max_output_bytes: u64,
+    /// Check the program's heap with QNX's librcheck: `report` lists every error (overruns through
+    /// string and memory functions, bad and double frees) and leak with `file:line` stacks in
+    /// `memcheck`, and lets the program go on; `abort` stops it at the first error, with a core
+    /// file. librcheck can't see a use after free, a plain store past a block until the block is
+    /// freed, or stack and global overruns, so a clean result isn't proof of their absence; it also
+    /// makes heavy use of memory functions much slower. `off` by default.
+    #[serde(default)]
+    pub memcheck: MemcheckChoice,
+    /// With `memcheck`, also record where each leaked block was allocated (librcheck then logs every
+    /// allocation).
+    #[serde(default)]
+    pub memcheck_stacks: bool,
+    /// With `memcheck`, the exit status (1 to 123) when the program exits 0 but librcheck found
+    /// errors or leaks.
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 123))]
+    pub memcheck_status: Option<u64>,
 }
 
 /// Bytes left out of each stream.
@@ -112,6 +184,12 @@ pub struct RunResult {
     pub console_tail: Option<String>,
     /// Bytes left out of each stream, when any were; a marker line in the text shows where.
     pub omitted_bytes: Option<OmittedBytes>,
+    /// What `memcheck` found: errors and leaks (at most 100 of each, with counts of all) and their
+    /// stacks; null without `memcheck`. `error` says why there is nothing, or less, to report.
+    pub memcheck: Option<Box<Memcheck>>,
+    /// `UBSan`'s runtime reports (a program built with `-fsanitize=undefined`), at most 100: file,
+    /// line, column, message; null when there were none.
+    pub ubsan: Option<Vec<UbsanReport>>,
 }
 
 impl RunResult {
@@ -153,6 +231,8 @@ impl RunResult {
                 .as_deref()
                 .map(|tail| head_and_tail(tail, max).text),
             omitted_bytes: omitted,
+            memcheck: report.memcheck.clone(),
+            ubsan: report.ubsan.clone(),
         }
     }
 }
@@ -163,7 +243,9 @@ impl Server {
     /// (`qnx_vm_start`) the program is copied in over SSH and runs in about a second; without it,
     /// QNX boots in QEMU for this run alone, which takes a minute or more, so start the VM first
     /// for repeated runs. If the run takes longer than `wait_seconds`, this returns a running job:
-    /// call `qnx_job_wait` with its id. Programs run as root on QNX.
+    /// call `qnx_job_wait` with its id. Programs run as root on QNX. `memcheck` checks the heap with
+    /// QNX's librcheck (not a use after free, nor stack and global overruns); a program built with
+    /// `-fsanitize=undefined` reports undefined behaviour in `ubsan`.
     #[tool(
         name = "qnx_run",
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false),
@@ -233,6 +315,14 @@ impl Server {
             Ok(env) => env,
             Err(error) => return refusal(advice::env(&error)),
         };
+        let memcheck = match memcheck_args(MemcheckParams {
+            memcheck: params.memcheck,
+            stacks: params.memcheck_stacks,
+            status: params.memcheck_status,
+        }) {
+            Ok(args) => args,
+            Err(message) => return refusal(message),
+        };
         let roots = &self.context().roots;
         let program = match roots.check("the program", &params.program, None, Use::ExistingFile) {
             Ok(program) => program,
@@ -251,7 +341,11 @@ impl Server {
                 Err(error) => return refusal(advice::path(&error, roots)),
             }
         }
-        spawn = spawn.args(&env).arg(&program).args(&params.args);
+        spawn = spawn
+            .args(&memcheck)
+            .args(&env)
+            .arg(&program)
+            .args(&params.args);
         let persistent = self
             .context()
             .qnx_mac_home
@@ -288,6 +382,39 @@ mod tests {
             limits::RUN_OUTPUT_DEFAULT_BYTES
         );
         assert_eq!(default_timeout(), limits::RUN_TIMEOUT_DEFAULT_SECONDS);
+    }
+
+    #[test]
+    fn memcheck_parameters_become_qnx_mac_s_options() {
+        let params = |memcheck, stacks, status| MemcheckParams {
+            memcheck,
+            stacks,
+            status,
+        };
+        assert_eq!(
+            memcheck_args(params(MemcheckChoice::Off, false, None)).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            memcheck_args(params(MemcheckChoice::Report, true, Some(3))).unwrap(),
+            ["--memcheck", "--memcheck-stacks", "--memcheck-status", "3"]
+        );
+        assert_eq!(
+            memcheck_args(params(MemcheckChoice::Abort, false, Some(123))).unwrap(),
+            ["--memcheck=abort", "--memcheck-status", "123"]
+        );
+        for (stacks, status) in [(true, None), (false, Some(3))] {
+            let refused = memcheck_args(params(MemcheckChoice::Off, stacks, status)).unwrap_err();
+            assert!(refused.contains("need memcheck"), "{refused}");
+        }
+        for status in [0, 124, 255] {
+            let refused =
+                memcheck_args(params(MemcheckChoice::Report, false, Some(status))).unwrap_err();
+            assert!(
+                refused.contains("124 to 126 are qnx-mac's own"),
+                "{refused}"
+            );
+        }
     }
 
     #[test]

@@ -722,18 +722,33 @@ Builds a QNX aarch64le program natively with qnx-clang or qnx-clang++. Calls
 
 Runs a QNX program in the persistent VM if one is running, else in a fresh QEMU boot (a minute or
 more; the description says to start the VM first for repeated runs). Calls `qnx-mac run --json
---timeout <timeout_seconds> [--env <NAME=VALUE>]... [--file <f>]... <program> [args...]` as a job. Programs run as root on
+--timeout <timeout_seconds> [--file <f>]... [--memcheck[=abort]] [--memcheck-stacks] [--memcheck-status <n>]
+[--env <NAME=VALUE>]... <program> [args...]` as a job. Programs run as root on
 QNX.
 
 - **Input**: `program` (path), `args` (at most 256 strings of at most 4,096 bytes; passed as given),
   `files` (at most 32 paths), `env` (an object of at most 64 variables, as in [Environment
   variables](#environment-variables)), `timeout_seconds` (1 to 3,600, default 300: qnx-mac's limit, boot
-  included), `wait_seconds`, `max_output_bytes` (1,024 to 262,144, default 16,384, per stream: `output`, `stdout` and `stderr` together then stay under Claude Code's 25,000-token default).
+  included), `wait_seconds`, `max_output_bytes` (1,024 to 262,144, default 16,384, per stream: `output`, `stdout` and `stderr` together then stay under Claude Code's 25,000-token default);
+  `memcheck` (`off`, the default; `report`; `abort`: `--memcheck`, QNX's heap checker librcheck,
+  README "Finding memory errors"), `memcheck_stacks` (leaks' allocation stacks), `memcheck_status?`
+  (1 to 123: the status for a run with findings whose program exited 0). `memcheck_stacks` and
+  `memcheck_status` without `memcheck` are refused, and so is a status from 124, whose meanings are
+  qnx-mac's. The field's description says what librcheck can't see (a use after free, a plain store
+  past a block until it is freed, stack and global overruns), so that a clean result isn't read as
+  proof, and that it slows heavy use of memory functions. It isn't opt-in: it changes only how a
+  program the model can already run is run.
 - **Output**: a job reply; `result` has `run --json`'s fields: `ok`, `exit_code`, `signal`,
   `signal_source` (`core` when a core file confirms the signal, `status` when it is inferred from
   the status), `vm` (`one-shot` or `persistent`), `boot_seconds`, `run_seconds`, `deploy_seconds?`,
   `output`, `stdout`, `stderr`, `error?`, `console_tail?`, `core` (the crash's core file, kept with
-  the binary that crashed: `{id, path, bytes, pid, build_id, skipped}`, or null); plus
+  the binary that crashed: `{id, path, bytes, pid, build_id, skipped}`, or null), `memcheck`
+  (`run --json`'s, null without `memcheck`: `tool`, `mode`, `stacks`, `errors` of `{code, message,
+  function, signal, pid, thread, block: {address, bytes, allocated_by}, stack}`, `leaks` of `{address,
+  bytes, allocated_by, pid, stack}`, each stack of `{address, function, file, line, library}`, at most
+  100 of each, `error_count`, `leak_count`, `leaked_bytes`, `events_omitted`, `complete`,
+  `truncated`, `unparsed_events`, `status_applied`, `error`), `ubsan` (UBSan's runtime reports, at
+  most 100 `{file, line, column, message}`, or null); plus
   `omitted_bytes: {output, stdout, stderr}` when cut. The description says to call `qnx_core_show`
   with `core.id` when it is set.
 - `exit_code` keeps qnx-mac's meanings: the program's status, 124 (timeout), 125 (QEMU stopped), 126
@@ -844,11 +859,15 @@ boots QNX.
 - **Input**: as `qnx_cargo_build`, plus `test?` (an integration test target), `filter?` (passed to
   the test harness after `--`; it can't start with `-` or hold a control character), `env`,
   `timeout_seconds` (per test binary, 1 to 3,600, default 300), `max_output_bytes` (per stream of
-  each run, as for `qnx_run`), `wait_seconds`.
+  each run, as for `qnx_run`), `wait_seconds`, and `memcheck`, `memcheck_stacks`,
+  `memcheck_status?` as for `qnx_run`, for every test binary (`qnx-mac cargo --memcheck`): findings
+  fail a test binary only with `memcheck_status`, whose status cargo then exits with.
 - **Output**: a job reply (`kind: cargo_test`); `result` as for a build, plus `tests` (per test
   binary `path`, `exit_code`, `passed`, `failed`, `ignored`, `measured`, null for a binary that gave
   no summary, with `error`; then per crate `doctests` with the same counts), `runs` (per program run
-  on QNX: `program`, `args`, and `qnx_run`'s result fields, cut to `max_output_bytes`) and `output`
+  on QNX: `program`, `args`, and `qnx_run`'s result fields, cut to `max_output_bytes`, `memcheck`
+  and `ubsan` included), `memcheck` (with `memcheck`: `runs`, `error_count`, `leak_count`,
+  `leaked_bytes` over all of them and `programs_with_findings`; null otherwise) and `output`
   (rustdoc's doctest report).
 - A failed test is a normal result (`exit_code` 101, `ok` false). Errors as for `qnx_cargo_build`.
 - The runs go into the persistent VM beside `qnx_run`'s, outside `--max-runs`; without a VM they
@@ -998,7 +1017,7 @@ tools are quick commands, not jobs.
 | Tool | Calls | Input | Output |
 | --- | --- | --- | --- |
 | `qnx_core_list` | `core list --json` | none | `ok`, `cores` (newest first, at most 100: `id`, `created`, `program`, `signal`, `bytes`, `vm`, `pid`, `has_binary`, `core`, `binary`, `files`), `bytes_total`, `store` |
-| `qnx_core_show` | `core show --json --max-frames <n> -- <id>` | `id` (an id, a unique start of one, or `latest`), `max_frames` (1 to 200, default 50) | `ok`, `id`, `core`, `program`, `binary`, `signal`, `pid`, `args`, `qnx_command`, `build_id_match`, `faulting_thread`, `threads` (`id`, `name`, `frames` of `{level, function, file, line, address, library}`, `more_frames`), `warnings` |
+| `qnx_core_show` | `core show --json --max-frames <n> -- <id>` | `id` (an id, a unique start of one, or `latest`), `max_frames` (1 to 200, default 50) | `ok`, `id`, `core`, `program`, `binary`, `signal`, `pid`, `args`, `qnx_command`, `build_id_match`, `faulting_thread`, `threads` (`id`, `name`, `frames` of `{level, function, file, line, address, library}`, `more_frames`, `ubsan_check`: the UBSan check that trapped, for a program built with `-fsanitize-trap`, or null), `warnings` |
 | `qnx_core_delete` | `core rm --json <id>...` | `ids` (1 to 100; not `--all` or `latest`) | `ok`, `removed` |
 
 `qnx_core_show` gives a model the crash in one call, without a debug session: one GDB in a container
@@ -1361,7 +1380,8 @@ and is passed through; qnx-mac quotes it.
     `vectorize`, `slp-vectorize`, `unroll-loops`, `math-errno`, `fast-math`, `finite-math-only`,
     `unsafe-math-optimizations`, `associative-math`, `reciprocal-math`, `signed-zeros`,
     `trapping-math`, `honor-nans`, `honor-infinities`; `sanitize-address-use-after-scope`,
-    `sanitize-minimal-runtime`, `standalone-debug`, `limit-debug-info`,
+    `sanitize-minimal-runtime`, `sanitize-trap`, `sanitize-recover`, `sanitize-merge` (UBSan's
+    settings bare, as qnx-clang takes them), `standalone-debug`, `limit-debug-info`,
     `eliminate-unused-debug-types`; `syntax-only`, `color-diagnostics`, `diagnostics-show-option`,
     `caret-diagnostics`, `show-column`, `show-source-location`;
   - `-fno-builtin-<function>` (letters, digits and `_`);
@@ -1377,7 +1397,10 @@ and is passed through; qnx-mac quotes it.
     `undefined`, `safe-stack`, `shadow-call-stack`, `pointer-compare`, `pointer-subtract`) and
     UBSan checks (`integer`, `nullability`, `alignment`, `bounds`, `null`, `shift`,
     `signed-integer-overflow`, `vptr` and the rest of Clang's list in `build_args.rs`), `all` too
-    except for `-fsanitize=`.
+    except for `-fsanitize=`. The allowlist says what may reach the driver, which decides the rest:
+    qnx-clang takes UBSan's checks and refuses the sanitizers QNX has no runtime for (`address`,
+    `thread`, `memory`, `leak`, `vptr`, `function`, ...) with the reason, which the build result's
+    diagnostics carry.
 - **Options with a value** (attached or as the next argument): `-D`, `-U` (any text);
   `-I`, `-isystem`, `-iquote`, `-L`, `-include`, `-MF`, `-o` (a path, checked as above);
   `-l` (a library name: letters, digits, `_`, `+`, `-`, `.`); `-x` (`c`, `c++`, `c-header`,
@@ -1476,7 +1499,8 @@ pointed at with `--qnx-mac`. Behaviour is chosen per test through environment va
 a temporary directory: `vm status` in each state; `run --json` with a given delay, status and output
 size, writing a marker file when it gets `SIGTERM` and printing an interrupted result; `build --json`;
 `doctor --json`; `cargo --json` (a build, compiler errors, qnx-mac's refusal, failing tests, a
-test that prints 100,000 bytes); `vm serial` and `serial`, answering from the `serial-*.json`
+test that prints 100,000 bytes); `run` and `cargo test` with `--memcheck`, answering with the
+findings of the `run-persistent-memcheck` golden; `vm serial` and `serial`, answering from the `serial-*.json`
 goldens (a device named `/dev/cu.busy` is refused as taken, and `serial record` lasts
 `FAKE_RECORD_SECONDS` and ends on `SIGTERM` with `stopped_by: "signal"`); `new`, answering from
 the `new-*.json` goldens with the template, name and directory asked for (an unknown template is
@@ -1510,8 +1534,10 @@ qnx-mac and checks, in both lifecycles (`serve` for `initialize`, `serve_with_li
 `mcp/tests/e2e.rs`, run with `QNX_MAC_MCP_E2E=1 cargo test --locked --test e2e --
 --test-threads=1`, under a scratch `QNX_MAC_HOME` set up like `tests/vm-tests.sh`'s (links to the
 image and target files), refusing to run if a VM is already up there. In a few minutes and with one
-VM: `qnx_vm_start`; `qnx_build` and `qnx_run` of `tests/gonogo.c`; a run longer than one wait; a
-cancelled run; `qnx_debug_start` on `tests/debug/threads.cpp` with a breakpoint, stack, variables,
+VM: `qnx_vm_start`; `qnx_build` and `qnx_run` of `tests/gonogo.c`; `qnx_run` of `tests/memerr.c`
+with `memcheck: report` (the overrun found, with `write_past` in its stack) and of `tests/ubcheck.c`
+built with `-fsanitize=undefined` (a `ubsan` report, through the SDP's `libubsan` that the run
+installs); a run longer than one wait; a cancelled run; `qnx_debug_start` on `tests/debug/threads.cpp` with a breakpoint, stack, variables,
 evaluate, memory, step, finish, continue to exit; a pause of a running program; attach to a process
 started with `qnx_vm_shell` (opt-in enabled for the test); a core file; `tests/forward-probe.c`
 serving on QNX, `qnx_vm_forward_add`, a fetch from the test through the forward, and
@@ -1592,6 +1618,9 @@ so far, which this design relies on for cancellation, and `active_sessions` to `
    `env` passes; `qnx-mac cargo --json` prints the summary that `qnx_cargo_build` and
    `qnx_cargo_test` read, whose goldens are `cargo-build`, `cargo-test` and `cargo-refused` (30
    files in all).
+7. **Later, for memory checks** (`run --memcheck`, UBSan): `memcheck` and `ubsan` in `run --json`
+   (null in the existing goldens), `memcheck` in `cargo --json`, `ubsan_check` on `core show`'s
+   threads; the goldens `run-persistent-memcheck` and `cargo-test-memcheck`.
 
 ## Dependencies
 

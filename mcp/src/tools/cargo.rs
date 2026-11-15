@@ -17,9 +17,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::jobs::start_and_wait;
-use super::run::RunResult;
+use super::run::{MemcheckChoice, MemcheckParams, RunResult, memcheck_args};
 use super::{JobReply, advice, default_wait, in_range};
-use crate::cli::{CargoArtifact, CargoReport, CargoTests};
+use crate::cli::{CargoArtifact, CargoMemcheck, CargoReport, CargoTests};
 use crate::jobs::{JobKind, JobSpec, Slot};
 use crate::limits;
 use crate::paths::Use;
@@ -107,6 +107,18 @@ pub struct CargoTestParams {
     #[serde(default = "default_wait")]
     #[schemars(range(min = 0, max = 45))]
     pub wait_seconds: u64,
+    /// Check each test binary's heap with QNX's librcheck, as `qnx_run`'s `memcheck` does: each
+    /// run's `memcheck`, and the sum in the result's. `off` by default.
+    #[serde(default)]
+    pub memcheck: MemcheckChoice,
+    /// With `memcheck`, also record where each leaked block was allocated.
+    #[serde(default)]
+    pub memcheck_stacks: bool,
+    /// With `memcheck`, the status (1 to 123) a test binary exits with when it passes but librcheck
+    /// found errors or leaks, which makes the tests fail; without it, findings don't fail them.
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 123))]
+    pub memcheck_status: Option<u64>,
 }
 
 /// A program cargo ran on QNX.
@@ -144,6 +156,8 @@ pub struct CargoResult {
     pub tests: Option<Vec<CargoTests>>,
     /// For tests: each program run on QNX, with its output.
     pub runs: Option<Vec<CargoRunResult>>,
+    /// With `memcheck`: the errors and leaks of all the runs, and the programs that had them.
+    pub memcheck: Option<CargoMemcheck>,
     /// rustdoc's doctest report, when there is one.
     pub output: Option<String>,
     /// cargo's messages: warnings, errors, progress.
@@ -176,6 +190,7 @@ impl CargoResult {
                     })
                     .collect()
             }),
+            memcheck: report.memcheck.clone(),
             output: report
                 .output
                 .as_deref()
@@ -457,6 +472,14 @@ impl Server {
             Ok(args) => args,
             Err(error) => return refusal(advice::cargo_param(&error)),
         };
+        let memcheck = match memcheck_args(MemcheckParams {
+            memcheck: params.memcheck,
+            stacks: params.memcheck_stacks,
+            status: params.memcheck_status,
+        }) {
+            Ok(memcheck) => memcheck,
+            Err(message) => return refusal(message),
+        };
         let spawn = self
             .context()
             .qnx_mac
@@ -464,6 +487,7 @@ impl Server {
             .arg(timeout.to_string())
             .arg("--max-output")
             .arg(max_output.to_string())
+            .args(&memcheck)
             .args(&env)
             .arg("test")
             .args(&args)
@@ -581,6 +605,9 @@ mod tests {
             timeout_seconds: 300,
             max_output_bytes: 16_384,
             wait_seconds: 40,
+            memcheck: MemcheckChoice::Off,
+            memcheck_stacks: false,
+            memcheck_status: None,
         }
     }
 

@@ -15,6 +15,8 @@
 #                                run's program exits n, sleeps s seconds, prints n bytes, or
 #                                qnx-mac fails with 125 or 126 (default exit:0)
 #   FAKE_SHELL_STATUS=<n>        vm shell's command exits n
+#                                run and cargo test with --memcheck report the findings of the
+#                                golden run-persistent-memcheck (an error and a leak) and its ubsan
 #   FAKE_TRACE=busy              trace is refused, as when another tracelogger runs in the VM
 #   FAKE_CARGO=ok|error|refuse|testfail|big
 #                                cargo builds, fails to compile (101), is refused by qnx-mac (126),
@@ -188,6 +190,29 @@ sub golden {
     exit($value->{ok} ? 0 : 1);
 }
 
+# A golden's value, read without printing it. Usage: golden_value(<name>)
+sub golden_value {
+    my ($name) = @_;
+    my $file = ($ENV{FAKE_GOLDEN} // ((Cwd::abs_path(__FILE__) =~ s{/[^/]+$}{}r) . "/golden")) . "/$name.json";
+    open(my $fh, '<', $file) or die "fake-qnx-mac: $file: $!\n";
+    local $/;
+    return decode_json(<$fh>);
+}
+
+# What run --memcheck adds to a result, as the golden run-persistent-memcheck has it, in the mode
+# given; with --memcheck-status, the status for its findings. Usage: memcheck_result(<result>, <mode>, <status>)
+sub memcheck_result {
+    my ($result, $mode, $status) = @_;
+    my $golden = golden_value('run-persistent-memcheck');
+    $result->{memcheck} = { %{ $golden->{memcheck} }, mode => $mode, status_applied => JSON::PP::false };
+    $result->{ubsan} = $golden->{ubsan};
+    if (defined $status && $result->{exit_code} == 0) {
+        $result->{memcheck}{status_applied} = JSON::PP::true;
+        $result->{exit_code} = $status + 0;
+        $result->{ok} = JSON::PP::false;
+    }
+}
+
 sub serial_answer {
     my ($what, $sub, @args) = @_;
     $sub //= '';
@@ -277,13 +302,15 @@ if ($command eq 'build') {
 }
 
 if ($command eq 'run') {
-    my ($max, @files);
+    my ($max, @files, $memcheck, $memcheck_status);
     while (@ARGV && $ARGV[0] =~ /^--/) {
         my $option = shift(@ARGV);
         if ($option eq '--max-output') { $max = shift(@ARGV) }
         elsif ($option eq '--timeout') { shift(@ARGV) }
         elsif ($option eq '--file') { push @files, shift(@ARGV) }
         elsif ($option eq '--env') { shift(@ARGV) }
+        elsif ($option =~ /\A--memcheck(?:=(report|abort))?\z/) { $memcheck = $1 // 'report' }
+        elsif ($option eq '--memcheck-status') { $memcheck_status = shift(@ARGV) }
     }
     my ($program, @args) = @ARGV;
     my $vm = vm_running() ? 'persistent' : 'one-shot';
@@ -318,6 +345,7 @@ if ($command eq 'run') {
         $result{stdout} = substr($result{stdout}, 0, $max);
     }
     $result{output} = $result{stdout};
+    memcheck_result(\%result, $memcheck, $memcheck_status) if defined $memcheck;
     print $json->encode(\%result), "\n";
     exit $result{exit_code};
 }
@@ -361,11 +389,13 @@ if ($command eq 'trace') {
 
 if ($command eq 'cargo') {
     # qnx-mac cargo --json [options] build|test --manifest-path <path> ...
-    my $max;
+    my ($max, $memcheck, $memcheck_status);
     while (@ARGV && $ARGV[0] =~ /^--/) {
         my $option = shift(@ARGV);
         if ($option eq '--max-output') { $max = shift(@ARGV) }
         elsif ($option eq '--timeout' || $option eq '--env' || $option eq '--file') { shift(@ARGV) }
+        elsif ($option =~ /\A--memcheck(?:=(report|abort))?\z/) { $memcheck = $1 // 'report' }
+        elsif ($option eq '--memcheck-status') { $memcheck_status = shift(@ARGV) }
     }
     my $sub = shift(@ARGV) // '';
     my ($manifest) = map { $ARGV[$_ + 1] } grep { $ARGV[$_] eq '--manifest-path' } 0 .. $#ARGV;
@@ -404,11 +434,17 @@ if ($command eq 'cargo') {
         # The filter, after "--", is the test binary's argument.
         my ($after, @filter) = (0);
         for (@ARGV) { if ($after) { push @filter, $_ } elsif ($_ eq '--') { $after = 1 } }
+        if (defined $memcheck) {
+            memcheck_result($run, $memcheck, $memcheck_status);
+            $result{memcheck} = { runs => 1, error_count => 1, leak_count => 1, leaked_bytes => 100, programs_with_findings => [$binary] };
+        }
         $result{runs} = [{ program => $binary, args => \@filter, %$run }];
         $result{tests} = [{ path => $binary, exit_code => $run->{exit_code}, passed => 2 - $failed, failed => $failed, ignored => 1, measured => 0 },
             { doctests => 'app', exit_code => 0, passed => 1, failed => 0, ignored => 0, measured => 0 }];
         $result{output} = "\nrunning 1 test\ntest src/lib.rs - add (line 3) ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n";
         if ($failed) { $result{ok} = JSON::PP::false; $result{exit_code} = 101 }
+        # A test binary that --memcheck-status failed: cargo exits with its status.
+        if (!$failed && $run->{exit_code}) { $result{ok} = JSON::PP::false; $result{exit_code} = $run->{exit_code} }
     }
     print $json->encode(\%result), "\n";
     exit $result{exit_code};
