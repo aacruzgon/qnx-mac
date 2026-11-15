@@ -5,7 +5,7 @@
 # several lines, slogger2's ONLINE lines), every filter, --lines, the escaping of control characters
 # and bytes that aren't UTF-8, the JSON, --max-output, the errors, --follow and --wait with a fake
 # slog2info -w (old entries not shown twice, Ctrl-C, nothing left running), and the choice of a run's
-# entries for run --log (Slog.pm's run_log). Takes about half a minute.
+# entries for run --log (Slog.pm's run_log). Takes about ten seconds.
 # The queries are Perl, in single quotes.
 # shellcheck disable=SC2016
 set -uo pipefail
