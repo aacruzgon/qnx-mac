@@ -1,7 +1,8 @@
 #!/bin/bash
 # Build the tests/gonogo programs natively with qnx-mac, run each on QNX 8.0 in QEMU with `qnx-mac
-# run`, check that a program has sockets, run the CMake and Rust projects and the qnx-mac new
-# templates on QNX (tests/cmake.sh, tests/cargo.sh and tests/new.sh with --target), and exit 0 only if
+# run`, check that a program has sockets and that run --log brings back its system log entries, run the
+# CMake and Rust projects and the qnx-mac new templates on QNX (tests/cmake.sh, tests/cargo.sh and
+# tests/new.sh with --target), and exit 0 only if
 # every check passes. Passes with or
 # without a persistent VM (`qnx-mac vm start`), which makes it much faster.
 set -euo pipefail
@@ -71,6 +72,23 @@ fi
 # qnx-mac run --memcheck (QNX's librcheck) and UBSan on QNX: tests/memerr.c and tests/ubcheck.c.
 if ! /bin/bash "$root/tests/memcheck.sh" --target; then
   failed+=("memcheck")
+fi
+
+# qnx-mac run --log: what tests/log-probe.c and its child wrote to QNX's system log, in whichever
+# kind of run this is (tests/vm-tests.sh checks qnx-mac log itself in the persistent VM).
+"$root/bin/qnx-mac" build -std=gnu17 -O2 -Wall -Wextra "$root/tests/log-probe.c" -lslog2 -o "$out/log-probe" >/dev/null
+log_tag="T$$"
+"$root/bin/qnx-mac" run --json --no-core --log "$out/log-probe" "$log_tag" >"$out/log-probe.json" || true
+# shellcheck disable=SC2016  # a Perl expression
+log_result="$(perl -MJSON::PP -e 'local $/; my $j = JSON::PP->new->utf8->decode(<STDIN>); my $l = $j->{log} or exit;
+  my @mine = grep { index($_->{message}, $ARGV[0]) >= 0 } @{$l->{entries}};
+  my @child = grep { $_->{buffer_set} eq "logprobe_child" } @mine;
+  print "$j->{exit_code} ", scalar(@mine), " ", scalar(@child), " ", $l->{error} // "null"' "$log_tag" < "$out/log-probe.json" 2>&1)"
+if [[ "$log_result" == "0 15 1 null" ]]; then
+  echo "target-tests: ok run --log ($(perl -MJSON::PP -e 'local $/; print JSON::PP->new->decode(<STDIN>)->{vm}' < "$out/log-probe.json"))"
+else
+  echo "target-tests: FAIL run --log: expected [0 15 1 null], got [$log_result]"
+  failed+=("run-log")
 fi
 
 # Rust: the project in tests/rust, built with qnx-mac cargo and run and tested on QNX. Skipped without

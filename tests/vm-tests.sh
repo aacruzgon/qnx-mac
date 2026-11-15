@@ -48,6 +48,7 @@ deploy_dirs() {
 }
 
 "$qnx_mac" build -std=gnu17 -O2 -Wall -Wextra "$root/tests/vm-probe.c" -o "$out/vm-probe" || exit 1
+"$qnx_mac" build -std=gnu17 -O2 -Wall -Wextra "$root/tests/log-probe.c" -lslog2 -o "$out/log-probe" >/dev/null || exit 1
 probe="$out/vm-probe"
 
 # A program that needs a shared library installed next to it with --file, and loads a plugin the same way.
@@ -262,6 +263,100 @@ check "concurrent runs: no deploy directory is left" "" "$(deploy_dirs)"
 check "vm shell: the command's status" 9 "$?"
 # shellcheck disable=SC2016  # expanded on QNX
 check "vm shell: arguments stay intact" "a b" "$("$qnx_mac" vm shell -- /bin/sh -c 'printf %s "$1"' sh "a b")"
+
+# -------------------------------------------------------------------------------------- system log
+
+# qnx-mac log and run --log on QNX's slog2: tests/log-probe.c writes every severity from critical to
+# debug2 in two buffers, a message on three lines, control characters, a syslog() line and a child's
+# entry, each tagged so that this run's are told from earlier ones.
+log_probe="$out/log-probe"
+log_json="$out/vm-tests-log.json"
+# Usage: log_query <Perl expression with $j, the result, and @e, its entries>
+log_query() {
+  perl -MJSON::PP -e 'local $/; open(my $f, "<", $ARGV[0]) or die; our $j = JSON::PP->new->utf8->decode(<$f>);
+    our @e = @{ $j->{entries} // ($j->{log} // {})->{entries} // [] };
+    my @r = eval $ARGV[1]; die $@ if $@; print join(",", map { defined $_ ? $_ : "null" } @r)' "$log_json" "$1" 2>&1
+}
+# The slog2info processes running on QNX, from pidin; filtered on the Mac.
+slog2info_left() {
+  local listing
+  listing="$("$qnx_mac" vm shell -- /bin/sh -c 'pidin -F "%a %N"' 2>&1)" || { echo "couldn't look: $listing"; return; }
+  listing="$(printf '%s\n' "$listing" | grep slog2info || true)"
+  echo "${listing//$'\n'/ }"
+}
+tag="V$$a"
+"$qnx_mac" run --no-core "$log_probe" "$tag" >/dev/null 2>&1
+check "log: the probe ran" 0 "$?"
+"$qnx_mac" log --json --lines all --buffer-set logprobe >"$log_json"
+check "log: exit 0" 0 "$?"
+# shellcheck disable=SC2016  # Perl expressions
+check "log: the probe's severities, in order" "critical error warning notice info debug1 debug2" \
+  "$(log_query 'join " ", map { $_->{severity} } grep { $_->{message} =~ /^\Q'"$tag"'\E \w+: level/ } @e')"
+# shellcheck disable=SC2016
+check "log: a message on three lines is one entry" "$tag multi: first line|second line|third line" \
+  "$(log_query 'my ($x) = grep { $_->{message} =~ /^\Q'"$tag"'\E multi/ } @e; $x->{message} =~ s/\n/|/gr')"
+# shellcheck disable=SC2016
+check "log: the second buffer and the codes" "extra 43" \
+  "$(log_query 'my ($x) = grep { $_->{message} =~ /^\Q'"$tag"'\E extra/ } @e; "$x->{buffer} $x->{code}"')"
+"$qnx_mac" log --lines all --buffer-set logprobe >"$out/vm-tests-log.txt"
+check "log, text: control characters escaped" "$tag control: esc[\\x1b[31mred\\x1b[0m] bel[\\x07] cr[\\r] tab[\\t] del[\\x7f]" \
+  "$(grep -F "$tag control" "$out/vm-tests-log.txt" | sed 's/.*code 201: //')"
+check "log, text: no control character reaches the terminal" 0 "$(perl -ne '$n++ if /[\x00-\x09\x0b-\x1f\x7f]/; END { print $n // 0 }' "$out/vm-tests-log.txt")"
+"$qnx_mac" log --json --lines all --program log-probe --severity error >"$log_json"
+# shellcheck disable=SC2016
+check "log --program: syslog()'s line, in the set named after the exited program" "log_probe slog error" \
+  "$(log_query 'my ($x) = grep { $_->{message} =~ /\Q'"$tag"'\E syslog/ } @e; "$x->{buffer_set} $x->{buffer} $x->{severity}"')"
+# shellcheck disable=SC2016
+check "log --severity error: nothing less severe" "" "$(log_query 'join ",", grep { $_->{severity_level} > 2 } map { $_ } @e')"
+"$qnx_mac" log --json --buffer-set logprobe_child --lines 1 >"$log_json"
+# shellcheck disable=SC2016
+check "log: the child's entry, its own set" "child $tag" "$(log_query '$e[0]{message} =~ s/: pid \d+//r')"
+"$qnx_mac" log --json --pid 1 --program nosuch >"$log_json"
+# shellcheck disable=SC2016
+check "log: no match is an empty list" "0 0 null" "$(log_query 'scalar(@e) . " $j->{matched} " . ($j->{error} // "null")')"
+check "log: nothing left running on QNX" "" "$(slog2info_left)"
+
+# --follow: started, an entry written by a run, then Ctrl-C: 130, and no slog2info left on QNX.
+tag="V$$b"
+"$qnx_mac" log --follow --buffer-set logprobe -n 1 >"$out/vm-tests-follow.txt" 2>"$out/vm-tests-follow.err" &
+follower=$!
+for _ in $(seq 1 100); do [[ -s "$out/vm-tests-follow.txt" ]] && break; sleep 0.1; done
+"$qnx_mac" run --no-core "$log_probe" "$tag" >/dev/null 2>&1
+for _ in $(seq 1 200); do grep -q -F "$tag done" "$out/vm-tests-follow.txt" && break; sleep 0.1; done
+kill -INT "$follower"
+wait "$follower"
+check "log --follow: Ctrl-C gives 130" 130 "$?"
+check "log --follow: the run's entries came, once each" "1 1 1" \
+  "$(for m in "$tag critical" "$tag multi" "$tag done"; do grep -c -F "$m" "$out/vm-tests-follow.txt"; done | tr '\n' ' ' | sed 's/ $//')"
+check "log --follow: nothing on standard error" "" "$(cat "$out/vm-tests-follow.err")"
+check "log --follow: no slog2info left on QNX" "" "$(slog2info_left)"
+
+# --wait: a run's entries arrive during the wait, which ends soon after.
+tag="V$$c"
+(sleep 3; "$qnx_mac" run --no-core "$log_probe" "$tag" >/dev/null 2>&1) &
+waited_run=$!
+started="$(perl -MTime::HiRes=time -e 'print time')"
+"$qnx_mac" log --json --wait 60 --buffer-set logprobe -n 1 >"$log_json"
+elapsed="$(perl -MTime::HiRes=time -e 'printf "%d", time - $ARGV[0]' "$started")"
+wait "$waited_run"
+# shellcheck disable=SC2016
+check "log --wait: the new entries" yes "$(log_query '$j->{new_entries} >= 1 && grep({ index($_->{message}, "'"$tag"'") == 0 } @e) ? "yes" : "no: " . scalar(@e)')"
+check "log --wait: ended before its limit" yes "$([[ $elapsed -lt 50 ]] && echo yes || echo "no (${elapsed}s)")"
+check "log --wait: no slog2info left on QNX" "" "$(slog2info_left)"
+
+# run --log in the persistent VM: the program's entries and its child's, named, and nothing else.
+tag="V$$d"
+"$qnx_mac" run --json --no-core --log "$log_probe" "$tag" >"$log_json"
+check "run --log: the program's status" 0 "$?"
+# shellcheck disable=SC2016
+check "run --log: every entry is the run's" "16 0 null" \
+  "$(log_query 'scalar(grep { index($_->{message}, "'"$tag"'") >= 0 || $_->{code} == 42 } @e) . " " . scalar(grep { index($_->{message}, "'"$tag"'") < 0 && $_->{code} != 42 } @e) . " " . ($j->{log}{error} // "null")')"
+# shellcheck disable=SC2016
+check "run --log: the program named, the child by its set" "log-probe logprobe_child" \
+  "$(log_query '$e[0]{process} . " " . join(",", map { $_->{buffer_set} } grep { !defined $_->{process} } @e)')"
+"$qnx_mac" run --no-core --log "$log_probe" "V$$e" >/dev/null 2>"$out/vm-tests-log.err"
+check "run --log, text: the entries after the status" 1 "$(grep -c '^qnx-mac: 16 system log entries from the program and its children (slog2):$' "$out/vm-tests-log.err")"
+check "run --log: nothing left in QNX's /tmp" "" "$(deploy_dirs)"
 
 # ------------------------------------------------------------------------------------- serial ports
 
