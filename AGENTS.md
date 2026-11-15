@@ -253,7 +253,8 @@ bug gets a case in the matching test script. Check that the case fails without t
   sizes and QNX library paths.
 - `qnx-clang` takes UBSan's checks and refuses the sanitizers QNX has no runtime for, each with its
   reason; `-fsanitize=undefined` leaves out `function`, which GCC 12's `libubsan` can't serve. A check
-  is accepted only once it has been run on QNX in both modes.
+  is accepted only once it has been run on QNX in both modes. The MCP server lists `memcheck` in part
+  (`limits::MEMCHECK_LISTED_MAX`, `MEMCHECK_FRAMES_MAX`), saying what it left out.
 - `qnx-mac cargo` exits with cargo's status (for `cargo run`, the program's, with `run`'s meanings),
   or 126 when it refused before cargo ran. It never installs a toolchain or component, and sets
   `RUSTUP_AUTO_INSTALL=0` so that rustup doesn't either. Its `--json` result is an interface like

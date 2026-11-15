@@ -722,7 +722,7 @@ Builds a QNX aarch64le program natively with qnx-clang or qnx-clang++. Calls
 
 Runs a QNX program in the persistent VM if one is running, else in a fresh QEMU boot (a minute or
 more; the description says to start the VM first for repeated runs). Calls `qnx-mac run --json
---timeout <timeout_seconds> [--file <f>]... [--memcheck[=abort]] [--memcheck-stacks] [--memcheck-status <n>]
+--timeout <timeout_seconds> [--file <f>]... [--memcheck[=leaks|abort]] [--memcheck-stacks] [--memcheck-status <n>]
 [--env <NAME=VALUE>]... <program> [args...]` as a job. Programs run as root on
 QNX.
 
@@ -730,25 +730,30 @@ QNX.
   `files` (at most 32 paths), `env` (an object of at most 64 variables, as in [Environment
   variables](#environment-variables)), `timeout_seconds` (1 to 3,600, default 300: qnx-mac's limit, boot
   included), `wait_seconds`, `max_output_bytes` (1,024 to 262,144, default 16,384, per stream: `output`, `stdout` and `stderr` together then stay under Claude Code's 25,000-token default);
-  `memcheck` (`off`, the default; `report`; `abort`: `--memcheck`, QNX's heap checker librcheck,
-  README "Finding memory errors"), `memcheck_stacks` (leaks' allocation stacks), `memcheck_status?`
-  (1 to 123: the status for a run with findings whose program exited 0). `memcheck_stacks` and
-  `memcheck_status` without `memcheck` are refused, and so is a status from 124, whose meanings are
-  qnx-mac's. The field's description says what librcheck can't see (a use after free, a plain store
-  past a block until it is freed, stack and global overruns), so that a clean result isn't read as
-  proof, and that it slows heavy use of memory functions. It isn't opt-in: it changes only how a
-  program the model can already run is run.
+  `memcheck` (`off`, the default; `report`; `leaks`; `abort`: `--memcheck`, QNX's heap checker
+  librcheck, README "Finding memory errors"), `memcheck_stacks` (leaks' allocation stacks),
+  `memcheck_status?` (1 to 123: the status for a run with findings whose program exited 0).
+  `memcheck_stacks` and `memcheck_status` without `memcheck` are refused, and so is a status from
+  124, whose meanings are qnx-mac's. The field's description says what librcheck can't see (plain
+  loads and stores, the stack and globals, a `memcpy` or `memset` the compiler inlined unless the
+  program is built with `-fno-builtin`), so that a clean result isn't read as proof, and that
+  `report` slows a program holding many blocks (a longer `timeout_seconds`, or `leaks`). It isn't
+  opt-in: it changes only how a program the model can already run is run.
 - **Output**: a job reply; `result` has `run --json`'s fields: `ok`, `exit_code`, `signal`,
   `signal_source` (`core` when a core file confirms the signal, `status` when it is inferred from
-  the status), `vm` (`one-shot` or `persistent`), `boot_seconds`, `run_seconds`, `deploy_seconds?`,
+  the status, `memcheck` for a crash librcheck caught), `vm` (`one-shot` or `persistent`), `boot_seconds`, `run_seconds`, `deploy_seconds?`,
   `output`, `stdout`, `stderr`, `error?`, `console_tail?`, `core` (the crash's core file, kept with
   the binary that crashed: `{id, path, bytes, pid, build_id, skipped}`, or null), `memcheck`
   (`run --json`'s, null without `memcheck`: `tool`, `mode`, `stacks`, `errors` of `{code, message,
   function, signal, pid, thread, block: {address, bytes, allocated_by}, stack}`, `leaks` of `{address,
-  bytes, allocated_by, pid, stack}`, each stack of `{address, function, file, line, library}`, at most
-  100 of each, `error_count`, `leak_count`, `leaked_bytes`, `events_omitted`, `complete`,
-  `truncated`, `unparsed_events`, `status_applied`, `error`), `ubsan` (UBSan's runtime reports, at
-  most 100 `{file, line, column, message}`, or null); plus
+  bytes, allocated_by, pid, stack}`, each stack of `{address, function, file, line, library}`,
+  `error_count`, `leak_count`, `leaked_bytes`, `events_omitted`, `complete`, `truncated`,
+  `unparsed_events`, `status_applied`, `error`, `signal`, `ended_by_signal`, `internal_error_count`,
+  `incomplete_reason`, `warning`; the server lists at most 16 errors and leaks together, errors
+  first, each stack at most 8 frames, and adds `server_omitted: {errors, leaks, frames}` when it left
+  any out, the counts staying those of all: qnx-mac's own list of up to 100 of each, with 20-frame
+  stacks, was 87 KB for one crash), `ubsan` (UBSan's runtime reports, at most 100 `{file, line,
+  column, message}`, or null); plus
   `omitted_bytes: {output, stdout, stderr}` when cut. The description says to call `qnx_core_show`
   with `core.id` when it is set.
 - `exit_code` keeps qnx-mac's meanings: the program's status, 124 (timeout), 125 (QEMU stopped), 126
@@ -1321,6 +1326,7 @@ session ended: ..." rather than "unknown session".
 | What | Limit | Why |
 | --- | --- | --- |
 | A tool call, whatever it waits on | 44 s, its own waits 42 s (`limits::CALL_DEADLINE`, `CALL_REPLY_MARGIN`) | Codex's, Zed's and Claude Desktop's 60-second limits |
+| `memcheck` findings returned (`qnx_run`, each run of `qnx_cargo_test`) | 16 errors and leaks together, errors first, 8 frames per stack, `server_omitted` saying what was left out; under 32 KiB with QNX's long build paths in every frame (a unit test builds that case) | Claude Code's 25,000-token default, with the three streams' 48 KiB |
 | Run output returned | 16 KiB per stream by default, 256 KiB at most: the first quarter and the last three quarters, cut at line ends, with `omitted_bytes` and a marker line where the gap is, the marker within the limit (also when the server cuts again, after invalid UTF-8 has grown as it was replaced: the audit saw 1,078 bytes for 1,024) | Claude Code's 25,000-token default |
 | qnx-mac's JSON line read | 64 MiB, else the job fails "the program's output was too large" | a qnx-mac without `--max-output` prints all output in that line (see [Changes](#changes-to-binqnx-mac)); with it, the line is at most three times `max_output_bytes` and some |
 | Build diagnostics | 64 KiB | |
@@ -1500,7 +1506,9 @@ a temporary directory: `vm status` in each state; `run --json` with a given dela
 size, writing a marker file when it gets `SIGTERM` and printing an interrupted result; `build --json`;
 `doctor --json`; `cargo --json` (a build, compiler errors, qnx-mac's refusal, failing tests, a
 test that prints 100,000 bytes); `run` and `cargo test` with `--memcheck`, answering with the
-findings of the `run-persistent-memcheck` golden; `vm serial` and `serial`, answering from the `serial-*.json`
+findings of the `run-persistent-memcheck` golden, of the `run-persistent-memcheck-crash` golden (a
+crash librcheck caught) with `FAKE_MEMCHECK=crash`, or of 100 errors and 100 leaks of 20 frames with
+`FAKE_MEMCHECK=many`, which the server must list in part; `vm serial` and `serial`, answering from the `serial-*.json`
 goldens (a device named `/dev/cu.busy` is refused as taken, and `serial record` lasts
 `FAKE_RECORD_SECONDS` and ends on `SIGTERM` with `stopped_by: "signal"`); `new`, answering from
 the `new-*.json` goldens with the template, name and directory asked for (an unknown template is

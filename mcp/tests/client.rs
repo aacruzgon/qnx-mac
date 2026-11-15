@@ -927,6 +927,76 @@ async fn memcheck_reaches_qnx_mac_and_its_findings_come_back() {
         result["runs"][0]["program"]
     );
     assert_eq!(result["runs"][0]["memcheck"]["error_count"], 1);
+    // leaks: --memcheck=leaks.
+    let leaks = server
+        .call("qnx_run", json!({"program": "prog", "memcheck": "leaks"}))
+        .await;
+    assert_eq!(content(&leaks)["result"]["memcheck"]["mode"], "leaks");
+    let run = runs(&fixture).pop().unwrap();
+    assert!(run.iter().any(|arg| arg == "--memcheck=leaks"), "{run:?}");
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crash_under_memcheck_says_its_signal() {
+    let fixture = fixture();
+    let server = fixture.start(&[], &[("FAKE_MEMCHECK", "crash")]).await;
+    let crashed = server
+        .call("qnx_run", json!({"program": "prog", "memcheck": "report"}))
+        .await;
+    assert!(!is_error(&crashed), "{}", text(&crashed));
+    let result = &content(&crashed)["result"];
+    assert_eq!(result["exit_code"], 139, "{result}");
+    assert_eq!(result["signal"], "SIGSEGV");
+    assert_eq!(result["signal_source"], "memcheck");
+    let memcheck = &result["memcheck"];
+    assert_eq!(memcheck["signal"], "SIGSEGV");
+    assert_eq!(memcheck["ended_by_signal"], "SIGABRT");
+    assert_eq!(memcheck["errors"][0]["code"], 15);
+    assert_eq!(memcheck["internal_error_count"], 1);
+    assert_eq!(memcheck["complete"], false);
+    assert!(
+        memcheck["incomplete_reason"]
+            .as_str()
+            .unwrap()
+            .contains("SIGSEGV")
+    );
+    // Small enough to be returned whole: nothing said about what was left out.
+    assert!(memcheck.get("server_omitted").is_none(), "{memcheck}");
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn memcheck_findings_are_listed_in_part_in_a_small_result() {
+    let fixture = fixture();
+    let server = fixture.start(&[], &[("FAKE_MEMCHECK", "many")]).await;
+    let checked = server
+        .call("qnx_run", json!({"program": "prog", "memcheck": "report"}))
+        .await;
+    assert!(!is_error(&checked), "{}", text(&checked));
+    let memcheck = &content(&checked)["result"]["memcheck"];
+    // qnx-mac listed 100 errors and 100 leaks of 20 frames: the server keeps 16 errors of 8.
+    let errors = memcheck["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 16, "{memcheck}");
+    assert!(
+        errors
+            .iter()
+            .all(|error| error["stack"].as_array().unwrap().len() == 8)
+    );
+    assert_eq!(memcheck["leaks"], json!([]));
+    assert_eq!(
+        memcheck["server_omitted"],
+        json!({"errors": 84, "leaks": 100, "frames": 16 * 12})
+    );
+    // The counts are of all the findings.
+    assert_eq!(
+        (
+            memcheck["error_count"].as_u64(),
+            memcheck["leak_count"].as_u64()
+        ),
+        (Some(150), Some(150))
+    );
+    assert!(serde_json::to_vec(memcheck).unwrap().len() < 32 * 1024);
     server.close().await;
 }
 

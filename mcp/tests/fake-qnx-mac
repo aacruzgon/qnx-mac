@@ -17,6 +17,8 @@
 #   FAKE_SHELL_STATUS=<n>        vm shell's command exits n
 #                                run and cargo test with --memcheck report the findings of the
 #                                golden run-persistent-memcheck (an error and a leak) and its ubsan
+#   FAKE_MEMCHECK=crash|many     ... or of the golden run-persistent-memcheck-crash (a SIGSEGV that
+#                                librcheck caught), or 150 errors and 150 leaks of 20 frames each
 #   FAKE_TRACE=busy              trace is refused, as when another tracelogger runs in the VM
 #   FAKE_CARGO=ok|error|refuse|testfail|big
 #                                cargo builds, fails to compile (101), is refused by qnx-mac (126),
@@ -203,9 +205,22 @@ sub golden_value {
 # given; with --memcheck-status, the status for its findings. Usage: memcheck_result(<result>, <mode>, <status>)
 sub memcheck_result {
     my ($result, $mode, $status) = @_;
-    my $golden = golden_value('run-persistent-memcheck');
+    my $kind = $ENV{FAKE_MEMCHECK} // '';
+    my $golden = golden_value($kind eq 'crash' ? 'run-persistent-memcheck-crash' : 'run-persistent-memcheck');
     $result->{memcheck} = { %{ $golden->{memcheck} }, mode => $mode, status_applied => JSON::PP::false };
     $result->{ubsan} = $golden->{ubsan};
+    if ($kind eq 'crash') {
+        $result->{$_} = $golden->{$_} for qw(exit_code signal signal_source ok);
+        return;
+    }
+    if ($kind eq 'many') {
+        my $m = $result->{memcheck};
+        my ($error, $leak) = ($m->{errors}[0], $m->{leaks}[0]);
+        my @frames = map { { %{ $error->{stack}[0] }, address => sprintf('0x30000000%02x', 0x10 + 4 * $_) } } 0 .. 19;
+        $m->{errors} = [map { { %$error, stack => \@frames } } 1 .. 100];
+        $m->{leaks} = [map { { %$leak, stack => \@frames } } 1 .. 100];
+        @$m{qw(error_count leak_count leaked_bytes events_omitted)} = (150, 150, 15000, 100);
+    }
     if (defined $status && $result->{exit_code} == 0) {
         $result->{memcheck}{status_applied} = JSON::PP::true;
         $result->{exit_code} = $status + 0;
@@ -309,7 +324,7 @@ if ($command eq 'run') {
         elsif ($option eq '--timeout') { shift(@ARGV) }
         elsif ($option eq '--file') { push @files, shift(@ARGV) }
         elsif ($option eq '--env') { shift(@ARGV) }
-        elsif ($option =~ /\A--memcheck(?:=(report|abort))?\z/) { $memcheck = $1 // 'report' }
+        elsif ($option =~ /\A--memcheck(?:=(report|leaks|abort))?\z/) { $memcheck = $1 // 'report' }
         elsif ($option eq '--memcheck-status') { $memcheck_status = shift(@ARGV) }
     }
     my ($program, @args) = @ARGV;
@@ -394,7 +409,7 @@ if ($command eq 'cargo') {
         my $option = shift(@ARGV);
         if ($option eq '--max-output') { $max = shift(@ARGV) }
         elsif ($option eq '--timeout' || $option eq '--env' || $option eq '--file') { shift(@ARGV) }
-        elsif ($option =~ /\A--memcheck(?:=(report|abort))?\z/) { $memcheck = $1 // 'report' }
+        elsif ($option =~ /\A--memcheck(?:=(report|leaks|abort))?\z/) { $memcheck = $1 // 'report' }
         elsif ($option eq '--memcheck-status') { $memcheck_status = shift(@ARGV) }
     }
     my $sub = shift(@ARGV) // '';

@@ -335,6 +335,22 @@ pub struct Memcheck {
     /// (of a constant size) isn't checked unless the program is built with `-fno-builtin`.
     #[serde(default)]
     pub warning: Option<String>,
+    /// What the MCP server left out of `errors`, `leaks` and their stacks to keep its result small;
+    /// absent when nothing was. Not in qnx-mac's own JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_omitted: Option<MemcheckOmitted>,
+}
+
+/// What the MCP server left out of a `memcheck` result: the counts (`error_count`, `leak_count`)
+/// stay those of all the findings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemcheckOmitted {
+    /// Errors not listed.
+    pub errors: u64,
+    /// Leaks not listed.
+    pub leaks: u64,
+    /// Frames left out of the stacks listed.
+    pub frames: u64,
 }
 
 /// One of `UBSan`'s runtime reports on the program's standard error.

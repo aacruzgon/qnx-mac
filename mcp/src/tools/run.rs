@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::jobs::start_and_wait;
 use super::{JobReply, advice, default_wait, in_range};
-use crate::cli::{Memcheck, RunCore, RunReport, RunVm, UbsanReport};
+use crate::cli::{Memcheck, MemcheckOmitted, RunCore, RunReport, RunVm, UbsanReport};
 use crate::jobs::{JobKind, JobSpec, Slot, persistent_vm_running};
 use crate::limits;
 use crate::paths::Use;
@@ -37,6 +37,9 @@ pub enum MemcheckChoice {
     Off,
     /// Report every error and leak, and let the program go on.
     Report,
+    /// Look for leaks only, with librcheck's checks of calls off, at about the program's own speed:
+    /// for a program that holds many blocks, which `report` makes far slower.
+    Leaks,
     /// Stop the program at the first error, with a core file whose stack shows where.
     Abort,
 }
@@ -62,13 +65,14 @@ pub(crate) fn memcheck_args(params: MemcheckParams) -> Result<Vec<String>, Strin
         MemcheckChoice::Off => {
             if params.stacks || params.status.is_some() {
                 return Err(
-                    "memcheck_stacks and memcheck_status need memcheck: report or abort."
+                    "memcheck_stacks and memcheck_status need memcheck: report, leaks or abort."
                         .to_owned(),
                 );
             }
             return Ok(Vec::new());
         }
         MemcheckChoice::Report => vec!["--memcheck".to_owned()],
+        MemcheckChoice::Leaks => vec!["--memcheck=leaks".to_owned()],
         MemcheckChoice::Abort => vec!["--memcheck=abort".to_owned()],
     };
     if params.stacks {
@@ -118,10 +122,12 @@ pub struct RunParams {
     pub max_output_bytes: u64,
     /// Check the program's heap with QNX's librcheck: `report` lists every error (overruns through
     /// string and memory functions, bad and double frees) and leak with `file:line` stacks in
-    /// `memcheck`, and lets the program go on; `abort` stops it at the first error, with a core
-    /// file. librcheck can't see a use after free, a plain store past a block until the block is
-    /// freed, or stack and global overruns, so a clean result isn't proof of their absence; it also
-    /// makes heavy use of memory functions much slower. `off` by default.
+    /// `memcheck`, and lets the program go on; `leaks` looks for leaks only, at about the program's
+    /// own speed; `abort` stops it at the first error, with a core file. librcheck checks calls,
+    /// not plain loads and stores, nor the stack or globals, and a `memcpy` or `memset` the compiler
+    /// inlines goes unseen unless the program is built with `-fno-builtin`: a clean result isn't
+    /// proof. `report` looks through every live block on each call, so a program holding many
+    /// blocks runs far slower (give a longer `timeout_seconds`, or use `leaks`). `off` by default.
     #[serde(default)]
     pub memcheck: MemcheckChoice,
     /// With `memcheck`, also record where each leaked block was allocated (librcheck then logs every
@@ -184,8 +190,10 @@ pub struct RunResult {
     pub console_tail: Option<String>,
     /// Bytes left out of each stream, when any were; a marker line in the text shows where.
     pub omitted_bytes: Option<OmittedBytes>,
-    /// What `memcheck` found: errors and leaks (at most 100 of each, with counts of all) and their
-    /// stacks; null without `memcheck`. `error` says why there is nothing, or less, to report.
+    /// What `memcheck` found: errors and leaks (at most 16 together, errors first, with counts of
+    /// all and `server_omitted` saying what was left out) and their stacks (at most 8 frames); null
+    /// without `memcheck`. `error` says why there is nothing, or less, to report; `signal` is a
+    /// crash librcheck caught; `warning` a caveat on a clean `report`.
     pub memcheck: Option<Box<Memcheck>>,
     /// `UBSan`'s runtime reports (a program built with `-fsanitize=undefined`), at most 100: file,
     /// line, column, message; null when there were none.
@@ -231,10 +239,40 @@ impl RunResult {
                 .as_deref()
                 .map(|tail| head_and_tail(tail, max).text),
             omitted_bytes: omitted,
-            memcheck: report.memcheck.clone(),
+            memcheck: report
+                .memcheck
+                .as_deref()
+                .map(|memcheck| Box::new(listed(memcheck))),
             ubsan: report.ubsan.clone(),
         }
     }
+}
+
+/// A `memcheck` result as the server returns it: at most [`limits::MEMCHECK_LISTED_MAX`] errors and
+/// leaks together (errors first), each stack at most [`limits::MEMCHECK_FRAMES_MAX`] frames, and
+/// `server_omitted` saying what was left out. qnx-mac lists up to 100 of each, with whole stacks:
+/// 87 KB for a crash, which with the streams would pass the clients' output limits.
+pub(crate) fn listed(memcheck: &Memcheck) -> Memcheck {
+    let mut listed = memcheck.clone();
+    let mut omitted = MemcheckOmitted::default();
+    let errors = listed.errors.len().min(limits::MEMCHECK_LISTED_MAX);
+    let leaks = listed.leaks.len().min(limits::MEMCHECK_LISTED_MAX - errors);
+    omitted.errors = crate::convert::u64_of(listed.errors.len() - errors);
+    omitted.leaks = crate::convert::u64_of(listed.leaks.len() - leaks);
+    listed.errors.truncate(errors);
+    listed.leaks.truncate(leaks);
+    let stacks = listed
+        .errors
+        .iter_mut()
+        .map(|error| &mut error.stack)
+        .chain(listed.leaks.iter_mut().map(|leak| &mut leak.stack));
+    for stack in stacks {
+        omitted.frames +=
+            crate::convert::u64_of(stack.len().saturating_sub(limits::MEMCHECK_FRAMES_MAX));
+        stack.truncate(limits::MEMCHECK_FRAMES_MAX);
+    }
+    listed.server_omitted = (omitted != MemcheckOmitted::default()).then_some(omitted);
+    listed
 }
 
 #[tool_router(router = run_tools, vis = "pub(crate)")]
@@ -384,6 +422,106 @@ mod tests {
         assert_eq!(default_timeout(), limits::RUN_TIMEOUT_DEFAULT_SECONDS);
     }
 
+    /// A memcheck result as qnx-mac gives it at its largest: 100 errors and 100 leaks, each with a
+    /// stack of `frames` frames of QNX's long build paths.
+    fn memcheck_of(errors: usize, leaks: usize, frames: usize) -> Memcheck {
+        let frame = crate::cli::MemcheckFrame {
+            address: "0x31c2cbb3dc".to_owned(),
+            function: Some("_Uelf64_load_debuginfo".to_owned()),
+            file: Some(
+                "/builds/workspace/OSR-libunwind-git_br-qnx-sdp-v1.8.0_be-800/code/src/elfxx.c"
+                    .to_owned(),
+            ),
+            line: Some(881),
+            library: Some("/system/lib/libunwind.so.8".to_owned()),
+        };
+        let block = crate::cli::MemcheckBlock {
+            address: Some("0x1537246010".to_owned()),
+            bytes: Some(32),
+            allocated_by: Some("malloc".to_owned()),
+        };
+        let error = crate::cli::MemcheckError {
+            code: Some(3),
+            message: Some("pointer does not point to heap area".to_owned()),
+            function: Some("strlen".to_owned()),
+            signal: None,
+            pid: Some(811_025),
+            thread: Some(1),
+            block: block.clone(),
+            stack: vec![frame.clone(); frames],
+        };
+        let leak = crate::cli::MemcheckLeak {
+            address: block.address.clone(),
+            bytes: Some(100),
+            allocated_by: Some("malloc".to_owned()),
+            pid: Some(811_025),
+            stack: vec![frame; frames],
+        };
+        Memcheck {
+            tool: crate::cli::MemcheckTool::Librcheck,
+            mode: crate::cli::MemcheckMode::Report,
+            stacks: true,
+            errors: vec![error; errors],
+            leaks: vec![leak; leaks],
+            error_count: 154,
+            leak_count: 120,
+            leaked_bytes: 12_000,
+            events_omitted: 74,
+            complete: true,
+            truncated: false,
+            unparsed_events: 0,
+            status_applied: false,
+            error: None,
+            signal: None,
+            ended_by_signal: None,
+            internal_error_count: 0,
+            incomplete_reason: None,
+            warning: None,
+            server_omitted: None,
+        }
+    }
+
+    #[test]
+    fn memcheck_results_are_listed_in_part_and_say_so() {
+        let full = memcheck_of(100, 100, 20);
+        let cut = listed(&full);
+        assert_eq!((cut.errors.len(), cut.leaks.len()), (16, 0));
+        assert!(
+            cut.errors
+                .iter()
+                .all(|error| error.stack.len() == limits::MEMCHECK_FRAMES_MAX)
+        );
+        assert_eq!(
+            cut.server_omitted,
+            Some(MemcheckOmitted {
+                errors: 84,
+                leaks: 100,
+                frames: 16 * 12
+            })
+        );
+        assert_eq!(
+            (cut.error_count, cut.leak_count, cut.events_omitted),
+            (154, 120, 74)
+        );
+        // Within the budget: under 32 KiB, against 87 KB for qnx-mac's own list of a crash.
+        let bytes = serde_json::to_vec(&cut).unwrap().len();
+        assert!(bytes < 32 * 1024, "{bytes} bytes");
+        assert!(serde_json::to_vec(&full).unwrap().len() > 200 * 1024);
+        // Errors first, then leaks in what is left; a small result is whole, with nothing said.
+        let few = listed(&memcheck_of(5, 30, 3));
+        assert_eq!((few.errors.len(), few.leaks.len()), (5, 11));
+        assert_eq!(
+            few.server_omitted,
+            Some(MemcheckOmitted {
+                errors: 0,
+                leaks: 19,
+                frames: 0
+            })
+        );
+        let small = memcheck_of(2, 2, 8);
+        assert_eq!(listed(&small), small);
+    }
+
     #[test]
     fn memcheck_parameters_become_qnx_mac_s_options() {
         let params = |memcheck, stacks, status| MemcheckParams {
@@ -402,6 +540,10 @@ mod tests {
         assert_eq!(
             memcheck_args(params(MemcheckChoice::Abort, false, Some(123))).unwrap(),
             ["--memcheck=abort", "--memcheck-status", "123"]
+        );
+        assert_eq!(
+            memcheck_args(params(MemcheckChoice::Leaks, true, None)).unwrap(),
+            ["--memcheck=leaks", "--memcheck-stacks"]
         );
         for (stacks, status) in [(true, None), (false, Some(3))] {
             let refused = memcheck_args(params(MemcheckChoice::Off, stacks, status)).unwrap_err();

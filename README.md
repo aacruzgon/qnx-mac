@@ -1032,8 +1032,9 @@ with `core_id`; see [Crashes and core files](#crashes-and-core-files)), and kern
 [Tracing](#tracing)), and port forwards with `qnx_vm_forward_add`, `qnx_vm_forward_list` and
 `qnx_vm_forward_remove`, always on the Mac's `127.0.0.1` (see
 [Reaching a QNX program from the Mac](#reaching-a-qnx-program-from-the-mac)). `qnx_run` and
-`qnx_cargo_test` take `memcheck` (`report` or `abort`), `memcheck_stacks` and `memcheck_status`, and
-return `memcheck` and `ubsan` (see [Finding memory errors](#finding-memory-errors)). Two more are
+`qnx_cargo_test` take `memcheck` (`report`, `leaks` or `abort`), `memcheck_stacks` and `memcheck_status`, and
+return `memcheck` and `ubsan` (see [Finding memory errors](#finding-memory-errors)); the server lists
+at most 16 of `memcheck`'s errors and leaks, 8 frames each, and says what it left out. Two more are
 listed only if you turn them on: `qnx_vm_shell` (`--allow-vm-shell`) runs commands as root on QNX,
 `qnx_debug_console` (`--allow-gdb-console`) runs any GDB command, and the eight serial tools
 (`--allow-serial`), which reach the boards plugged into your Mac: `qnx_serial_list`,
