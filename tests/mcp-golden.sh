@@ -114,6 +114,10 @@ write build-object "$tmp/out"
 (cd "$tmp" && "$qnx_mac" build --json error.c -o error > "$tmp/out" 2>/dev/null)
 write build-error "$tmp/out"
 [[ -x "$tmp/prog" ]] || { echo "FAIL: the program for the run cases didn't build"; exit 1; }
+# The same with UBSan's runtime (NEEDED libubsan.so.1), whose reports a run reads.
+mkdir "$tmp/ub"
+(cd "$tmp" && "$qnx_mac" build -fsanitize=undefined prog.c -o ub/prog > /dev/null 2>&1) ||
+  { echo "FAIL: the UBSan program for the run cases didn't build"; exit 1; }
 
 # ------------------------------------------------------------------------- run and vm (fakes from
 # tests/run-host.sh: FAKE_QEMU=die|hang|exit:<n>, FAKE_SSH=down, FAKE_PROG for the persistent VM)
@@ -214,6 +218,7 @@ case "$remote" in
 esac
 remote="${remote//\/tmp\/qnx-mac-/$FAKE_DIR/remote/qnx-mac-}"
 remote="${remote//\/data\/var\/dumper/$FAKE_DIR/dumper}"
+remote="${remote//\/data\/qnx-mac/$FAKE_DIR/data/qnx-mac}"
 remote="${remote//\/dev\/shmem\//$FAKE_DIR/shmem/}"
 exec perl -MPOSIX -e 'POSIX::setsid(); exec "/bin/sh", "-c", $ARGV[0]' "$remote"
 EOF
@@ -235,11 +240,17 @@ if [[ "$refused" -lt "${FAKE_SSH_REFUSE:-0}" ]]; then
   echo "kex_exchange_identification: read: Connection reset by peer" >&2
   exit 255
 fi
-src="${files[0]}"
-dest="${files[1]#*:}"
+dest="${files[${#files[@]} - 1]#*:}"
 dest="${dest/#\/tmp\/qnx-mac-/$FAKE_DIR/remote/qnx-mac-}"
+dest="${dest/#\/data\/qnx-mac/$FAKE_DIR/data/qnx-mac}"
+unset 'files[${#files[@]}-1]'
+# Several files (UBSan's runtime) go into a directory that exists; one directory makes a new one.
+if [[ ${#files[@]} -gt 1 ]]; then
+  cp "${files[@]}" "$dest"
+  exit 0
+fi
 mkdir -p "$(dirname "$dest")"
-cp -R "$src" "$dest"
+cp -R "${files[0]}" "$dest"
 if [[ -f "$dest/prog" ]]; then cp "$FAKE_DIR/fake-prog" "$dest/prog"; chmod 755 "$dest/prog"; fi
 EOF
 cat > "$tmp/fake-prog" <<'EOF'
@@ -258,6 +269,28 @@ case "${FAKE_PROG:-exit:0}" in
   # A core named as dumper names it, and the status of a program killed by SIGSEGV.
   crash) mkdir -p "$FAKE_DIR/dumper"; echo "core of $$" > "$FAKE_DIR/dumper/prog-$$.core"; exit 139 ;;
   harness) printf '\nrunning 2 tests\ntest adds ... ok\ntest fails ... FAILED\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n'; exit 101 ;;
+  # As a program under librcheck (qnx-mac run --memcheck), as in tests/run-host.sh: librcheck's line on
+  # standard error, an error and a leak in MALLOC_FILE, UBSan's report, and a test harness's summary.
+  memcheck) echo "MALLOC_VERBOSE=1" >&2
+    echo "src/ub.c:3:14: runtime error: signed integer overflow: 2147483647 + 1 cannot be represented in type 'int'" >&2
+    printf '\nrunning 1 test\ntest checks ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n'
+    { echo "APPSTREAM={ver=1.0,pid=$$,app=M}"
+      echo "EV={1,1,1,0x10,LIB,$$,type=load,lib={file=\"/proc/boot/libc.so.6\",text=0x2000000000,sz=65536}}"
+      echo "EV={2,1,1,0x11,ERR,$$,merrno=10,merrstr=\"pointer points to heap but not to a user writable area\",loc={fn=memset,fnid=0xc,bt={0x3000000010}},dh={uptr=0x5000,fn=malloc,sz=40,usz=32,flag={use}}}"
+      echo "EV={3,1,1,0x12,LEAK,$$,dh={uptr=0x6000,fn=malloc,sz=104,usz=100,flag={use}}}"
+      echo "ENDAPPSTREAM={ver=1.0,pid=$$,app=M}"; } > "$MALLOC_FILE"
+    echo "info: rcheck, dumping memory leaks..." >&2 ;;
+  # A crash under librcheck: an error in its unwinder (libunwind), one of the program's, the SIGSEGV
+  # its handler caught, then the SIGABRT it ends the program with.
+  memcheck-crash) echo "MALLOC_VERBOSE=1" >&2
+    { echo "APPSTREAM={ver=1.0,pid=$$,app=M}"
+      echo "EV={1,1,1,0x10,LIB,$$,type=load,lib={file=\"/proc/boot/libc.so.6\",text=0x2000000000,sz=65536}}"
+      echo "EV={2,1,1,0x11,LIB,$$,type=load,lib={file=\"/system/lib/libunwind.so.8\",text=0x2100000000,sz=65536}}"
+      echo "EV={3,1,1,0x12,ERR,$$,merrno=3,merrstr=\"pointer does not point to heap area\",loc={fn=strlen,fnid=0x17,bt={0x2000000100,0x2100000100}},dh={uptr=0x7000}}"
+      echo "EV={4,1,1,0x13,ERR,$$,merrno=10,merrstr=\"pointer points to heap but not to a user writable area\",loc={fn=memset,fnid=0xc,bt={0x3000000010}},dh={uptr=0x5000,fn=malloc,sz=40,usz=32,flag={use}}}"
+      echo "EV={5,1,1,0x14,ERR,$$,merrno=15,merrstr=\"signal received\",loc={fnid=0x0,signo=11,bt={0x2000000200,0x3000000020}},dh={uptr=0x0}}"
+      echo "ENDAPPSTREAM={ver=1.0,pid=$$,app=M}"; } > "$MALLOC_FILE"
+    exit 134 ;;
 esac
 EOF
 cat > "$tmp/fake-gdb-mi" <<'EOF'
@@ -297,8 +330,10 @@ chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/b
 mkdir -p "$tmp/shmem"
 export FAKE_TRACE_FIXTURE="$root/tests/trace/traceprinter.txt"
 
-mkdir -p "$tmp/remote" "$tmp/sysroot"
+mkdir -p "$tmp/remote" "$tmp/sysroot/target/qnx/aarch64le/lib"
 echo target > "$tmp/sysroot/libc.so"
+echo ubsan > "$tmp/sysroot/target/qnx/aarch64le/lib/libubsan.so.1"
+echo stdcxx > "$tmp/sysroot/target/qnx/aarch64le/lib/libstdc++.so.6"
 export PATH="$tmp/bin:$PATH" FAKE_DIR="$tmp" FAKE_QEMU=die FAKE_TEST_PID=$$
 home="$tmp/home"
 qm() { QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot" "$qnx_mac" "$@" > "$tmp/out" 2>/dev/null; }
@@ -361,6 +396,10 @@ FAKE_PROG=lines qm run --json --max-output 1024 "$tmp/prog"
 write run-persistent-max-output "$tmp/out"
 FAKE_PROG=crash qm run --json "$tmp/prog" crash
 write run-persistent-core "$tmp/out"
+FAKE_PROG=memcheck qm run --json --memcheck --memcheck-status 3 "$tmp/ub/prog"
+write run-persistent-memcheck "$tmp/out"
+FAKE_PROG=memcheck-crash qm run --json --memcheck "$tmp/prog"
+write run-persistent-memcheck-crash "$tmp/out"
 # The core that run kept: listed, shown (GDB is fake-gdb-mi), and removed.
 qm core list --json
 write core-list "$tmp/out"
@@ -438,6 +477,8 @@ chmod +x "$tmp/bin/rustup" "$tmp/bin/rustc" "$tmp/bin/cargo"
 write cargo-build "$tmp/out"
 (cd "$tmp" && FAKE_PROG=harness qm cargo --json --max-output 1024 --env RUST_BACKTRACE=1 test)
 write cargo-test "$tmp/out"
+(cd "$tmp" && FAKE_PROG=memcheck qm cargo --json --memcheck test)
+write cargo-test-memcheck "$tmp/out"
 (cd "$tmp" && FAKE_RUST_SYSROOT="$tmp/no-rust" qm cargo --json build)
 write cargo-refused "$tmp/out"
 

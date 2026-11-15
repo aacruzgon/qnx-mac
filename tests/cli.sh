@@ -72,6 +72,7 @@ run_setup() {
   } | (
     cd "$case" &&
       env HOME="$case/home" PATH="$fakebin:$PATH" FAKE_DIR="$case/fake" QNX_MAC_HOME="$case/home/.qnx-mac" \
+        QNX_MAC_SYSROOT="$case/home/.qnx-mac/qnx800" \
         ${vars[@]+"${vars[@]}"} script -q /dev/null "$qnx_mac" setup "$@" >"$out.raw" 2>&1
     echo $? >"$case/status"
     touch "$case/done"
@@ -117,6 +118,14 @@ verdict "an empty download isn't taken for the installer"
 run_setup interrupted FAKE_TEST=1 FAKE_INSTALL=wait --
 [[ $status == 130 ]] && calls | grep -q '^docker kill qnx-mac-setup-'
 verdict "Ctrl-C during the install stops the installer container"
+
+# The fake sync writes empty target files: a QNX_MAC_SYSROOT the test was started with (the person's
+# own) is never the one a case writes to.
+mkdir -p "$work/ambient/gcc"
+echo kept >"$work/ambient/gcc/crtbegin.o"
+QNX_MAC_SYSROOT="$work/ambient" run_setup ambient -- --sync-only
+[[ $status == 0 && "$(cat "$work/ambient/gcc/crtbegin.o")" == kept && -f "$case/home/.qnx-mac/qnx800/gcc/crtbegin.o" ]]
+verdict "setup's cases never write to the QNX_MAC_SYSROOT the test was started with"
 
 run_setup relative QNX_MAC_SYSROOT=rel/sys --
 [[ $status == 0 && -f "$case/rel/sys/gcc/crtbegin.o" ]]
@@ -292,6 +301,9 @@ while (my $line = <STDIN>) {
         print qq(^done,threads=[{id="1",target-id="Thread 1",frame={level="0",func="SignalKill"},state="stopped"},{id="2",target-id="Thread 2",name="worker \\"w\\"",state="stopped"}],current-thread-id="1"\n(gdb) \n);
     } elsif ($line =~ /^-stack-list-frames --thread 1 / && $ENV{FAKE_SHOW_STRIPPED}) {
         print qq(^done,stack=[frame={level="0",addr="0x0000004989edc288",func="??"},frame={level="1",addr="0x0000002e428ce8a0",func="??"}]\n(gdb) \n);
+    } elsif ($line =~ /^-stack-list-frames --thread 1 / && $ENV{FAKE_SHOW_TRAP}) {
+        my $check = $ENV{FAKE_SHOW_TRAP} eq 'shift' ? 'Shift exponent is too large for the type' : 'Array index out of bounds';
+        print qq(^done,stack=[frame={level="0",addr="0x0000002e428ce8a0",func="__clang_trap_msg\$Undefined Behavior Sanitizer\$$check",file="ubcheck.c",fullname="/w/ubcheck.c",line="22",arch="aarch64"},frame={level="1",addr="0x0000002e428ce8a0",func="main",file="ubcheck.c",fullname="/w/ubcheck.c",line="22",arch="aarch64"}]\n(gdb) \n);
     } elsif ($line =~ /^-stack-list-frames --thread 1 /) {
         print qq(^done,stack=[frame={level="0",addr="0x0000004989edc288",func="SignalKill",file="/builds/lib/c/SignalKill.S",fullname="/builds/lib/c/SignalKill.S",line="7",arch="aarch64"},frame={level="1",addr="0x0000002e428ce8a0",func="main",file="tests/debug/threads.cpp",fullname="/w/tests/debug/threads.cpp",line="49",arch="aarch64"}]\n(gdb) \n);
     } elsif ($line =~ /^-stack-list-frames --thread 2 0 (\d+)/) {
@@ -322,8 +334,28 @@ assert t1["frames"][1] == {"level": 1, "function": "main", "file": "tests/debug/
 assert t2["name"] == 'worker "w"' and len(t2["frames"]) == 3 and t2["more_frames"] is True and t2["frames"][0]["library"] == "/proc/boot/libc.so.6", t2
 assert r["warnings"] == ["QNX's libc.so.6 in the core differ from the Mac's copies", "warning: exec file is newer than core file."], r["warnings"]
 assert r["binary"].endswith("/prog-20261112-100004-44/program/prog") and r["program"] == "/work/prog", r
+assert t1["ubsan_check"] is None and t2["ubsan_check"] is None, r
 EOF
 verdict "core show --json: threads, frames, the faulting thread, warnings, from GDB/MI"
+# A UBSan check built with -fsanitize-trap: the thread that trapped names it.
+FAKE_SHOW_TRAP=1 show 1 3 "$work/fake-qnx-mac" latest >"$out" 2>"$work/core.err"
+is_json && python3 - "$out" <<'EOF'
+import json, sys
+t1, t2 = json.load(open(sys.argv[1]))["threads"]
+assert t1["ubsan_check"] == "Array index out of bounds" and t2["ubsan_check"] is None, (t1, t2)
+EOF
+verdict "core show --json: a UBSan trap's check, on its thread"
+FAKE_SHOW_TRAP=1 show 0 3 "$work/fake-qnx-mac" latest >"$out" 2>"$work/core.err" &&
+  grep -q "^  UBSan's check that trapped: Array index out of bounds$" "$out"
+verdict "core show: a UBSan trap's check, in the text"
+# Clang gives shift-base and shift-exponent one trap, named after the exponent: named for both.
+FAKE_SHOW_TRAP="shift" show 1 3 "$work/fake-qnx-mac" latest >"$out" 2>"$work/core.err"
+is_json && python3 - "$out" <<'EOF'
+import json, sys
+t1 = json.load(open(sys.argv[1]))["threads"][0]
+assert t1["ubsan_check"] == "Shift out of bounds: an exponent too large or negative, or a set bit shifted out of a signed base", t1
+EOF
+verdict "core show --json: a shift trap, named for both shift checks"
 [[ "$(tr '\0' ' ' < "$work/show.args")" == "debug --interpreter mi2 --core $corehome/cores/prog-20261112-100004-44/core --file $corehome/cores/prog-20261112-100004-44/program/libx.so $corehome/cores/prog-20261112-100004-44/program/prog" ]]
 verdict "core show: opens the kept core with the kept binary and its files"
 show 0 50 "$work/fake-qnx-mac" latest >"$out" 2>"$work/core.err"

@@ -17,6 +17,7 @@
    "command" : "test",
    "diagnostics" : "(the compiler's messages)",
    "exit_code" : 101,
+   "memcheck" : null,
    "ok" : false,
    "output" : "\nrunning 1 test\ntest src/lib.rs - add (line 3) ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s",
    "runs" : [
@@ -26,6 +27,7 @@
          "core" : null,
          "deploy_seconds" : 0.25,
          "exit_code" : 101,
+         "memcheck" : null,
          "ok" : false,
          "output" : "\nrunning 2 tests\ntest adds ... ok\ntest fails ... FAILED\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out",
          "output_omitted_bytes" : 0,
@@ -37,6 +39,7 @@
          "stderr_omitted_bytes" : 0,
          "stdout" : "\nrunning 2 tests\ntest adds ... ok\ntest fails ... FAILED\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out",
          "stdout_omitted_bytes" : 0,
+         "ubsan" : null,
          "vm" : "persistent"
       }
    ],

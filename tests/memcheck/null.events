@@ -1,0 +1,132 @@
+APPSTREAM={ver=1.0,pid=7401489,app=M}
+EV={1,1,1,0x51d0,LIB,7401489,type=load,lib={file="/tmp/qnx-mac-fa8bc08afacab4ed/memerr",text=0x5fa7d1a000,sz=@{size}}}
+E
+EV={2,1,1,0x544a,LIB,7401489,type=load,lib={file="/system/lib/librcheck.so.1",text=0x14bc5a5000,sz=83816}}
+E
+EV={3,1,1,0x558a,LIB,7401489,type=load,lib={file="/usr/lib/ldqnx-64.so.2",text=0x14bc568000,sz=232968}}
+E
+EV={4,1,1,0x56c8,LIB,7401489,type=load,lib={file="/proc/boot/libc.so.6",text=0x14bc5bf000,sz=682520}}
+E
+EV={5,1,1,0x5812,LIB,7401489,type=load,lib={file="/proc/boot/libgcc_s.so.1",text=0x14bc672000,sz=76980}}
+E
+EV={6,1,1,0x59b4,LIB,7401489,type=load,lib={file="/system/lib/libunwind.so.8",text=0x14bc687000,sz=59676}}
+E
+EV={7,1,1,0x5af0,LIB,7401489,type=load,lib={file="/system/lib/liblzma.so.5",text=0x14bc6b9000,sz=153200}}
+E
+EV={8,1,1,0x5c30,LIB,7401489,type=load,lib={file="/proc/boot/libz.so.2",text=0x14bc6e1000,sz=99752}}
+E
+EV={9,1,2,0x1231e,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strlen,fnid=0x17,bt={0x14bc6353dc,0x14bc636cd0,0x14bc5e8c24,0x14bc692ea0,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x4fee7ac010}}
+E
+EV={10,1,1,0x14ab0,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc692ca4,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed1c1}}
+E
+EV={11,1,2,0x158ae,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc692ca4,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed1dc}}
+E
+EV={12,1,2,0x166a0,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc692ca4,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed1ef}}
+E
+EV={13,1,1,0x1741c,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc692ca4,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed1f5}}
+E
+EV={14,1,1,0x18234,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc692ca4,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed1ff}}
+E
+EV={15,1,2,0x1902c,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc692ca4,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed207}}
+E
+EV={16,1,2,0x19d6c,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc692ca4,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed20f}}
+E
+EV={17,1,2,0x1aad6,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc692ca4,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed219}}
+E
+EV={18,1,2,0x1b908,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc692ca4,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed21e}}
+E
+EV={19,1,2,0x1c6a4,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc692ca4,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed223}}
+E
+EV={20,1,2,0x1d464,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc692ca4,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed229}}
+E
+EV={21,1,1,0x1e23c,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc692ca4,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed231}}
+E
+EV={22,1,1,0x1ef2c,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc692ca4,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed23f}}
+E
+EV={23,1,2,0x1fcc0,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc692ca4,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed249}}
+E
+EV={24,1,2,0x20a52,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc692ca4,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed255}}
+E
+EV={25,1,2,0x21826,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc692ca4,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed261}}
+E
+EV={26,1,2,0x225fc,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc692ca4,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed26e}}
+E
+EV={27,1,2,0x23338,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc692ca4,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed277}}
+E
+EV={28,1,2,0x240dc,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc692ca4,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed27c}}
+E
+EV={29,1,1,0x24ec0,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc692ca4,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed282}}
+E
+EV={30,1,1,0x25c48,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc692ca4,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed287}}
+E
+EV={31,1,1,0x26968,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc692ca4,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed290}}
+E
+EV={32,1,1,0x27c9e,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strlen,fnid=0x17,bt={0x14bc692ce0,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x4fee7ac010}}
+E
+EV={33,1,1,0x29f18,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=memcpy,fnid=0xa,bt={0x14bc692d10,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78be9148}}
+E
+EV={34,1,1,0x2bcea,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strrchr,fnid=0x1d,bt={0x14bc692d38,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x4fee7ac010}}
+E
+EV={35,1,2,0x2d022,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=memcpy,fnid=0xa,bt={0x14bc692d50,0x14bc68f110,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x4fee7ac010}}
+E
+EV={36,1,1,0x2f28c,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed1c1}}
+E
+EV={37,1,1,0x2ffe2,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed1dc}}
+E
+EV={38,1,2,0x30d16,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed1ef}}
+E
+EV={39,1,2,0x31a86,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed1f5}}
+E
+EV={40,1,2,0x3282a,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed1ff}}
+E
+EV={41,1,2,0x335fc,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed207}}
+E
+EV={42,1,2,0x34386,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed20f}}
+E
+EV={43,1,1,0x35156,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed219}}
+E
+EV={44,1,2,0x35f04,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed21e}}
+E
+EV={45,1,2,0x36c28,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed223}}
+E
+EV={46,1,1,0x3797e,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed229}}
+E
+EV={47,1,2,0x3877c,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed231}}
+E
+EV={48,1,2,0x3954e,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed23f}}
+E
+EV={49,1,2,0x3a360,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed249}}
+E
+EV={50,1,2,0x3b106,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed255}}
+E
+EV={51,1,2,0x3be66,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed261}}
+E
+EV={52,1,1,0x3cbf2,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed26e}}
+E
+EV={53,1,2,0x3d928,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed277}}
+E
+EV={54,1,1,0x3e6e4,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed27c}}
+E
+EV={55,1,2,0x3f47a,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed282}}
+E
+EV={56,1,1,0x40206,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed287}}
+E
+EV={57,1,1,0x40f8a,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed290}}
+E
+EV={58,1,1,0x41cf0,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed29f}}
+E
+EV={59,1,2,0x42a4c,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed1c2}}
+E
+EV={60,1,1,0x437e0,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed1ca}}
+E
+EV={61,1,1,0x44546,ERR,7401489,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strcmp,fnid=0x13,bt={0x14bc692674,0x14bc68f124,0x14bc68f70c,0x14bc5738f8,0x14bc68fae4,0x14bc690158,0x14bc69164c,0x14bc68cb74,0x14bc68d950,0x14bc68a698,0x14bc5aa044,0x14bc5afa24,0x14bc5af958,0x14bc5b2800,0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x2f78bed1d2}}
+E
+EV={62,1,1,0x4850e,ERR,7401489,merrno=15,merrstr="signal received",loc={fnid=0x0,signo=11,bt={0x14bc5eb440,@{at:*z = 1;>str},@{bl:_start>main}}},dh={uptr=0x0}}
+E
+EV={63,1,1,0x48a84,LIB,7401489,type=unload,lib={file="/system/lib/libunwind.so.8",text=0x14bc687000,sz=59676}}
+E
+EV={64,1,1,0x48f98,LIB,7401489,type=unload,lib={file="/system/lib/liblzma.so.5",text=0x14bc6b9000,sz=153200}}
+E
+EV={65,1,1,0x4946e,LIB,7401489,type=unload,lib={file="/proc/boot/libz.so.2",text=0x14bc6e1000,sz=99752}}
+E
+ENDAPPSTREAM={ver=1.0,pid=7401489,app=M}

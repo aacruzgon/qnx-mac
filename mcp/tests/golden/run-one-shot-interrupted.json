@@ -4,6 +4,7 @@
    "core" : null,
    "error" : "interrupted by SIGTERM",
    "exit_code" : 143,
+   "memcheck" : null,
    "ok" : false,
    "output" : "",
    "run_seconds" : null,
@@ -11,5 +12,6 @@
    "signal_source" : null,
    "stderr" : "",
    "stdout" : "",
+   "ubsan" : null,
    "vm" : "one-shot"
 }

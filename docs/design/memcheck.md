@@ -1,7 +1,11 @@
 # Memory-error checking for QNX programs
 
-Status: spiked; design. Not implemented. Size: **medium** (QNX's librcheck behind `run --memcheck`
-with its findings parsed and symbolised on the Mac, and UBSan in `qnx-clang`).
+Status: implemented (2026-11-15): `run --memcheck`, UBSan in the drivers, `cargo --memcheck`, the
+MCP fields; README, "Finding memory errors". Revised the same day after an independent audit: see
+[After the audit](#after-the-audit). Size: **medium** (QNX's librcheck behind `run
+--memcheck` with its findings parsed and symbolised on the Mac, and UBSan in `qnx-clang`). This
+document keeps the spike and the design; [What the implementation settled](#what-the-implementation-settled)
+says where the implementation departs from it, and why.
 
 A heap overrun, a double free or a leak in a QNX program shows up today, at best, as a crash and a
 core. This document records what four tools do on QNX 8.0 in qnx-mac's VM, and designs around the two
@@ -31,6 +35,8 @@ neither Homebrew's LLVM nor Rust has a QNX runtime of its own.
 - [Risks](#risks)
 - [Decisions for the owner](#decisions-for-the-owner)
 - [Not verified](#not-verified)
+- [What the implementation settled](#what-the-implementation-settled)
+- [After the audit](#after-the-audit)
 
 ## Sources and labels
 
@@ -50,9 +56,10 @@ Nothing was disassembled or decompiled. The only look inside SDP binaries was th
 tables and `NEEDED` entries (`qnx-nm -D`, `qnx-readelf -d`), and assembly that `qcc -S` printed for
 the spike's own source. No SDP header text is copied here.
 
-The spike programs: [spikes/memerr.c](spikes/memerr.c) (one heap, stack or global bug per mode),
-[spikes/ubcheck.c](spikes/ubcheck.c) (one undefined behaviour per mode) and
-[spikes/rmem.rs](spikes/rmem.rs) (the heap bugs in unsafe Rust, and a leak).
+The spike programs: [memerr.c](../../tests/memerr.c) (one heap, stack or global bug per mode; now in
+`tests/`, with `realloc` and `threads` modes added), [ubcheck.c](../../tests/ubcheck.c) (one
+undefined behaviour per mode; in `tests/` too) and [spikes/rmem.rs](spikes/rmem.rs) (the heap bugs in
+unsafe Rust, and a leak; its leak is now a test in `tests/rust/tests/integration.rs`).
 
 ## Results at a glance
 
@@ -463,11 +470,163 @@ symbolised stacks, and nothing for `clean`; `--memcheck=abort` leaves a core who
 
 ## Not verified
 
-- Every design element above (`--memcheck`, the parser, the JSON, the driver changes).
-- librcheck on stack and global bugs (it is a heap checker; not run), `realloc` errors, threads, and
-  C++ `new`/`delete` mismatches.
+Settled by the implementation, on 2026-11-14 and 15 in QNX 8.0.0 (persistent VM and one-shot runs, a
+scratch `QNX_MAC_HOME`), with Homebrew LLVM 23.1.5 and rustc 1.99.1 [tested]:
+
+- Every design element above: `tests/memcheck.sh`, `tests/run-host.sh`, `tests/driver-args.sh`,
+  `tests/cargo.sh`, the MCP tests, and `tests/memcheck.sh --target` on QNX in both kinds of run.
+- **Stack and global bugs**: `memerr stack` and `memerr global` under `--memcheck`: nothing reported,
+  as expected of a heap checker.
+- **`realloc` errors**: a `realloc` of a freed block is code 8 in `realloc`; of an interior pointer,
+  code 13 (and the block shows as a leak); an overrun through `memset` of a block from `realloc`
+  names `realloc` as its allocator.
+- **Threads**: an overrun in each of 3 (and 4) threads, each reported with its thread number (the
+  event's second field) and its stack through `__thread_entry`; leaks from threads are found.
+- **C++ `new`/`delete` mismatches**: for `int`, **not reported**: `new[]` freed with `delete`,
+  `malloc` with `delete`, `new[]` with `free` all pass, since they reach the same `malloc` and `free`.
+  For a type with a destructor, `new[]` freed with `delete` **is** reported (the audit found it, and
+  it was run again): the array's count comes first, so `delete` frees a pointer into the block (code
+  13), and the block shows as a leak. A double `delete` is reported, as a double free; leaks from
+  `new` are reported, allocated by `malloc`.
+- **UBSan with C++**: runtime mode reports in C++ as in C (`tests/ubcheck.c` built as C++). `vptr`
+  stays refused. `function` turned out to be the C problem too (below).
+- **UBSan through Rust's `cc` crate**: `CFLAGS_aarch64_unknown_qnx="-fsanitize=undefined
+  -fsanitize-trap=all"` builds and runs as is; runtime mode also needs `RUSTFLAGS="-C
+  link-arg=-lubsan"`, because rustc links with `-nodefaultlibs`, under which the driver, like QNX's
+  GCC (compared: `ntoaarch64-gcc -v -fsanitize=undefined -nodefaultlibs` links no `-lubsan`), adds
+  no runtime. The program then ran on QNX with the runtime installed by `run`.
+- **librcheck's overhead**: a loop of `malloc`, `memset`, `free` and `snprintf` took 0.017 s for
+  10,000 rounds without librcheck and 19 s with `--memcheck` (about 1,000 times); `MALLOC_CKACCESS=0`
+  brought it to 0.034 s for 2,000 rounds against 0.011 s (3 times). 200,000 rounds didn't finish in
+  300 s. "The other settings cost nothing measurable" held only for that loop's few live blocks: the
+  audit showed that `MALLOC_CKALLOC` costs as much, and that both grow with the number of live blocks
+  ([After the audit](#after-the-audit)). (QEMU emulates the CPU, so these are ratios, not
+  real-hardware times.)
+
+Still not verified:
+
 - GCC-built ASan's double free, leaks (LeakSanitizer), stack and global modes: only the overflow and
   use after free were run.
-- UBSan with C++ (`vptr`, `function`), and through Rust's `cc` crate.
-- librcheck's overhead on a real program.
 - Whether compiler-rt has any QNX support upstream: the search was inconclusive.
+
+## What the implementation settled
+
+Where the implementation departs from the design above, and why [tested]:
+
+- **`MALLOC_ACTION` is set only for `--memcheck=abort`.** With it set, to any value, 0 (the default)
+  included, librcheck leaves the `bt` stacks out of its `ERR` events, and prints `MALLOC_WARN=<n>`
+  and `MALLOC_FATAL=<n>` among its settings. So report mode leaves it unset, and abort mode's errors
+  have no stack in the events: the core's stack (`core show`) is the stack there.
+- **The per-call events are left out on QNX.** With `MALLOC_START_TRACING=1` librcheck logs an
+  `ALLOC` or `FREE` event per call; a `LEAK` event then carries its own allocation stack, so the
+  run's script drops those, and the `E` lines, with `grep` before the file travels. The cap is on
+  what remains: 1 MB over the console in a one-shot boot, as designed, and 16 MB over SSH in the
+  persistent VM (the design gave none there; SSH is fast, but the parser holds the file in memory). A
+  cut file still gives the findings of its part, with `truncated` and `error` saying so.
+- **The events file sits next to the run's directory** (`/tmp/<token>.memcheck`), not in it: the run's
+  command removes its directory when the program ends, before `vm-run.pl` copies the file. A timeout
+  keeps it, so the errors found until then are reported; an interrupt removes it.
+- **The variables are the program's alone.** In a one-shot boot they are set by `/system/bin/env` as
+  the shell becomes the program (the process id, which names a core, stays), so that the shell that
+  records the process id doesn't load librcheck; in the persistent VM, assignments before the command.
+- **The stderr filter's lines are computed from the settings**: `NAME=value` for each `MALLOC_`
+  setting, `MALLOC_EVENTFILE="<file>"` and `MALLOC_TRACEFILE="<file>"` for `MALLOC_FILE`,
+  `MALLOC_TRACING=1` for `MALLOC_START_TRACING=1`, `MALLOC_WARN` and `MALLOC_FATAL` for
+  `MALLOC_ACTION`, and `info: rcheck, dumping memory leaks...`. librcheck prints its settings in
+  every process that loads it (a child started with `system()` printed them twice more), so the
+  lines are removed wherever they come, not only at the start. In a one-shot run without `--json`,
+  standard output shares the console with standard error and is filtered too.
+- **`-fsanitize=undefined` leaves out `function`, in C as in C++.** Clang 23's undefined group has
+  `function` for C too; its handler, `__ubsan_handle_function_type_mismatch`, isn't in GCC 12's
+  `libubsan` (which has only the `_v1` variant), so any program with an indirect call failed to link.
+  The driver adds `-fno-sanitize=function` after the user's flags and refuses `-fsanitize=function`.
+  `vptr` isn't in the group for this target at all; it is refused when named. `builtin` and
+  `local-bounds` join the accepted checks (both in Clang's group; `local-bounds` always traps).
+- **UBSan's reports are coloured on a terminal**, a one-shot run's console: the parser takes the
+  escape sequences out before reading them.
+- **More fields** than the design's JSON: on errors `signal` (for librcheck's code 15, a signal
+  inside it), `pid` and `thread`; on the object `stacks`, `complete` (whether the program exited
+  normally, so that leaks were looked for), `truncated`, `unparsed_events` and `status_applied`.
+- **`cargo` passes a failing test binary's status through**: with `--memcheck-status 7`, `cargo test`
+  exits 7, not 101.
+- **MCP**: `qnx_build`'s allowlist already took `-fsanitize=` lists; it gains the bare
+  `-fsanitize-trap`, `-fsanitize-recover` and `-fsanitize-merge`.
+
+## After the audit
+
+An independent audit of the branch (2026-11-15) ran its own programs on QNX in both kinds of run and
+found where the implementation said untrue things. What changed, each run again on QNX 8.0 [tested]
+unless marked:
+
+- **A crash under `--memcheck`** (a null dereference, `raise(SIGSEGV)`): librcheck's handler records
+  the signal as an error (code 15, `signal received`, with `signo` and the stack where it came, from
+  libc's signal stub), closes its events with `ENDAPPSTREAM` without looking for leaks, and ends the
+  program with `SIGABRT`, so a run said 134. While it walks the stack, librcheck also checks its own
+  unwinder, libunwind, and reported 53 errors (code 3, in `strlen`, `strcmp`, `memcpy`, with stacks
+  through `elf_map_image`, `_Uelf64_load_debuginfo` and `dl_iterate_phdr`) for a null dereference and
+  81 for `raise`; the real one came last, past the 10 the text shows, and `complete` was true. Now:
+  - the run reports the program's own signal: when the program ended by `SIGABRT` and the first
+    process's events have a code-15 error with another signal, the status is 128 + that signal (139),
+    `signal` its name, `signal_source` `memcheck`, and `memcheck.signal` and `ended_by_signal`
+    (`SIGABRT`) say so; the status line reads `exit status 139 (SIGSEGV, caught by librcheck, which
+    ended the program with SIGABRT)`. A program's own `abort()` stays 134;
+  - an error whose stack reaches libunwind or `libubsan.so.1` before any frame of the program or its
+    `--file` files (QNX's libc, the dynamic linker and librcheck are passed over) is left out of
+    `errors` and `error_count`, and counted in `internal_error_count`; a signal is always kept;
+  - signal errors are listed first, `complete` is false after one, and `incomplete_reason` says why;
+  - the signal's stack starts at libc's signal stub, the handler's return address; the next address
+    is the interrupted instruction, now looked up as it is (the first was, before);
+  - after `raise`, librcheck's unwinder fails and it prints `error: rcheck, in backtrace_populate:
+    unw_backtrace failed ... with errno (2) - assuming no unwind tables and disabling backtracing`,
+    `MALLOC_TRACEBTDEPTH=0` and `MALLOC_EVENTBTDEPTH=0`: the stderr filter takes those out, the first
+    by a pattern that allows any errno, the others exactly. That stack is then empty.
+- **UBSan with `--memcheck`**: libubsan's search for the program's binary (`FindPathToBinary`,
+  `internal_open`) gave 4 errors of the same kind; left out the same way.
+- **Stack depth**: librcheck's default of 5 frames often stopped in Rust's allocator or in libc's
+  `free`. qnx-mac sets `MALLOC_EVENTBTDEPTH=20` and `MALLOC_TRACEBTDEPTH=20` (a user's `--env` wins):
+  a Rust leak's stack reaches `integration.rs:13` at frame 11, and the underflow found in `free`
+  reaches `main`. The text shows 8 frames; when the first frame of the person's own code is further in
+  (past frames whose file is under a Rust toolchain's `library/`, or whose function is `std::`,
+  `alloc::`, `core::` or `__rustc::`'s), the frames before it are left out but the first two.
+- **`--memcheck=leaks`** (the owner's decision): `MALLOC_CKACCESS=0` and `MALLOC_CKALLOC=0`. librcheck
+  then still finds leaks, but nothing else: a double free went to QNX's allocator, which aborted the
+  program (134, no error reported). In QEMU, a 10,000-node list took 0.005 s plain, 0.033 s with
+  `leaks` and 2.1 s with `report`. The audit's measurements, which the README quotes, show why:
+  both checks look through every live block on each call, so a program holding many blocks becomes
+  quadratic (a list of 5,000, 10,000 and 20,000 nodes: 0.56, 3.2 and 16 s; 0.093 s for 20,000 with
+  both off). `report` stays the default, with both checks on.
+- **Inlined memory functions** (the owner's decision): Clang writes a `memcpy` or `memset` of a
+  constant size inline even at `-O0`, and librcheck sees only calls: `memcpy(p, "...", 16)` into a
+  10-byte block was found only with `-fno-builtin`. The docs say to build with it; a `report` run that
+  found no errors prints a one-line `hint` and sets `memcheck.warning` (the trace summary's `warning`
+  is the pattern). Build flags are never changed.
+- **`ubsan` only for UBSan programs**: a program's own `file:line:col: runtime error:` line became an
+  `ubsan` report. The reports are now read only when the program or a `--file` file has `NEEDED
+  libubsan.so.1` (`RUNTIME_UBSAN` from `runtime_libraries`, `QNX_MAC_UBSAN` for the helpers).
+- **The table of what librcheck finds** was corrected: inlined `memcpy`/`memset` aren't seen; a
+  leaked block of about 500 KB or more isn't reported (600,000 bytes wasn't; the audit saw 250,000
+  reported and 500,000, 1 MB and 50 MB not); a plain store past a block is seen at best at a later
+  `free` (16 bytes past a 32-byte block were found at the next block's `free`; the audit's 32 stores
+  past a 32-byte block, then `free`, gave nothing) and may never be; a use after free through
+  `memset` is found (`data area is not in use`); `new[]` freed with `delete` is found for a type with
+  a destructor; a one-shot run's timeout reports nothing, since its events come only after the
+  program ends.
+- **MCP**: `memcheck` was returned whole, up to 87 KB for a crash, past the clients' limits. The
+  server now lists at most 16 errors and leaks together, errors first, 8 frames per stack, under 32
+  KiB in the worst case, with `server_omitted` saying what it left out; the counts stay those of all.
+- **Smaller ones**: a `LEAK` event with neither size nor allocator, which librcheck gives for a block
+  whose header an overrun damaged, is an error (`a damaged block`, code null), not a leak of 0 bytes
+  [the audit saw it; not reproduced here in four tries, so the parser's case is a recorded leak with
+  those fields taken out]; a forked child's errors are symbolised with the program's modules (it has
+  no `LIB` events of its own), and its leaks, which librcheck doesn't report (55 bytes leaked in the
+  child: none), are documented; `--memcheck=abort --no-core` no longer mentions a core; file and
+  function names are printed with control characters escaped; "and 110 leaks more" reads "and 110
+  more leaks"; `object-size` (in Clang's undefined group from `-O1`), `unsigned-integer-overflow` and
+  `float-divide-by-zero` are accepted, each reported on QNX in runtime mode and trapping in trap mode,
+  and the refusal of an untried check says that it hasn't been tried; Clang's trap message for both
+  shift checks names the exponent, so `ubsan_check` names both.
+- **Test gaps** the audit's deliberate breaks showed, now covered (each new case was checked to fail
+  with its fix reverted): the gzip size check of the events over the console, the removal of the
+  events file after a failed copy over SSH, a user's own `--file libubsan.so.1` winning (by its
+  content), `complete` taken from the program's process, not a child's; and a crash, a fork and UBSan
+  under `--memcheck`, on QNX in both kinds of run.

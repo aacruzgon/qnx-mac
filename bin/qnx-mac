@@ -28,7 +28,10 @@ Usage:
                                    exits with the program's exit status, or 124 (timeout), 125
                                    (QEMU stopped), 126 (qnx-mac couldn't run the program), or
                                    130, 143 or 129 (interrupted by SIGINT, SIGTERM or SIGHUP),
-                                   or 141 (standard output closed: nobody read the result)
+                                   or 141 (standard output closed: nobody read the result). A
+                                   program built with -fsanitize=undefined gets UBSan's runtime
+                                   (libubsan.so.1, libstdc++.so.6) from the target files, and its
+                                   reports are --json's ubsan
       --file <file>                Also install a file next to the program, on the library search
                                    path (repeatable)
       --env <NAME>=<value>         Set an environment variable for the program on QNX, such as
@@ -46,6 +49,24 @@ Usage:
                                    killed by SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL and the like
                                    leaves its core with a copy of the program in qnx-mac's core
                                    store (qnx-mac core list), and --json's core field names it
+      --memcheck[=report|leaks|abort]
+                                   Run the program with QNX's heap checker, librcheck, and report
+                                   what it found once the program ends, with stacks as file:line:
+                                   overruns through string and memory functions, bad and double
+                                   frees, leaks (--json's memcheck). report (the default) lets the
+                                   program go on; leaks looks for leaks only, at about the
+                                   program's own speed; abort stops it at the first error, with a
+                                   core file. It checks calls, not plain loads and stores, nor the
+                                   stack or globals; build with -fno-builtin, or a memcpy or memset
+                                   the compiler inlines goes unseen. report's checks look through
+                                   every live block on each call: a program holding many blocks
+                                   becomes far slower (give a longer --timeout, or use leaks). Your
+                                   own --env MALLOC_... settings win, and your LD_PRELOAD goes after
+                                   it
+      --memcheck-stacks            With --memcheck, also record where each leaked block was
+                                   allocated (librcheck then logs every allocation)
+      --memcheck-status <n>        With --memcheck, exit n (1 to 123) instead of 0 when the program
+                                   exits 0 and memcheck found errors or leaks, for CI
   qnx-mac trace [options] <program> [args...]
                                    Run the program in the persistent VM while QNX's tracelogger
                                    records kernel events (thread states and priorities, messages,
@@ -225,8 +246,10 @@ Usage:
                                    run cargo: no toolchain, no rust-src, another target)
       --json                       Print one JSON result when cargo ends: the programs built,
                                    cargo's messages, and each run's and test binary's result
-      --timeout <seconds>, --env <NAME>=<value>, --file <file>
-                                   Passed to qnx-mac run for each program cargo runs on QNX
+      --timeout <seconds>, --env <NAME>=<value>, --file <file>, --memcheck[=report|leaks|abort],
+      --memcheck-stacks, --memcheck-status <n>
+                                   Passed to qnx-mac run for each program cargo runs on QNX:
+                                   with --memcheck-status, a test binary with findings fails
       --max-output <bytes>         With --json, as for qnx-mac run, for each run's output
       --print-config               Print the same settings as a .cargo/config.toml, for plain cargo
       -h, --help                   Print this part of the usage; cargo's own help comes after the
@@ -888,13 +911,19 @@ core_console_max() {
 # a colon, so that the watcher can tell it from anything else that reaches the console meanwhile (a
 # child of the program still writing, a kernel message), which stays program output. A core too
 # large for the console, or one not wanted (--no-core), is reported as skipped. The core goes from
-# QNX's disk either way: the VM is thrown away. Usage: oneshot_core_script <token> <program name> <send 0|1>
+# QNX's disk either way: the VM is thrown away. With --memcheck, librcheck's events file goes first,
+# the same way (Memcheck.pm's oneshot_script). Usage: oneshot_core_script <token> <program name> <send 0|1>
+# [<events file>]
 oneshot_core_script() {
-  local token="$1" name="$2" send="$3" max pattern
+  local token="$1" name="$2" send="$3" events="${4:-}" max pattern memcheck=""
   max="$(core_console_max)"
   pattern="$(perl -I"$root/libexec/qnx-mac" -MCoreStore -e 'print CoreStore::dumper_case_pattern()')"
+  if [[ ${#MEMCHECK_ENVS[@]} -gt 0 && -n "$events" ]]; then
+    memcheck="$(perl -I"$root/libexec/qnx-mac" -MMemcheck -e 'print Memcheck::oneshot_script(@ARGV)' "$token" "$events" "$MEMCHECK_CONSOLE_MAX")"
+  fi
   cat <<EOS
 echo "$token ended \$s"
+$memcheck
 case \$s in ($pattern)
   p=\$(cat /tmp/.qnx-mac-pid 2>/dev/null)
   f="$VM_CORE_DIR/$name-\$p.core"
@@ -1019,8 +1048,101 @@ run_wait() {
   return "$status"
 }
 
+# The SDP's runtime libraries that a program needs on QNX and QNX's image doesn't have: those of UBSan
+# in runtime mode (qnx-clang -fsanitize=undefined links -lubsan), GCC's libubsan.so.1 and the
+# libstdc++.so.6 it needs. Sets RUNTIME_LIBS to their paths in the target files when the program or a
+# --file file needs libubsan.so.1, leaving out one the user installs with --file, and RUNTIME_UBSAN
+# to 1 then, for the helpers: only such a program's standard error has UBSan's reports. Reads program
+# and files from the caller.
+runtime_libraries() {
+  RUNTIME_LIBS=()
+  RUNTIME_UBSAN=""
+  local file needed=$'\n' have=$'\n' lib path
+  for file in ${program:+"$program"} ${files[@]+"${files[@]}"}; do
+    have+="$(basename "$file")"$'\n'
+    # A --file file that isn't ELF (data, a script) needs nothing.
+    needed+="$({ "$QNX_MAC_LLVM/bin/llvm-readelf" -d "$file" 2>/dev/null || true; } | sed -n 's/.*(NEEDED).*\[\(.*\)\]$/\1/p')"$'\n'
+  done
+  [[ "$needed" == *$'\n'libubsan.so.1$'\n'* ]] || return 0
+  RUNTIME_UBSAN=1
+  for lib in libubsan.so.1 libstdc++.so.6; do
+    [[ "$have" != *$'\n'"$lib"$'\n'* ]] || continue
+    path="$QNX_MAC_SYSROOT/target/qnx/aarch64le/lib/$lib"
+    [[ -f "$path" ]] ||
+      run_fail "$(basename "$program") needs $lib (UBSan's runtime, from qnx-clang -fsanitize=undefined), which isn't in the target files ($path): run qnx-mac setup --sync-only, or build with -fsanitize-trap=all, which needs no runtime"
+    RUNTIME_LIBS+=("$path")
+  done
+}
+
+# The largest events file librcheck's findings come back in, after the per-call trace events are left
+# out on QNX: over the console in a one-shot run (1 MB, about 6 seconds gzipped), over SSH in the
+# persistent VM (16 MB). Beyond it, the findings are those of its first part.
+MEMCHECK_CONSOLE_MAX=1048576
+MEMCHECK_SSH_MAX=16777216
+
+# Sets up --memcheck for a run whose events file on QNX is <file>: MEMCHECK_ENVS, the variables that
+# run the program with librcheck (LD_PRELOAD first, before the user's own, and the MALLOC_ settings,
+# each left out when the user gave it with --env, so that theirs wins), and MEMCHECK_HELPER_ENV, the
+# settings the run's helper reads (Memcheck.pm), including the exact lines librcheck prints on
+# standard error, which the helper takes out of the program's, and whether the program uses UBSan
+# (RUNTIME_UBSAN, from runtime_libraries), with or without --memcheck. Takes a user's LD_PRELOAD out
+# of envs. MALLOC_ACTION is set only for --memcheck=abort: librcheck leaves the stacks out of its
+# events whenever it is set, even to 0, its default. Stacks are 20 frames deep, not librcheck's 5,
+# which seldom reach the program's own code from a Rust allocation or a check in free. leaks turns off
+# the checks of string and memory functions' arguments (MALLOC_CKACCESS) and of each allocation call's
+# (MALLOC_CKALLOC), which look through every live block: a program holding many runs slower for each.
+# Reads memcheck, memcheck_stacks, memcheck_status and envs from the caller.
+# Usage: memcheck_setup <events file on QNX> <largest events file>
+memcheck_setup() {
+  local file="$1" max="$2" pair name value user_preload="" have=$'\n' others=() error="" check=1
+  MEMCHECK_ENVS=()
+  MEMCHECK_HELPER_ENV=("QNX_MAC_MEMCHECK=" "QNX_MAC_UBSAN=${RUNTIME_UBSAN:-}")
+  [[ -n "${memcheck:-}" ]] || return 0
+  for pair in ${envs[@]+"${envs[@]}"}; do
+    name="${pair%%=*}"
+    if [[ "$name" == LD_PRELOAD ]]; then
+      user_preload="${pair#*=}"
+      continue
+    fi
+    others+=("$pair")
+    have+="$name"$'\n'
+  done
+  envs=(${others[@]+"${others[@]}"})
+  [[ "$memcheck" != leaks ]] || check=0
+  local ours=("LD_PRELOAD=librcheck.so${user_preload:+:$user_preload}" "MALLOC_FILE=$file" "MALLOC_CKACCESS=$check"
+    "MALLOC_CKALLOC=$check" MALLOC_DUMP_LEAKS=1 MALLOC_VERBOSE=1 MALLOC_EVENTBTDEPTH=20 MALLOC_TRACEBTDEPTH=20)
+  [[ "$memcheck" != abort ]] || ours+=(MALLOC_ACTION=1)
+  [[ "$memcheck_stacks" == 0 ]] || ours+=(MALLOC_START_TRACING=1)
+  for pair in "${ours[@]}"; do
+    [[ "$have" != *$'\n'"${pair%%=*}"$'\n'* ]] || continue
+    MEMCHECK_ENVS+=("$pair")
+  done
+  # What librcheck says on standard error with MALLOC_VERBOSE=1: each setting it took, in its own
+  # words for some, then a notice when it looks for leaks at exit. When its unwinder fails, in a signal
+  # handler, it says so (Memcheck.pm matches that line) and that it set both depths to 0.
+  local lines=$'info: rcheck, dumping memory leaks...\nMALLOC_TRACEBTDEPTH=0\nMALLOC_EVENTBTDEPTH=0'
+  for pair in ${MEMCHECK_ENVS[@]+"${MEMCHECK_ENVS[@]}"} ${envs[@]+"${envs[@]}"}; do
+    name="${pair%%=*}"
+    value="${pair#*=}"
+    case "$name" in
+      MALLOC_FILE)
+        lines+=$'\n'"MALLOC_EVENTFILE=\"$value\""$'\n'"MALLOC_TRACEFILE=\"$value\""
+        [[ "$value" == "$file" ]] ||
+          error="--env MALLOC_FILE=$value sends librcheck's events there instead of to qnx-mac, so there are none to report" ;;
+      MALLOC_START_TRACING) lines+=$'\n'"MALLOC_TRACING=$value" ;;
+      MALLOC_ACTION) lines+=$'\n'"MALLOC_WARN=$value"$'\n'"MALLOC_FATAL=$value" ;;
+      MALLOC_*) lines+=$'\n'"$name=$value" ;;
+    esac
+  done
+  MEMCHECK_HELPER_ENV=("QNX_MAC_MEMCHECK=$memcheck" "QNX_MAC_MEMCHECK_STACKS=$memcheck_stacks"
+    "QNX_MAC_MEMCHECK_STATUS=$memcheck_status" "QNX_MAC_MEMCHECK_LINES=$lines" "QNX_MAC_MEMCHECK_MAX=$max"
+    "QNX_MAC_MEMCHECK_ERROR=$error" "QNX_MAC_MEMCHECK_QNX_FILE=$file" "QNX_MAC_SYSROOT=$QNX_MAC_SYSROOT"
+    "QNX_MAC_UBSAN=${RUNTIME_UBSAN:-}")
+}
+
 run_program() {
   local timeout=300 console=0 json=0 max_output="" files=() envs=() unknown="" core=1
+  local memcheck="" memcheck_stacks=0 memcheck_status="" memcheck_bad=""
   say() {
     [[ "$json" == 1 ]] || printf 'qnx-mac: %s\n' "$*" >&2
   }
@@ -1044,6 +1166,13 @@ run_program() {
       # A name that starts with a dash would read as an option to cp, basename and llvm-readelf.
       --file) [[ $# -ge 2 ]] || run_fail "--file needs a file"; files+=("${2/#-/./-}"); shift ;;
       --env) [[ $# -ge 2 ]] || run_fail "--env needs NAME=VALUE"; envs+=("$2"); shift ;;
+      --memcheck) memcheck=report ;;
+      --memcheck=report | --memcheck=leaks | --memcheck=abort) memcheck="${1#--memcheck=}" ;;
+      --memcheck=*) memcheck_bad="${memcheck_bad:-$1}" ;;
+      --memcheck-stacks) memcheck_stacks=1 ;;
+      --memcheck-status)
+        [[ $# -ge 2 ]] || run_fail "--memcheck-status needs a status, such as --memcheck-status 3"
+        memcheck_status="$2"; shift ;;
       --) shift; break ;;
       # Reported after the loop, so that a --json after it still applies.
       -*) unknown="${unknown:-$1}" ;;
@@ -1052,6 +1181,14 @@ run_program() {
     shift
   done
   [[ -z "$unknown" ]] || run_fail "unknown run option: $unknown"
+  [[ -z "$memcheck_bad" ]] || run_fail "$memcheck_bad: --memcheck takes report (the default: report every error and let the program go on), leaks (look for leaks only, at about the program's own speed) or abort (stop at the first error, with a core file)"
+  if [[ -z "$memcheck" ]]; then
+    [[ "$memcheck_stacks" == 0 ]] || run_fail "--memcheck-stacks needs --memcheck"
+    [[ -z "$memcheck_status" ]] || run_fail "--memcheck-status needs --memcheck"
+  fi
+  if [[ -n "$memcheck_status" ]] && ! [[ "$memcheck_status" =~ ^[1-9][0-9]{0,2}$ && "$memcheck_status" -le 123 ]]; then
+    run_fail "--memcheck-status needs a status from 1 to 123: 124 to 126 are qnx-mac's own, and from 128 a status reads as a signal"
+  fi
   [[ $# -gt 0 ]] || run_fail "usage: qnx-mac run [options] <program> [args...]"
   local pair problem
   for pair in ${envs[@]+"${envs[@]}"}; do
@@ -1080,6 +1217,7 @@ run_program() {
     [[ "$seen" != *$'\n'"$base"$'\n'* ]] || run_fail "two of the files to install are named $base"
     seen+="$base"$'\n'
   done
+  runtime_libraries
   vm_clear_stale
   if vm_usable; then
     run_in_vm "$@"
@@ -1117,17 +1255,27 @@ run_program() {
   mkdir -p "$vm/payload" "$vm/image/local/snippets"
   local name
   name="$(basename "$program")"
-  for file in "$program" ${files[@]+"${files[@]}"}; do
+  for file in "$program" ${files[@]+"${files[@]}"} ${RUNTIME_LIBS[@]+"${RUNTIME_LIBS[@]}"}; do
     cp "$file" "$vm/payload/"
   done
+  # With --memcheck, librcheck writes its events in QNX's /tmp, from where the run's script sends them.
+  local memcheck_file=/tmp/.qnx-mac-memcheck.events
+  memcheck_setup "$memcheck_file" "$MEMCHECK_CONSOLE_MAX"
 
   # The command line goes in a script of its own: mkqnximage runs snippets through the C
   # preprocessor, which would change some arguments, but copies files into the image as they are.
-  local command_line arg
+  local command_line arg pair
   command_line="$(shell_quote "/system/qnx-mac/$name")"
   for arg in "$@"; do
     command_line+=" $(shell_quote "$arg")"
   done
+  # librcheck's variables are the program's alone: env sets them as it becomes the program (the
+  # process id stays), so that the shell that starts it doesn't load librcheck.
+  if [[ ${#MEMCHECK_ENVS[@]} -gt 0 ]]; then
+    local prefix=/system/bin/env
+    for pair in "${MEMCHECK_ENVS[@]}"; do prefix+=" $(shell_quote "$pair")"; done
+    command_line="$prefix $command_line"
+  fi
   # QNX's loader looks for libraries on the library path, not next to the program, so the directory
   # the program and its --file files went to goes on it: a program finds the libraries installed with it.
   # shellcheck disable=SC2016  # expanded by the QNX shell
@@ -1161,14 +1309,14 @@ exec 3>&1
 status=\$(cat /tmp/.qnx-mac-status 2>/dev/null)
 rm -f /tmp/.qnx-mac-status
 s=\${status:-255}
-$(oneshot_core_script "$token" "$name" "$core")
+$(oneshot_core_script "$token" "$name" "$core" "$memcheck_file")
 EOF
   else
     # The same without the filter: the shell's message goes to /dev/null, and the program gets the
     # console as its standard error. The command is on lines of its own (an argument may hold a
     # newline), between "exec" and the closing parenthesis.
     printf 'cd /tmp 2>/dev/null || cd /\n%s\nexport LD_LIBRARY_PATH\nexec 3>&2 2>/dev/null\n(\nexec </dev/null 2>&3 3>&-\n%sexec %s %s\n)\ns=$?\n%s\n' \
-      "$library_path" "$exports" "$pid_wrapper" "$command_line" "$(oneshot_core_script "$token" "$name" "$core")" > "$vm/payload/.qnx-mac-run"
+      "$library_path" "$exports" "$pid_wrapper" "$command_line" "$(oneshot_core_script "$token" "$name" "$core" "$memcheck_file")" > "$vm/payload/.qnx-mac-run"
   fi
 
   local entry
@@ -1242,7 +1390,7 @@ EOF
   RUN_STAGE="$vm/output"
   core_run_file "$vm/core-run" "$@"
   core_env "$vm/core-run" "$vm/payload"
-  run_wait env "QNX_MAC_RUN_MAX_OUTPUT=$max_output" "${CORE_ENV[@]}" perl "$root/libexec/qnx-mac/watch-console.pl" \
+  run_wait env "QNX_MAC_RUN_MAX_OUTPUT=$max_output" "${CORE_ENV[@]}" "${MEMCHECK_HELPER_ENV[@]}" perl "$root/libexec/qnx-mac/watch-console.pl" \
     "$vm/console.log" "$token" "$QEMU_PID" "$timeout" "$console" "$json" "$started" "$vm/watch-result" \
     "$vm/output" || status=$?
   [[ -e "$vm/watch-result" ]] ||
@@ -1277,6 +1425,8 @@ VM_STATE="$VM_P/state"
 VM_KEY="$VM_P/id_ed25519"
 VM_KNOWN_HOSTS="$VM_P/known_hosts"
 VM_USER=root
+# Where the persistent VM keeps runtime libraries that QNX's image doesn't have (UBSan's), on its disk.
+VM_RUNTIME_DIR=/data/qnx-mac/lib
 
 # Prints one value from the state file, or nothing. Usage: state_get <key>
 state_get() {
@@ -1440,6 +1590,18 @@ run_in_vm() {
     cp "$file" "$run_dir/files/"
   done
   chmod -R 755 "$run_dir/files"
+  # With --memcheck, librcheck writes its events next to the run's directory, which the program's end
+  # removes: vm-run.pl copies them afterwards.
+  memcheck_setup "$remote_dir.memcheck" "$MEMCHECK_SSH_MAX"
+  # UBSan's runtime is kept in the VM, in a directory named after the libraries' checksum, so that the
+  # 18 MB of libstdc++.so.6 is copied once, not on every run (vm-run.pl installs it).
+  local libs_dir="" libs_env=()
+  if [[ ${#RUNTIME_LIBS[@]} -gt 0 ]]; then
+    local key
+    key="$(shasum -a 256 "${RUNTIME_LIBS[@]}" | awk '{ print $1 }' | shasum -a 256 | cut -c1-16)"
+    libs_dir="$VM_RUNTIME_DIR/$key"
+    libs_env=("QNX_MAC_RUN_LIBS_DIR=$libs_dir" "QNX_MAC_RUN_LIBS=$(printf '%s\n' "${RUNTIME_LIBS[@]}")")
+  fi
 
   command_line="$(shell_quote "$remote_dir/$name")"
   for arg in "$@"; do
@@ -1454,7 +1616,7 @@ run_in_vm() {
   # The environment is a one-shot run's: without what sshd adds, and with the libraries installed
   # with the program first on QNX's usual library path.
   remote+="unset SSH_CLIENT SSH_CONNECTION SSH_TTY SSH_AUTH_SOCK SSH_ORIGINAL_COMMAND USER LOGNAME SHELL MAIL; "
-  remote+="LD_LIBRARY_PATH=\"\$d:\${LD_LIBRARY_PATH:-/proc/boot:/system/lib:/system/lib/dll}\"; export LD_LIBRARY_PATH; "
+  remote+="LD_LIBRARY_PATH=\"\$d${libs_dir:+:$libs_dir}:\${LD_LIBRARY_PATH:-/proc/boot:/system/lib:/system/lib/dll}\"; export LD_LIBRARY_PATH; "
   # qnx-mac trace: tracelogger starts first, and is stopped once the program has ended.
   local helper_mode=run trace_env=()
   if [[ -n "${trace_options:-}" ]]; then
@@ -1477,7 +1639,7 @@ run_in_vm() {
   else
     # The --env variables are assignments before the command, so they are the program's alone.
     # shellcheck disable=SC2016  # $d is expanded by the QNX shell
-    remote+="$(env_assignments '"$d"' ${envs[@]+"${envs[@]}"})$command_line </dev/null 2>&3 3>&- & p=\$!; echo \$p > .qnx-mac-pid; wait \$p; s=\$?; "
+    remote+="$(env_assignments '"$d"' ${MEMCHECK_ENVS[@]+"${MEMCHECK_ENVS[@]}"} ${envs[@]+"${envs[@]}"})$command_line </dev/null 2>&3 3>&- & p=\$!; echo \$p > .qnx-mac-pid; wait \$p; s=\$?; "
   fi
   remote+="kill -KILL -- -\$p 2>/dev/null; "
   [[ -z "${trace_options:-}" ]] || remote+="$(trace_stop_script "$token") "
@@ -1492,12 +1654,12 @@ run_in_vm() {
     "$remote" "$port" "${VM_SSH_OPTIONS[@]}")
   core_run_file "$run_dir/core-run" "$@"
   core_env "$run_dir/core-run" "$run_dir/files"
-  run_wait env "QNX_MAC_RUN_MAX_OUTPUT=$max_output" "${CORE_ENV[@]}" ${trace_env[@]+"${trace_env[@]}"} \
-    perl "$root/libexec/qnx-mac/vm-run.pl" "$helper_mode" "${helper_args[@]}" || status=$?
+  run_wait env "QNX_MAC_RUN_MAX_OUTPUT=$max_output" "${CORE_ENV[@]}" "${MEMCHECK_HELPER_ENV[@]}" ${libs_env[@]+"${libs_env[@]}"} \
+    ${trace_env[@]+"${trace_env[@]}"} perl "$root/libexec/qnx-mac/vm-run.pl" "$helper_mode" "${helper_args[@]}" || status=$?
   if [[ ! -e "$run_dir/result" ]]; then
     # vm-run.pl was killed before it gave a result: stop what it left, here and on QNX.
     pkill -KILL -f -- "$token" 2>/dev/null || true
-    env ${trace_env[@]+"${trace_env[@]}"} perl "$root/libexec/qnx-mac/vm-run.pl" stop "${helper_args[@]}" </dev/null >/dev/null 2>&1 6>&- 7>&- 8>&- || true
+    env "${MEMCHECK_HELPER_ENV[@]}" ${trace_env[@]+"${trace_env[@]}"} perl "$root/libexec/qnx-mac/vm-run.pl" stop "${helper_args[@]}" </dev/null >/dev/null 2>&1 6>&- 7>&- 8>&- || true
     run_fail "qnx-mac's helper vm-run.pl stopped without a result (status $status); the program was stopped on QNX"
   fi
   return "$status"
@@ -1665,6 +1827,7 @@ trace_command() {
     [[ "$seen" != *$'\n'"$base"$'\n'* ]] || run_fail "two of the files to install are named $base"
     seen+="$base"$'\n'
   done
+  runtime_libraries
   # The trace goes in the current directory by default, as a compiler's output does.
   if [[ -z "$output" ]]; then
     output="qnx-trace.json"
@@ -3794,7 +3957,7 @@ cargo_usage() {
 
 cargo_command() {
   CARGO_JSON=false
-  local print_config=false runner_args=() max_output="" problem
+  local print_config=false runner_args=() max_output="" problem memcheck="" memcheck_status=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --json) CARGO_JSON=true ;;
@@ -3817,6 +3980,15 @@ cargo_command() {
         [[ $# -ge 2 && "$2" =~ ^[1-9][0-9]{0,14}$ ]] && [[ "$2" -ge 256 ]] ||
           cargo_fail "--max-output needs a whole number of bytes, at least 256"
         max_output="$2"; shift ;;
+      # Passed to qnx-mac run for each program, as qnx-mac run takes them; checked here so that a
+      # mistake is said before cargo builds anything.
+      --memcheck | --memcheck=report | --memcheck=leaks | --memcheck=abort) memcheck="$1"; runner_args+=("$1") ;;
+      --memcheck=*) cargo_fail "$1: --memcheck takes report (the default: report every error and let the program go on), leaks (look for leaks only, at about the program's own speed) or abort (stop at the first error, with a core file)" ;;
+      --memcheck-stacks) runner_args+=("$1") ;;
+      --memcheck-status)
+        [[ $# -ge 2 && "$2" =~ ^[1-9][0-9]{0,2}$ ]] && [[ "$2" -le 123 ]] ||
+          cargo_fail "--memcheck-status needs a status from 1 to 123: 124 to 126 are qnx-mac's own, and from 128 a status reads as a signal"
+        memcheck_status="$2"; runner_args+=("$1" "$2"); shift ;;
       --) shift; break ;;
       -*) cargo_fail "unknown cargo option: $1. qnx-mac cargo's own options come before the cargo command, and cargo's after it, as in: qnx-mac cargo --json build --release" ;;
       *) break ;;
@@ -3824,6 +3996,10 @@ cargo_command() {
     shift
   done
   [[ -z "$max_output" || "$CARGO_JSON" == true ]] || cargo_fail "--max-output needs --json"
+  if [[ -z "$memcheck" ]]; then
+    [[ " ${runner_args[*]-} " != *" --memcheck-stacks "* ]] || cargo_fail "--memcheck-stacks needs --memcheck"
+    [[ -z "$memcheck_status" ]] || cargo_fail "--memcheck-status needs --memcheck"
+  fi
   local toolchain="${QNX_MAC_RUST_TOOLCHAIN:-}"
   if [[ "${1:-}" == +* ]]; then
     toolchain="${1#+}"

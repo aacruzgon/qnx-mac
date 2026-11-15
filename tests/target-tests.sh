@@ -68,6 +68,11 @@ if ! /bin/bash "$root/tests/new.sh" --target; then
   failed+=("new")
 fi
 
+# qnx-mac run --memcheck (QNX's librcheck) and UBSan on QNX: tests/memerr.c and tests/ubcheck.c.
+if ! /bin/bash "$root/tests/memcheck.sh" --target; then
+  failed+=("memcheck")
+fi
+
 # Rust: the project in tests/rust, built with qnx-mac cargo and run and tested on QNX. Skipped without
 # a Rust toolchain that has rust-src.
 if ! /bin/bash "$root/tests/cargo.sh" --target; then

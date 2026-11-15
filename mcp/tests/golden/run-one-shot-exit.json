@@ -2,6 +2,7 @@
    "boot_seconds" : 1.5,
    "core" : null,
    "exit_code" : 0,
+   "memcheck" : null,
    "ok" : true,
    "output" : "a\rb\n��\nfrom stderr",
    "run_seconds" : 0,
@@ -9,5 +10,6 @@
    "signal_source" : null,
    "stderr" : "from stderr",
    "stdout" : "a\rb\n��",
+   "ubsan" : null,
    "vm" : "one-shot"
 }

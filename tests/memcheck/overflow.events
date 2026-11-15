@@ -1,0 +1,27 @@
+APPSTREAM={ver=1.0,pid=7913489,app=M}
+EV={1,1,2,0xa98c,LIB,7913489,type=load,lib={file="/tmp/qnx-mac-044fae7ad3358ca4/memerr",text=0x354a610000,sz=@{size}}}
+E
+EV={2,1,1,0xac70,LIB,7913489,type=load,lib={file="/system/lib/librcheck.so.1",text=0x2103999000,sz=83816}}
+E
+EV={3,1,1,0xadd0,LIB,7913489,type=load,lib={file="/usr/lib/ldqnx-64.so.2",text=0x210395c000,sz=232968}}
+E
+EV={4,1,1,0xaf4c,LIB,7913489,type=load,lib={file="/proc/boot/libc.so.6",text=0x21039b3000,sz=682520}}
+E
+EV={5,1,2,0xb292,LIB,7913489,type=load,lib={file="/proc/boot/libgcc_s.so.1",text=0x2103a66000,sz=76980}}
+E
+EV={6,1,2,0xb4c4,LIB,7913489,type=load,lib={file="/system/lib/libunwind.so.8",text=0x2103a7b000,sz=59676}}
+E
+EV={7,1,2,0xb64e,LIB,7913489,type=load,lib={file="/system/lib/liblzma.so.5",text=0x2103aad000,sz=153200}}
+E
+EV={8,1,1,0xb9e6,LIB,7913489,type=load,lib={file="/proc/boot/libz.so.2",text=0x2103ad5000,sz=99752}}
+E
+EV={9,1,1,0x15800,ERR,7913489,merrno=10,merrstr="pointer points to heap but not to a user writable area",loc={fn=memset,fnid=0xc,bt={@{line:static void write_past},@{line:write_past(p, 36)},@{bl:_start>main}}},dh={uptr=0x2103a609f0,fn=malloc,sz=40,usz=32,flag={use}}}
+E
+EV={10,1,2,0x1ec5e,LIB,7913489,type=unload,lib={file="/system/lib/libunwind.so.8",text=0x2103a7b000,sz=59676}}
+E
+EV={11,1,2,0x1f5d8,LIB,7913489,type=unload,lib={file="/system/lib/liblzma.so.5",text=0x2103aad000,sz=153200}}
+E
+EV={12,1,1,0x1fc4e,LIB,7913489,type=unload,lib={file="/proc/boot/libz.so.2",text=0x2103ad5000,sz=99752}}
+E
+ENDAPPSTREAM={ver=1.0,pid=7913489,app=M}
+E

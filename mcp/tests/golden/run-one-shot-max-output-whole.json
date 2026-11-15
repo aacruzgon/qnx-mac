@@ -2,6 +2,7 @@
    "boot_seconds" : 0,
    "core" : null,
    "exit_code" : 0,
+   "memcheck" : null,
    "ok" : true,
    "output" : "a\rb\n��\nfrom stderr",
    "output_omitted_bytes" : 0,
@@ -12,5 +13,6 @@
    "stderr_omitted_bytes" : 0,
    "stdout" : "a\rb\n��",
    "stdout_omitted_bytes" : 0,
+   "ubsan" : null,
    "vm" : "one-shot"
 }

@@ -1,0 +1,38 @@
+APPSTREAM={ver=1.0,pid=8650769,app=M}
+EV={1,1,2,0x51b3,LIB,8650769,type=load,lib={file="/tmp/qnx-mac-06a7ccf8c43a5a1c/memerr",text=0x13eb398000,sz=@{size}}}
+E
+EV={2,1,1,0x545d,LIB,8650769,type=load,lib={file="/system/lib/librcheck.so.1",text=0x5243b4c000,sz=83816}}
+E
+EV={3,1,1,0x55c3,LIB,8650769,type=load,lib={file="/data/qnx-mac/lib/643d63a8d71a3eaf/libubsan.so.1",text=0x5243b66000,sz=344024}}
+E
+EV={4,1,1,0x570c,LIB,8650769,type=load,lib={file="/usr/lib/ldqnx-64.so.2",text=0x5243b0f000,sz=232968}}
+E
+EV={5,1,1,0x5843,LIB,8650769,type=load,lib={file="/proc/boot/libc.so.6",text=0x5244150000,sz=682520}}
+E
+EV={6,1,1,0x5979,LIB,8650769,type=load,lib={file="/proc/boot/libgcc_s.so.1",text=0x5244203000,sz=76980}}
+E
+EV={7,1,1,0x5aa9,LIB,8650769,type=load,lib={file="/data/qnx-mac/lib/643d63a8d71a3eaf/libstdc++.so.6",text=0x5244218000,sz=2629138}}
+E
+EV={8,1,1,0x5bda,LIB,8650769,type=load,lib={file="/proc/boot/libm.so.3",text=0x52444af000,sz=251704}}
+E
+EV={9,1,1,0x5d4a,LIB,8650769,type=load,lib={file="/system/lib/libunwind.so.8",text=0x52444ef000,sz=59676}}
+E
+EV={10,1,1,0x5e80,LIB,8650769,type=load,lib={file="/system/lib/liblzma.so.5",text=0x5244521000,sz=153200}}
+E
+EV={11,1,1,0x5fbe,LIB,8650769,type=load,lib={file="/proc/boot/libz.so.2",text=0x5244549000,sz=99752}}
+E
+EV={12,1,1,0x1653f,ERR,8650769,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strlen,fnid=0x17,bt={0x52441c63dc,0x52441c7cd0,0x5243b7e160,0x5243b7e7e4,0x5243b799e0,0x5243b8c038,0x5243b89418,0x5243b8c19c,0x5243b72ae0,0x5243b6e118,0x5243b6f430,0x5243b71624,@{bl:main>printf@plt},@{bl:_start>main}}},dh={uptr=0x2f86b04000}}
+E
+EV={13,1,1,0x16c1c,ERR,8650769,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strlen,fnid=0x17,bt={0x52441c63dc,0x52441c7cd0,0x5243b7e160,0x5243b7e7e4,0x5243b799e0,0x5243b8c038,0x5243b89418,0x5243b8c19c,0x5243b72ae0,0x5243b6e118,0x5243b6f430,0x5243b71624,@{bl:main>printf@plt},@{bl:_start>main}}},dh={uptr=0x2f86b04000}}
+E
+EV={14,1,2,0x17f1a,ERR,8650769,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strlen,fnid=0x17,bt={0x52441c63dc,0x52441c7cd0,0x5243b7e160,0x5243b7e7e4,0x5243b799e0,0x5243b8c0c4,0x5243b89418,0x5243b8c19c,0x5243b72ae0,0x5243b6e118,0x5243b6f430,0x5243b71624,@{bl:main>printf@plt},@{bl:_start>main}}},dh={uptr=0x2f86b04000}}
+E
+EV={15,1,2,0x18465,ERR,8650769,merrno=3,merrstr="pointer does not point to heap area",loc={fn=strlen,fnid=0x17,bt={0x52441c63dc,0x52441c7cd0,0x5243b7e160,0x5243b7e7e4,0x5243b799e0,0x5243b8c0c4,0x5243b89418,0x5243b8c19c,0x5243b72ae0,0x5243b6e118,0x5243b6f430,0x5243b71624,@{bl:main>printf@plt},@{bl:_start>main}}},dh={uptr=0x2f86b04000}}
+E
+EV={16,1,1,0x696bf,LIB,8650769,type=unload,lib={file="/system/lib/libunwind.so.8",text=0x52444ef000,sz=59676}}
+E
+EV={17,1,1,0x69e7f,LIB,8650769,type=unload,lib={file="/system/lib/liblzma.so.5",text=0x5244521000,sz=153200}}
+E
+EV={18,1,1,0x6a3ad,LIB,8650769,type=unload,lib={file="/proc/boot/libz.so.2",text=0x5244549000,sz=99752}}
+E
+ENDAPPSTREAM={ver=1.0,pid=8650769,app=M}

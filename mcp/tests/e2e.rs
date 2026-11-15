@@ -259,6 +259,76 @@ async fn on_real_qnx() {
         "{env_run}"
     );
 
+    // memcheck: QNX's librcheck finds tests/memerr.c's overrun, with its stack on the Mac; and a
+    // program built with UBSan reports through the SDP's libubsan, which the run installs.
+    let built = server
+        .call(
+            "qnx_build",
+            json!({"args": ["tests/memerr.c", "-g", "-O0", "-o", "build/mcp-e2e/memerr"]}),
+        )
+        .await;
+    assert_eq!(content(&built)["result"]["ok"], true, "{}", text(&built));
+    let checked = server
+        .call(
+            "qnx_run",
+            json!({"program": "build/mcp-e2e/memerr", "args": ["overflow"], "memcheck": "report"}),
+        )
+        .await;
+    let checked = finish_job(&server, content(&checked)).await;
+    let memcheck = &checked["result"]["memcheck"];
+    assert_eq!(checked["result"]["exit_code"], 0, "{checked}");
+    assert_eq!(memcheck["error_count"], 1, "{checked}");
+    assert_eq!(memcheck["errors"][0]["function"], "memset", "{checked}");
+    assert_eq!(
+        memcheck["errors"][0]["stack"][0]["function"], "write_past",
+        "{checked}"
+    );
+    assert_eq!(checked["result"]["stderr"], "", "{checked}");
+    // A crash under memcheck: librcheck catches the SIGSEGV and ends the program with SIGABRT; the
+    // run reports the program's own signal, the signal error first, and leaves out the errors
+    // librcheck found in its own unwinder.
+    let crashed = server
+        .call(
+            "qnx_run",
+            json!({"program": "build/mcp-e2e/memerr", "args": ["null"], "memcheck": "report"}),
+        )
+        .await;
+    let crashed = finish_job(&server, content(&crashed)).await;
+    let memcheck = &crashed["result"]["memcheck"];
+    assert_eq!(crashed["result"]["exit_code"], 139, "{crashed}");
+    assert_eq!(crashed["result"]["signal"], "SIGSEGV", "{crashed}");
+    assert_eq!(crashed["result"]["signal_source"], "memcheck", "{crashed}");
+    assert_eq!(memcheck["signal"], "SIGSEGV", "{crashed}");
+    assert_eq!(memcheck["ended_by_signal"], "SIGABRT", "{crashed}");
+    assert_eq!(memcheck["errors"][0]["code"], 15, "{crashed}");
+    assert!(
+        memcheck["internal_error_count"].as_u64().unwrap() > 0,
+        "{crashed}"
+    );
+    assert_eq!(memcheck["complete"], false, "{crashed}");
+    let built = server
+        .call(
+            "qnx_build",
+            json!({"args": ["tests/ubcheck.c", "-g", "-O0", "-fsanitize=undefined", "-o", "build/mcp-e2e/ubcheck"]}),
+        )
+        .await;
+    assert_eq!(content(&built)["result"]["ok"], true, "{}", text(&built));
+    let undefined = server
+        .call(
+            "qnx_run",
+            json!({"program": "build/mcp-e2e/ubcheck", "args": ["add"]}),
+        )
+        .await;
+    let undefined = finish_job(&server, content(&undefined)).await;
+    assert_eq!(undefined["result"]["exit_code"], 0, "{undefined}");
+    assert!(
+        undefined["result"]["ubsan"][0]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("signed integer overflow"),
+        "{undefined}"
+    );
+
     // A port forward: tests/forward-probe.c serves HTTP on QNX, and the test fetches from the Mac.
     let built = server
         .call(

@@ -814,6 +814,193 @@ fn cargo_project(fixture: &Fixture, dir: &str) -> PathBuf {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn memcheck_reaches_qnx_mac_and_its_findings_come_back() {
+    let fixture = fixture();
+    let server = fixture.start(&[], &[]).await;
+    // Off by default: no --memcheck, and the result's memcheck is null.
+    let plain = server.call("qnx_run", json!({"program": "prog"})).await;
+    assert!(!is_error(&plain), "{}", text(&plain));
+    assert!(content(&plain)["result"]["memcheck"].is_null());
+    let runs = |fixture: &Fixture| -> Vec<Vec<String>> {
+        fixture
+            .calls()
+            .into_iter()
+            .filter(|call| call[0] == "run")
+            .collect()
+    };
+    assert!(
+        !runs(&fixture)[0]
+            .iter()
+            .any(|arg| arg.starts_with("--memcheck")),
+        "{:?}",
+        runs(&fixture)
+    );
+    let checked = server
+        .call(
+            "qnx_run",
+            json!({"program": "prog", "memcheck": "report", "memcheck_stacks": true, "memcheck_status": 3}),
+        )
+        .await;
+    assert!(!is_error(&checked), "{}", text(&checked));
+    let run = runs(&fixture).pop().unwrap();
+    let program = fixture.root.join("prog").display().to_string();
+    let at = run.iter().position(|arg| *arg == program).unwrap();
+    assert_eq!(
+        &run[at - 4..at],
+        ["--memcheck", "--memcheck-stacks", "--memcheck-status", "3"],
+        "{run:?}"
+    );
+    let result = &content(&checked)["result"];
+    assert_eq!(result["exit_code"], 3, "{result}");
+    assert_eq!(result["memcheck"]["status_applied"], true);
+    assert_eq!(result["memcheck"]["error_count"], 1);
+    assert_eq!(result["memcheck"]["errors"][0]["function"], "memset");
+    assert_eq!(result["memcheck"]["leaks"][0]["allocated_by"], "malloc");
+    assert_eq!(result["memcheck"]["tool"], "librcheck");
+    assert_eq!(result["ubsan"][0]["line"], 3);
+    let aborted = server
+        .call("qnx_run", json!({"program": "prog", "memcheck": "abort"}))
+        .await;
+    assert_eq!(content(&aborted)["result"]["memcheck"]["mode"], "abort");
+    let run = runs(&fixture).pop().unwrap();
+    assert!(run.iter().any(|arg| arg == "--memcheck=abort"), "{run:?}");
+    // What can't be passed is refused, before qnx-mac runs.
+    let before = runs(&fixture).len();
+    for (params, says) in [
+        (
+            json!({"program": "prog", "memcheck_stacks": true}),
+            "need memcheck",
+        ),
+        (
+            json!({"program": "prog", "memcheck_status": 3}),
+            "need memcheck",
+        ),
+        (
+            json!({"program": "prog", "memcheck": "report", "memcheck_status": 124}),
+            "124 to 126 are qnx-mac's own",
+        ),
+        (
+            json!({"program": "prog", "memcheck": "report", "memcheck_status": 0}),
+            "124 to 126 are qnx-mac's own",
+        ),
+    ] {
+        let refused = server.call("qnx_run", params.clone()).await;
+        assert!(
+            is_error(&refused) && text(&refused).contains(says),
+            "{params}: {}",
+            text(&refused)
+        );
+    }
+    let refused = server
+        .call(
+            "qnx_run",
+            json!({"program": "prog", "memcheck": "valgrind"}),
+        )
+        .await;
+    assert!(is_error(&refused), "{}", text(&refused));
+    assert_eq!(runs(&fixture).len(), before);
+    // qnx_cargo_test: the same options, each run's findings and their sum.
+    cargo_project(&fixture, "app");
+    let tested = server
+        .call(
+            "qnx_cargo_test",
+            json!({"cwd": "app", "memcheck": "report", "memcheck_status": 7}),
+        )
+        .await;
+    assert!(!is_error(&tested), "{}", text(&tested));
+    let call = fixture
+        .calls()
+        .into_iter()
+        .find(|call| call[0] == "cargo")
+        .unwrap();
+    let test_at = call.iter().position(|arg| arg == "test").unwrap();
+    assert_eq!(
+        &call[test_at - 3..test_at],
+        ["--memcheck", "--memcheck-status", "7"],
+        "{call:?}"
+    );
+    let result = &content(&tested)["result"];
+    assert_eq!(result["exit_code"], 7, "{result}");
+    assert_eq!(result["memcheck"]["leak_count"], 1);
+    assert_eq!(
+        result["memcheck"]["programs_with_findings"][0],
+        result["runs"][0]["program"]
+    );
+    assert_eq!(result["runs"][0]["memcheck"]["error_count"], 1);
+    // leaks: --memcheck=leaks.
+    let leaks = server
+        .call("qnx_run", json!({"program": "prog", "memcheck": "leaks"}))
+        .await;
+    assert_eq!(content(&leaks)["result"]["memcheck"]["mode"], "leaks");
+    let run = runs(&fixture).pop().unwrap();
+    assert!(run.iter().any(|arg| arg == "--memcheck=leaks"), "{run:?}");
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crash_under_memcheck_says_its_signal() {
+    let fixture = fixture();
+    let server = fixture.start(&[], &[("FAKE_MEMCHECK", "crash")]).await;
+    let crashed = server
+        .call("qnx_run", json!({"program": "prog", "memcheck": "report"}))
+        .await;
+    assert!(!is_error(&crashed), "{}", text(&crashed));
+    let result = &content(&crashed)["result"];
+    assert_eq!(result["exit_code"], 139, "{result}");
+    assert_eq!(result["signal"], "SIGSEGV");
+    assert_eq!(result["signal_source"], "memcheck");
+    let memcheck = &result["memcheck"];
+    assert_eq!(memcheck["signal"], "SIGSEGV");
+    assert_eq!(memcheck["ended_by_signal"], "SIGABRT");
+    assert_eq!(memcheck["errors"][0]["code"], 15);
+    assert_eq!(memcheck["internal_error_count"], 1);
+    assert_eq!(memcheck["complete"], false);
+    assert!(
+        memcheck["incomplete_reason"]
+            .as_str()
+            .unwrap()
+            .contains("SIGSEGV")
+    );
+    // Small enough to be returned whole: nothing said about what was left out.
+    assert!(memcheck.get("server_omitted").is_none(), "{memcheck}");
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn memcheck_findings_are_listed_in_part_in_a_small_result() {
+    let fixture = fixture();
+    let server = fixture.start(&[], &[("FAKE_MEMCHECK", "many")]).await;
+    let checked = server
+        .call("qnx_run", json!({"program": "prog", "memcheck": "report"}))
+        .await;
+    assert!(!is_error(&checked), "{}", text(&checked));
+    let memcheck = &content(&checked)["result"]["memcheck"];
+    // qnx-mac listed 100 errors and 100 leaks of 20 frames: the server keeps 16 errors of 8.
+    let errors = memcheck["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 16, "{memcheck}");
+    assert!(
+        errors
+            .iter()
+            .all(|error| error["stack"].as_array().unwrap().len() == 8)
+    );
+    assert_eq!(memcheck["leaks"], json!([]));
+    assert_eq!(
+        memcheck["server_omitted"],
+        json!({"errors": 84, "leaks": 100, "frames": 16 * 12})
+    );
+    // The counts are of all the findings.
+    assert_eq!(
+        (
+            memcheck["error_count"].as_u64(),
+            memcheck["leak_count"].as_u64()
+        ),
+        (Some(150), Some(150))
+    );
+    assert!(serde_json::to_vec(memcheck).unwrap().len() < 32 * 1024);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_cargo_build_is_a_job_with_the_programs_built() {
     let fixture = fixture();
     let project = cargo_project(&fixture, "app");

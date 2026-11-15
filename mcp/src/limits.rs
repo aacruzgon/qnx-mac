@@ -62,6 +62,12 @@ pub const RUN_OUTPUT_DEFAULT_BYTES: usize = 16 * 1024;
 pub const RUN_OUTPUT_MIN_BYTES: usize = 1024;
 /// The most output per stream a call may ask for.
 pub const RUN_OUTPUT_MAX_BYTES: usize = 256 * 1024;
+/// `memcheck`'s errors and leaks listed in a run's result, together, errors first: with 8 frames
+/// each, under 32 KiB even with QNX's long build paths in every frame, which with the streams' 48 KiB
+/// stays under Claude Code's 25,000-token default.
+pub const MEMCHECK_LISTED_MAX: usize = 16;
+/// Frames listed per `memcheck` stack.
+pub const MEMCHECK_FRAMES_MAX: usize = 8;
 /// The longest line of JSON read from qnx-mac. qnx-mac holds a run's whole output in memory and
 /// prints it on one line.
 pub const CLI_JSON_MAX_BYTES: usize = 64 * 1024 * 1024;

@@ -4,6 +4,7 @@
    "core" : null,
    "error" : "QNX didn't finish booting within 1s",
    "exit_code" : 124,
+   "memcheck" : null,
    "ok" : false,
    "output" : "",
    "run_seconds" : null,
@@ -11,5 +12,6 @@
    "signal_source" : null,
    "stderr" : "",
    "stdout" : "",
+   "ubsan" : null,
    "vm" : "one-shot"
 }
