@@ -1,0 +1,31 @@
+APPSTREAM={ver=1.0,pid=8769553,app=M}
+EV={1,1,1,0x5da2,LIB,8769553,type=load,lib={file="/tmp/qnx-mac-4fde3379c7677f92/memerr",text=0x3dcc06b000,sz=@{size}}}
+E
+EV={2,1,1,0x6071,LIB,8769553,type=load,lib={file="/system/lib/librcheck.so.1",text=0x5024d4d000,sz=83816}}
+E
+EV={3,1,1,0x61c3,LIB,8769553,type=load,lib={file="/usr/lib/ldqnx-64.so.2",text=0x5024d10000,sz=232968}}
+E
+EV={4,1,1,0x6313,LIB,8769553,type=load,lib={file="/proc/boot/libc.so.6",text=0x5024d67000,sz=682520}}
+E
+EV={5,1,1,0x645a,LIB,8769553,type=load,lib={file="/proc/boot/libgcc_s.so.1",text=0x5024e1a000,sz=76980}}
+E
+EV={6,1,1,0x659c,LIB,8769553,type=load,lib={file="/system/lib/libunwind.so.8",text=0x5024e2f000,sz=59676}}
+E
+EV={7,1,1,0x66dc,LIB,8769553,type=load,lib={file="/system/lib/liblzma.so.5",text=0x5024e61000,sz=153200}}
+E
+EV={8,1,1,0x6819,LIB,8769553,type=load,lib={file="/proc/boot/libz.so.2",text=0x5024e89000,sz=99752}}
+E
+EV={9,2,2,0x1102e,ERR,8769553,merrno=10,merrstr="pointer points to heap but not to a user writable area",loc={fn=memset,fnid=0xc,bt={@{line:static void write_past},@{line:write_past(p, 20 + (size_t)arg)},0x5024d9da50}},dh={uptr=0x5024e149f0,fn=malloc,sz=24,usz=16,flag={use}}}
+E
+EV={10,3,2,0x11cec,ERR,8769553,merrno=10,merrstr="pointer points to heap but not to a user writable area",loc={fn=memset,fnid=0xc,bt={@{line:static void write_past},@{line:write_past(p, 20 + (size_t)arg)},0x5024d9da50}},dh={uptr=0x5024e14a40,fn=malloc,sz=24,usz=16,flag={use}}}
+E
+EV={11,4,1,0x12634,ERR,8769553,merrno=10,merrstr="pointer points to heap but not to a user writable area",loc={fn=memset,fnid=0xc,bt={@{line:static void write_past},@{line:write_past(p, 20 + (size_t)arg)},0x5024d9da50}},dh={uptr=0x5024e14a60,fn=malloc,sz=24,usz=16,flag={use}}}
+E
+EV={12,1,2,0x1a0ba,LIB,8769553,type=unload,lib={file="/system/lib/libunwind.so.8",text=0x5024e2f000,sz=59676}}
+E
+EV={13,1,2,0x1a980,LIB,8769553,type=unload,lib={file="/system/lib/liblzma.so.5",text=0x5024e61000,sz=153200}}
+E
+EV={14,1,1,0x1b0dc,LIB,8769553,type=unload,lib={file="/proc/boot/libz.so.2",text=0x5024e89000,sz=99752}}
+E
+ENDAPPSTREAM={ver=1.0,pid=8769553,app=M}
+E

@@ -1,6 +1,8 @@
-/* The UBSan spike (docs/design/memcheck.md): undefined behaviour that -fsanitize=undefined finds.
+/* Undefined behaviour that qnx-clang -fsanitize=undefined finds, one kind per mode
+ * (tests/target-tests.sh; docs/design/memcheck.md).
  *
- *   qnx-clang -g -O1 -fsanitize=undefined -fsanitize-trap=all ubcheck.c -o ubcheck   (trap mode)
+ *   qnx-clang -g -O0 -fsanitize=undefined ubcheck.c -o ubcheck                        (runtime mode)
+ *   qnx-clang -g -O0 -fsanitize=undefined -fsanitize-trap=all ubcheck.c -o ubcheck    (trap mode)
  *   ubcheck add|shift|null|bounds|divide|align|clean
  */
 #include <limits.h>

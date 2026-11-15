@@ -1,0 +1,47 @@
+APPSTREAM={ver=1.0,pid=9449489,app=M}
+EV={1,1,1,0x5c46,LIB,9449489,type=load,lib={file="/tmp/qnx-mac-a24a35fbfad351a0/memerr",text=0x3acf5b9000,sz=@{size}}}
+E
+EV={2,1,1,0x5e90,LIB,9449489,type=load,lib={file="/system/lib/librcheck.so.1",text=0x22a0961000,sz=83816}}
+E
+EV={3,1,2,0x6081,LIB,9449489,type=load,lib={file="/usr/lib/ldqnx-64.so.2",text=0x22a0924000,sz=232968}}
+E
+EV={4,1,2,0x61c7,LIB,9449489,type=load,lib={file="/proc/boot/libc.so.6",text=0x22a097b000,sz=682520}}
+E
+EV={5,1,2,0x630a,LIB,9449489,type=load,lib={file="/proc/boot/libgcc_s.so.1",text=0x22a0a2e000,sz=76980}}
+E
+EV={6,1,2,0x645b,LIB,9449489,type=load,lib={file="/system/lib/libunwind.so.8",text=0x22a0a43000,sz=59676}}
+E
+EV={7,1,2,0x6590,LIB,9449489,type=load,lib={file="/system/lib/liblzma.so.5",text=0x22a0a75000,sz=153200}}
+E
+EV={8,1,1,0x66d1,LIB,9449489,type=load,lib={file="/proc/boot/libz.so.2",text=0x22a0a9d000,sz=99752}}
+E
+EV={9,1,1,0x9226,ALLOC,9449489,loc={fn=malloc,fnid=0x5,bt={0x22a09b4a34,0x22a09f2610,0x3acf5b9b2c}},ptr={0x22a0a28590,usz=40,sz=40}}
+E
+EV={10,1,2,0xb38c,ALLOC,9449489,loc={fn=malloc,fnid=0x5,bt={0x22a09e728c,0x22a09b0f80,0x22a09e75c8,0x22a09e01b0,0x3acf5b9c24}},ptr={0x22a0a285c0,usz=16,sz=24}}
+E
+EV={11,1,1,0xfb1d,ALLOC,9449489,loc={fn=malloc,fnid=0x5,bt={0x22a09e1f6c,0x22a09e24ec,0x22a09df698,0x22a09e2104,0x22a09e539c}},ptr={0x22a0a285e0,usz=1024,sz=1032}}
+E
+EV={12,1,2,0x13515,ALLOC,9449489,loc={fn=malloc,fnid=0x5,bt={@{line:malloc(100 + i)},@{bl:_start>main}}},ptr={0x22a0a289f0,usz=100,sz=104}}
+E
+EV={13,1,1,0x13760,ALLOC,9449489,loc={fn=malloc,fnid=0x5,bt={@{line:malloc(100 + i)},@{bl:_start>main}}},ptr={0x22a0a28a60,usz=101,sz=104}}
+E
+EV={14,1,2,0x138de,ALLOC,9449489,loc={fn=malloc,fnid=0x5,bt={@{line:malloc(100 + i)},@{bl:_start>main}}},ptr={0x22a0a28ad0,usz=102,sz=104}}
+E
+EV={15,1,2,0x13db0,ALLOC,9449489,loc={fn=malloc,fnid=0x5,bt={0x3acf5b9f4c,@{bl:_start>main}}},ptr={0x22a0a28b40,usz=200,sz=200}}
+E
+EV={16,1,1,0x18235,FREE,9449489,loc={fn=free,fnid=0x4,bt={0x22a09b4b84,0x22a09b4988,0x22a09b4d04,0x3acf5b9b60}},ptr={0x22a0a28590,usz=40,sz=40}}
+E
+EV={17,1,2,0x1da0d,LEAK,9449489,dh={uptr=0x22a0a289f0,fn=malloc,sz=104,usz=100,flag={use},bt={@{line:malloc(100 + i)},@{bl:_start>main}}}}
+E
+EV={18,1,2,0x1de60,LEAK,9449489,dh={uptr=0x22a0a28a60,fn=malloc,sz=104,usz=101,flag={use},bt={@{line:malloc(100 + i)},@{bl:_start>main}}}}
+E
+EV={19,1,2,0x1e259,LEAK,9449489,dh={uptr=0x22a0a28ad0,fn=malloc,sz=104,usz=102,flag={use},bt={@{line:malloc(100 + i)},@{bl:_start>main}}}}
+E
+EV={20,1,1,0x1eb1c,LIB,9449489,type=unload,lib={file="/system/lib/libunwind.so.8",text=0x22a0a43000,sz=59676}}
+E
+EV={21,1,2,0x1f5b8,LIB,9449489,type=unload,lib={file="/system/lib/liblzma.so.5",text=0x22a0a75000,sz=153200}}
+E
+EV={22,1,1,0x202cc,LIB,9449489,type=unload,lib={file="/proc/boot/libz.so.2",text=0x22a0a9d000,sz=99752}}
+E
+ENDAPPSTREAM={ver=1.0,pid=9449489,app=M}
+E

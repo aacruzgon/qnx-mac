@@ -1,0 +1,27 @@
+APPSTREAM={ver=1.0,pid=9195537,app=M}
+EV={1,1,1,0x55d2,LIB,9195537,type=load,lib={file="/tmp/qnx-mac-e2f69adb34db3652/memerr",text=0x3255fab000,sz=@{size}}}
+E
+EV={2,1,1,0x5808,LIB,9195537,type=load,lib={file="/system/lib/librcheck.so.1",text=0x1f11554000,sz=83816}}
+E
+EV={3,1,1,0x594f,LIB,9195537,type=load,lib={file="/usr/lib/ldqnx-64.so.2",text=0x1f11517000,sz=232968}}
+E
+EV={4,1,1,0x5a8e,LIB,9195537,type=load,lib={file="/proc/boot/libc.so.6",text=0x1f1156e000,sz=682520}}
+E
+EV={5,1,1,0x5bd2,LIB,9195537,type=load,lib={file="/proc/boot/libgcc_s.so.1",text=0x1f11621000,sz=76980}}
+E
+EV={6,1,1,0x5d0e,LIB,9195537,type=load,lib={file="/system/lib/libunwind.so.8",text=0x1f11636000,sz=59676}}
+E
+EV={7,1,2,0x5ef7,LIB,9195537,type=load,lib={file="/system/lib/liblzma.so.5",text=0x1f11668000,sz=153200}}
+E
+EV={8,1,2,0x604a,LIB,9195537,type=load,lib={file="/proc/boot/libz.so.2",text=0x1f11690000,sz=99752}}
+E
+EV={9,1,2,0xd53e,ERR,9195537,merrno=15,merrstr="signal received",loc={fnid=0x0,signo=11,bt={0x1f1159a440,0x1f115c22d8,0x1f115c2f48,0x1f1155abf4,0x1f115589d8}},dh={uptr=0x201161ba18}}
+E
+EV={10,1,2,0xd8b4,LIB,9195537,type=unload,lib={file="/system/lib/libunwind.so.8",text=0x1f11636000,sz=59676}}
+E
+EV={11,1,2,0xdae1,LIB,9195537,type=unload,lib={file="/system/lib/liblzma.so.5",text=0x1f11668000,sz=153200}}
+E
+EV={12,1,2,0xdce8,LIB,9195537,type=unload,lib={file="/proc/boot/libz.so.2",text=0x1f11690000,sz=99752}}
+E
+ENDAPPSTREAM={ver=1.0,pid=9195537,app=M}
+E

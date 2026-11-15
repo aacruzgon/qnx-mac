@@ -1,10 +1,11 @@
-/* The memory-error spike (docs/design/memcheck.md): one bug per mode, for checking what librcheck,
- * AddressSanitizer and UBSan catch on QNX 8.0.
+/* One memory bug per mode, for checking what qnx-mac run --memcheck (QNX's librcheck) catches on
+ * QNX 8.0 (tests/target-tests.sh, tests/memcheck.sh; docs/design/memcheck.md).
  *
  *   qnx-clang -g -O0 memerr.c -o memerr
- *   memerr overflow|overflow-store|underflow|uaf|double-free|bad-free|leak|stack|global|clean
- *   qnx-mac run --env LD_PRELOAD=librcheck.so --env MALLOC_FILE=- memerr overflow
+ *   memerr overflow|overflow-store|underflow|uaf|double-free|bad-free|realloc|threads|leak|stack|global|clean
+ *   qnx-mac run --memcheck memerr overflow
  */
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,6 +20,14 @@ __attribute__((noinline)) static int read_at(const char *p, long i) { return p[i
 
 /* Not static: a global the compiler must keep, so the 4th block stays reachable. */
 void *kept;
+
+/* Each thread overruns a block of its own through memset. */
+static void *overrun(void *arg) {
+  char *p = malloc(16);
+  write_past(p, 20 + (size_t)arg);
+  free(p);
+  return NULL;
+}
 
 int main(int argc, char **argv) {
   const char *mode = argc > 1 ? argv[1] : "clean";
@@ -52,6 +61,15 @@ int main(int argc, char **argv) {
   } else if (!strcmp(mode, "bad-free")) {   /* free of a pointer malloc never returned */
     char *p = malloc(32);
     free(p + 8);
+  } else if (!strcmp(mode, "realloc")) {   /* realloc of a block already freed */
+    char *p = malloc(32);
+    free(p);
+    p = realloc(p, 64);
+    sink = p != NULL;
+  } else if (!strcmp(mode, "threads")) {   /* the same overrun in 3 threads */
+    pthread_t threads[3];
+    for (long i = 0; i < 3; i++) pthread_create(&threads[i], NULL, overrun, (void *)i);
+    for (int i = 0; i < 3; i++) pthread_join(threads[i], NULL);
   } else if (!strcmp(mode, "leak")) {       /* 3 blocks leaked, 1 still reachable */
     for (int i = 0; i < 3; i++) { char *p = malloc(100 + i); p[0] = 1; p = NULL; }
     kept = malloc(200);
@@ -62,7 +80,7 @@ int main(int argc, char **argv) {
   } else if (!strcmp(mode, "global")) {     /* global buffer overflow (a read) */
     sink = read_at(global_buffer, 20);
   } else if (strcmp(mode, "clean")) {
-    fprintf(stderr, "usage: memerr overflow|overflow-store|underflow|uaf|double-free|bad-free|leak|stack|global|clean\n");
+    fprintf(stderr, "usage: memerr overflow|overflow-store|underflow|uaf|double-free|bad-free|realloc|threads|leak|stack|global|clean\n");
     return 2;
   }
   printf("memerr: %s: reached the end\n", mode);
