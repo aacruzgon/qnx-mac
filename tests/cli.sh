@@ -72,6 +72,7 @@ run_setup() {
   } | (
     cd "$case" &&
       env HOME="$case/home" PATH="$fakebin:$PATH" FAKE_DIR="$case/fake" QNX_MAC_HOME="$case/home/.qnx-mac" \
+        QNX_MAC_SYSROOT="$case/home/.qnx-mac/qnx800" \
         ${vars[@]+"${vars[@]}"} script -q /dev/null "$qnx_mac" setup "$@" >"$out.raw" 2>&1
     echo $? >"$case/status"
     touch "$case/done"
@@ -117,6 +118,14 @@ verdict "an empty download isn't taken for the installer"
 run_setup interrupted FAKE_TEST=1 FAKE_INSTALL=wait --
 [[ $status == 130 ]] && calls | grep -q '^docker kill qnx-mac-setup-'
 verdict "Ctrl-C during the install stops the installer container"
+
+# The fake sync writes empty target files: a QNX_MAC_SYSROOT the test was started with (the person's
+# own) is never the one a case writes to.
+mkdir -p "$work/ambient/gcc"
+echo kept >"$work/ambient/gcc/crtbegin.o"
+QNX_MAC_SYSROOT="$work/ambient" run_setup ambient -- --sync-only
+[[ $status == 0 && "$(cat "$work/ambient/gcc/crtbegin.o")" == kept && -f "$case/home/.qnx-mac/qnx800/gcc/crtbegin.o" ]]
+verdict "setup's cases never write to the QNX_MAC_SYSROOT the test was started with"
 
 run_setup relative QNX_MAC_SYSROOT=rel/sys --
 [[ $status == 0 && -f "$case/rel/sys/gcc/crtbegin.o" ]]
