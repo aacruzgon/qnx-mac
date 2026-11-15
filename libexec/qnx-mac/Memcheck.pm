@@ -12,7 +12,7 @@
 # IDE's, not documented for other readers, so anything not understood is counted, not fatal.
 #
 # The settings come from qnx-mac run, in the environment:
-#   QNX_MAC_MEMCHECK          report or abort; empty without --memcheck
+#   QNX_MAC_MEMCHECK          report, leaks or abort; empty without --memcheck
 #   QNX_MAC_MEMCHECK_STACKS   1 with --memcheck-stacks (MALLOC_START_TRACING=1: leaks get stacks)
 #   QNX_MAC_MEMCHECK_STATUS   --memcheck-status's status, or empty
 #   QNX_MAC_MEMCHECK_LINES    the exact lines librcheck prints on standard error, one per line
@@ -20,6 +20,8 @@
 #   QNX_MAC_MEMCHECK_ERROR    why no events can come (a --env MALLOC_FILE of the user's), or empty
 #   QNX_MAC_CORE_COPIES       the program and its --file files as they ran (named as on QNX)
 #   QNX_MAC_SYSROOT, QNX_MAC_LLVM   the target files (QNX's libraries) and LLVM (llvm-symbolizer)
+#   QNX_MAC_UBSAN             1 when the program or a --file file needs libubsan.so.1: only then are
+#                             UBSan's reports read from its standard error
 package Memcheck;
 use strict;
 use warnings;
@@ -129,7 +131,7 @@ sub number {
 #   other      events of kinds this doesn't know
 sub parse {
     my ($text) = @_;
-    my %r = (processes => {}, errors => [], leaks => [], unparsed => 0, other => 0, first_unparsed => undef);
+    my %r = (processes => {}, errors => [], leaks => [], unparsed => 0, other => 0, first_unparsed => undef, first => undef);
     my $order = 0;
     # A last line without its newline may have been cut (the file's cap): it is left out.
     my @lines = split /\n/, $text, -1;
@@ -144,14 +146,14 @@ sub parse {
         if ($tag ne 'EV') {
             my $pid = number(field($value, 'pid'));
             next unless defined $pid;
-            my $p = $r{processes}{$pid} //= { modules => [], ended => 0, order => $order++ };
+            my $p = process(\%r, $pid, \$order);
             $p->{ended} = 1 if $tag eq 'ENDAPPSTREAM';
             next;
         }
         my ($seq, $thread, $cpu, $time, $kind, $pid) = words($value);
         $pid = number($pid);
         if (!defined $pid || !defined $kind || ref $kind) { unparsed(\%r, $line); next }
-        my $p = $r{processes}{$pid} //= { modules => [], ended => 0, order => $order++ };
+        my $p = process(\%r, $pid, \$order);
         $thread = number($thread);
         if ($kind eq 'LIB') {
             my $lib = field($value, 'lib');
@@ -174,7 +176,7 @@ sub parse {
                 signo => number(field($loc, 'signo')),
                 addresses => [map { number($_) } grep { defined number($_) } words(field($loc, 'bt'))],
                 block => block($dh),
-                modules => snapshot($p),
+                modules => snapshot(\%r, $p),
             };
         } elsif ($kind eq 'LEAK') {
             my $dh = field($value, 'dh');
@@ -182,13 +184,20 @@ sub parse {
             push @{ $r{leaks} }, {
                 pid => $pid, thread => $thread, %$b,
                 addresses => [map { number($_) } grep { defined number($_) } words(field($dh, 'bt'))],
-                modules => snapshot($p),
+                modules => snapshot(\%r, $p),
             };
         } else {
             $r{other}++;
         }
     }
     return \%r;
+}
+
+# A process's entry, made when its first event comes; the first is the program.
+sub process {
+    my ($r, $pid, $order) = @_;
+    $r->{first} //= $pid;
+    return $r->{processes}{$pid} //= { modules => [], ended => 0, order => $$order++ };
 }
 
 sub scalar_word { my ($v) = @_; return defined $v && !ref $v ? $v : undef }
@@ -212,10 +221,12 @@ sub block {
 }
 
 # The modules loaded in the process when an event came: frames are looked up in these, and then in
-# any module it loaded before, for a leak reported after a library was unloaded.
+# any module it loaded before, for a leak reported after a library was unloaded. A forked child has no
+# LIB events of its own: it has the program's modules, at the same addresses.
 sub snapshot {
-    my ($p) = @_;
-    return [@{ $p->{modules} }];
+    my ($r, $p) = @_;
+    my $first = $r->{processes}{ $r->{first} };
+    return [@{ @{ $p->{modules} } || !$first ? $p->{modules} : $first->{modules} }];
 }
 
 # ---------------------------------------------------------------------------------------- symbolising
@@ -233,6 +244,28 @@ sub module_of {
 }
 
 sub is_librcheck { return $_[0] =~ m{(?:\A|/)librcheck\.so(?:\.[0-9]+)*\z} }
+
+# The unwinder librcheck walks stacks with (libunwind) and UBSan's runtime: librcheck checks their
+# string calls too, and reports as errors what they do with memory that isn't the heap's (libunwind
+# reading ELF files as it walks a crashed program's stack, libubsan looking for its binary).
+# librcheck's own frames are in every stack it forwards to libc's allocator, so they say nothing.
+sub is_tool_module { return $_[0] =~ m{(?:\A|/)lib(?:unwind|ubsan)\.so(?:\.[0-9]+)*\z} }
+
+# Whether an error is one of those tools' own rather than the program's: going out from the innermost
+# frame, past QNX's libraries (libc, the dynamic linker, librcheck), the first frame in a tool comes
+# before any in the program or its --file files. A signal (code 15) is always the program's own.
+# Usage: tool_error(<error>, <settings>)
+sub tool_error {
+    my ($e, $settings) = @_;
+    return 0 if ($e->{code} // 0) == 15;
+    for my $address (@{ $e->{addresses} }) {
+        my $m = module_of($e->{modules}, $address) or next;
+        return 1 if is_tool_module($m->{file});
+        $m->{local} //= local_file($m->{file}, $settings) // '';
+        return 0 if is_run_module($m, $settings);
+    }
+    return 0;
+}
 
 # The file on the Mac that a module on QNX is: the program or a --file file as they ran (by name, from
 # QNX_MAC_CORE_COPIES), else a library of QNX's from the target files (/proc/boot/libc.so.6 is
@@ -257,8 +290,8 @@ sub is_system_path { return $_[0] =~ m{\A/(?:proc/boot|system/lib|usr/lib|lib)/}
 # Symbolises every stack in the parsed events: each address becomes one frame or more (inlined
 # functions), with function, file and line from llvm-symbolizer, run once per module for all its
 # addresses. Frames in librcheck itself are left out. A return address is looked up one byte back,
-# so that the frame names the line of the call; an error's first address for a signal is where it
-# happened, and is looked up as it is.
+# so that the frame names the line of the call. A signal's stack starts in libc's signal stub, the
+# handler's return address; the next address is where the signal came, and is looked up as it is.
 sub symbolise {
     my ($parsed, $settings) = @_;
     my $symbolizer = "$settings->{llvm}/bin/llvm-symbolizer";
@@ -269,7 +302,7 @@ sub symbolise {
         my @frames;
         my $i = 0;
         for my $address (@{ $e->{addresses} }) {
-            my $exact = $kind eq 'error' && $i++ == 0 && defined $e->{signo};
+            my $exact = $kind eq 'error' && $i++ == 1 && defined $e->{signo};
             my $m = module_of($e->{modules}, $address);
             my $frame = { address => sprintf('0x%x', $address), module => $m, lookup => undef };
             if ($m) {
@@ -357,6 +390,10 @@ sub run_symbolizer {
 
 # ------------------------------------------------------------------------------------------- results
 
+# The warning a report run that found no errors gives: the compiler writes a memcpy or memset of a
+# constant size inline, where librcheck can't see it.
+our $builtin_warning = "memcpy and memset of a constant size are inlined, out of librcheck's sight: build with -fno-builtin to check them";
+
 # The result of a run's memcheck, from the events text that came back (undef if none did). Arguments:
 #   text       the events, or undef
 #   bytes      the size of the filtered file on QNX (more than the text when it was cut)
@@ -367,7 +404,8 @@ sub result {
     my $settings = settings();
     my %r = (mode => mode(), stacks => $settings->{stacks}, errors => [], leaks => [], error_count => 0,
         leak_count => 0, leaked_bytes => 0, events_omitted => 0, truncated => 0, complete => 0,
-        unparsed_events => 0, error => undef, status_applied => 0);
+        unparsed_events => 0, error => undef, status_applied => 0, signal => undef, internal_error_count => 0,
+        incomplete_reason => undef, warning => undef);
     if (!defined $a{text}) {
         $r{error} = $ENV{QNX_MAC_MEMCHECK_ERROR} || $a{why} || 'librcheck wrote no events file: the program may have been killed before it started';
         return \%r;
@@ -378,16 +416,39 @@ sub result {
         $r{truncated} = 1;
     }
     $r{unparsed_events} = $parsed->{unparsed};
+    my @processes = sort { $parsed->{processes}{$a}{order} <=> $parsed->{processes}{$b}{order} } keys %{ $parsed->{processes} };
+    $r{processes} = scalar @processes;
+    # The errors librcheck's tools made, not the program: left out, and counted.
+    my @errors = grep { !tool_error($_, $settings) } @{ $parsed->{errors} };
+    $r{internal_error_count} = @{ $parsed->{errors} } - @errors;
+    # A leak with neither size nor allocator is a block whose header was overwritten: heap corruption.
+    my @leaks;
+    for my $l (@{ $parsed->{leaks} }) {
+        if (defined $l->{bytes} || defined $l->{allocated_by}) { push @leaks, $l; next }
+        push @errors, { %$l, code => undef, function => undef, signo => undef,
+            message => "a damaged block: its header was overwritten (heap corruption, as by an overrun of the block before it)",
+            block => { address => $l->{address}, bytes => undef, allocated_by => undef } };
+    }
+    # A signal librcheck caught (code 15) comes first: the crash is what the person sees. In the program,
+    # it is its own signal: librcheck's handler then ends the program with SIGABRT, after closing its
+    # events without looking for leaks.
+    my $is_signal = sub { ($_[0]{code} // 0) == 15 && defined $_[0]{signo} };
+    @errors = ((grep { $is_signal->($_) } @errors), (grep { !$is_signal->($_) } @errors));
+    my ($caught) = reverse grep { $is_signal->($_) && $_->{pid} == $parsed->{first} } @errors if @processes;
+    $r{signal} = $caught ? signal_name(128 + $caught->{signo}) // "signal $caught->{signo}" : undef;
+    $r{signo} = $caught ? $caught->{signo} : undef;
     # Leaks are found when a process exits normally: one that didn't (a crash, a kill, --memcheck=abort)
     # had none checked. The first process is the program.
-    my @processes = sort { $parsed->{processes}{$a}{order} <=> $parsed->{processes}{$b}{order} } keys %{ $parsed->{processes} };
-    $r{complete} = @processes && $parsed->{processes}{ $processes[0] }{ended} ? 1 : 0;
-    $r{processes} = scalar @processes;
-    $r{error_count} = @{ $parsed->{errors} };
-    $r{leak_count} = @{ $parsed->{leaks} };
-    $r{leaked_bytes} += $_->{bytes} // 0 for @{ $parsed->{leaks} };
-    my @errors = @{ $parsed->{errors} };
-    my @leaks = @{ $parsed->{leaks} };
+    my $first = @processes ? $parsed->{processes}{ $parsed->{first} } : undef;
+    $r{complete} = $first && $first->{ended} && !$caught ? 1 : 0;
+    if ($first && !$r{complete}) {
+        $r{incomplete_reason} = $caught
+            ? "the program got $r{signal}, and librcheck doesn't look for leaks then"
+            : "the program didn't exit normally, so librcheck didn't look for leaks";
+    }
+    $r{error_count} = @errors;
+    $r{leak_count} = @leaks;
+    $r{leaked_bytes} += $_->{bytes} // 0 for @leaks;
     $r{events_omitted} = (@errors > $max_listed ? @errors - $max_listed : 0) + (@leaks > $max_listed ? @leaks - $max_listed : 0);
     splice(@errors, $max_listed) if @errors > $max_listed;
     splice(@leaks, $max_listed) if @leaks > $max_listed;
@@ -403,7 +464,19 @@ sub result {
         $r{error} = sprintf("librcheck's events were larger than %s, and only the first %s were read: the counts are at least these",
             CoreStore::human_size($max), CoreStore::human_size($max));
     }
+    $r{warning} = $builtin_warning if $r{mode} eq 'report' && !$r{error_count} && !defined $r{error};
     return \%r;
+}
+
+# What --memcheck did to the run's status: a program whose signal librcheck caught was ended by
+# librcheck's handler with SIGABRT (134); its status is that of its own signal, as without --memcheck.
+# Returns the status and the signal that QNX reported instead, or undef. Usage:
+# my ($status, $qnx_signal) = signal_status(<result>, <status>)
+sub signal_status {
+    my ($r, $status) = @_;
+    return ($status, undef) unless $r && defined $r->{signo} && $status == 134 && $r->{signo} != 6 && $r->{signo} < 128;
+    $r->{ended_by} = 'SIGABRT';
+    return (128 + $r->{signo}, 'SIGABRT');
 }
 
 sub settings {
@@ -415,6 +488,15 @@ sub settings {
         sysroot => $ENV{QNX_MAC_SYSROOT},
         llvm => $ENV{QNX_MAC_LLVM} // '/opt/homebrew/opt/llvm',
     };
+}
+
+# The signal on a run's status line: confirmed by a core, caught by librcheck (which then ended the
+# program with <QNX's signal>), or only probable. Usage: signal_text(<signal>, <core>, <QNX's signal>)
+sub signal_text {
+    my ($signal, $core, $qnx_signal) = @_;
+    return '' unless defined $signal;
+    return " ($signal, caught by librcheck, which ended the program with $qnx_signal)" if defined $qnx_signal;
+    return $core ? " ($signal)" : " (probably $signal)";
 }
 
 # Whether the result has findings, for --memcheck-status.
@@ -477,26 +559,56 @@ sub to_json {
         unparsed_events => $r->{unparsed_events},
         status_applied => $bool->($r->{status_applied}),
         error => $r->{error},
+        signal => $r->{signal},
+        ended_by_signal => $r->{ended_by},
+        internal_error_count => $r->{internal_error_count},
+        incomplete_reason => $r->{incomplete_reason},
+        warning => $r->{warning},
     ));
 }
 
 sub plural { my ($n, $one, $many) = @_; return "$n " . ($n == 1 ? $one : $many // "${one}s") }
 
+# Text from QNX (file and function names), with control characters escaped, for a terminal.
+sub printable { my ($text) = @_; return $text =~ s/([\x00-\x1f\x7f])/sprintf('\\x%02x', ord $1)/ger }
+
 sub frame_text {
     my ($f, $i) = @_;
     my $where = defined $f->{file} ? " at $f->{file}" . (defined $f->{line} ? ":$f->{line}" : '') : '';
     my $library = defined $f->{library} ? ' in ' . ($f->{library} =~ s{.*/}{}r) : '';
-    return "    #$i " . ($f->{function} // $f->{address}) . ($where ne '' ? $where : $library) . "\n";
+    return '    #' . $i . ' ' . printable(($f->{function} // $f->{address}) . ($where ne '' ? $where : $library)) . "\n";
 }
 
+# Whether a frame is in the person's own code: in the program or a --file file, and not in Rust's
+# standard library, which a Rust program has built in: its file is under the toolchain's library/
+# (std, alloc, core...), or, as the file is relative to where it was built, its function is one of
+# the library's (std::sys::alloc::unix::alloc, <alloc::alloc::Global>::alloc_impl, __rustc::__rdl_alloc).
+sub own_frame {
+    my ($f) = @_;
+    return 0 if defined $f->{library};
+    return 0 unless defined $f->{file} || defined $f->{function};
+    return 0 if ($f->{file} // '') =~ m{(?:\A|/)library/(?:std|alloc|core|panic_unwind|panic_abort|test)/};
+    return 0 if ($f->{function} // '') =~ /\A<?(?:std|alloc|core|__rustc|test)::/;
+    return 1;
+}
+
+# A stack's text: its first frames, at most $max_frames_shown; when the first frame in the person's
+# own code is further in, the frames before it are left out, all but the first two, so that it shows.
 sub stack_text {
     my ($stack, $none) = @_;
     return "    ($none)\n" unless @$stack;
+    my @shown = (0 .. $#$stack);
+    my ($own) = grep { own_frame($stack->[$_]) } @shown;
+    if (defined $own && $own >= $max_frames_shown) {
+        @shown = (0, 1, $own .. $#$stack);
+    }
     my $text = '';
-    my $i = 0;
-    for my $f (@$stack) {
-        if ($i == $max_frames_shown) { $text .= "    ...\n"; last }
-        $text .= frame_text($f, $i++);
+    my ($count, $previous) = (0, -1);
+    for my $i (@shown) {
+        if ($count == $max_frames_shown) { $text .= "    ...\n"; last }
+        $text .= sprintf("    ... (%s)\n", plural($i - $previous - 1, 'frame')) if $i != $previous + 1;
+        $text .= frame_text($stack->[$i], $i);
+        ($count, $previous) = ($count + 1, $i);
     }
     return $text;
 }
@@ -512,13 +624,15 @@ sub report_text {
         push @found, plural($r->{error_count}, 'error') if $r->{error_count};
         push @found, plural($r->{leak_count}, 'leak') . ' (' . plural($r->{leaked_bytes}, 'byte') . ')' if $r->{leak_count};
         $text .= 'qnx-mac: memcheck found ' . join(' and ', @found) . "\n";
+    } elsif ($r->{mode} eq 'leaks') {
+        $text .= "qnx-mac: memcheck found no leaks (--memcheck=leaks looks for nothing else)\n" if $r->{complete} && !defined $r->{error};
     } elsif (!defined $r->{error} || $r->{truncated}) {
         $text .= "qnx-mac: memcheck found no heap errors" . ($r->{complete} ? ' or leaks' : '')
-            . " (librcheck can't see a use after free, a plain store past a block until it is freed, or stack and global overruns)\n";
+            . " (librcheck checks the heap's calls and string and memory functions, not plain loads and stores, nor the stack or globals)\n";
     }
     my $abort = $r->{mode} eq 'abort';
     my $no_error_stack = $abort
-        ? 'no stack with --memcheck=abort: ' . ($core && defined $core->{id} ? "qnx-mac core show $core->{id} has it" : 'the core file has it')
+        ? 'no stack with --memcheck=abort' . ($core && defined $core->{id} ? ": qnx-mac core show $core->{id} has it" : '')
         : 'no stack';
     my $shown = 0;
     for my $e (@{ $r->{errors} }) {
@@ -528,28 +642,34 @@ sub report_text {
         my $signal = defined $e->{signo} ? ' (' . (signal_name(128 + $e->{signo}) // "signal $e->{signo}") . ')' : '';
         my $b = $e->{block};
         my $block = defined $b->{bytes} ? sprintf(' (a %d-byte block from %s)', $b->{bytes}, $b->{allocated_by} // 'an allocator') : '';
-        $text .= "  error: $in$what$signal$block\n" . stack_text($e->{stack}, $no_error_stack);
+        $text .= printable("  error: $in$what$signal$block") . "\n" . stack_text($e->{stack}, $no_error_stack);
     }
-    $text .= sprintf("  ... and %s more\n", plural($r->{error_count} - $max_shown, 'error')) if $r->{error_count} > $max_shown;
+    $text .= sprintf("  ... and %d more %s\n", $r->{error_count} - $max_shown, $r->{error_count} - $max_shown == 1 ? 'error' : 'errors')
+        if $r->{error_count} > $max_shown;
     $shown = 0;
     for my $l (@{ $r->{leaks} }) {
         last if $shown++ == $max_shown;
-        my $leak = sprintf('  leak: %s from %s', plural($l->{bytes} // 0, 'byte'), $l->{allocated_by} // 'an allocator');
+        my $leak = printable(sprintf('  leak: %s from %s', plural($l->{bytes} // 0, 'byte'), $l->{allocated_by} // 'an allocator'));
         $text .= @{ $l->{stack} } ? "$leak\n" . stack_text($l->{stack}, '')
             : "$leak (no stack" . ($r->{stacks} ? '' : ': use --memcheck-stacks') . ")\n";
     }
-    $text .= sprintf("  ... and %s more\n", plural($r->{leak_count} - $max_shown, 'leak')) if $r->{leak_count} > $max_shown;
-    $text .= "qnx-mac: the program didn't exit normally, so librcheck didn't look for leaks\n"
-        if !$r->{complete} && !defined($r->{error}) && !$abort;
+    $text .= sprintf("  ... and %d more %s\n", $r->{leak_count} - $max_shown, $r->{leak_count} - $max_shown == 1 ? 'leak' : 'leaks')
+        if $r->{leak_count} > $max_shown;
+    $text .= sprintf("qnx-mac: memcheck left out %s that librcheck reported in its own unwinder or UBSan's runtime, not in the program\n",
+        plural($r->{internal_error_count}, 'error')) if $r->{internal_error_count};
+    $text .= "qnx-mac: $r->{incomplete_reason}\n"
+        if defined $r->{incomplete_reason} && !defined($r->{error}) && !($abort && !defined $r->{signal});
     $text .= "qnx-mac: memcheck: $r->{error}\n" if defined $r->{error};
     $text .= "qnx-mac: $r->{unparsed_events} of librcheck's events weren't understood, and were left out\n" if $r->{unparsed_events};
+    $text .= "qnx-mac: hint: $r->{warning}\n" if defined $r->{warning};
     return $text;
 }
 
 # ------------------------------------------------------------------------------------- standard error
 
 # The exact lines librcheck prints on standard error (its settings at start, in every process that
-# loads it, and its notice at exit), which the run takes out of the program's standard error.
+# loads it, and its notice at exit), which the run takes out of the program's standard error, and the
+# one it prints when its unwinder fails in a signal handler (with errno's number in it).
 my $lines;
 sub librcheck_line {
     my ($line) = @_;
@@ -560,7 +680,8 @@ sub librcheck_line {
     }
     (my $bare = $line) =~ s/\r?\n\z//;
     $bare =~ s/\r\z//;
-    return $lines->{$bare} ? 1 : 0;
+    return 1 if $lines->{$bare};
+    return $bare =~ /\Aerror: rcheck, in backtrace_populate: unw_backtrace failed to generate backtraces to originating function with errno \([0-9]+\) - assuming no unwind tables and disabling backtracing\z/ ? 1 : 0;
 }
 
 # UBSan's runtime reports ("file:line:column: runtime error: message"), from the program's standard
@@ -571,7 +692,7 @@ sub new { return bless { found => [], more => 0 }, $_[0] }
 
 sub line {
     my ($self, $line) = @_;
-    return unless index($line, 'runtime error: ') >= 0;
+    return unless ($ENV{QNX_MAC_UBSAN} // '') eq '1' && index($line, 'runtime error: ') >= 0;
     (my $bare = $line) =~ s/\r?\n\z//;
     $bare =~ s/\r\z//;
     # On a terminal (a one-shot run's console) the runtime colours its reports.

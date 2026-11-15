@@ -5,6 +5,7 @@
    "exit_code" : 3,
    "memcheck" : {
       "complete" : true,
+      "ended_by_signal" : null,
       "error" : null,
       "error_count" : 1,
       "errors" : [
@@ -32,6 +33,8 @@
          }
       ],
       "events_omitted" : 0,
+      "incomplete_reason" : null,
+      "internal_error_count" : 0,
       "leak_count" : 1,
       "leaked_bytes" : 100,
       "leaks" : [
@@ -44,11 +47,13 @@
          }
       ],
       "mode" : "report",
+      "signal" : null,
       "stacks" : false,
       "status_applied" : true,
       "tool" : "librcheck",
       "truncated" : false,
-      "unparsed_events" : 0
+      "unparsed_events" : 0,
+      "warning" : null
    },
    "ok" : false,
    "output" : "src/ub.c:3:14: runtime error: signed integer overflow: 2147483647 + 1 cannot be represented in type 'int'\n\nrunning 1 test\ntest checks ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out",

@@ -186,6 +186,8 @@ pub struct RunCore {
 pub enum MemcheckMode {
     /// Every error reported, and the program let go on.
     Report,
+    /// Leaks only, with the checks of calls off, at about the program's own speed.
+    Leaks,
     /// The program stopped at the first error, with a core file.
     Abort,
 }
@@ -314,6 +316,25 @@ pub struct Memcheck {
     /// Why there is nothing, or less, to report.
     #[serde(default)]
     pub error: Option<String>,
+    /// The signal librcheck caught (a crash), the program's own, which the run's `exit_code` and
+    /// `signal` give; null without one.
+    #[serde(default)]
+    pub signal: Option<String>,
+    /// The signal QNX reported instead (`SIGABRT`), when librcheck's handler ended the program with
+    /// it after catching `signal`.
+    #[serde(default)]
+    pub ended_by_signal: Option<String>,
+    /// Errors librcheck reported in its own unwinder (libunwind) or in `UBSan`'s runtime, not the
+    /// program's: left out of `errors` and `error_count`.
+    #[serde(default)]
+    pub internal_error_count: u64,
+    /// Why `complete` is false: a crash, or an end that wasn't a normal exit.
+    #[serde(default)]
+    pub incomplete_reason: Option<String>,
+    /// A caveat on a `report` run that found no errors: a `memcpy` or `memset` the compiler inlined
+    /// (of a constant size) isn't checked unless the program is built with `-fno-builtin`.
+    #[serde(default)]
+    pub warning: Option<String>,
 }
 
 /// One of `UBSan`'s runtime reports on the program's standard error.

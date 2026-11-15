@@ -444,8 +444,11 @@ if ($memcheck_on && !defined $memcheck) {
     $memcheck = Memcheck::result(text => undef, why => $memcheck_why);
 }
 strip_core_from_log();
+# A signal librcheck caught ended the program with SIGABRT: the status is the program's own signal's.
+my $qnx_signal;
+($status, $qnx_signal) = Memcheck::signal_status($memcheck, $status) unless defined $failure;
 my $signal = !defined $failure ? signal_name($status) : undef;
-my $signal_source = !defined $signal ? undef : $core ? 'core' : 'status';
+my $signal_source = !defined $signal ? undef : defined $qnx_signal ? 'memcheck' : $core ? 'core' : 'status';
 my $program_status = $status;
 $status = Memcheck::apply_status($memcheck, $status) unless defined $failure;
 if (defined $result_mark) {
@@ -486,7 +489,7 @@ if ($json) {
     print STDERR Memcheck::report_text($memcheck, $core), $ubsan->report_text if defined $booted_at;
 } else {
     printf STDERR "qnx-mac: exit status %d%s after %.1fs\n", $program_status,
-        defined $signal ? ($core ? " ($signal)" : " (probably $signal)") : '', ($ended_at // $end) - $booted_at;
+        Memcheck::signal_text($signal, $core, $qnx_signal), ($ended_at // $end) - $booted_at;
     print STDERR CoreStore::run_report_text($core);
     print STDERR Memcheck::report_text($memcheck, $core), $ubsan->report_text;
     print STDERR "qnx-mac: exiting with $status (--memcheck-status), for memcheck's findings\n" if $memcheck && $memcheck->{status_applied};

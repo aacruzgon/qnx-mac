@@ -237,7 +237,12 @@ bug gets a case in the matching test script. Check that the case fails without t
   findings. The variables are the program's alone (assignments before the command in the persistent
   VM, `/system/bin/env` as it becomes the program in a one-shot boot); a user's `LD_PRELOAD` goes after
   `librcheck.so`, and their `--env MALLOC_...` wins. Set `MALLOC_ACTION` only for `--memcheck=abort`:
-  librcheck drops its stacks whenever it is set. The events file comes back after the program, without
+  librcheck drops its stacks whenever it is set; stacks are 20 frames deep (`MALLOC_EVENTBTDEPTH`,
+  `MALLOC_TRACEBTDEPTH`), and `--memcheck=leaks` turns `MALLOC_CKACCESS` and `MALLOC_CKALLOC` off. A
+  crash's signal that librcheck caught (code 15) is the run's status, not the `SIGABRT` its handler
+  ends the program with (`signal_source` `memcheck`); errors whose stack reaches libunwind or libubsan
+  before the program's code are librcheck's own, left out and counted (`internal_error_count`).
+  UBSan's reports are read only for a program or `--file` file that needs `libubsan.so.1`. The events file comes back after the program, without
   the per-call events, over SSH (at most 16 MB) or over the console (at most 1 MB); a missing or cut
   file is reported in `memcheck.error`, never fatal. Like a core, the file may hold the program's data
   (addresses, sizes): it is removed from QNX however the run ends and never kept on the Mac. The

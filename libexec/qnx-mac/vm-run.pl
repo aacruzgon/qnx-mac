@@ -700,11 +700,14 @@ sub trace_text {
     return $text;
 }
 
-$signal = !defined $failure ? signal_name($status) : undef;
-my $signal_source = !defined $signal ? undef : $core ? 'core' : 'status';
 # --memcheck: a run that found nothing to report, because it ended first, still says why.
 $memcheck //= Memcheck::result(text => undef, why => "the run ended before librcheck's events were read")
     if $memcheck_file ne '';
+# A signal librcheck caught ended the program with SIGABRT: the status is the program's own signal's.
+my $qnx_signal;
+($status, $qnx_signal) = Memcheck::signal_status($memcheck, $status) unless defined $failure;
+$signal = !defined $failure ? signal_name($status) : undef;
+my $signal_source = !defined $signal ? undef : defined $qnx_signal ? 'memcheck' : $core ? 'core' : 'status';
 my $program_status = $status;
 $status = Memcheck::apply_status($memcheck, $status) unless defined $failure;
 my $end = time;
@@ -742,7 +745,7 @@ if ($json) {
 } else {
     if (!$trace_system) {
         printf STDERR "qnx-mac: exit status %d%s after %.1fs\n", $program_status,
-            defined $signal ? ($core ? " ($signal)" : " (probably $signal)") : '', ($program_ended // $end) - $program_started;
+            Memcheck::signal_text($signal, $core, $qnx_signal), ($program_ended // $end) - $program_started;
     }
     print STDERR CoreStore::run_report_text($core);
     print STDERR Memcheck::report_text($memcheck, $core), $ubsan->report_text;

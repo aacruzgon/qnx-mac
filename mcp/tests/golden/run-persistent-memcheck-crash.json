@@ -1,0 +1,88 @@
+{
+   "boot_seconds" : 0,
+   "core" : null,
+   "deploy_seconds" : 0.25,
+   "exit_code" : 139,
+   "memcheck" : {
+      "complete" : false,
+      "ended_by_signal" : "SIGABRT",
+      "error" : null,
+      "error_count" : 2,
+      "errors" : [
+         {
+            "block" : {
+               "address" : "0x0",
+               "allocated_by" : null,
+               "bytes" : null
+            },
+            "code" : 15,
+            "function" : null,
+            "message" : "signal received",
+            "pid" : 4242,
+            "signal" : "SIGSEGV",
+            "stack" : [
+               {
+                  "address" : "0x2000000200",
+                  "file" : null,
+                  "function" : null,
+                  "library" : "/proc/boot/libc.so.6",
+                  "line" : null
+               },
+               {
+                  "address" : "0x3000000020",
+                  "file" : null,
+                  "function" : null,
+                  "library" : null,
+                  "line" : null
+               }
+            ],
+            "thread" : 1
+         },
+         {
+            "block" : {
+               "address" : "0x5000",
+               "allocated_by" : "malloc",
+               "bytes" : 9999
+            },
+            "code" : 10,
+            "function" : "memset",
+            "message" : "pointer points to heap but not to a user writable area",
+            "pid" : 4242,
+            "signal" : null,
+            "stack" : [
+               {
+                  "address" : "0x3000000010",
+                  "file" : null,
+                  "function" : null,
+                  "library" : null,
+                  "line" : null
+               }
+            ],
+            "thread" : 1
+         }
+      ],
+      "events_omitted" : 0,
+      "incomplete_reason" : "the program got SIGSEGV, and librcheck doesn't look for leaks then",
+      "internal_error_count" : 1,
+      "leak_count" : 0,
+      "leaked_bytes" : 0,
+      "leaks" : [],
+      "mode" : "report",
+      "signal" : "SIGSEGV",
+      "stacks" : false,
+      "status_applied" : false,
+      "tool" : "librcheck",
+      "truncated" : false,
+      "unparsed_events" : 0,
+      "warning" : null
+   },
+   "ok" : false,
+   "output" : "",
+   "run_seconds" : 0.5,
+   "signal" : "SIGSEGV",
+   "signal_source" : "memcheck",
+   "stderr" : "",
+   "stdout" : "",
+   "ubsan" : null,
+   "vm" : "persistent"
+}

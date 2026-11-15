@@ -74,7 +74,7 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac doctor [--json]` | Checks the host, LLVM, the container runtime, the installed SDP, your license, the target files and QEMU, and says how to fix anything missing. |
 | `qnx-mac setup` | Builds the tools image, installs SDP 8.0 into the `qnx-mac-sdp` volume, and copies the target files to `~/.qnx-mac/qnx800`. Run again to recopy. `--installer <file>` picks the installer, `--package <id>[,<id>...]` adds SDP packages, `--sync-only` only recopies. |
 | `qnx-mac build [--json] <args>` | Compiles and links with `qnx-clang`, or `qnx-clang++` when there is a C++ source file or `-x c++`, then reports the binary's architecture, size and libraries. `--json` gives a machine-readable result, with the compiler's output, for scripts and coding agents. To link C++ object files with no C++ source on the command line, run `qnx-clang++` directly. |
-| `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--env <NAME>=<value>` sets an environment variable for the program (see [The program's environment](#the-programs-environment)), `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, `--no-core` keeps no core file of a crash (see [Crashes and core files](#crashes-and-core-files)), `--memcheck[=report\|abort]` runs it with QNX's heap checker and reports overruns, bad frees and leaks with their source lines, with `--memcheck-stacks` and `--memcheck-status <n>` (see [Finding memory errors](#finding-memory-errors)), and `--json` prints one result object for scripts and coding agents. With `--json`, `--max-output <bytes>` (at least 256) keeps at most that many bytes of each of `output`, `stdout` and `stderr`: the first quarter and the last three quarters, with a line where the rest was left out, and `output_omitted_bytes`, `stdout_omitted_bytes` and `stderr_omitted_bytes` say how much. |
+| `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--env <NAME>=<value>` sets an environment variable for the program (see [The program's environment](#the-programs-environment)), `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, `--no-core` keeps no core file of a crash (see [Crashes and core files](#crashes-and-core-files)), `--memcheck[=report\|leaks\|abort]` runs it with QNX's heap checker and reports overruns, bad frees and leaks with their source lines, with `--memcheck-stacks` and `--memcheck-status <n>` (see [Finding memory errors](#finding-memory-errors)), and `--json` prints one result object for scripts and coding agents. With `--json`, `--max-output <bytes>` (at least 256) keeps at most that many bytes of each of `output`, `stdout` and `stderr`: the first quarter and the last three quarters, with a line where the rest was left out, and `output_omitted_bytes`, `stdout_omitted_bytes` and `stderr_omitted_bytes` say how much. |
 | `qnx-mac vm start\|stop\|status\|shell` | Runs a persistent QNX VM, so that `qnx-mac run` deploys into it in under a second instead of booting. See [The persistent VM](#the-persistent-vm). |
 | `qnx-mac vm forward add\|list\|rm` | Opens a port on the Mac's `127.0.0.1` that leads to a TCP port on QNX in the persistent VM, so that a browser or `curl` on the Mac reaches a QNX program's HTTP or WebSocket server; kept across `vm stop` and `vm start` until removed. See [Reaching a QNX program from the Mac](#reaching-a-qnx-program-from-the-mac). |
 | `qnx-mac vm serial list\|attach\|detach\|reset\|replay\|step` | Bridges a serial device plugged into the Mac (`/dev/cu.*`) to a serial port in the persistent VM (`/dev/ser2` to `/dev/ser8`), records its traffic, reboots an ESP32-style board, and plays recordings back into a port, in real time, faster or a step at a time. See [Serial devices](#serial-devices). |
@@ -652,8 +652,9 @@ registers and the stacks' addresses, but not the heap. The other options are rea
 the image started, so a later SDP's own defaults are kept. The setting is part of the persistent
 image's fingerprint: the first `vm start` after updating qnx-mac rebuilds the image.
 
-**With `--json`**, `run`'s result has `signal_source`, `core` when a core file confirms the signal and
-`status` when it is only inferred from 128 + N (null without a signal), and `core`:
+**With `--json`**, `run`'s result has `signal_source`, `core` when a core file confirms the signal,
+`status` when it is only inferred from 128 + N, `memcheck` for a crash that librcheck caught under
+`--memcheck` ([A crash under --memcheck](#a-crash-under---memcheck)), null without a signal, and `core`:
 
 ```json
 {"ok": false, "exit_code": 139, "signal": "SIGSEGV", "signal_source": "core", "vm": "persistent",
@@ -694,15 +695,15 @@ Two tools find what a crash shows too late, or never: **QNX's heap checker, libr
 ### qnx-mac run --memcheck
 
 ```text
-$ qnx-clang -g -O0 tests/memerr.c -o memerr
+$ qnx-clang -g -O0 -fno-builtin tests/memerr.c -o memerr
 $ qnx-mac run --memcheck ./memerr overflow
 memerr: overflow
 memerr: overflow: reached the end
 qnx-mac: exit status 0 after 0.3s
 qnx-mac: memcheck found 1 error
   error: in memset: pointer points to heap but not to a user writable area (a 32-byte block from malloc)
-    #0 write_past at tests/memerr.c:17
-    #1 main at tests/memerr.c:38
+    #0 write_past at tests/memerr.c:21
+    #1 main at tests/memerr.c:45
     #2 _start at /builds/workspace/QNXOS_805/build_aarch64/lib/c/startup/aarch64/crt1.S:80
 ```
 
@@ -713,42 +714,97 @@ After the program, qnx-mac brings librcheck's report back to the Mac and names e
 function and source line there with LLVM's `llvm-symbolizer` (build with `-g` to get lines). It
 works in a persistent VM and in a one-shot boot, in C, C++ and Rust, threads included.
 
+**Build with `-fno-builtin`** for a memcheck run. The compiler writes a `memcpy` or `memset` of a
+constant size as plain stores, even at `-O0`, and librcheck only sees calls: `memcpy(p, "...", 16)`
+into a 10-byte block goes unseen without the flag and is found with it. At `-O2` more is inlined
+and moved, and some overruns vanish altogether. A `report` run that finds no errors says so in a
+`hint` line (and `memcheck.warning` in `--json`); qnx-mac never changes your build flags.
+
 | It finds | It doesn't find |
 | --- | --- |
-| an overrun through `memset`, `memcpy`, `strcpy` and the other string and memory functions | a use after free, a read or a write |
-| a double free, a `free` or `realloc` of a block already freed, a free of a pointer into a block | a plain store past a block, until that block is freed, and then as a bad free at the wrong place; a store that lands in a block's slack (40 bytes for 32 asked) at all |
-| blocks nobody points to at exit (leaks), with where they were allocated given `--memcheck-stacks` | anything on the stack or in globals: it is a heap checker |
-| | `new[]` freed with `delete` or `free`: they all reach the same `malloc` |
+| an overrun through a call to `memset`, `memcpy`, `strcpy` or another string or memory function | the same through a `memcpy` or `memset` the compiler inlined (build with `-fno-builtin`) |
+| a double free, a `free` or `realloc` of a block already freed, a free of a pointer into a block | plain loads and stores: a use after free by one, or a store past a block, which is seen at best later, as an error in the `free` of the block whose header it damaged, and may never be; a store into a block's slack (40 bytes for 32 asked) never |
+| a use after free through a string or memory function (`memset` into a freed block) | anything on the stack or in globals: it is a heap checker |
+| `new[]` freed with `delete`, for a type with a destructor (as a free of a pointer into the block, and a leak) | `new[]` freed with `delete` for a type without one, or `new` with `free`: they all reach the same `malloc` |
+| blocks nobody points to at exit (leaks), with where they were allocated given `--memcheck-stacks` | a leaked block of about 500 KB or more (600,000 bytes wasn't reported, 250,000 was); a forked child's leaks (its errors are reported) |
+| a crash: the signal, with the program's line where it came ([below](#a-crash-under---memcheck)) | leaks in a program that crashed, or was killed: librcheck looks for them only at a normal exit |
 
-So a clean run doesn't prove the program free of memory errors. librcheck also changes the program:
-checking every pointer given to a memory function made an allocation-heavy loop about 1,000 times
-slower in QEMU (19 seconds for 10,000 rounds of `malloc`, `memset` and `snprintf`), and
-`--env MALLOC_CKACCESS=0` takes that check out (about 3 times slower then, but overruns through
-`memset` are no longer seen). Timing-sensitive code may behave differently.
+So a clean run doesn't prove the program free of memory errors.
+
+**What it costs.** librcheck checks each call against every block the program holds:
+`MALLOC_CKACCESS` the pointers given to string and memory functions, `MALLOC_CKALLOC` those given
+to `malloc`, `free` and `realloc`. Each call's cost grows with the number of live blocks, so a
+program that holds many becomes quadratic: in QEMU, a list of 5,000, 10,000 and 20,000 nodes took
+0.56, 3.2 and 16 seconds to build and free (0.01 s without librcheck); 1,000 `memset`s with 10,
+2,000 and 8,000 live blocks took 0.006, 0.084 and 0.49 s. A program with few live blocks pays
+less: a 6-thread C++ program using `map`, `string` and `stringstream` ran in 36 s instead of 1.5 s,
+a 96×96 matrix product no slower. Give such a run a longer `--timeout`, or use
+`--memcheck=leaks`, which turns both checks off and finds leaks at about the program's own speed (the
+20,000-node list in 0.093 s; 10,000 nodes in 0.033 s against 2.1 s with `report`). Timing-sensitive
+code may behave differently under either.
 
 - **`--memcheck`** (or `--memcheck=report`) reports every error and leak and lets the program go
-  on. **`--memcheck=abort`** stops it at the first error with `SIGABRT`, and the core file it leaves
-  (see [Crashes and core files](#crashes-and-core-files)) has the whole stack, librcheck's frames
-  included: `qnx-mac core show` gives it. librcheck gives no stack of its own in that mode.
+  on: for finding bugs. **`--memcheck=leaks`** looks for leaks only, with the checks of calls off:
+  for a long run, a program that holds many blocks, or a leak check in CI. A bad free then goes to
+  QNX's allocator, which may abort the program as it would without librcheck.
+  **`--memcheck=abort`** stops the program at the first error with `SIGABRT`, and the core file it
+  leaves (see [Crashes and core files](#crashes-and-core-files)) has the whole stack, librcheck's
+  frames included: `qnx-mac core show` gives it. librcheck gives no stack of its own in that mode.
 - **`--memcheck-stacks`** also records where each leaked block was allocated. librcheck then logs
   every allocation, which grows with the program.
 - **`--memcheck-status <n>`** makes a run that found errors or leaks, and whose program exited 0, exit
   `n` (1 to 123) instead, for CI; otherwise the exit status is the program's, as always.
+- Stacks are 20 frames deep (`MALLOC_EVENTBTDEPTH=20`, `MALLOC_TRACEBTDEPTH=20`; librcheck's own 5
+  seldom reach the program's code from a Rust allocation or a check in `free`). The text shows 8
+  frames of each; when the first frame of your own code is further in, under Rust's `std` and
+  `alloc` frames, the frames before it are left out but the first two, so that it shows.
 - Your own `--env MALLOC_...` settings win over qnx-mac's (`MALLOC_CKACCESS`, `MALLOC_CKALLOC`,
-  `MALLOC_DUMP_LEAKS`, `MALLOC_VERBOSE`, `MALLOC_FILE`, and `MALLOC_ACTION=1` for abort). Setting
-  `MALLOC_ACTION` at all, even to 0, makes librcheck leave the stacks out, and an `MALLOC_FILE` of
-  your own leaves qnx-mac nothing to report.
+  `MALLOC_DUMP_LEAKS`, `MALLOC_VERBOSE`, `MALLOC_FILE`, the two depths, and `MALLOC_ACTION=1` for
+  abort). Setting `MALLOC_ACTION` at all, even to 0, makes librcheck leave the stacks out, and an
+  `MALLOC_FILE` of your own leaves qnx-mac nothing to report.
 - librcheck's own lines on standard error (its settings at start, in every process that loads it,
-  and a line when it looks for leaks) are taken out of the program's, by exact match; a program that
-  prints exactly such a line loses it. In a one-shot run without `--json`, where standard output and
-  error share QNX's console, both are filtered.
+  a line when it looks for leaks, and, after a crash, a line that its unwinder failed and two that it
+  set the depths to 0) are taken out of the program's, by exact match; a program that prints exactly
+  such a line loses it. In a one-shot run without `--json`, where standard output and error share
+  QNX's console, both are filtered.
 - The report comes back over the run's SSH connection in the persistent VM, at most 16 MB of it,
   and over the console in a one-shot boot, at most 1 MB; librcheck's per-allocation log is left out
   on QNX first. Beyond that, the findings are those of the part that came, and the result says so.
-  A program killed at the timeout still reports the errors found until then; leaks are looked for
-  only when the program exits normally. The report is removed from QNX either way.
+  In the persistent VM, a program killed at the timeout still reports the errors found until then;
+  a one-shot run sends the report only after the program ends, so its timeout reports nothing. The
+  report is removed from QNX either way.
 
-**With `--json`**, `run`'s result has `memcheck` (null without `--memcheck`):
+#### A crash under --memcheck
+
+librcheck catches a crash's signal itself: it records it as an error (code 15, `signal received`,
+with the stack where the signal came), and its handler then ends the program with `SIGABRT`,
+without looking for leaks. qnx-mac reports the program's own signal from that error, as without
+`--memcheck`:
+
+```text
+$ qnx-mac run --memcheck ./memerr null
+memerr: null
+qnx-mac: exit status 139 (SIGSEGV, caught by librcheck, which ended the program with SIGABRT) after 0.7s
+qnx-mac: memcheck found 1 error
+  error: signal received (SIGSEGV)
+    #0 __signalstub at /builds/workspace/QNXOS_805/build_aarch64/lib/c/1/aarch64/sigstub.S:58
+    #1 main at tests/memerr.c:98
+    #2 _start at /builds/workspace/QNXOS_805/build_aarch64/lib/c/startup/aarch64/crt1.S:80
+qnx-mac: memcheck left out 53 errors that librcheck reported in its own unwinder or UBSan's runtime, not in the program
+qnx-mac: the program got SIGSEGV, and librcheck doesn't look for leaks then
+```
+
+The signal is listed first. As its handler walks the stack, librcheck checks its own unwinder
+(libunwind) too, and reports what it does with memory that isn't the heap's as errors: 53 for a
+null dereference, 81 for `raise(SIGSEGV)`. UBSan's runtime gives a few the same way. An error whose
+stack reaches libunwind or `libubsan.so.1` before the program's own code is left out of `errors`
+and `error_count`, and counted in `internal_error_count`. The core file is the `SIGABRT`'s:
+`qnx-mac core show` gives librcheck's handler on top and the program's frame where the signal came
+under it.
+
+**With `--json`**, `run`'s result has `memcheck` (null without `--memcheck`), and for a crash that
+librcheck caught, `signal` is the program's (`SIGSEGV`), `exit_code` 128 + its number and
+`signal_source` `memcheck`:
 
 ```json
 "memcheck": {"tool": "librcheck", "mode": "report", "stacks": false,
@@ -756,25 +812,31 @@ slower in QEMU (19 seconds for 10,000 rounds of `malloc`, `memset` and `snprintf
     "function": "memset", "signal": null, "pid": 7913489, "thread": 1,
     "block": {"address": "0x2103a609f0", "bytes": 32, "allocated_by": "malloc"},
     "stack": [{"address": "0x354a61109c", "function": "write_past", "file": "tests/memerr.c",
-               "line": 17, "library": null}]}],
+               "line": 21, "library": null}]}],
   "leaks": [], "error_count": 1, "leak_count": 0, "leaked_bytes": 0, "events_omitted": 0,
-  "complete": true, "truncated": false, "unparsed_events": 0, "status_applied": false, "error": null}
+  "complete": true, "truncated": false, "unparsed_events": 0, "status_applied": false, "error": null,
+  "signal": null, "ended_by_signal": null, "internal_error_count": 0, "incomplete_reason": null,
+  "warning": null}
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `errors` | At most 100: librcheck's `code` and `message`, the `function` given the bad pointer, `signal` for a signal inside librcheck, the `pid` and `thread` on QNX, the `block` (its address, the size the program asked for, the allocator; null for a block already freed), and the `stack`, innermost first, without librcheck's frames (empty with `--memcheck=abort`) |
+| `mode` | `report`, `leaks` or `abort` |
+| `errors` | At most 100, a signal first: librcheck's `code` (null for a damaged block, below) and `message`, the `function` given the bad pointer, the `signal` librcheck caught (code 15), the `pid` and `thread` on QNX, the `block` (its address, the size the program asked for, the allocator; null for a block already freed), and the `stack`, innermost first, without librcheck's frames (empty with `--memcheck=abort`). A block whose header was overwritten, which librcheck reports as a leak of no size, is an error here: `a damaged block` |
 | `leaks` | At most 100: `address`, `bytes`, `allocated_by`, `pid`, and `stack` with `--memcheck-stacks` |
 | `error_count`, `leak_count`, `leaked_bytes` | Of all of them, listed or not; `events_omitted` counts those beyond the 100 of each |
 | `stack` frames | `address`, `function`, `file` (as compiled) and `line`, and `library` for a frame in a library of QNX's (null in the program and its `--file` files) |
-| `complete` | Whether the program exited normally, so that leaks were looked for |
+| `complete` | Whether the program exited normally, so that leaks were looked for; `incomplete_reason` says why not |
+| `signal`, `ended_by_signal` | The signal librcheck caught (the program's crash), and the one QNX saw instead (`SIGABRT`), or null |
+| `internal_error_count` | Errors librcheck reported in its unwinder or UBSan's runtime, left out |
 | `truncated` | Whether the report was larger than a run brings back, so that the counts are lower bounds |
 | `status_applied` | Whether `--memcheck-status` replaced the program's 0 |
+| `warning` | For a `report` run with no errors: that a `memcpy` or `memset` the compiler inlined isn't seen without `-fno-builtin` |
 | `error` | Why there is nothing, or less, to report: no report came, it was cut, it was sent elsewhere |
 
-`qnx-mac cargo test --memcheck` checks every test binary the same way; with `--json`, each run has
-its `memcheck`, and a top-level `memcheck` adds them up ([Rust](#rust)). A test binary with findings
-fails only with `--memcheck-status`.
+`qnx-mac cargo test --memcheck` (and `--memcheck=leaks`) checks every test binary the same way; with
+`--json`, each run has its `memcheck`, and a top-level `memcheck` adds them up ([Rust](#rust)). A
+test binary with findings fails only with `--memcheck-status`.
 
 ### UBSan
 
@@ -789,7 +851,9 @@ the checks that haven't been tried with QNX's `libubsan` are refused. Two modes:
   the target files when the program needs them: in a one-shot image with the program, and in the
   persistent VM once, in `/data/qnx-mac/lib`, so that the 18 MB of `libstdc++.so.6` isn't copied on
   every run. `run --json`'s `ubsan` lists the reports (at most 100 of `{file, line, column,
-  message}`, or null).
+  message}`, or null), read only from a program or `--file` library that needs `libubsan.so.1`, so
+  that another program's `runtime error:` lines aren't taken for UBSan's. With `--memcheck` too,
+  what librcheck reports inside `libubsan` is left out ([above](#a-crash-under---memcheck)).
 - **Trap mode**, `-fsanitize-trap=all` (or `-fsanitize-trap` alone), needs no runtime: the first bug
   stops the program with `SIGTRAP`, its core is kept, and `qnx-mac core show` names the check
   (`UBSan's check that trapped: Array index out of bounds`, and `ubsan_check` in `--json`). Clang
@@ -812,7 +876,8 @@ Clang's code for this target looks elsewhere, so a Clang-built program crashes i
 (tried: [docs/design/memcheck.md](docs/design/memcheck.md#addresssanitizer)); and Homebrew's LLVM
 has no runtime for QNX. Rust's compiler refuses ASan for `aarch64-unknown-qnx` too. ThreadSanitizer
 and MemorySanitizer have no runtime for QNX at all. `--memcheck` covers heap overruns through
-memory functions, bad frees and leaks; nothing here covers a use after free or a stack overrun.
+memory functions, bad frees and leaks; nothing here covers a use after free by a plain load or
+store, or a stack overrun.
 
 ## Tracing
 

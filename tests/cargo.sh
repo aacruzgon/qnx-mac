@@ -292,6 +292,8 @@ fcargo --json build
 check "--json build: no memcheck field" no "$(grep -q '"memcheck"' "$tmp/out" && echo yes || echo no)"
 fcargo --memcheck=abort run
 check "--memcheck=abort goes to the runner" yes "$(args_have "target.aarch64-unknown-qnx.runner=[\"$root/libexec/qnx-mac/cargo-runner\", \"--memcheck=abort\", \"--\"]")"
+fcargo --memcheck=leaks test
+check "--memcheck=leaks goes to the runner" yes "$(args_have "target.aarch64-unknown-qnx.runner=[\"$root/libexec/qnx-mac/cargo-runner\", \"--memcheck=leaks\", \"--\"]")"
 for case in "--memcheck=bogus test|--memcheck takes report" "--memcheck-stacks test|--memcheck-stacks needs --memcheck" \
   "--memcheck-status 3 test|--memcheck-status needs --memcheck" "--memcheck --memcheck-status 200 test|from 1 to 123"; do
   # shellcheck disable=SC2086  # the options are words
@@ -464,6 +466,17 @@ else
     rcargo --json --memcheck --memcheck-status 7 --env QNX_MAC_CHECK_LEAK=1 test --locked --test integration
     check "on QNX: cargo test --memcheck-status 7 with leaks: the test binary fails, and cargo with its status" "7 7" \
       "$status $(json "$out/out" runs/0/exit_code)"
+    # --memcheck-stacks: each leak's stack reaches the test's own line, under Rust's allocator's frames
+    # (librcheck's 20 frames, not its default 5).
+    rcargo --json --memcheck --memcheck-stacks --env QNX_MAC_CHECK_LEAK=1 test --locked --test integration
+    leak_line="$(grep -n 'std::mem::forget' "$root/tests/rust/tests/integration.rs" | cut -d: -f1)"
+    check "on QNX: cargo test --memcheck --memcheck-stacks: the leak's stack reaches integration.rs" "0 integration.rs:$leak_line" \
+      "$status $(perl -MJSON::PP -e 'local $/; my $r = decode_json(<STDIN>); my ($f) = grep { ($_->{file} // "") =~ m{(?:\A|/)integration\.rs\z} } @{ $r->{runs}[0]{memcheck}{leaks}[0]{stack} };
+        print $f ? "integration.rs:$f->{line}" : "none"' < "$out/out")"
+    # --memcheck=leaks: the same leaks, with librcheck's checks of calls off.
+    rcargo --json --memcheck=leaks --env QNX_MAC_CHECK_LEAK=1 test --locked --test integration
+    check "on QNX: cargo test --memcheck=leaks: the three leaks" "0 3 303 leaks" \
+      "$status $(json "$out/out" memcheck/leak_count) $(json "$out/out" memcheck/leaked_bytes) $(json "$out/out" runs/0/memcheck/mode)"
   fi
 
   # A nightly with rust-src, if there is one: no RUSTC_BOOTSTRAP.

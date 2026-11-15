@@ -49,15 +49,20 @@ Usage:
                                    killed by SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL and the like
                                    leaves its core with a copy of the program in qnx-mac's core
                                    store (qnx-mac core list), and --json's core field names it
-      --memcheck[=report|abort]    Run the program with QNX's heap checker, librcheck, and report
+      --memcheck[=report|leaks|abort]
+                                   Run the program with QNX's heap checker, librcheck, and report
                                    what it found once the program ends, with stacks as file:line:
                                    overruns through string and memory functions, bad and double
                                    frees, leaks (--json's memcheck). report (the default) lets the
-                                   program go on; abort stops it at the first error, with a core
-                                   file. It can't see a use after free, a plain store past a block
-                                   until the block is freed, or stack and global overruns, and it
-                                   makes heavy use of memory functions much slower. Your own --env
-                                   MALLOC_... settings win, and your LD_PRELOAD goes after it
+                                   program go on; leaks looks for leaks only, at about the
+                                   program's own speed; abort stops it at the first error, with a
+                                   core file. It checks calls, not plain loads and stores, nor the
+                                   stack or globals; build with -fno-builtin, or a memcpy or memset
+                                   the compiler inlines goes unseen. report's checks look through
+                                   every live block on each call: a program holding many blocks
+                                   becomes far slower (give a longer --timeout, or use leaks). Your
+                                   own --env MALLOC_... settings win, and your LD_PRELOAD goes after
+                                   it
       --memcheck-stacks            With --memcheck, also record where each leaked block was
                                    allocated (librcheck then logs every allocation)
       --memcheck-status <n>        With --memcheck, exit n (1 to 123) instead of 0 when the program
@@ -241,7 +246,7 @@ Usage:
                                    run cargo: no toolchain, no rust-src, another target)
       --json                       Print one JSON result when cargo ends: the programs built,
                                    cargo's messages, and each run's and test binary's result
-      --timeout <seconds>, --env <NAME>=<value>, --file <file>, --memcheck[=report|abort],
+      --timeout <seconds>, --env <NAME>=<value>, --file <file>, --memcheck[=report|leaks|abort],
       --memcheck-stacks, --memcheck-status <n>
                                    Passed to qnx-mac run for each program cargo runs on QNX:
                                    with --memcheck-status, a test binary with findings fails
@@ -1046,10 +1051,12 @@ run_wait() {
 # The SDP's runtime libraries that a program needs on QNX and QNX's image doesn't have: those of UBSan
 # in runtime mode (qnx-clang -fsanitize=undefined links -lubsan), GCC's libubsan.so.1 and the
 # libstdc++.so.6 it needs. Sets RUNTIME_LIBS to their paths in the target files when the program or a
-# --file file needs libubsan.so.1, leaving out one the user installs with --file. Reads program and
-# files from the caller.
+# --file file needs libubsan.so.1, leaving out one the user installs with --file, and RUNTIME_UBSAN
+# to 1 then, for the helpers: only such a program's standard error has UBSan's reports. Reads program
+# and files from the caller.
 runtime_libraries() {
   RUNTIME_LIBS=()
+  RUNTIME_UBSAN=""
   local file needed=$'\n' have=$'\n' lib path
   for file in ${program:+"$program"} ${files[@]+"${files[@]}"}; do
     have+="$(basename "$file")"$'\n'
@@ -1057,6 +1064,7 @@ runtime_libraries() {
     needed+="$({ "$QNX_MAC_LLVM/bin/llvm-readelf" -d "$file" 2>/dev/null || true; } | sed -n 's/.*(NEEDED).*\[\(.*\)\]$/\1/p')"$'\n'
   done
   [[ "$needed" == *$'\n'libubsan.so.1$'\n'* ]] || return 0
+  RUNTIME_UBSAN=1
   for lib in libubsan.so.1 libstdc++.so.6; do
     [[ "$have" != *$'\n'"$lib"$'\n'* ]] || continue
     path="$QNX_MAC_SYSROOT/target/qnx/aarch64le/lib/$lib"
@@ -1076,14 +1084,19 @@ MEMCHECK_SSH_MAX=16777216
 # run the program with librcheck (LD_PRELOAD first, before the user's own, and the MALLOC_ settings,
 # each left out when the user gave it with --env, so that theirs wins), and MEMCHECK_HELPER_ENV, the
 # settings the run's helper reads (Memcheck.pm), including the exact lines librcheck prints on
-# standard error, which the helper takes out of the program's. Takes a user's LD_PRELOAD out of envs.
-# MALLOC_ACTION is set only for --memcheck=abort: librcheck leaves the stacks out of its events
-# whenever it is set, even to 0, its default. Reads memcheck, memcheck_stacks, memcheck_status and envs
-# from the caller. Usage: memcheck_setup <events file on QNX> <largest events file>
+# standard error, which the helper takes out of the program's, and whether the program uses UBSan
+# (RUNTIME_UBSAN, from runtime_libraries), with or without --memcheck. Takes a user's LD_PRELOAD out
+# of envs. MALLOC_ACTION is set only for --memcheck=abort: librcheck leaves the stacks out of its
+# events whenever it is set, even to 0, its default. Stacks are 20 frames deep, not librcheck's 5,
+# which seldom reach the program's own code from a Rust allocation or a check in free. leaks turns off
+# the checks of string and memory functions' arguments (MALLOC_CKACCESS) and of each allocation call's
+# (MALLOC_CKALLOC), which look through every live block: a program holding many runs slower for each.
+# Reads memcheck, memcheck_stacks, memcheck_status and envs from the caller.
+# Usage: memcheck_setup <events file on QNX> <largest events file>
 memcheck_setup() {
-  local file="$1" max="$2" pair name value user_preload="" have=$'\n' others=() error=""
+  local file="$1" max="$2" pair name value user_preload="" have=$'\n' others=() error="" check=1
   MEMCHECK_ENVS=()
-  MEMCHECK_HELPER_ENV=("QNX_MAC_MEMCHECK=")
+  MEMCHECK_HELPER_ENV=("QNX_MAC_MEMCHECK=" "QNX_MAC_UBSAN=${RUNTIME_UBSAN:-}")
   [[ -n "${memcheck:-}" ]] || return 0
   for pair in ${envs[@]+"${envs[@]}"}; do
     name="${pair%%=*}"
@@ -1095,8 +1108,9 @@ memcheck_setup() {
     have+="$name"$'\n'
   done
   envs=(${others[@]+"${others[@]}"})
-  local ours=("LD_PRELOAD=librcheck.so${user_preload:+:$user_preload}" "MALLOC_FILE=$file" MALLOC_CKACCESS=1
-    MALLOC_CKALLOC=1 MALLOC_DUMP_LEAKS=1 MALLOC_VERBOSE=1)
+  [[ "$memcheck" != leaks ]] || check=0
+  local ours=("LD_PRELOAD=librcheck.so${user_preload:+:$user_preload}" "MALLOC_FILE=$file" "MALLOC_CKACCESS=$check"
+    "MALLOC_CKALLOC=$check" MALLOC_DUMP_LEAKS=1 MALLOC_VERBOSE=1 MALLOC_EVENTBTDEPTH=20 MALLOC_TRACEBTDEPTH=20)
   [[ "$memcheck" != abort ]] || ours+=(MALLOC_ACTION=1)
   [[ "$memcheck_stacks" == 0 ]] || ours+=(MALLOC_START_TRACING=1)
   for pair in "${ours[@]}"; do
@@ -1104,8 +1118,9 @@ memcheck_setup() {
     MEMCHECK_ENVS+=("$pair")
   done
   # What librcheck says on standard error with MALLOC_VERBOSE=1: each setting it took, in its own
-  # words for some, then a notice when it looks for leaks at exit.
-  local lines='info: rcheck, dumping memory leaks...'
+  # words for some, then a notice when it looks for leaks at exit. When its unwinder fails, in a signal
+  # handler, it says so (Memcheck.pm matches that line) and that it set both depths to 0.
+  local lines=$'info: rcheck, dumping memory leaks...\nMALLOC_TRACEBTDEPTH=0\nMALLOC_EVENTBTDEPTH=0'
   for pair in ${MEMCHECK_ENVS[@]+"${MEMCHECK_ENVS[@]}"} ${envs[@]+"${envs[@]}"}; do
     name="${pair%%=*}"
     value="${pair#*=}"
@@ -1121,7 +1136,8 @@ memcheck_setup() {
   done
   MEMCHECK_HELPER_ENV=("QNX_MAC_MEMCHECK=$memcheck" "QNX_MAC_MEMCHECK_STACKS=$memcheck_stacks"
     "QNX_MAC_MEMCHECK_STATUS=$memcheck_status" "QNX_MAC_MEMCHECK_LINES=$lines" "QNX_MAC_MEMCHECK_MAX=$max"
-    "QNX_MAC_MEMCHECK_ERROR=$error" "QNX_MAC_MEMCHECK_QNX_FILE=$file" "QNX_MAC_SYSROOT=$QNX_MAC_SYSROOT")
+    "QNX_MAC_MEMCHECK_ERROR=$error" "QNX_MAC_MEMCHECK_QNX_FILE=$file" "QNX_MAC_SYSROOT=$QNX_MAC_SYSROOT"
+    "QNX_MAC_UBSAN=${RUNTIME_UBSAN:-}")
 }
 
 run_program() {
@@ -1151,7 +1167,7 @@ run_program() {
       --file) [[ $# -ge 2 ]] || run_fail "--file needs a file"; files+=("${2/#-/./-}"); shift ;;
       --env) [[ $# -ge 2 ]] || run_fail "--env needs NAME=VALUE"; envs+=("$2"); shift ;;
       --memcheck) memcheck=report ;;
-      --memcheck=report | --memcheck=abort) memcheck="${1#--memcheck=}" ;;
+      --memcheck=report | --memcheck=leaks | --memcheck=abort) memcheck="${1#--memcheck=}" ;;
       --memcheck=*) memcheck_bad="${memcheck_bad:-$1}" ;;
       --memcheck-stacks) memcheck_stacks=1 ;;
       --memcheck-status)
@@ -1165,7 +1181,7 @@ run_program() {
     shift
   done
   [[ -z "$unknown" ]] || run_fail "unknown run option: $unknown"
-  [[ -z "$memcheck_bad" ]] || run_fail "$memcheck_bad: --memcheck takes report (the default: report every error and let the program go on) or abort (stop at the first, with a core file)"
+  [[ -z "$memcheck_bad" ]] || run_fail "$memcheck_bad: --memcheck takes report (the default: report every error and let the program go on), leaks (look for leaks only, at about the program's own speed) or abort (stop at the first error, with a core file)"
   if [[ -z "$memcheck" ]]; then
     [[ "$memcheck_stacks" == 0 ]] || run_fail "--memcheck-stacks needs --memcheck"
     [[ -z "$memcheck_status" ]] || run_fail "--memcheck-status needs --memcheck"
@@ -3966,8 +3982,8 @@ cargo_command() {
         max_output="$2"; shift ;;
       # Passed to qnx-mac run for each program, as qnx-mac run takes them; checked here so that a
       # mistake is said before cargo builds anything.
-      --memcheck | --memcheck=report | --memcheck=abort) memcheck="$1"; runner_args+=("$1") ;;
-      --memcheck=*) cargo_fail "$1: --memcheck takes report (the default: report every error and let the program go on) or abort (stop at the first, with a core file)" ;;
+      --memcheck | --memcheck=report | --memcheck=leaks | --memcheck=abort) memcheck="$1"; runner_args+=("$1") ;;
+      --memcheck=*) cargo_fail "$1: --memcheck takes report (the default: report every error and let the program go on), leaks (look for leaks only, at about the program's own speed) or abort (stop at the first error, with a core file)" ;;
       --memcheck-stacks) runner_args+=("$1") ;;
       --memcheck-status)
         [[ $# -ge 2 && "$2" =~ ^[1-9][0-9]{0,2}$ ]] && [[ "$2" -le 123 ]] ||
