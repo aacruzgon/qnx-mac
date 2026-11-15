@@ -180,6 +180,155 @@ pub struct RunCore {
     pub skipped: Option<String>,
 }
 
+/// How `qnx-mac run --memcheck` ran the program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum MemcheckMode {
+    /// Every error reported, and the program let go on.
+    Report,
+    /// The program stopped at the first error, with a core file.
+    Abort,
+}
+
+/// The heap checker `qnx-mac run --memcheck` uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum MemcheckTool {
+    /// QNX's librcheck.
+    Librcheck,
+}
+
+/// A frame of a stack librcheck recorded, symbolised on the Mac.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemcheckFrame {
+    /// The address on QNX, in hex.
+    pub address: String,
+    /// The function, or null when the file has no symbols for it.
+    #[serde(default)]
+    pub function: Option<String>,
+    /// The source file, as it was compiled, or null without debug information.
+    #[serde(default)]
+    pub file: Option<String>,
+    /// The line in it.
+    #[serde(default)]
+    pub line: Option<u32>,
+    /// The library on QNX the frame is in; null in the program and its `--file` files.
+    #[serde(default)]
+    pub library: Option<String>,
+}
+
+/// A heap block an error or a leak is about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemcheckBlock {
+    /// Its address on QNX, in hex.
+    #[serde(default)]
+    pub address: Option<String>,
+    /// The size the program asked for; null when the block was already freed.
+    #[serde(default)]
+    pub bytes: Option<u64>,
+    /// The function that allocated it (`malloc`, `calloc`, `realloc`).
+    #[serde(default)]
+    pub allocated_by: Option<String>,
+}
+
+/// An error librcheck reported.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemcheckError {
+    /// librcheck's error number.
+    #[serde(default)]
+    pub code: Option<u32>,
+    /// librcheck's own words for it.
+    #[serde(default)]
+    pub message: Option<String>,
+    /// The function whose argument was wrong (`memset`, `free`, `realloc`).
+    #[serde(default)]
+    pub function: Option<String>,
+    /// The signal, for an error that is a signal inside librcheck.
+    #[serde(default)]
+    pub signal: Option<String>,
+    /// The process on QNX.
+    #[serde(default)]
+    pub pid: Option<u32>,
+    /// The thread, as QNX numbers them (1 is the first).
+    #[serde(default)]
+    pub thread: Option<u32>,
+    /// The block.
+    pub block: MemcheckBlock,
+    /// Where it happened, innermost first, without librcheck's own frames; empty with
+    /// `--memcheck=abort`, whose core file has the whole stack.
+    pub stack: Vec<MemcheckFrame>,
+}
+
+/// A block nobody pointed to when the program exited.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemcheckLeak {
+    /// Its address on QNX, in hex.
+    #[serde(default)]
+    pub address: Option<String>,
+    /// The size the program asked for.
+    #[serde(default)]
+    pub bytes: Option<u64>,
+    /// The function that allocated it.
+    #[serde(default)]
+    pub allocated_by: Option<String>,
+    /// The process on QNX.
+    #[serde(default)]
+    pub pid: Option<u32>,
+    /// Where it was allocated, with `--memcheck-stacks`; otherwise empty.
+    pub stack: Vec<MemcheckFrame>,
+}
+
+/// What `qnx-mac run --memcheck` found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "qnx-mac's JSON, read as it is: four independent facts, not states of one thing"
+)]
+pub struct Memcheck {
+    /// The checker.
+    pub tool: MemcheckTool,
+    /// How the program ran.
+    pub mode: MemcheckMode,
+    /// Whether leaks have allocation stacks (`--memcheck-stacks`).
+    pub stacks: bool,
+    /// The errors, at most 100.
+    pub errors: Vec<MemcheckError>,
+    /// The leaks, at most 100.
+    pub leaks: Vec<MemcheckLeak>,
+    /// All the errors, listed or not.
+    pub error_count: u64,
+    /// All the leaks.
+    pub leak_count: u64,
+    /// The bytes the leaks hold.
+    pub leaked_bytes: u64,
+    /// Errors and leaks beyond the 100 of each listed.
+    pub events_omitted: u64,
+    /// Whether the program exited normally, so that librcheck looked for leaks.
+    pub complete: bool,
+    /// Whether librcheck's events were larger than a run brings back, so the counts are lower bounds.
+    pub truncated: bool,
+    /// Events qnx-mac didn't understand, left out.
+    pub unparsed_events: u64,
+    /// Whether `--memcheck-status` replaced the program's 0 with its status.
+    pub status_applied: bool,
+    /// Why there is nothing, or less, to report.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// One of `UBSan`'s runtime reports on the program's standard error.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UbsanReport {
+    /// The source file, as it was compiled.
+    pub file: String,
+    /// The line.
+    pub line: u32,
+    /// The column.
+    pub column: u32,
+    /// What was undefined.
+    pub message: String,
+}
+
 /// `qnx-mac run --json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RunReport {
@@ -197,6 +346,12 @@ pub struct RunReport {
     /// The core file the crash left, or null.
     #[serde(default)]
     pub core: Option<RunCore>,
+    /// What `--memcheck` found; null without it.
+    #[serde(default)]
+    pub memcheck: Option<Box<Memcheck>>,
+    /// `UBSan`'s runtime reports, at most 100; null when there were none.
+    #[serde(default)]
+    pub ubsan: Option<Vec<UbsanReport>>,
     /// `one-shot` or `persistent`; absent when qnx-mac stopped before choosing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vm: Option<RunVm>,

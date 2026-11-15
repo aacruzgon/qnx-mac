@@ -4,6 +4,7 @@
    "deploy_seconds" : 0.25,
    "error" : "interrupted by SIGHUP",
    "exit_code" : 129,
+   "memcheck" : null,
    "ok" : false,
    "output" : "waiting",
    "run_seconds" : 0.5,
@@ -11,5 +12,6 @@
    "signal_source" : null,
    "stderr" : "",
    "stdout" : "waiting",
+   "ubsan" : null,
    "vm" : "persistent"
 }

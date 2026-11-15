@@ -4,6 +4,7 @@
    "deploy_seconds" : 0.25,
    "error" : "tracelogger is already running in the VM (only one trace can be recorded at a time)",
    "exit_code" : 126,
+   "memcheck" : null,
    "ok" : false,
    "output" : "",
    "run_seconds" : null,
@@ -12,5 +13,6 @@
    "stderr" : "",
    "stdout" : "",
    "trace" : null,
+   "ubsan" : null,
    "vm" : "persistent"
 }

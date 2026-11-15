@@ -571,9 +571,11 @@ sub new { return bless { found => [], more => 0 }, $_[0] }
 
 sub line {
     my ($self, $line) = @_;
-    return unless index($line, ': runtime error: ') >= 0;
+    return unless index($line, 'runtime error: ') >= 0;
     (my $bare = $line) =~ s/\r?\n\z//;
     $bare =~ s/\r\z//;
+    # On a terminal (a one-shot run's console) the runtime colours its reports.
+    $bare =~ s/\e\[[0-9;]*m//g;
     my ($file, $number, $column, $message) = $bare =~ /\A(.+?):(\d+):(\d+): runtime error: (.*)\z/s or return;
     if (@{ $self->{found} } >= $Memcheck::max_listed) { $self->{more}++; return }
     push @{ $self->{found} }, { file => $file, line => $number + 0, column => $column + 0, message => $message };

@@ -21,6 +21,12 @@
 #   A core is kept only if it is an ELF core file of at most the size announced; the program can
 #   print the markers too (it can read the run's script), so they are checked, not trusted. The core's
 #   lines are then taken out of the log, which only its owner can read.
+#   With --memcheck (QNX_MAC_MEMCHECK, and the rest of Memcheck.pm's settings), librcheck's events
+#   come before the core, the same way, between "<token> memcheck <filtered bytes> <gzipped bytes>"
+#   and "<token> memcheck-end", or "<token> memcheck-none" when there were none (Memcheck.pm's
+#   oneshot_script); librcheck's own lines are taken out of the program's output, and
+#   --memcheck-status's status replaces a 0 when there are findings. UBSan's runtime reports become
+#   the result's ubsan.
 # Exit status: the program's, or 124 on timeout, or 125 if QEMU stopped before the program finished,
 # or 130, 143 or 129 if interrupted by SIGINT, SIGTERM or SIGHUP (qnx-mac then stops QEMU), or 141
 # if standard output was closed (its reader gone: the run stops at the first write that fails, or
@@ -34,6 +40,7 @@ use File::Basename ();
 use lib File::Basename::dirname(__FILE__);
 use RunResult qw(json_string signal_name);
 use CoreStore ();
+use Memcheck ();
 use File::Temp ();
 use MIME::Base64 ();
 use IO::Uncompress::Gunzip ();
@@ -65,6 +72,10 @@ $start //= $begin;
 my ($booted_at, $status, $failure);
 # The program's status once the script says it ended, the core being received, and the result.
 my ($ended_status, $ended_at, $receiving, $core);
+# --memcheck: librcheck's events being received ({ bytes, gzipped, base64 }), and the result.
+my $memcheck_on = Memcheck::enabled();
+my ($events, $memcheck, $memcheck_why);
+my $ubsan = Memcheck::Ubsan->new;
 my $transfer_seconds = 120;
 my @recent;
 # The program's lines, each followed by \n in its files; the last \n is left out of the result.
@@ -75,6 +86,10 @@ if ($json) {
 }
 sub program_line {
     my ($stream, $line) = @_;
+    # Without --json, standard error shares the console with standard output, so librcheck's own
+    # lines are looked for in both.
+    return if $memcheck_on && ($stream eq 'stderr' || !$json) && Memcheck::librcheck_line($line);
+    $ubsan->line($line) if $stream eq 'stderr' || !$json;
     if ($spool) {
         $spool->add($stream, "$line\n");
     } elsif ($stream eq 'stdout') {
@@ -101,6 +116,42 @@ sub handle_line {
         push @recent, $line;
         shift @recent if @recent > 30;
         return;
+    }
+    if ($events) {
+        # The events' own lines, as for a core below.
+        if ($line =~ m{\A:([A-Za-z0-9+/=]*)\r*\z}) {
+            $events->{base64} .= $1 unless $events->{discard};
+            if (length($events->{base64}) > 2 * $events->{gzipped} + 1024) {
+                $events->{discard} = 1;
+                $events->{base64} = '';
+                $memcheck_why = "librcheck's events arrived damaged over the console";
+            }
+            return;
+        }
+        if (index($line, "$token memcheck-end") >= 0) {
+            events_received();
+            return;
+        }
+    }
+    if ($memcheck_on && !$events && !$receiving && defined $ended_at && !defined $memcheck && !defined $memcheck_why) {
+        if ((my $c = index($line, "$token memcheck ")) >= 0) {
+            my ($bytes, $gzipped) = substr($line, $c + length("$token memcheck ")) =~ /\A(\d{1,12})\s+(\d{1,12})\s*\z/;
+            if (defined $gzipped && $gzipped <= 2 * Memcheck::settings()->{max} + 65536) {
+                $events = { bytes => $bytes, gzipped => $gzipped, base64 => '' };
+            } else {
+                $events = { discard => 1, gzipped => 0, base64 => '' };
+                $memcheck_why = "librcheck's events were larger than the console may bring";
+            }
+            return;
+        }
+        if (index($line, "$token memcheck-none") >= 0) {
+            $memcheck_why = 'librcheck wrote no events: the program ended before librcheck started';
+            return;
+        }
+        if (index($line, "$token memcheck-failed") >= 0) {
+            $memcheck_why = "QNX couldn't compress librcheck's events for the console";
+            return;
+        }
     }
     if ($receiving) {
         # The core's own lines; anything else is handled as it would be without a core under way.
@@ -159,6 +210,34 @@ sub handle_line {
         return;
     }
     program_line('stdout', $line);
+}
+
+# The events have all arrived: they are uncompressed and read. A program can print the markers too, so
+# what arrived is checked: gzip data of the size announced, at most the cap once uncompressed.
+sub events_received {
+    my $e = $events;
+    $events = undef;
+    return if $e->{discard};
+    my $gzipped = MIME::Base64::decode_base64($e->{base64});
+    if (length $gzipped != $e->{gzipped}) {
+        $memcheck_why = "librcheck's events arrived damaged over the console (" . length($gzipped) . " of $e->{gzipped} bytes)";
+        return;
+    }
+    my $text = '';
+    my $z = IO::Uncompress::Gunzip->new(\$gzipped);
+    my $max = Memcheck::settings()->{max};
+    if ($z) {
+        my $chunk;
+        while ((my $n = $z->read($chunk, 65536)) > 0) {
+            $text .= $chunk;
+            last if length $text > $max;
+        }
+    }
+    if (!$z || $z->error || length $text > $max) {
+        $memcheck_why = "librcheck's events arrived damaged over the console";
+        return;
+    }
+    $memcheck = Memcheck::result(text => $text, bytes => $e->{bytes});
 }
 
 # Why the run's script didn't send a core it found.
@@ -358,9 +437,17 @@ while (!defined $status) {
 
 # The run's script said the program's end before its core's: the transfer stopped half way.
 core_failed("its transfer over the console didn't finish");
+if ($memcheck_on && !defined $memcheck) {
+    $memcheck_why //= $events ? "librcheck's events didn't finish arriving over the console"
+        : defined $ended_at ? "librcheck's events didn't arrive over the console"
+        : "the program didn't finish, and a one-shot run's events come only after it has";
+    $memcheck = Memcheck::result(text => undef, why => $memcheck_why);
+}
 strip_core_from_log();
 my $signal = !defined $failure ? signal_name($status) : undef;
 my $signal_source = !defined $signal ? undef : $core ? 'core' : 'status';
+my $program_status = $status;
+$status = Memcheck::apply_status($memcheck, $status) unless defined $failure;
 if (defined $result_mark) {
     if (open(my $mark, ">", $result_mark)) { close $mark }
 }
@@ -383,6 +470,8 @@ if ($json) {
     }
     print ',"vm":"one-shot"';
     print ',"core":' . CoreStore::run_core_json($core);
+    print ',"memcheck":' . Memcheck::to_json($memcheck);
+    print ',"ubsan":' . $ubsan->to_json;
     if (defined $failure) {
         print ',"error":' . json_string($failure);
         print ',"console_tail":' . json_string(join("\n", @recent)) unless defined $booted_at;
@@ -394,10 +483,13 @@ if ($json) {
         print STDERR "qnx-mac: last console lines:\n";
         print STDERR "  $_\n" for @recent;
     }
+    print STDERR Memcheck::report_text($memcheck, $core), $ubsan->report_text if defined $booted_at;
 } else {
-    printf STDERR "qnx-mac: exit status %d%s after %.1fs\n", $status,
+    printf STDERR "qnx-mac: exit status %d%s after %.1fs\n", $program_status,
         defined $signal ? ($core ? " ($signal)" : " (probably $signal)") : '', ($ended_at // $end) - $booted_at;
     print STDERR CoreStore::run_report_text($core);
+    print STDERR Memcheck::report_text($memcheck, $core), $ubsan->report_text;
+    print STDERR "qnx-mac: exiting with $status (--memcheck-status), for memcheck's findings\n" if $memcheck && $memcheck->{status_applied};
 }
 # A result its reader didn't take (gone before it was printed) is 141, as SIGPIPE gives, unless
 # the run was interrupted first.

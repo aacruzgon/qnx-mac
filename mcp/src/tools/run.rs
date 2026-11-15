@@ -298,6 +298,8 @@ mod tests {
             signal: None,
             signal_source: None,
             core: None,
+            memcheck: None,
+            ubsan: None,
             vm: Some(RunVm::Persistent),
             boot_seconds: Some(0.0),
             run_seconds: Some(0.1),

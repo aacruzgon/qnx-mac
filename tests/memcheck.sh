@@ -231,9 +231,10 @@ ubcheck: add
 src/ubcheck.c:19:54: runtime error: signed integer overflow: 2147483647 + 1 cannot be represented in type 'int'
 not: a runtime error: here
 /a b/c.cpp:7:3: runtime error: load of null pointer of type 'int'
+[1mt.c:22:47:[1m[31m runtime error: [1m[0m[1mshift exponent 32 is too large for 32-bit type 'int'[1m[0m
 EOF
 )"
-check "UBSan's reports" "[{\"file\":\"src/ubcheck.c\",\"line\":19,\"column\":54,\"message\":\"signed integer overflow: 2147483647 + 1 cannot be represented in type 'int'\"},{\"file\":\"/a b/c.cpp\",\"line\":7,\"column\":3,\"message\":\"load of null pointer of type 'int'\"}] 2" "$ubsan"
+check "UBSan's reports, coloured on a terminal too" "[{\"file\":\"src/ubcheck.c\",\"line\":19,\"column\":54,\"message\":\"signed integer overflow: 2147483647 + 1 cannot be represented in type 'int'\"},{\"file\":\"/a b/c.cpp\",\"line\":7,\"column\":3,\"message\":\"load of null pointer of type 'int'\"},{\"file\":\"t.c\",\"line\":22,\"column\":47,\"message\":\"shift exponent 32 is too large for 32-bit type 'int'\"}] 3" "$ubsan"
 check "UBSan's reports: none is null" "null" "$(perl -I"$root/libexec/qnx-mac" -MMemcheck -e 'print Memcheck::Ubsan->new->to_json')"
 check "UBSan's reports: at most 100 listed" "100 130" "$(perl -I"$root/libexec/qnx-mac" -MMemcheck -MJSON::PP -e 'my $u = Memcheck::Ubsan->new;
   $u->line("a.c:$_:1: runtime error: x\n") for 1 .. 130; print scalar(@{ decode_json($u->to_json) }), " ", $u->count')"

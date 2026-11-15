@@ -27,6 +27,14 @@ check() {
 # The program, built before QNX_MAC_HOME points elsewhere, since the target files are found from it.
 printf '#include <stdio.h>\nint main(void) { puts("hi"); return 0; }\n' > "$tmp/prog.c"
 "$root/bin/qnx-mac" build "$tmp/prog.c" -o "$tmp/prog" >/dev/null || exit 1
+# The same with UBSan in runtime mode, which needs libubsan.so.1, and the address librcheck's stand-in
+# (FAKE_PROG=rcheck:*, below) reports an error at: main's call to puts, with the program at 0x1000000000.
+mkdir "$tmp/ub"
+"$root/bin/qnx-mac" build -fsanitize=undefined "$tmp/prog.c" -o "$tmp/ub/prog" >/dev/null || exit 1
+sysroot_lib="${QNX_MAC_SYSROOT:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/qnx800}/target/qnx/aarch64le/lib"
+FAKE_RCHECK_BT="$("${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/llvm-objdump" -d --no-show-raw-insn "$tmp/prog" |
+  perl -ne '$m = 1 if /<main>:/; if ($m && /^\s*([0-9a-f]+):\s+bl\s.*<puts\@plt>/) { printf "0x%x", 0x1000000000 + hex($1) + 4; exit }')"
+export FAKE_RCHECK_BT
 
 mkdir "$tmp/bin"
 cat > "$tmp/bin/docker" <<'EOF'
@@ -98,7 +106,8 @@ if [[ "$FAKE_QEMU" == exit:* || "$FAKE_QEMU" == unterminated || "$FAKE_QEMU" == 
     printf 'booting\r\n%s start\r\nabc%s err E\r\ndef%s exit 0\r\n' "$token" "$token" "$token" > "$console"
   elif [[ "$FAKE_QEMU" == script ]]; then
     sed -e "s#'/system/qnx-mac/prog'#'$FAKE_DIR/fake-prog'#" -e "s#/tmp/.qnx-mac-#$FAKE_DIR/oneshot-#g" \
-      -e "s#/data/var/dumper#$FAKE_DIR/dumper#g" "$QNX_MAC_HOME/vm/payload/.qnx-mac-run" > "$FAKE_DIR/oneshot-run"
+      -e "s#/data/var/dumper#$FAKE_DIR/dumper#g" -e "s#/system/bin/env #/usr/bin/env #g" \
+      "$QNX_MAC_HOME/vm/payload/.qnx-mac-run" > "$FAKE_DIR/oneshot-run"
     { printf 'booting\r\n%s start\r\n' "$token"; /bin/sh "$FAKE_DIR/oneshot-run" 2>&1; printf '%s exit %s\n' "$token" "$?"; } |
       sed 's/$/\r/' > "$FAKE_DIR/oneshot-console"
     # FAKE_CONSOLE_NOISE: other lines reach the console during the core's transfer, as from a child
@@ -166,6 +175,7 @@ case "$remote" in
 esac
 remote="${remote//\/tmp\/qnx-mac-/$FAKE_DIR/remote/qnx-mac-}"
 remote="${remote//\/data\/var\/dumper/$FAKE_DIR/dumper}"
+remote="${remote//\/data\/qnx-mac/$FAKE_DIR/data/qnx-mac}"
 remote="${remote//\/dev\/shmem\//$FAKE_DIR/shmem/}"
 # FAKE_CORE_VANISH=<file>: that core in dumper's directory is taken (by a run, say) just before this
 # command claims it. FAKE_CORE_COPY_SLEEP=<s>: a run's copy of its core takes that long, once claimed.
@@ -215,11 +225,18 @@ if [[ "$refused" -lt "${FAKE_SSH_REFUSE:-0}" ]]; then
   echo "kex_exchange_identification: read: Connection reset by peer" >&2
   exit 255
 fi
-src="${files[0]}"
-dest="${files[1]#*:}"
+dest="${files[${#files[@]} - 1]#*:}"
 dest="${dest/#\/tmp\/qnx-mac-/$FAKE_DIR/remote/qnx-mac-}"
+dest="${dest/#\/data\/qnx-mac/$FAKE_DIR/data/qnx-mac}"
+unset 'files[${#files[@]}-1]'
+# Several files go into a directory that exists; one directory makes a new one.
+if [[ ${#files[@]} -gt 1 ]]; then
+  [[ -d "$dest" ]] || { echo "scp: $dest: No such file or directory" >&2; exit 1; }
+  cp "${files[@]}" "$dest"
+  exit 0
+fi
 mkdir -p "$(dirname "$dest")"
-cp -R "$src" "$dest"
+cp -R "${files[0]}" "$dest"
 if [[ -f "$dest/prog" ]]; then cp "$FAKE_DIR/fake-prog" "$dest/prog"; chmod 755 "$dest/prog"; fi
 EOF
 cat > "$tmp/fake-prog" <<'EOF'
@@ -245,6 +262,44 @@ case "${FAKE_PROG:-exit:0}" in
     { printf '\177ELF\002\001\001'; head -c 9 /dev/zero; printf '\004\000'; echo "core of $$"; head -c "${FAKE_CORE_BYTES:-2000}" /dev/urandom; } \
       > "$FAKE_DIR/dumper/prog-$$.core"
     cp "$FAKE_DIR/dumper/prog-$$.core" "$FAKE_DIR/last-core"; echo "crashing"; exit 139 ;;
+  # As a program run with librcheck would be (qnx-mac run --memcheck): librcheck's lines on standard
+  # error for the settings it got, its events in MALLOC_FILE, and the variables recorded for the test.
+  # rcheck:errors finds an overrun (at FAKE_RCHECK_BT, an address in the program) and a leak; clean
+  # finds nothing; none writes no events; big writes FAKE_RCHECK_LEAKS leaks; killed writes an error
+  # and hangs; ubsan also prints UBSan's reports; exit5 finds the errors and exits 5.
+  rcheck:*) perl -e 'print "$_=$ENV{$_}\n" for sort grep { /\A(?:LD_PRELOAD|MALLOC_[A-Z_]+)\z/ } keys %ENV' > "$FAKE_DIR/rcheck-env"
+    mode="${FAKE_PROG#rcheck:}"
+    # The events file's name as QNX gives it, before the fakes put it in $FAKE_DIR.
+    qnx_file="$(printf '%s' "${MALLOC_FILE:-}" | sed -e "s#^$FAKE_DIR/oneshot-#/tmp/.qnx-mac-#" -e "s#^$FAKE_DIR/remote/#/tmp/#")"
+    if [[ -n "${MALLOC_VERBOSE:-}" ]]; then
+      { echo "MALLOC_VERBOSE=$MALLOC_VERBOSE"; echo "MALLOC_EVENTFILE=\"$qnx_file\""; echo "MALLOC_TRACEFILE=\"$qnx_file\""
+        [[ -z "${MALLOC_ACTION:-}" ]] || { echo "MALLOC_WARN=$MALLOC_ACTION"; echo "MALLOC_FATAL=$MALLOC_ACTION"; }
+        [[ -z "${MALLOC_START_TRACING:-}" ]] || echo "MALLOC_TRACING=$MALLOC_START_TRACING"
+        echo "MALLOC_DUMP_LEAKS=$MALLOC_DUMP_LEAKS"; echo "MALLOC_CKALLOC=$MALLOC_CKALLOC"; echo "MALLOC_CKACCESS=$MALLOC_CKACCESS"; } >&2
+    fi
+    echo "the program's own output"
+    echo "MALLOC_VERBOSE=12" >&2
+    echo "the program's own error" >&2
+    [[ "$mode" != ubsan ]] || echo "src/ub.c:3:14: runtime error: signed integer overflow: 2147483647 + 1 cannot be represented in type 'int'" >&2
+    if [[ "$mode" != none && -n "${MALLOC_FILE:-}" ]]; then
+      { echo "APPSTREAM={ver=1.0,pid=$$,app=M}"
+        echo "EV={1,1,1,0x10,LIB,$$,type=load,lib={file=\"$(dirname "$0")/prog\",text=0x1000000000,sz=65536}}"; echo E
+        echo "EV={2,1,1,0x11,ALLOC,$$,loc={fn=malloc,bt={0x1000000010}},ptr={0x5000,usz=32,sz=40}}"; echo E
+        if [[ "$mode" != clean ]]; then
+          echo "EV={3,1,1,0x12,ERR,$$,merrno=10,merrstr=\"pointer points to heap but not to a user writable area\",loc={fn=memset,fnid=0xc,bt={$FAKE_RCHECK_BT}},dh={uptr=0x5000,fn=malloc,sz=40,usz=32,flag={use}}}"; echo E
+        fi
+      } > "$MALLOC_FILE"
+      if [[ "$mode" == killed ]]; then echo "$$" > "$FAKE_DIR/fake-prog-pid"; sleep 120; fi
+      [[ "$mode" == clean ]] || echo "EV={4,1,1,0x13,LEAK,$$,dh={uptr=0x6000,fn=malloc,sz=104,usz=100,flag={use}}}" >> "$MALLOC_FILE"
+      if [[ "$mode" == big ]]; then
+        perl -e 'for (1 .. $ARGV[0]) { print "EV={9$_,1,1,0x13,LEAK,$ARGV[1],dh={uptr=0x6000,fn=malloc,sz=104,usz=100,flag={use}}}\nE\n" }' \
+          "$FAKE_RCHECK_LEAKS" "$$" >> "$MALLOC_FILE"
+      fi
+      echo "ENDAPPSTREAM={ver=1.0,pid=$$,app=M}" >> "$MALLOC_FILE"
+    fi
+    [[ -z "${MALLOC_VERBOSE:-}" ]] || echo "info: rcheck, dumping memory leaks..." >&2
+    [[ "$mode" != exit5 ]] || exit 5
+    exit 0 ;;
   # A program that prints the run's core markers itself (it can read the run's script, which holds the
   # token), then exits 0: with a file that isn't a core, or with more bytes than the console brings.
   spoof:*) token="$(sed -n 's/^echo "\(qnx-mac-[0-9a-f]*\) ended .*/\1/p' "$FAKE_DIR/oneshot-run" | head -1)"
@@ -646,6 +701,111 @@ check "--env without a name: says so" "--env =x has no name before the =" "$(run
 run --json --env
 check "--env without a value: refused" "126 --env needs NAME=VALUE" "$status $(json_field error)"
 check "a refused --env builds no image" "" "$(cat "$tmp/docker-args" 2>/dev/null)"
+
+# --memcheck in a one-shot run: the program, and only it, gets librcheck's variables (the run's script
+# runs here, with the fake standing in for a program under librcheck); its events come back over the
+# console and are reported; librcheck's lines are taken out of its standard error, and nothing else.
+# A field of the result's memcheck object: a Perl expression on $m, single-quoted where it is given
+# (shellcheck's SC2016 is disabled at each use). Usage: mc <expression>
+mc() {
+  perl -MJSON::PP -e 'local $/; my $m = JSON::PP->new->utf8->decode(<STDIN>)->{memcheck}; my $v = eval $ARGV[0];
+    print JSON::PP::is_bool($v) ? ($v ? "true" : "false") : $v // "null"' "$1" < "$tmp/out" 2>&1
+}
+rcheck_env() { tr '\n' ' ' < "$tmp/rcheck-env" 2>/dev/null | sed 's/ $//'; }
+events="$tmp/oneshot-memcheck.events"
+oneshot_env="LD_PRELOAD=librcheck.so MALLOC_CKACCESS=1 MALLOC_CKALLOC=1 MALLOC_DUMP_LEAKS=1 MALLOC_FILE=$events MALLOC_VERBOSE=1"
+rm -f "$tmp/rcheck-env"
+FAKE_QEMU=script FAKE_PROG=rcheck:errors run --json --memcheck "$tmp/prog"
+check "one-shot --memcheck: the program's status" "0 true" "$status $(json_field ok)"
+check "one-shot --memcheck: librcheck's variables" "$oneshot_env" "$(rcheck_env)"
+check "one-shot --memcheck: the variables are set as the program starts, not for the shell" "0 1" \
+  "$(grep -c 'export.*LD_PRELOAD' "$home/vm/payload/.qnx-mac-run") $(grep -c "^( ( exec /bin/sh -c '.*' sh /system/bin/env 'LD_PRELOAD=librcheck.so' 'MALLOC_FILE=/tmp/.qnx-mac-memcheck.events' " "$home/vm/payload/.qnx-mac-run")"
+# shellcheck disable=SC2016  # a Perl expression
+check "one-shot --memcheck: the findings" "1 1 100 memset main report" \
+  "$(mc '"$m->{error_count} $m->{leak_count} $m->{leaked_bytes} $m->{errors}[0]{function} $m->{errors}[0]{stack}[0]{function} $m->{mode}"')"
+# shellcheck disable=SC2016  # a Perl expression
+check "one-shot --memcheck: librcheck's per-call events aren't findings, all events understood" "0 true" "$(mc '$m->{unparsed_events} . " " . ($m->{complete} ? "true" : "false")')"
+check "one-shot --memcheck: librcheck's lines are taken out of stderr, and only they" "$(printf 'MALLOC_VERBOSE=12\nthe program'"'"'s own error')" "$(json_field stderr)"
+check "one-shot --memcheck: stdout is the program's" "the program's own output" "$(json_field stdout)"
+check "one-shot --memcheck: the events file is gone from QNX" "" "$(ls "$events"* 2>/dev/null)"
+check "one-shot --memcheck: no UBSan reports" null "$(json_field ubsan)"
+FAKE_QEMU=script FAKE_PROG=rcheck:errors run --memcheck "$tmp/prog"
+check "one-shot plain --memcheck: the summary after the status line" \
+  "$(printf '%s\n' 'qnx-mac: memcheck found 1 error and 1 leak (100 bytes)' '  error: in memset: pointer points to heap but not to a user writable area (a 32-byte block from malloc)' '    #0 main')" \
+  "$(sed -n '/^qnx-mac: exit status 0 after/,$p' "$tmp/err" | sed -n '2,4p')"
+check "one-shot plain --memcheck: librcheck's lines are out of the console's output" "0 1 1" \
+  "$(grep -cE '^(MALLOC_(VERBOSE=1|EVENTFILE=.*|DUMP_LEAKS=1)|info: rcheck, dumping memory leaks\.\.\.)$' "$tmp/out") $(grep -c '^MALLOC_VERBOSE=12$' "$tmp/out") $(grep -c "^the program's own error$" "$tmp/out")"
+# --memcheck-status: a status for findings when the program exited 0, and only then.
+FAKE_QEMU=script FAKE_PROG=rcheck:errors run --json --memcheck --memcheck-status 3 "$tmp/prog"
+# shellcheck disable=SC2016  # a Perl expression
+check "one-shot --memcheck-status 3, with findings: 3" "3 3 false true" "$status $(json_field exit_code) $(json_field ok) $(mc '$m->{status_applied}')"
+FAKE_QEMU=script FAKE_PROG=rcheck:clean run --json --memcheck --memcheck-status 3 "$tmp/prog"
+# shellcheck disable=SC2016  # a Perl expression
+check "one-shot --memcheck-status 3, nothing found: 0" "0 0 0 false" "$status $(mc '"$m->{error_count} $m->{leak_count}"') $(mc '$m->{status_applied}')"
+FAKE_QEMU=script FAKE_PROG=rcheck:exit5 run --json --memcheck --memcheck-status 3 "$tmp/prog"
+# shellcheck disable=SC2016  # a Perl expression
+check "one-shot --memcheck-status 3, the program exited 5: 5" "5 false" "$status $(mc '$m->{status_applied}')"
+FAKE_QEMU=script FAKE_PROG=rcheck:errors run --memcheck --memcheck-status 3 "$tmp/prog"
+check "one-shot plain --memcheck-status: the status line is the program's, then says why 3" "3 1 1" \
+  "$status $(grep -c '^qnx-mac: exit status 0 after' "$tmp/err") $(grep -c "^qnx-mac: exiting with 3 (--memcheck-status), for memcheck's findings$" "$tmp/err")"
+# A user's own LD_PRELOAD goes after librcheck's, and their MALLOC_ settings win, their lines filtered too.
+FAKE_QEMU=script FAKE_PROG=rcheck:errors run --json --memcheck --env LD_PRELOAD=libmine.so --env MALLOC_CKACCESS=0 --env OTHER=x "$tmp/prog"
+check "one-shot --memcheck --env: LD_PRELOAD after librcheck, the user's MALLOC_CKACCESS" \
+  "LD_PRELOAD=librcheck.so:libmine.so MALLOC_CKACCESS=0 MALLOC_CKALLOC=1 MALLOC_DUMP_LEAKS=1 MALLOC_FILE=$events MALLOC_VERBOSE=1" "$(rcheck_env)"
+check "one-shot --memcheck --env: the user's MALLOC_CKACCESS line is librcheck's too" "$(printf 'MALLOC_VERBOSE=12\nthe program'"'"'s own error')" "$(json_field stderr)"
+check "one-shot --memcheck --env: the user's other variables are exported as before" 1 "$(grep -c "export .*OTHER='x'" "$home/vm/payload/.qnx-mac-run")"
+FAKE_QEMU=script FAKE_PROG=rcheck:errors run --json --memcheck=abort --memcheck-stacks "$tmp/prog"
+check "one-shot --memcheck=abort --memcheck-stacks: MALLOC_ACTION=1, MALLOC_START_TRACING=1" \
+  "LD_PRELOAD=librcheck.so MALLOC_ACTION=1 MALLOC_CKACCESS=1 MALLOC_CKALLOC=1 MALLOC_DUMP_LEAKS=1 MALLOC_FILE=$events MALLOC_START_TRACING=1 MALLOC_VERBOSE=1" "$(rcheck_env)"
+# shellcheck disable=SC2016  # a Perl expression
+check "one-shot --memcheck=abort --memcheck-stacks: the mode, and the lines that come with them filtered" "abort true MALLOC_VERBOSE=12" \
+  "$(mc '"$m->{mode} " . ($m->{stacks} ? "true" : "false")') $(json_field stderr | head -1)"
+FAKE_QEMU=script FAKE_PROG=rcheck:none run --json --memcheck "$tmp/prog"
+# shellcheck disable=SC2016  # a Perl expression
+check "one-shot --memcheck, no events written: said, not fatal" "0 yes" "$status $(mc '$m->{error} =~ /librcheck wrote no events/ ? "yes" : $m->{error}')"
+FAKE_QEMU=script FAKE_PROG=rcheck:errors run --json --memcheck --env MALLOC_FILE=/tmp/mine.events "$tmp/prog"
+# shellcheck disable=SC2016  # a Perl expression
+check "one-shot --memcheck --env MALLOC_FILE: said why there's nothing" "0 yes" "$status $(mc '$m->{error} =~ /--env MALLOC_FILE=\/tmp\/mine\.events sends librcheck.s events there/ ? "yes" : $m->{error}')"
+rm -f /tmp/mine.events
+# The console brings at most 1 MB of events (after the per-call ones are left out): the rest is cut,
+# and the result says so.
+FAKE_QEMU=script FAKE_PROG=rcheck:big FAKE_RCHECK_LEAKS=15000 run --json --memcheck "$tmp/prog"
+# shellcheck disable=SC2016  # a Perl expression
+check "one-shot --memcheck, 1.4 MB of events: cut at 1 MB, and said" "0 true yes yes" \
+  "$status $(mc '$m->{truncated}') $(mc '$m->{leak_count} > 10000 && $m->{leak_count} < 15000 ? "yes" : $m->{leak_count}') $(mc '$m->{error} =~ /larger than 1.0 MB/ ? "yes" : $m->{error}')"
+check "one-shot --memcheck, cut: the program's status and output are unharmed" "the program's own output" "$(json_field stdout)"
+# UBSan's reports become the result's ubsan, without --memcheck too, which then isn't in force.
+rm -f "$tmp/rcheck-env"
+FAKE_QEMU=script FAKE_PROG=rcheck:ubsan run --json "$tmp/prog"
+check "one-shot: UBSan's report" "src/ub.c 3 14 signed integer overflow: 2147483647 + 1 cannot be represented in type 'int'" \
+  "$(perl -MJSON::PP -e 'local $/; my $u = decode_json(<STDIN>)->{ubsan}[0]; print "$u->{file} $u->{line} $u->{column} $u->{message}"' < "$tmp/out")"
+check "one-shot without --memcheck: memcheck null, no librcheck" "null " "$(json_field memcheck) $(rcheck_env)"
+check "one-shot without --memcheck: stderr whole" 3 "$(json_field stderr | grep -c .)"
+FAKE_QEMU=script FAKE_PROG=rcheck:ubsan run "$tmp/prog"
+check "one-shot plain: UBSan's reports are counted" 1 "$(grep -c '^qnx-mac: UBSan reported 1 runtime error (above)$' "$tmp/err")"
+# What can't be done is refused before anything is built.
+for bad in "--memcheck=bogus|--memcheck=bogus: --memcheck takes report" "--memcheck-stacks|--memcheck-stacks needs --memcheck" \
+  "--memcheck-status 3|--memcheck-status needs --memcheck" "--memcheck --memcheck-status 124|from 1 to 123" \
+  "--memcheck --memcheck-status 0|from 1 to 123" "--memcheck --memcheck-status x|from 1 to 123" "--memcheck --memcheck-status|needs a status"; do
+  : > "$tmp/docker-args"
+  # shellcheck disable=SC2086  # the options are words
+  run --json ${bad%%|*} "$tmp/prog"
+  check "refused: ${bad%%|*}" "126 yes" "$status $(if [[ "$(json_field error)" == *"${bad#*|}"* ]]; then echo yes; else json_field error; fi)"
+done
+check "a refused --memcheck builds no image" "" "$(cat "$tmp/docker-args" 2>/dev/null)"
+# UBSan's runtime goes into the image with a program that needs it, from the target files, and isn't
+# kept with a crash's core (it is QNX's, not the program's).
+FAKE_QEMU=exit:0 QNX_MAC_SYSROOT="${sysroot_lib%/target/qnx/aarch64le/lib}" run --json "$tmp/ub/prog"
+check "one-shot, a UBSan program: libubsan.so.1 and libstdc++.so.6 installed with it" "same same" \
+  "$(same_file "$sysroot_lib/libubsan.so.1" "$home/vm/payload/libubsan.so.1") $(same_file "$sysroot_lib/libstdc++.so.6" "$home/vm/payload/libstdc++.so.6")"
+check "one-shot, a UBSan program: in the image's /system/qnx-mac" 2 "$(grep -cE '^\[perms=755\] qnx-mac/lib(ubsan\.so\.1|stdc\+\+\.so\.6)=' "$home/vm/image/local/snippets/system_files.custom")"
+check "one-shot, a UBSan program: not among the files a core keeps" 0 "$(tr '\0' '\n' < "$home/vm/core-run" | sed -n 2p)"
+FAKE_QEMU=exit:0 run --json "$tmp/prog"
+check "one-shot, a program without UBSan: no runtime" 0 "$(grep -c 'libubsan' "$home/vm/image/local/snippets/system_files.custom")"
+cp "$sysroot_lib/libubsan.so.1" "$tmp/libubsan.so.1"
+FAKE_QEMU=exit:0 QNX_MAC_SYSROOT="${sysroot_lib%/target/qnx/aarch64le/lib}" run --json --file "$tmp/libubsan.so.1" "$tmp/ub/prog"
+check "one-shot, a UBSan program with its own --file libubsan.so.1: that one, and libstdc++.so.6" "1 1" \
+  "$(grep -c '^\[perms=755\] qnx-mac/libubsan.so.1=' "$home/vm/image/local/snippets/system_files.custom") $(grep -c 'qnx-mac/libstdc++.so.6=' "$home/vm/image/local/snippets/system_files.custom")"
 
 # Names in the image.
 mkdir "$tmp/other"
@@ -1114,6 +1274,100 @@ FAKE_PROG=exit:0 run --json --env 'd=x' --env 's=7' --env 'p=1' "$tmp/prog"
 check "run --env with the deploy shell's own names: no harm" "0 []" "$status [$(ls "$tmp/remote")]"
 run --json --env 2X=1 "$tmp/prog"
 check "run --env: a bad name is refused in the VM too" 126 "$status"
+
+# --memcheck in the persistent VM: librcheck's variables are assignments for the program alone, its
+# events file is next to the run's directory and comes back over SSH, then goes from QNX.
+remote_events() { (cd "$tmp/remote" && ls -d -- *.memcheck* 2>/dev/null); }
+# What a run left on QNX: the program, a deploy directory, an events file.
+memcheck_left() {
+  local left=""
+  kill -0 "$(cat "$tmp/fake-prog-pid" 2>/dev/null)" 2>/dev/null && left+=" program"
+  local entry
+  for entry in "$tmp/remote"/*; do [[ ! -e "$entry" ]] || left+=" ${entry##*/}"; done
+  echo "${left# }"
+}
+rm -f "$tmp/rcheck-env"
+FAKE_PROG=rcheck:errors run --json --memcheck "$tmp/prog"
+check "persistent --memcheck: the run" "0 persistent" "$status $(json_field vm)"
+check "persistent --memcheck: librcheck's variables, the events next to the run's directory" \
+  "LD_PRELOAD=librcheck.so MALLOC_CKACCESS=1 MALLOC_CKALLOC=1 MALLOC_DUMP_LEAKS=1 MALLOC_FILE=$tmp/remote/qnx-mac-X.memcheck MALLOC_VERBOSE=1" \
+  "$(rcheck_env | sed 's/qnx-mac-[0-9a-f]*\.memcheck/qnx-mac-X.memcheck/')"
+# shellcheck disable=SC2016  # a Perl expression
+check "persistent --memcheck: the findings, symbolised" "1 1 memset main" \
+  "$(mc '"$m->{error_count} $m->{leak_count} $m->{errors}[0]{function} $m->{errors}[0]{stack}[0]{function}"')"
+check "persistent --memcheck: stderr without librcheck's lines" "$(printf 'MALLOC_VERBOSE=12\nthe program'"'"'s own error')" "$(json_field stderr)"
+check "persistent --memcheck: the events file is gone from QNX" "" "$(remote_events)"
+check "persistent --memcheck: the copy is filtered on QNX" 1 "$(grep -c "grep -v -E '^EV=\[{\]" "$tmp/ssh-log")"
+FAKE_PROG=rcheck:errors run --memcheck --memcheck-status 9 "$tmp/prog"
+check "persistent plain --memcheck: the program's stderr without librcheck's lines" "$(printf 'MALLOC_VERBOSE=12\nthe program'"'"'s own error')" \
+  "$(grep -v '^qnx-mac: \|^  ' "$tmp/err")"
+check "persistent plain --memcheck-status 9: 9, and the summary" "9 1 1" \
+  "$status $(grep -c '^qnx-mac: memcheck found 1 error and 1 leak (100 bytes)$' "$tmp/err") $(grep -c '^qnx-mac: exiting with 9 (--memcheck-status)' "$tmp/err")"
+FAKE_PROG=rcheck:errors run --json --memcheck --env LD_PRELOAD=a.so:b.so --env MALLOC_VERBOSE=0 "$tmp/prog"
+check "persistent --memcheck --env: LD_PRELOAD after librcheck, the user's MALLOC_VERBOSE" \
+  "LD_PRELOAD=librcheck.so:a.so:b.so MALLOC_CKACCESS=1 MALLOC_CKALLOC=1 MALLOC_DUMP_LEAKS=1 MALLOC_VERBOSE=0" \
+  "$(rcheck_env | sed 's/ MALLOC_FILE=[^ ]*//')"
+: > "$tmp/ssh-log"
+FAKE_PROG=rcheck:errors run --json "$tmp/prog"
+check "persistent without --memcheck: memcheck null, no librcheck, no events copied" "null  0" \
+  "$(json_field memcheck) $(rcheck_env) $(grep -c 'memcheck' "$tmp/ssh-log" | head -1)"
+: > "$tmp/ssh-log"
+# A timeout: the program is killed, but the events it wrote so far are read; leaks weren't looked for.
+FAKE_PROG=rcheck:killed run --json --memcheck --timeout 2 "$tmp/prog"
+# shellcheck disable=SC2016  # a Perl expression
+check "persistent --memcheck, a timeout: 124, the error found before it" "124 1 0 false" \
+  "$status $(mc '"$m->{error_count} $m->{leak_count}"') $(mc '$m->{complete}')"
+check "persistent --memcheck, a timeout: nothing left on QNX" "" "$(memcheck_left)"
+FAKE_PROG=rcheck:killed run --memcheck --timeout 2 "$tmp/prog"
+check "persistent plain --memcheck, a timeout: the error, and that leaks weren't looked for" "1 1" \
+  "$(grep -c '^qnx-mac: memcheck found 1 error$' "$tmp/err") $(grep -c "^qnx-mac: the program didn't exit normally, so librcheck didn't look for leaks$" "$tmp/err")"
+# Ctrl-C: the events file goes with the program.
+rm -f "$tmp/fake-prog-pid"
+perl -e 'setpgrp(0, 0); exec @ARGV' /bin/bash -c 'QNX_MAC_HOME="$1" FAKE_PROG=rcheck:killed exec "${@:2}"' _ "$home" \
+  "$root/bin/qnx-mac" run --json --memcheck "$tmp/prog" >"$tmp/out" 2>"$tmp/err" &
+runner=$!
+for _ in $(seq 1 50); do [[ -s "$tmp/fake-prog-pid" ]] && break; sleep 0.1; done
+kill -INT -- "-$runner"
+wait "$runner" 2>/dev/null
+status=$?
+sleep 0.5
+check "persistent --memcheck, Ctrl-C: 130, one result" "130 valid" "$status $(valid_json "$tmp/out")"
+check "persistent --memcheck, Ctrl-C: nothing left on QNX, the events included" "" "$(memcheck_left)"
+# SSH carries up to 16 MB of events; beyond that the result says they were cut.
+FAKE_PROG=rcheck:big FAKE_RCHECK_LEAKS=230000 run --json --memcheck "$tmp/prog"
+# shellcheck disable=SC2016  # a Perl expression
+check "persistent --memcheck, 20 MB of events: cut at 16 MB, and said" "0 true yes" \
+  "$status $(mc '$m->{truncated}') $(mc '$m->{error} =~ /larger than 16.0 MB/ ? "yes" : $m->{error}')"
+# shellcheck disable=SC2016  # a Perl expression
+check "persistent --memcheck, cut: 100 leaks listed" 100 "$(mc 'scalar @{ $m->{leaks} }')"
+FAKE_PROG=rcheck:ubsan run --json "$tmp/prog"
+check "persistent: UBSan's report" "src/ub.c:3" "$(perl -MJSON::PP -e 'local $/; my $u = decode_json(<STDIN>)->{ubsan}[0]; print "$u->{file}:$u->{line}"' < "$tmp/out")"
+
+# UBSan's runtime: installed once in the VM's /data/qnx-mac/lib/<checksum>, from the target files, put
+# on the library path; another version's directory goes.
+mkdir -p "$tmp/sysroot/target/qnx/aarch64le/lib" "$tmp/data/qnx-mac/lib/0123456789abcdef"
+echo ubsan > "$tmp/sysroot/target/qnx/aarch64le/lib/libubsan.so.1"
+echo stdcxx > "$tmp/sysroot/target/qnx/aarch64le/lib/libstdc++.so.6"
+: > "$tmp/ssh-log"
+FAKE_PROG=libpath run --json "$tmp/ub/prog"
+libs_dir="$(cd "$tmp/data/qnx-mac/lib" 2>/dev/null && for d in *; do [[ ! -d "$d" ]] || printf '%s ' "$d"; done | sed 's/ $//')"
+check "persistent, a UBSan program: runs" 0 "$status"
+check "persistent, a UBSan program: one directory, named by checksum, the old one gone" yes "$([[ "$libs_dir" =~ ^[0-9a-f]{16}$ && "$libs_dir" != 0123456789abcdef ]] && echo yes || echo "no: $libs_dir")"
+check "persistent, a UBSan program: the libraries, complete" "ubsan stdcxx yes" \
+  "$(cat "$tmp/data/qnx-mac/lib/$libs_dir/libubsan.so.1" "$tmp/data/qnx-mac/lib/$libs_dir/libstdc++.so.6" 2>/dev/null | tr '\n' ' ')$([[ -f "$tmp/data/qnx-mac/lib/$libs_dir/.complete" ]] && echo yes)"
+deployed="$(json_field stdout | sed -n 1p)"
+check "persistent, a UBSan program: on the library path, after the program's directory" "$deployed:/data/qnx-mac/lib/$libs_dir:" \
+  "$(json_field stdout | sed -n 2p | sed "s#$tmp/data#/data#" | cut -d: -f1,2):"
+check "persistent, a UBSan program: copied once" 1 "$(grep -c '^scp .*libubsan.so.1' "$tmp/ssh-log")"
+FAKE_PROG=libpath run --json "$tmp/ub/prog"
+check "persistent, a UBSan program again: not copied again" "0 1" "$status $(grep -c '^scp .*libubsan.so.1' "$tmp/ssh-log")"
+FAKE_PROG=libpath run --json "$tmp/prog"
+check "persistent, a program without UBSan: not on its path" 0 "$(json_field stdout | grep -c 'qnx-mac/lib')"
+rm "$tmp/sysroot/target/qnx/aarch64le/lib/libstdc++.so.6"
+run --json "$tmp/ub/prog"
+check "persistent, a UBSan program, the runtime not in the target files: 126, says so" "126 yes" \
+  "$status $(if [[ "$(json_field error)" == *"needs libstdc++.so.6 (UBSan's runtime"*"qnx-mac setup --sync-only"* ]]; then echo yes; else json_field error; fi)"
+echo stdcxx > "$tmp/sysroot/target/qnx/aarch64le/lib/libstdc++.so.6"
 
 # What the program leaves running in its process group is killed when it exits.
 rm -f "$tmp/fake-orphan-pid"
