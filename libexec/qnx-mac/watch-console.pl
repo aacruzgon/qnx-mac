@@ -27,6 +27,9 @@
 #   oneshot_script); librcheck's own lines are taken out of the program's output, and
 #   --memcheck-status's status replaces a 0 when there are findings. UBSan's runtime reports become
 #   the result's ubsan.
+#   With --log (QNX_MAC_RUN_LOG=1), what the program and its children wrote to QNX's system log comes
+#   after librcheck's events, the same way, between "<token> log <program's pid> <bytes> <gzipped
+#   bytes>" and "<token> log-end" (or "<token> log-failed"), and becomes the result's log (Slog.pm).
 # Exit status: the program's, or 124 on timeout, or 125 if QEMU stopped before the program finished,
 # or 130, 143 or 129 if interrupted by SIGINT, SIGTERM or SIGHUP (qnx-mac then stops QEMU), or 141
 # if standard output was closed (its reader gone: the run stops at the first write that fails, or
@@ -41,6 +44,7 @@ use lib File::Basename::dirname(__FILE__);
 use RunResult qw(json_string signal_name);
 use CoreStore ();
 use Memcheck ();
+use Slog ();
 use File::Temp ();
 use MIME::Base64 ();
 use IO::Uncompress::Gunzip ();
@@ -76,6 +80,9 @@ my ($ended_status, $ended_at, $receiving, $core);
 my $memcheck_on = Memcheck::enabled();
 my ($events, $memcheck, $memcheck_why);
 my $ubsan = Memcheck::Ubsan->new;
+# --log: the capture being received ({ pid, bytes, gzipped, base64 }), and the result.
+my $log_on = ($ENV{QNX_MAC_RUN_LOG} // '') eq '1';
+my ($log_capture, $run_log);
 my $transfer_seconds = 120;
 my @recent;
 # The program's lines, each followed by \n in its files; the last \n is left out of the result.
@@ -130,6 +137,37 @@ sub handle_line {
         }
         if (index($line, "$token memcheck-end") >= 0) {
             events_received();
+            return;
+        }
+    }
+    if ($log_capture) {
+        if ($line =~ m{\A:([A-Za-z0-9+/=]*)\r*\z}) {
+            $log_capture->{base64} .= $1 unless $log_capture->{discard};
+            if (length($log_capture->{base64}) > 2 * $log_capture->{gzipped} + 1024) {
+                $log_capture->{discard} = 1;
+                $log_capture->{base64} = '';
+                $run_log = { entries => [], error => "the system log's entries arrived damaged over the console" };
+            }
+            return;
+        }
+        if (index($line, "$token log-end") >= 0) {
+            log_received();
+            return;
+        }
+    }
+    if ($log_on && !$log_capture && !$events && !$receiving && defined $ended_at && !defined $run_log) {
+        if ((my $c = index($line, "$token log ")) >= 0) {
+            my ($pid, $bytes, $gzipped) = substr($line, $c + length("$token log ")) =~ /\A(\d{1,10})\s+(\d{1,12})\s+(\d{1,12})\s*\z/;
+            if (defined $gzipped && $gzipped <= 2 * 1048576 + 65536) {
+                $log_capture = { pid => $pid, bytes => $bytes, gzipped => $gzipped, base64 => '' };
+            } else {
+                $log_capture = { discard => 1, gzipped => 0, base64 => '' };
+                $run_log = { entries => [], error => "the system log's entries were larger than the console may bring" };
+            }
+            return;
+        }
+        if (index($line, "$token log-failed") >= 0) {
+            $run_log = { entries => [], error => "QNX couldn't compress the system log's entries for the console" };
             return;
         }
     }
@@ -238,6 +276,28 @@ sub events_received {
         return;
     }
     $memcheck = Memcheck::result(text => $text, bytes => $e->{bytes});
+}
+
+# --log: the capture has arrived; it is checked as librcheck's events are, then read.
+sub log_received {
+    my $c = $log_capture;
+    $log_capture = undef;
+    return if $c->{discard};
+    my $gzipped = MIME::Base64::decode_base64($c->{base64});
+    my $text = '';
+    my $z = length $gzipped == $c->{gzipped} ? IO::Uncompress::Gunzip->new(\$gzipped) : undef;
+    if ($z) {
+        my $chunk;
+        while ((my $n = $z->read($chunk, 65536)) > 0) {
+            $text .= $chunk;
+            last if length $text > 1048576;
+        }
+    }
+    if (!$z || $z->error || length $text > 1048576) {
+        $run_log = { entries => [], error => "the system log's entries arrived damaged over the console" };
+        return;
+    }
+    $run_log = Slog::run_log($text, $token, $c->{pid} || undef, $ENV{QNX_MAC_RUN_LOG_NAME});
 }
 
 # Why the run's script didn't send a core it found.
@@ -443,6 +503,11 @@ if ($memcheck_on && !defined $memcheck) {
         : "the program didn't finish, and a one-shot run's events come only after it has";
     $memcheck = Memcheck::result(text => undef, why => $memcheck_why);
 }
+if ($log_on && !defined $run_log) {
+    $run_log = { entries => [], error => $log_capture ? "the system log's entries didn't finish arriving over the console"
+        : defined $ended_at ? "the system log's entries didn't arrive over the console"
+        : "the program didn't finish, and a one-shot run's log entries come only after it has" };
+}
 strip_core_from_log();
 # A signal librcheck caught ended the program with SIGABRT: the status is the program's own signal's.
 my $qnx_signal;
@@ -475,6 +540,7 @@ if ($json) {
     print ',"core":' . CoreStore::run_core_json($core);
     print ',"memcheck":' . Memcheck::to_json($memcheck);
     print ',"ubsan":' . $ubsan->to_json;
+    print ',"log":' . Slog::run_log_json($run_log, RunResult::max_output());
     if (defined $failure) {
         print ',"error":' . json_string($failure);
         print ',"console_tail":' . json_string(join("\n", @recent)) unless defined $booted_at;
@@ -486,13 +552,14 @@ if ($json) {
         print STDERR "qnx-mac: last console lines:\n";
         print STDERR "  $_\n" for @recent;
     }
-    print STDERR Memcheck::report_text($memcheck, $core), $ubsan->report_text if defined $booted_at;
+    print STDERR Memcheck::report_text($memcheck, $core), $ubsan->report_text, Slog::run_log_text($run_log) if defined $booted_at;
 } else {
     printf STDERR "qnx-mac: exit status %d%s after %.1fs\n", $program_status,
         Memcheck::signal_text($signal, $core, $qnx_signal), ($ended_at // $end) - $booted_at;
     print STDERR CoreStore::run_report_text($core);
     print STDERR Memcheck::report_text($memcheck, $core), $ubsan->report_text;
     print STDERR "qnx-mac: exiting with $status (--memcheck-status), for memcheck's findings\n" if $memcheck && $memcheck->{status_applied};
+    print STDERR Slog::run_log_text($run_log);
 }
 # A result its reader didn't take (gone before it was printed) is 141, as SIGPIPE gives, unless
 # the run was interrupted first.
