@@ -127,6 +127,7 @@ spikes' programs are in [spikes/](spikes/).
 | [trace.md](trace.md) | `qnx-mac trace`: a kernel event trace of a program (QNX's `tracelogger` in the VM, the SDP's `traceprinter` in the container), converted to a JSON file that ui.perfetto.dev and `chrome://tracing` open, with a summary for agents | medium |
 | [core.md](core.md) | `qnx-mac core`: a crash in `run` keeps its core file with the binary that crashed, on the Mac; `core show` gives every thread's backtrace, `core debug` opens GDB; VS Code and MCP open them too | medium |
 | [new.md](new.md) | `qnx-mac new`: project templates (resource manager, message-passing server and client, pulse timer, C and C++ apps) with CMake, clangd, VS Code and a test that `ctest` runs on QNX | medium |
+| [log.md](log.md) | `qnx-mac log` and `run --log`: QNX's system log (slog2) read with `slog2info` over the persistent VM's SSH, filtered, escaped and as JSON; `--follow` and `--wait`; a run's own entries in both kinds of run; sshd's log kept out of slog2 so that finished programs' entries stay; `qnx_log` | small to medium |
 
 The order to build them: `core` first (smallest change to existing commands, and every crash
 benefits), then `new` (independent), then `trace`.
