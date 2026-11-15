@@ -1,0 +1,10 @@
+# The coverage spike's Rust crate (docs/design/coverage.md): a library with unit tests and an
+# integration test with threads, built with -C instrument-coverage by ../reproduce.sh --vm --rust.
+[package]
+name = "covspike"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[dependencies]
