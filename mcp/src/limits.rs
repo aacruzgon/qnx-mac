@@ -204,3 +204,22 @@ pub const TRACE_QUERY_SLICES_DEFAULT: u64 = 200;
 
 /// The most slices `qnx_trace_query` returns.
 pub const TRACE_QUERY_SLICES_MAX: u64 = 500;
+
+// -------------------------------------------------------------------------------------- system log
+
+/// The entries `qnx_log` returns when `lines` isn't given.
+pub const LOG_ENTRIES_DEFAULT: u64 = 50;
+/// The most entries `qnx_log` returns: an entry's fields take about 230 bytes of JSON besides its
+/// message, so 100 entries of slog2's longest message, 500 bytes, are about 73 KB, under Claude
+/// Code's 25,000-token default.
+pub const LOG_ENTRIES_MAX: u64 = 100;
+/// A log message longer than this is cut. slog2 keeps at most 500 bytes of one (docs/design/log.md),
+/// so this is a guard against a later QNX that keeps more.
+pub const LOG_MESSAGE_MAX_BYTES: usize = 512;
+/// The longest `wait_seconds` of `qnx_log`, within a call's deadline.
+pub const LOG_WAIT_MAX_SECONDS: u64 = 40;
+/// How long `qnx-mac log` may take beyond its wait: one SSH call that reads the log.
+pub const LOG_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+/// The entries of a run's `log` (`qnx_run`'s `log`) returned, the newest: with the streams' 48 KiB,
+/// under Claude Code's 25,000-token default.
+pub const RUN_LOG_ENTRIES_MAX: usize = 50;

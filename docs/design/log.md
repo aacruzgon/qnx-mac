@@ -191,11 +191,12 @@ that aren't UTF-8, control characters escaped).
 ## MCP
 
 - **`qnx_log`** (read-only): `program`, `buffer_set`, `pid` (lists), `severity`, `lines` (default 50,
-  at most `limits::LOG_ENTRIES_MAX`, 200), `wait_seconds` (0 to 40: `--wait`, a bounded wait for new
+  at most `limits::LOG_ENTRIES_MAX`, 100), `wait_seconds` (0 to 40: `--wait`, a bounded wait for new
   entries; no follow mode). The result is `qnx-mac log --json`'s, with each message cut to
-  `limits::LOG_MESSAGE_MAX_BYTES` (2 KiB; slog2's are at most 500 bytes [tested], so it is a guard)
-  and `messages_cut`, the count of messages cut. 200 entries of 500 bytes stay near 120 KB of JSON,
-  under the 25,000-token budget of `docs/mcp.md` together with nothing else.
+  `limits::LOG_MESSAGE_MAX_BYTES` (512 bytes; slog2's are at most 500 [tested], so it is a guard)
+  and `messages_cut`, the count of messages cut. An entry's fields take about 230 bytes of JSON
+  besides its message, so 100 entries of 500 bytes are about 73 KB, under the 25,000-token budget of
+  `docs/mcp.md`.
 - **`qnx_run`'s `log`** (bool): `run --log`; the result's `log` is the run's, with at most
   `limits::RUN_LOG_ENTRIES_MAX` (50) entries listed, the newest, and the count left out in `omitted`.
 

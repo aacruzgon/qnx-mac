@@ -4,6 +4,7 @@
    "deploy_seconds" : 0.25,
    "error" : "the program didn't finish within 2s",
    "exit_code" : 124,
+   "log" : null,
    "memcheck" : null,
    "ok" : false,
    "output" : "waiting",

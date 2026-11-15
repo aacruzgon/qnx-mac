@@ -15,6 +15,7 @@ use qnx_mac_mcp::cli::{
 };
 use qnx_mac_mcp::core::{self as core_json, CoreList, CoreRemoved, CoreShow};
 use qnx_mac_mcp::forward::{self as forward_json, ForwardAdded, ForwardList, ForwardRemoved};
+use qnx_mac_mcp::log as log_json;
 use qnx_mac_mcp::project::{self, ProjectCreated, TemplateList};
 use qnx_mac_mcp::serial::{
     self as serial_json, SerialAttached, SerialDetached, SerialInfo, SerialList, SerialRecorded,
@@ -133,6 +134,8 @@ fn reserialized(name: &str, bytes: &[u8]) -> Value {
             )),
             other => panic!("{name}: no type reads vm forward {other}; add one to this test"),
         }
+    } else if name.starts_with("log-") {
+        to_value(serde_json::to_value(log_json::parse("log", bytes).unwrap()))
     } else if name.starts_with("new-list") {
         to_value(serde_json::to_value(
             project::parse::<TemplateList>("new --list", bytes).unwrap(),
@@ -190,6 +193,10 @@ fn the_types_read_every_golden_and_keep_every_field() {
         "new-list",
         "new-project",
         "new-refused",
+        "log-entries",
+        "log-wait",
+        "log-refused",
+        "run-persistent-log",
     ] {
         assert!(
             names.iter().any(|name| name.starts_with(prefix)),

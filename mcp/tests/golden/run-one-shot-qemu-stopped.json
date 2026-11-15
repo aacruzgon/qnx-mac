@@ -4,6 +4,7 @@
    "core" : null,
    "error" : "QEMU stopped before QNX finished booting",
    "exit_code" : 125,
+   "log" : null,
    "memcheck" : null,
    "ok" : false,
    "output" : "",

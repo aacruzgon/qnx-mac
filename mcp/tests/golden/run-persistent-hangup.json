@@ -4,6 +4,7 @@
    "deploy_seconds" : 0.25,
    "error" : "interrupted by SIGHUP",
    "exit_code" : 129,
+   "log" : null,
    "memcheck" : null,
    "ok" : false,
    "output" : "waiting",

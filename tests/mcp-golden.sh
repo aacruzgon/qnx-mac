@@ -264,6 +264,11 @@ case "${FAKE_PROG:-exit:0}" in
   sleep) echo "$$" > "$FAKE_DIR/fake-prog-pid"; echo waiting; sleep 120 ;;
   traced) echo "$$" > "$FAKE_DIR/fake-prog-pid"; echo "traced"; sleep 0.5 ;;
   cwd) pwd ;;
+  # A program that writes to QNX's system log (run --log), as in tests/run-host.sh: its buffer set's file
+  # and its entry for the fake slog2info.
+  slog) touch "$FAKE_DIR/shmem/slogger2/fakeprog.$$"
+    printf '1794774477.974 %30s %20s %4d %6d %2d  %s\n' "fakeprog.$$" 'main*' 1 100 2 "the program wrote this" >> "$FAKE_DIR/slog-lines"
+    echo logged ;;
   libpath) printf '%s\n%s\n' "$PWD" "$LD_LIBRARY_PATH" ;;
   lines) for ((i = 1; i <= 400; i++)); do echo "line $i"; done ;;
   # A core named as dumper names it, and the status of a program killed by SIGSEGV.
@@ -326,7 +331,35 @@ trap 'printf ", then events" >> "$file"; exit 0' INT
 if [[ -n "$seconds" ]]; then sleep "$seconds"; printf ', then events' >> "$file"; exit 0; fi
 while :; do sleep 0.05 & wait $!; done
 EOF
-chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog" "$tmp/bin/tracelogger"
+# QNX's slog2info and pidin for qnx-mac log and run --log: what they printed in the VM
+# (tests/log/slog2info.txt and pidin.txt), then what the fake program logged, only the buffer sets
+# of -b; with -w, then nothing more until killed. pidin -F '%a %P %n' lists no process.
+cat > "$tmp/bin/slog2info" <<'EOF'
+#!/usr/bin/perl
+my ($wait, %sets) = (0);
+while (@ARGV) { my $a = shift @ARGV; $wait = 1 if $a eq '-w'; if ($a eq '-b') { $sets{$_} = 1 for split /,/, shift @ARGV } }
+$| = 1;
+for my $file ($ENV{FAKE_SLOG_FIXTURE}, "$ENV{FAKE_DIR}/slog-lines") {
+    open(my $f, '<:raw', $file) or next;
+    my $keep = 1;
+    while (<$f>) {
+        if (/\A\d+\.\d{3} +(\S+?)\.\d+/) { $keep = !%sets || $sets{$1} }
+        print if $keep;
+    }
+}
+sleep 1 while $wait;
+EOF
+cat > "$tmp/bin/pidin" <<'EOF'
+#!/bin/sh
+case "$*" in
+  *%P*) echo '     pid  group name' ;;
+  *"%a %n"*) cat "$FAKE_SLOG_PIDIN" ;;
+  *) exit 1 ;;
+esac
+EOF
+export FAKE_SLOG_FIXTURE="$root/tests/log/slog2info.txt" FAKE_SLOG_PIDIN="$root/tests/log/pidin.txt"
+chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog" "$tmp/bin/tracelogger" \
+  "$tmp/bin/slog2info" "$tmp/bin/pidin"
 mkdir -p "$tmp/shmem"
 export FAKE_TRACE_FIXTURE="$root/tests/trace/traceprinter.txt"
 
@@ -378,6 +411,8 @@ qm vm status --json
 write vm-status-stopped "$tmp/out"
 qm vm stop --json
 write vm-stop-not-running "$tmp/out"
+qm log --json
+write log-refused "$tmp/out"
 FAKE_QEMU=hang FAKE_SSH=down interrupted TERM vm-start-interrupted "$home/vm/persistent/state" vm start --json
 rm -rf "$home/vm/persistent"    # so that the next start builds the image again
 FAKE_QEMU=hang qm vm start --json
@@ -400,6 +435,16 @@ FAKE_PROG=memcheck qm run --json --memcheck --memcheck-status 3 "$tmp/ub/prog"
 write run-persistent-memcheck "$tmp/out"
 FAKE_PROG=memcheck-crash qm run --json --memcheck "$tmp/prog"
 write run-persistent-memcheck-crash "$tmp/out"
+# qnx-mac log and run --log: the system log's entries, as the recordings give them.
+mkdir -p "$tmp/shmem/slogger2"
+touch "$tmp/shmem/slogger2/console.16387"
+FAKE_PROG=slog qm run --json --log "$tmp/prog"
+write run-persistent-log "$tmp/out"
+qm log --json --lines 3
+write log-entries "$tmp/out"
+qm log --json --wait 1 --lines 1 --buffer-set logprobe
+write log-wait "$tmp/out"
+rm -rf "$tmp/shmem/slogger2" "$tmp/slog-lines"
 # The core that run kept: listed, shown (GDB is fake-gdb-mi), and removed.
 qm core list --json
 write core-list "$tmp/out"

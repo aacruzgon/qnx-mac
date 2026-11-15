@@ -329,6 +329,88 @@ async fn on_real_qnx() {
         "{undefined}"
     );
 
+    // The system log: tests/log-probe.c writes slog2 entries at every severity and from a child;
+    // qnx_run with log returns them, and qnx_log reads them with its filters, and waits for new ones.
+    let built = server
+        .call(
+            "qnx_build",
+            json!({"args": ["tests/log-probe.c", "-std=gnu17", "-O2", "-o", "build/mcp-e2e/log-probe", "-lslog2"]}),
+        )
+        .await;
+    assert_eq!(content(&built)["result"]["ok"], true, "{}", text(&built));
+    let logged = server
+        .call(
+            "qnx_run",
+            json!({"program": "build/mcp-e2e/log-probe", "args": ["E2E1"], "log": true}),
+        )
+        .await;
+    let logged = finish_job(&server, content(&logged)).await;
+    let log = &logged["result"]["log"];
+    assert_eq!(logged["result"]["exit_code"], 0, "{logged}");
+    assert_eq!(log["error"], json!(null), "{logged}");
+    assert_eq!(log["matched"], 16, "{logged}");
+    assert_eq!(log["entries"][0]["process"], "log-probe", "{logged}");
+    assert!(
+        log["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["buffer_set"] == "logprobe_child"),
+        "{logged}"
+    );
+    let read = server
+        .call(
+            "qnx_log",
+            json!({"buffer_set": ["logprobe"], "severity": "error", "lines": 10}),
+        )
+        .await;
+    assert!(!is_error(&read), "{}", text(&read));
+    let entries = content(&read)["entries"].as_array().unwrap().clone();
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry["severity_level"].as_u64().unwrap() <= 2),
+        "{entries:?}"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry["message"] == "E2E1 error: level 2"),
+        "{entries:?}"
+    );
+    let ran_later = server
+        .call(
+            "qnx_run",
+            json!({"program": "build/mcp-e2e/log-probe", "args": ["--sleep", "3", "E2E2"], "wait_seconds": 0}),
+        )
+        .await;
+    let waited = server
+        .call(
+            "qnx_log",
+            json!({"buffer_set": ["logprobe"], "lines": 1, "wait_seconds": 30}),
+        )
+        .await;
+    let waited = content(&waited);
+    assert!(waited["new_entries"].as_u64().unwrap() >= 1, "{waited}");
+    assert!(
+        waited["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["message"].as_str().unwrap().starts_with("E2E2 ")),
+        "{waited}"
+    );
+    finish_job(&server, content(&ran_later)).await;
+    assert_eq!(
+        shell(
+            &server,
+            &["/bin/sh", "-c", "pidin -F '%N' | grep -c slog2info || true"]
+        )
+        .await
+        .trim(),
+        "0"
+    );
+
     // A port forward: tests/forward-probe.c serves HTTP on QNX, and the test fetches from the Mac.
     let built = server
         .call(

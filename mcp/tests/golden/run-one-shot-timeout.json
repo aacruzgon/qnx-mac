@@ -4,6 +4,7 @@
    "core" : null,
    "error" : "QNX didn't finish booting within 1s",
    "exit_code" : 124,
+   "log" : null,
    "memcheck" : null,
    "ok" : false,
    "output" : "",

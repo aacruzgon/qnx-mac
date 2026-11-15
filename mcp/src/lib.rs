@@ -19,6 +19,7 @@ pub mod ids;
 pub mod install;
 pub mod jobs;
 pub mod limits;
+pub mod log;
 pub mod options;
 pub mod paths;
 pub mod process;

@@ -63,7 +63,7 @@ bundled code (Claude Desktop 5.1231.2's, on 2026-11-11), and **[unverified]** me
 - The server calls `bin/qnx-mac` for everything, reading its `--json` output, and reimplements
   nothing. The debugger is `qnx-mac debug --interpreter mi2`, one child process per session, driven
   by a GDB/MI parser and a sans-I/O state machine.
-- 31 tools by default, 41 with the opt-in ones: a root command on QNX (`qnx_vm_shell`), raw GDB
+- 32 tools by default, 42 with the opt-in ones: a root command on QNX (`qnx_vm_shell`), raw GDB
   commands (`qnx_debug_console`) and the eight serial tools, which reach the user's hardware
   (`--allow-serial`), are listed only when the user turns them on in the server's command line.
 - `qnx-mac mcp build` builds it with cargo; `qnx-mac mcp serve` is what clients run;
@@ -214,7 +214,7 @@ Design consequences, the lowest common denominator:
 - tool names of letters, digits and `_`, prefixed `qnx_`, at most 25 characters, so
   `mcp__qnx-mac__<tool>` stays far below every limit and the names mean something in clients that
   show them without the server's name;
-- 31 tools by default, few enough for a client that caps the tools it shows (Cursor sends only 40,
+- 32 tools by default, few enough for a client that caps the tools it shows (Cursor sends only 40,
   for when it is supported);
 - an explicit `PATH` in every configuration, and a fallback in the server;
 - results as structured content and JSON text, with long text cut to a limit that fits Claude Code's
@@ -702,6 +702,29 @@ the root shell internally with a fixed command, so it is not opt-in.
   `omitted: int`.
 - **Errors**: refusal if the VM isn't running.
 
+### qnx_log
+
+Reads QNX's system log (slog2) in the persistent VM: what drivers, resource managers, system
+services and programs that call `slog2f()` or `syslog()` wrote ([docs/design/log.md](design/log.md)).
+Calls `qnx-mac log --json --lines <lines> [--program <p>]... [--buffer-set <b>]... [--pid <n>]...
+[--severity <s>] [--wait <wait_seconds>]` with a limit of 30 seconds beyond the wait. Read-only:
+`slog2info` only reads, and qnx-mac never passes it `-c` or `-V`.
+
+- **Input**: `program`, `buffer_set` (each at most 16 names of letters, digits and `. _ + -`, at
+  most 64 bytes), `pid` (at most 16), `severity?` (`critical` to `debug2`: that and more severe),
+  `lines` (1 to 100, default 50, `limits::LOG_ENTRIES_DEFAULT`, `LOG_ENTRIES_MAX`), `wait_seconds`
+  (0 to 40, default 0: `--wait`, which returns half a second after the first new entries come).
+  There is no follow mode: a call has to end, and a bounded wait is what an agent needs to see a
+  program it just started come up.
+- **Output**: `{ok, entries: [{time, epoch_ms, pid, tid, process, buffer_set, buffer, severity,
+  severity_level, code, message}], matched, omitted, new_entries?, messages_cut, unparsed_lines,
+  warnings, error}`. Messages are cut to 512 bytes (`limits::LOG_MESSAGE_MAX_BYTES`); slog2 keeps
+  at most 500 bytes of one, so the cut is a guard, counted in `messages_cut`. An entry's fields are
+  about 230 bytes of JSON besides its message: 100 entries of 500 bytes are about 73 KB.
+- **Errors**: failed operation, with qnx-mac's `error`, when the log couldn't be read (no persistent
+  VM: it says to start one; SSH; `slog2info` missing or failing). No matching entries is a normal,
+  empty result. Refusal for a name or a range off the schema.
+
 ### qnx_build
 
 Builds a QNX aarch64le program natively with qnx-clang or qnx-clang++. Calls
@@ -722,7 +745,7 @@ Builds a QNX aarch64le program natively with qnx-clang or qnx-clang++. Calls
 
 Runs a QNX program in the persistent VM if one is running, else in a fresh QEMU boot (a minute or
 more; the description says to start the VM first for repeated runs). Calls `qnx-mac run --json
---timeout <timeout_seconds> [--file <f>]... [--memcheck[=leaks|abort]] [--memcheck-stacks] [--memcheck-status <n>]
+--timeout <timeout_seconds> [--file <f>]... [--log] [--memcheck[=leaks|abort]] [--memcheck-stacks] [--memcheck-status <n>]
 [--env <NAME=VALUE>]... <program> [args...]` as a job. Programs run as root on
 QNX.
 
@@ -738,7 +761,8 @@ QNX.
   loads and stores, the stack and globals, a `memcpy` or `memset` the compiler inlined unless the
   program is built with `-fno-builtin`), so that a clean result isn't read as proof, and that
   `report` slows a program holding many blocks (a longer `timeout_seconds`, or `leaks`). It isn't
-  opt-in: it changes only how a program the model can already run is run.
+  opt-in: it changes only how a program the model can already run is run. `log` (bool, default
+  false: `run --log`) returns what the program and its children wrote to QNX's system log.
 - **Output**: a job reply; `result` has `run --json`'s fields: `ok`, `exit_code`, `signal`,
   `signal_source` (`core` when a core file confirms the signal, `status` when it is inferred from
   the status, `memcheck` for a crash librcheck caught), `vm` (`one-shot` or `persistent`), `boot_seconds`, `run_seconds`, `deploy_seconds?`,
@@ -753,7 +777,10 @@ QNX.
   first, each stack at most 8 frames, and adds `server_omitted: {errors, leaks, frames}` when it left
   any out, the counts staying those of all: qnx-mac's own list of up to 100 of each, with 20-frame
   stacks, was 87 KB for one crash), `ubsan` (UBSan's runtime reports, at most 100 `{file, line,
-  column, message}`, or null); plus
+  column, message}`, or null), `log` (`run --json`'s, null without `log`: `entries` as
+  [qnx_log](#qnx_log) gives them, `matched`, `omitted`, `error`; the server keeps the 50 newest,
+  `limits::RUN_LOG_ENTRIES_MAX`, adding the rest to `omitted`, and cuts messages as `qnx_log` does,
+  with `messages_cut` when it cut any); plus
   `omitted_bytes: {output, stdout, stderr}` when cut. The description says to call `qnx_core_show`
   with `core.id` when it is set.
 - `exit_code` keeps qnx-mac's meanings: the program's status, 124 (timeout), 125 (QEMU stopped), 126
@@ -1340,6 +1367,7 @@ session ended: ..." rather than "unknown session".
 | Cargo fields | 64 features, 128 bytes per name | |
 | Jobs kept | 32 finished, 15 minutes | |
 | Traces | `max_mb` 1 to 512 (default 64; at most 384 with `ring`), `seconds` at most 600, 500 slices per query (default 200) | QNX holds the raw trace in the VM's 1 GB of RAM |
+| System log (`qnx_log`) | 100 entries (default 50), messages cut to 512 bytes, a wait of at most 40 s; a run's `log` the 50 newest entries | 100 entries of slog2's longest message are about 73 KB, under Claude Code's 25,000-token default; a run's 50 (about 36 KB at most) beside the streams' 48 KiB stay under it too |
 | Session start | 180 s | copying, `pdebug`, the container and an emulated GDB |
 
 ### Paths

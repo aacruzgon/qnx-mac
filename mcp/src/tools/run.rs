@@ -139,6 +139,11 @@ pub struct RunParams {
     #[serde(default)]
     #[schemars(range(min = 1, max = 123))]
     pub memcheck_status: Option<u64>,
+    /// Once the program ends, return what it and its children wrote to QNX's system log (slog2)
+    /// during the run in `log`: where drivers, resource managers and programs that call `slog2f()`
+    /// or `syslog()` say what went wrong. Works in both kinds of run.
+    #[serde(default)]
+    pub log: bool,
 }
 
 /// Bytes left out of each stream.
@@ -198,6 +203,10 @@ pub struct RunResult {
     /// `UBSan`'s runtime reports (a program built with `-fsanitize=undefined`), at most 100: file,
     /// line, column, message; null when there were none.
     pub ubsan: Option<Vec<UbsanReport>>,
+    /// With `log`: what the program and its children wrote to QNX's system log during the run, at
+    /// most 50 entries, the newest (`omitted` counts the rest); `error` says why it is missing. Null
+    /// without `log`.
+    pub log: Option<crate::log::RunLog>,
 }
 
 impl RunResult {
@@ -244,6 +253,7 @@ impl RunResult {
                 .as_deref()
                 .map(|memcheck| Box::new(listed(memcheck))),
             ubsan: report.ubsan.clone(),
+            log: report.log.as_ref().map(crate::log::run_listed),
         }
     }
 }
@@ -283,7 +293,8 @@ impl Server {
     /// for repeated runs. If the run takes longer than `wait_seconds`, this returns a running job:
     /// call `qnx_job_wait` with its id. Programs run as root on QNX. `memcheck` checks the heap with
     /// QNX's librcheck (not a use after free, nor stack and global overruns); a program built with
-    /// `-fsanitize=undefined` reports undefined behaviour in `ubsan`.
+    /// `-fsanitize=undefined` reports undefined behaviour in `ubsan`; `log` adds what it wrote to
+    /// QNX's system log.
     #[tool(
         name = "qnx_run",
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false),
@@ -378,6 +389,9 @@ impl Server {
                 Ok(file) => spawn = spawn.arg("--file").arg(file),
                 Err(error) => return refusal(advice::path(&error, roots)),
             }
+        }
+        if params.log {
+            spawn = spawn.arg("--log");
         }
         spawn = spawn
             .args(&memcheck)
@@ -569,6 +583,7 @@ mod tests {
             core: None,
             memcheck: None,
             ubsan: None,
+            log: None,
             vm: Some(RunVm::Persistent),
             boot_seconds: Some(0.0),
             run_seconds: Some(0.1),

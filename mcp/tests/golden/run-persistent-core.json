@@ -10,6 +10,7 @@
    },
    "deploy_seconds" : 0.25,
    "exit_code" : 139,
+   "log" : null,
    "memcheck" : null,
    "ok" : false,
    "output" : "",

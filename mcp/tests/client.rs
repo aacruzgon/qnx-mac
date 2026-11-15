@@ -157,7 +157,7 @@ async fn tools_are_listed_in_both_eras_with_schemas_and_annotations() {
         launch.era = era;
         let server = Server::start(launch).await;
         let tools = server.client.list_all_tools().await.unwrap();
-        assert_eq!(tools.len(), 31, "{era:?}");
+        assert_eq!(tools.len(), 32, "{era:?}");
         for tool in &tools {
             assert!(tool.output_schema.is_some(), "{}", tool.name);
             assert_eq!(
@@ -214,7 +214,7 @@ async fn opt_in_tools_need_their_flags() {
         .into_iter()
         .map(|t| t.name.into_owned())
         .collect();
-    assert_eq!(names.len(), 33);
+    assert_eq!(names.len(), 34);
     assert!(names.contains(&"qnx_vm_shell".into()) && names.contains(&"qnx_debug_console".into()));
     assert!(!names.iter().any(|name| name.starts_with("qnx_serial_")));
     server.close().await;
@@ -1409,6 +1409,165 @@ async fn the_vm_starts_stops_and_shows_its_processes() {
     server.close().await;
 }
 
+// ------------------------------------------------------------------------------- system log
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_system_log_is_read_with_qnx_mac_log_and_its_filters() {
+    let fixture = fixture();
+    let server = fixture.start(&[], &[]).await;
+    let tools = server.client.list_all_tools().await.unwrap();
+    let tool = tools.iter().find(|tool| tool.name == "qnx_log").unwrap();
+    assert_eq!(
+        tool.annotations.as_ref().unwrap().read_only_hint,
+        Some(true)
+    );
+    // No follow mode: a bounded wait only.
+    let schema = serde_json::to_string(&tool.input_schema).unwrap();
+    assert!(!schema.contains("follow"), "{schema}");
+
+    // Without the persistent VM: qnx-mac's error, as a failed result.
+    let refused = server.call("qnx_log", json!({})).await;
+    assert!(is_error(&refused), "{}", text(&refused));
+    assert!(
+        content(&refused)["error"]
+            .as_str()
+            .unwrap()
+            .contains("qnx-mac vm start"),
+        "{}",
+        content(&refused)
+    );
+
+    fixture.vm_up();
+    let read = server
+        .call(
+            "qnx_log",
+            json!({"program": ["io-sock"], "buffer_set": ["logprobe"], "pid": [143372],
+                   "severity": "warning", "lines": 3}),
+        )
+        .await;
+    assert!(!is_error(&read), "{}", text(&read));
+    let result = content(&read);
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["entries"].as_array().unwrap().len(), 3, "{result}");
+    assert_eq!(result["entries"][1]["message"], "REC done");
+    assert_eq!(result["messages_cut"], 0);
+    let call = fixture.calls().last().unwrap().clone();
+    assert_eq!(
+        call,
+        [
+            "log",
+            "--json",
+            "--lines",
+            "3",
+            "--program",
+            "io-sock",
+            "--buffer-set",
+            "logprobe",
+            "--pid",
+            "143372",
+            "--severity",
+            "warning"
+        ]
+    );
+    let waited = server.call("qnx_log", json!({"wait_seconds": 2})).await;
+    assert_eq!(content(&waited)["new_entries"], 0, "{}", text(&waited));
+    assert_eq!(
+        fixture.calls().last().unwrap()[4..],
+        ["--wait".to_owned(), "2".to_owned()]
+    );
+
+    // Refused before qnx-mac runs: a severity it doesn't know, too many lines, a long wait, a name
+    // with a space, a follow.
+    let before = fixture.calls().len();
+    for params in [
+        json!({"severity": "loud"}),
+        json!({"lines": 101}),
+        json!({"lines": 0}),
+        json!({"wait_seconds": 41}),
+        json!({"program": ["a b"]}),
+        json!({"pid": [0]}),
+        json!({"follow": true}),
+    ] {
+        let refused = server.call("qnx_log", params.clone()).await;
+        assert!(is_error(&refused), "{params} was taken");
+    }
+    assert_eq!(fixture.calls().len(), before);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn log_results_stay_small() {
+    let fixture = fixture();
+    let server = fixture.start(&[], &[("FAKE_LOG", "many")]).await;
+    fixture.vm_up();
+    let read = server.call("qnx_log", json!({"lines": 100})).await;
+    let result = content(&read);
+    // qnx-mac gave 100 entries of 3,000-byte messages: each is cut to 512 bytes, and counted, and
+    // the result stays within Claude Code's 25,000 tokens.
+    assert_eq!(result["entries"].as_array().unwrap().len(), 100);
+    assert_eq!(result["messages_cut"], 100);
+    assert!(serde_json::to_vec(&result).unwrap().len() < 80 * 1024);
+    assert!(
+        result["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["message"].as_str().unwrap().len() <= 512)
+    );
+    assert_eq!(
+        (result["matched"].as_u64(), result["omitted"].as_u64()),
+        (Some(300), Some(200))
+    );
+
+    // A run's log keeps its 50 newest entries, and counts the rest.
+    let ran = server
+        .call("qnx_run", json!({"program": "prog", "log": true}))
+        .await;
+    let log = &content(&ran)["result"]["log"];
+    let entries = log["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 50, "{log}");
+    assert_eq!(entries[0]["code"], 71);
+    assert_eq!(
+        (log["matched"].as_u64(), log["omitted"].as_u64()),
+        (Some(120), Some(70))
+    );
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_with_log_returns_its_entries() {
+    let fixture = fixture();
+    let server = fixture.start(&[], &[]).await;
+    let ran = server
+        .call("qnx_run", json!({"program": "prog", "log": true}))
+        .await;
+    assert!(!is_error(&ran), "{}", text(&ran));
+    assert!(
+        fixture
+            .calls()
+            .last()
+            .unwrap()
+            .contains(&"--log".to_owned())
+    );
+    let log = &content(&ran)["result"]["log"];
+    assert_eq!(
+        log["entries"][0]["message"], "the program wrote this",
+        "{log}"
+    );
+    assert_eq!(log["entries"][0]["process"], "prog");
+    assert!(log.get("messages_cut").is_none(), "{log}");
+    let plain = server.call("qnx_run", json!({"program": "prog"})).await;
+    assert!(
+        !fixture
+            .calls()
+            .last()
+            .unwrap()
+            .contains(&"--log".to_owned())
+    );
+    assert_eq!(content(&plain)["result"]["log"], json!(null));
+    server.close().await;
+}
+
 // ------------------------------------------------------------------------------- forward
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1619,7 +1778,7 @@ async fn serial_tools_are_listed_only_with_allow_serial() {
         .into_iter()
         .map(|t| t.name.into_owned())
         .collect();
-    assert_eq!(names.len(), 39, "{names:?}");
+    assert_eq!(names.len(), 40, "{names:?}");
     assert_eq!(
         names
             .iter()
@@ -3103,7 +3262,7 @@ async fn claude_desktop_starts_what_install_writes() {
             started.elapsed() < Duration::from_secs(5),
             "start-up is fast"
         );
-        assert_eq!(server.client.list_all_tools().await.unwrap().len(), 31);
+        assert_eq!(server.client.list_all_tools().await.unwrap().len(), 32);
         let doctor = server.call("qnx_doctor", json!({})).await;
         let checks = content(&doctor)["checks"].clone();
         let roots = checks

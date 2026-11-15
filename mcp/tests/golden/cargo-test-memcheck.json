@@ -35,6 +35,7 @@
          "core" : null,
          "deploy_seconds" : 0.25,
          "exit_code" : 0,
+         "log" : null,
          "memcheck" : {
             "complete" : true,
             "ended_by_signal" : null,
