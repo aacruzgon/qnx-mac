@@ -1146,6 +1146,9 @@ for option in AuthenticationMethods=publickey PasswordAuthentication=no KbdInter
   AllowUsers=root AllowTcpForwarding=local AllowAgentForwarding=no; do
   check "sshd: $option" yes "$([[ "$sshd_line" == *"-o $option "* ]] && echo yes || echo no)"
 done
+# sshd's own log goes to /dev/null: in slog2, each connection left four buffer sets on slogger2's queue
+# of 16 for exited processes, pushing a finished program's entries out (docs/design/log.md).
+check "sshd: its log isn't the system log's" yes "$([[ "$sshd_line" == *" -E /dev/null "* ]] && echo yes || echo no)"
 
 # vm start again does nothing, and vm status tells the truth.
 : > "$tmp/docker-args"

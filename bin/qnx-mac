@@ -1914,9 +1914,12 @@ vm_snippet() {
 # Written by qnx-mac: the SDP's sshd needs the sshd-auth helper added to the image. Logins are
 # root's, with the VM's key only. Under emulation a connection takes a while to authenticate, so the
 # limits for ones still unauthenticated are raised (and penalties, which would refuse every
-# connection from 127.0.0.1) so that runs at once don't fail. mkqnximage joins lines that end in a
-# backslash wrongly, so the command is one line.
-/system/bin/sshd -f /system/etc/ssh/sshd_config -o SshdAuthPath=/system/bin/sshd-auth -o AuthenticationMethods=publickey -o PubkeyAuthentication=yes -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o AllowUsers=root -o PermitRootLogin=prohibit-password -o AllowTcpForwarding=local -o AllowAgentForwarding=no -o AllowStreamLocalForwarding=no -o PermitTunnel=no -o X11Forwarding=no -o MaxStartups=64:30:128 -o PerSourcePenalties=no
+# connection from 127.0.0.1) so that runs at once don't fail. sshd's own log goes to /dev/null, not
+# to QNX's system log: there, each connection left four buffer sets on slogger2's queue of 16 for
+# processes that have exited, which pushed a finished program's entries out before qnx-mac log could
+# show them (docs/design/log.md). mkqnximage joins lines that end in a backslash wrongly, so the
+# command is one line.
+/system/bin/sshd -f /system/etc/ssh/sshd_config -o SshdAuthPath=/system/bin/sshd-auth -o AuthenticationMethods=publickey -o PubkeyAuthentication=yes -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o AllowUsers=root -o PermitRootLogin=prohibit-password -o AllowTcpForwarding=local -o AllowAgentForwarding=no -o AllowStreamLocalForwarding=no -o PermitTunnel=no -o X11Forwarding=no -o MaxStartups=64:30:128 -o PerSourcePenalties=no -E /dev/null
 EOF
       vm_serial_drivers ;;
   esac
