@@ -74,7 +74,7 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac doctor [--json]` | Checks the host, LLVM, the container runtime, the installed SDP, your license, the target files and QEMU, and says how to fix anything missing. |
 | `qnx-mac setup` | Builds the tools image, installs SDP 8.0 into the `qnx-mac-sdp` volume, and copies the target files to `~/.qnx-mac/qnx800`. Run again to recopy. `--installer <file>` picks the installer, `--package <id>[,<id>...]` adds SDP packages, `--sync-only` only recopies. |
 | `qnx-mac build [--json] <args>` | Compiles and links with `qnx-clang`, or `qnx-clang++` when there is a C++ source file or `-x c++`, then reports the binary's architecture, size and libraries. `--json` gives a machine-readable result, with the compiler's output, for scripts and coding agents. To link C++ object files with no C++ source on the command line, run `qnx-clang++` directly. |
-| `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--env <NAME>=<value>` sets an environment variable for the program (see [The program's environment](#the-programs-environment)), `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, `--no-core` keeps no core file of a crash (see [Crashes and core files](#crashes-and-core-files)), and `--json` prints one result object for scripts and coding agents. With `--json`, `--max-output <bytes>` (at least 256) keeps at most that many bytes of each of `output`, `stdout` and `stderr`: the first quarter and the last three quarters, with a line where the rest was left out, and `output_omitted_bytes`, `stdout_omitted_bytes` and `stderr_omitted_bytes` say how much. |
+| `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--env <NAME>=<value>` sets an environment variable for the program (see [The program's environment](#the-programs-environment)), `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, `--no-core` keeps no core file of a crash (see [Crashes and core files](#crashes-and-core-files)), `--memcheck[=report\|abort]` runs it with QNX's heap checker and reports overruns, bad frees and leaks with their source lines, with `--memcheck-stacks` and `--memcheck-status <n>` (see [Finding memory errors](#finding-memory-errors)), and `--json` prints one result object for scripts and coding agents. With `--json`, `--max-output <bytes>` (at least 256) keeps at most that many bytes of each of `output`, `stdout` and `stderr`: the first quarter and the last three quarters, with a line where the rest was left out, and `output_omitted_bytes`, `stdout_omitted_bytes` and `stderr_omitted_bytes` say how much. |
 | `qnx-mac vm start\|stop\|status\|shell` | Runs a persistent QNX VM, so that `qnx-mac run` deploys into it in under a second instead of booting. See [The persistent VM](#the-persistent-vm). |
 | `qnx-mac vm forward add\|list\|rm` | Opens a port on the Mac's `127.0.0.1` that leads to a TCP port on QNX in the persistent VM, so that a browser or `curl` on the Mac reaches a QNX program's HTTP or WebSocket server; kept across `vm stop` and `vm start` until removed. See [Reaching a QNX program from the Mac](#reaching-a-qnx-program-from-the-mac). |
 | `qnx-mac vm serial list\|attach\|detach\|reset\|replay\|step` | Bridges a serial device plugged into the Mac (`/dev/cu.*`) to a serial port in the persistent VM (`/dev/ser2` to `/dev/ser8`), records its traffic, reboots an ESP32-style board, and plays recordings back into a port, in real time, faster or a step at a time. See [Serial devices](#serial-devices). |
@@ -82,7 +82,7 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac debug [options] <program> [args...]` | Debugs a program running on QNX in the persistent VM with the SDP's GDB, stopped at `main`; `--file` and `--env` as for `run`; also `--attach <pid>`, `--core <file>` (refusing a program whose build ID isn't the one that crashed, unless `--force`) and `--interpreter mi2\|dap` for editors. Exits with GDB's status, or 126 if the session couldn't start, which includes arguments GDB can't pass as given. See [Debugging](#debugging). |
 | `qnx-mac core list\|show\|debug\|pull\|rm\|export` | The core files that crashes left, kept on the Mac with the binary that crashed: where every thread was, GDB at the crash, and the store's upkeep. See [Crashes and core files](#crashes-and-core-files). |
 | `qnx-mac trace [options] <program> [args...]` | Runs the program in the persistent VM while QNX records kernel events, and writes a trace for [ui.perfetto.dev](https://ui.perfetto.dev): thread states and priorities, messages, pulses, interrupts, kernel calls and the program's own events. `--seconds <s>` alone traces the whole system; `--json` adds a summary for coding agents. See [Tracing](#tracing). |
-| `qnx-mac cargo [options] <cargo command> [args...]` | Runs cargo for Rust's `aarch64-unknown-qnx`: std built from the toolchain's `rust-src`, linked by `qnx-clang`, C code from the `cc` crate compiled by `qnx-clang`, and `cargo run`, `test` and `bench` running each program on QNX with `qnx-mac run`. `--json` prints one result, `--timeout`, `--env` and `--file` go to `qnx-mac run`, `--print-config` prints the same settings for plain cargo, and `--help` prints this command's usage. See [Rust](#rust). |
+| `qnx-mac cargo [options] <cargo command> [args...]` | Runs cargo for Rust's `aarch64-unknown-qnx`: std built from the toolchain's `rust-src`, linked by `qnx-clang`, C code from the `cc` crate compiled by `qnx-clang`, and `cargo run`, `test` and `bench` running each program on QNX with `qnx-mac run`. `--json` prints one result, `--timeout`, `--env`, `--file` and the `--memcheck` options go to `qnx-mac run`, `--print-config` prints the same settings for plain cargo, and `--help` prints this command's usage. See [Rust](#rust). |
 | `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces an existing `.clangd`, `--headers c\|c++` says how to read `.h` files, `--print` prints the configuration and writes nothing, `--vscode` also writes VS Code's settings for it (see [VS Code](#vs-code)), and `--zed` writes a Zed debug configuration (see [Debugging](#debugging)). |
 | `qnx-mac new [options] <template> <name> [<dir>]` | Writes a QNX project from a template into `<dir>` (default `./<name>`): CMake with a `qnx` preset, clangd's and VS Code's files, a README, and tests that `ctest` runs on QNX. `--list` lists the templates; `--json` prints one result. See [Starting a project](#starting-a-project). |
 | `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
@@ -161,6 +161,12 @@ in a CMake `SYSTEM` include directory, replaces the SDP's of the same name, as i
 
 `-lpthread`, `-lrt` and `-ldl` are accepted and dropped, because QNX's libc provides those
 functions and the libraries don't exist. Set `QNX_MAC_VERBOSE=1` to see the commands that run.
+
+`-fsanitize=undefined` and its checks (`signed-integer-overflow`, `bounds`, `shift`, `null`,
+`alignment` and the others of Clang's undefined group) build with UBSan, linked with the SDP's
+`libubsan` as qcc links it, or with no runtime at all under `-fsanitize-trap=all`; AddressSanitizer
+and the other sanitizers are refused, with the reason. See
+[Finding memory errors](#finding-memory-errors).
 
 ## Starting a project
 
@@ -677,6 +683,133 @@ warning instead, as does a core that `coreinfo` can't read, its license check in
 libraries in the core are compared with the Mac's target files too: after an SDP update they may
 differ, and a warning names the ones whose frames may be wrong.
 
+## Finding memory errors
+
+Two tools find what a crash shows too late, or never: **QNX's heap checker, librcheck**, with
+`qnx-mac run --memcheck`, for any program and with no rebuild; and **Clang's UBSan**, built in with
+`-fsanitize=undefined`, for undefined behaviour. AddressSanitizer isn't available
+([below](#why-there-is-no-addresssanitizer)).
+
+### qnx-mac run --memcheck
+
+```text
+$ qnx-clang -g -O0 tests/memerr.c -o memerr
+$ qnx-mac run --memcheck ./memerr overflow
+memerr: overflow
+memerr: overflow: reached the end
+qnx-mac: exit status 0 after 0.3s
+qnx-mac: memcheck found 1 error
+  error: in memset: pointer points to heap but not to a user writable area (a 32-byte block from malloc)
+    #0 write_past at tests/memerr.c:17
+    #1 main at tests/memerr.c:38
+    #2 _start at /builds/workspace/QNXOS_805/build_aarch64/lib/c/startup/aarch64/crt1.S:80
+```
+
+The program runs with librcheck preloaded (`LD_PRELOAD`, set for the program alone, before any
+`LD_PRELOAD` of yours), which replaces `malloc` and its family and checks the pointers given to
+`free`, `realloc` and the string and memory functions, and looks for leaks when the program exits.
+After the program, qnx-mac brings librcheck's report back to the Mac and names each frame's
+function and source line there with LLVM's `llvm-symbolizer` (build with `-g` to get lines). It
+works in a persistent VM and in a one-shot boot, in C, C++ and Rust, threads included.
+
+| It finds | It doesn't find |
+| --- | --- |
+| an overrun through `memset`, `memcpy`, `strcpy` and the other string and memory functions | a use after free, a read or a write |
+| a double free, a `free` or `realloc` of a block already freed, a free of a pointer into a block | a plain store past a block, until that block is freed, and then as a bad free at the wrong place; a store that lands in a block's slack (40 bytes for 32 asked) at all |
+| blocks nobody points to at exit (leaks), with where they were allocated given `--memcheck-stacks` | anything on the stack or in globals: it is a heap checker |
+| | `new[]` freed with `delete` or `free`: they all reach the same `malloc` |
+
+So a clean run doesn't prove the program free of memory errors. librcheck also changes the program:
+checking every pointer given to a memory function made an allocation-heavy loop about 1,000 times
+slower in QEMU (19 seconds for 10,000 rounds of `malloc`, `memset` and `snprintf`), and
+`--env MALLOC_CKACCESS=0` takes that check out (about 3 times slower then, but overruns through
+`memset` are no longer seen). Timing-sensitive code may behave differently.
+
+- **`--memcheck`** (or `--memcheck=report`) reports every error and leak and lets the program go
+  on. **`--memcheck=abort`** stops it at the first error with `SIGABRT`, and the core file it leaves
+  (see [Crashes and core files](#crashes-and-core-files)) has the whole stack, librcheck's frames
+  included: `qnx-mac core show` gives it. librcheck gives no stack of its own in that mode.
+- **`--memcheck-stacks`** also records where each leaked block was allocated. librcheck then logs
+  every allocation, which grows with the program.
+- **`--memcheck-status <n>`** makes a run that found errors or leaks, and whose program exited 0, exit
+  `n` (1 to 123) instead, for CI; otherwise the exit status is the program's, as always.
+- Your own `--env MALLOC_...` settings win over qnx-mac's (`MALLOC_CKACCESS`, `MALLOC_CKALLOC`,
+  `MALLOC_DUMP_LEAKS`, `MALLOC_VERBOSE`, `MALLOC_FILE`, and `MALLOC_ACTION=1` for abort). Setting
+  `MALLOC_ACTION` at all, even to 0, makes librcheck leave the stacks out, and an `MALLOC_FILE` of
+  your own leaves qnx-mac nothing to report.
+- librcheck's own lines on standard error (its settings at start, in every process that loads it,
+  and a line when it looks for leaks) are taken out of the program's, by exact match; a program that
+  prints exactly such a line loses it. In a one-shot run without `--json`, where standard output and
+  error share QNX's console, both are filtered.
+- The report comes back over the run's SSH connection in the persistent VM, at most 16 MB of it,
+  and over the console in a one-shot boot, at most 1 MB; librcheck's per-allocation log is left out
+  on QNX first. Beyond that, the findings are those of the part that came, and the result says so.
+  A program killed at the timeout still reports the errors found until then; leaks are looked for
+  only when the program exits normally. The report is removed from QNX either way.
+
+**With `--json`**, `run`'s result has `memcheck` (null without `--memcheck`):
+
+```json
+"memcheck": {"tool": "librcheck", "mode": "report", "stacks": false,
+  "errors": [{"code": 10, "message": "pointer points to heap but not to a user writable area",
+    "function": "memset", "signal": null, "pid": 7913489, "thread": 1,
+    "block": {"address": "0x2103a609f0", "bytes": 32, "allocated_by": "malloc"},
+    "stack": [{"address": "0x354a61109c", "function": "write_past", "file": "tests/memerr.c",
+               "line": 17, "library": null}]}],
+  "leaks": [], "error_count": 1, "leak_count": 0, "leaked_bytes": 0, "events_omitted": 0,
+  "complete": true, "truncated": false, "unparsed_events": 0, "status_applied": false, "error": null}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `errors` | At most 100: librcheck's `code` and `message`, the `function` given the bad pointer, `signal` for a signal inside librcheck, the `pid` and `thread` on QNX, the `block` (its address, the size the program asked for, the allocator; null for a block already freed), and the `stack`, innermost first, without librcheck's frames (empty with `--memcheck=abort`) |
+| `leaks` | At most 100: `address`, `bytes`, `allocated_by`, `pid`, and `stack` with `--memcheck-stacks` |
+| `error_count`, `leak_count`, `leaked_bytes` | Of all of them, listed or not; `events_omitted` counts those beyond the 100 of each |
+| `stack` frames | `address`, `function`, `file` (as compiled) and `line`, and `library` for a frame in a library of QNX's (null in the program and its `--file` files) |
+| `complete` | Whether the program exited normally, so that leaks were looked for |
+| `truncated` | Whether the report was larger than a run brings back, so that the counts are lower bounds |
+| `status_applied` | Whether `--memcheck-status` replaced the program's 0 |
+| `error` | Why there is nothing, or less, to report: no report came, it was cut, it was sent elsewhere |
+
+`qnx-mac cargo test --memcheck` checks every test binary the same way; with `--json`, each run has
+its `memcheck`, and a top-level `memcheck` adds them up ([Rust](#rust)). A test binary with findings
+fails only with `--memcheck-status`.
+
+### UBSan
+
+`qnx-clang -fsanitize=undefined` (or any of its checks, such as `-fsanitize=signed-integer-overflow,bounds`)
+builds the checks into the program. Two modes:
+
+- **Runtime mode**, the default, as qcc builds it: the program links the SDP's GCC `libubsan.so.1`,
+  prints `file:line:column: runtime error: ...` on standard error at each bug, and goes on. QNX's
+  image has neither that library nor the `libstdc++.so.6` it needs, so `qnx-mac run` installs both from
+  the target files when the program needs them: in a one-shot image with the program, and in the
+  persistent VM once, in `/data/qnx-mac/lib`, so that the 18 MB of `libstdc++.so.6` isn't copied on
+  every run. `run --json`'s `ubsan` lists the reports (at most 100 of `{file, line, column,
+  message}`, or null).
+- **Trap mode**, `-fsanitize-trap=all` (or `-fsanitize-trap` alone), needs no runtime: the first bug
+  stops the program with `SIGTRAP`, its core is kept, and `qnx-mac core show` names the check
+  (`UBSan's check that trapped: Array index out of bounds`, and `ubsan_check` in `--json`). Build
+  with `-O0` for the exact line.
+
+`-fsanitize=undefined` leaves out `function`, whose handler isn't the one GCC 12's `libubsan` has
+(so a program with an indirect call wouldn't link), and `-fsanitize=function` and `vptr` are refused
+(`vptr` needs libstdc++'s type information, and `qnx-clang++` programs use libc++). C++ programs
+otherwise get every check. In Rust, C code built by the `cc` crate gets UBSan from
+`CFLAGS_aarch64_unknown_qnx="-fsanitize=undefined -fsanitize-trap=all"`; for runtime mode, also
+`RUSTFLAGS="-C link-arg=-lubsan"`, since rustc links with `-nodefaultlibs` (qcc leaves `libubsan` out
+then too). Rust's own code has no UBSan; its debug builds check overflow themselves.
+
+### Why there is no AddressSanitizer
+
+`-fsanitize=address` (and `hwaddress`, `leak`) is refused, with this reason: the SDP's
+AddressSanitizer runtime is GCC's, which puts its shadow memory where GCC's code looks for it, while
+Clang's code for this target looks elsewhere, so a Clang-built program crashes in its first function
+(tried: [docs/design/memcheck.md](docs/design/memcheck.md#addresssanitizer)); and Homebrew's LLVM
+has no runtime for QNX. Rust's compiler refuses ASan for `aarch64-unknown-qnx` too. ThreadSanitizer
+and MemorySanitizer have no runtime for QNX at all. `--memcheck` covers heap overruns through
+memory functions, bad frees and leaks; nothing here covers a use after free or a stack overrun.
+
 ## Tracing
 
 `qnx-mac trace` runs a program in the persistent VM while QNX's `tracelogger` records kernel events,
@@ -829,7 +962,9 @@ with `core_id`; see [Crashes and core files](#crashes-and-core-files)), and kern
 `qnx_trace_query`, which reads a thread's or a time window's slices from it (see
 [Tracing](#tracing)), and port forwards with `qnx_vm_forward_add`, `qnx_vm_forward_list` and
 `qnx_vm_forward_remove`, always on the Mac's `127.0.0.1` (see
-[Reaching a QNX program from the Mac](#reaching-a-qnx-program-from-the-mac)). Two more are
+[Reaching a QNX program from the Mac](#reaching-a-qnx-program-from-the-mac)). `qnx_run` and
+`qnx_cargo_test` take `memcheck` (`report` or `abort`), `memcheck_stacks` and `memcheck_status`, and
+return `memcheck` and `ubsan` (see [Finding memory errors](#finding-memory-errors)). Two more are
 listed only if you turn them on: `qnx_vm_shell` (`--allow-vm-shell`) runs commands as root on QNX,
 `qnx_debug_console` (`--allow-gdb-console`) runs any GDB command, and the eight serial tools
 (`--allow-serial`), which reach the boards plugged into your Mac: `qnx_serial_list`,
@@ -1250,6 +1385,7 @@ With `--json` (for `build`, `check`, `run`, `test`, `bench`, `doc`, `rustc`, `ru
 | `command`, `toolchain`, `rustc`, `bootstrap` | The cargo command, the toolchain's name and version, and whether `RUSTC_BOOTSTRAP=1` was set |
 | `artifacts` | What cargo built for QNX, in order: `path`, `kind` (`bin`, `test` for a test binary, `example`, `cdylib`...), `name`, and from the ELF file `machine`, `interpreter`, `needed`, `bytes`. Build scripts and proc macros, which run on the Mac, are left out |
 | `runs` | `run`, `test` and `bench`: each program cargo ran on QNX, as `program`, `args`, and `qnx-mac run --json`'s fields (`exit_code`, `stdout`, `stderr`, `vm`...); `--max-output` applies to each |
+| `memcheck` | `run`, `test` and `bench` with `--memcheck`: `runs` (how many were checked), `error_count`, `leak_count` and `leaked_bytes` over all of them, and `programs_with_findings`; null without `--memcheck`. Each run's own is in its `memcheck` |
 | `tests` | `test` and `bench`: per test binary `path`, `exit_code` and the harness's `passed`, `failed`, `ignored` and `measured` (null for a binary that crashed or timed out before its summary, with `error`), then per crate's doctests `doctests` (the crate) and the same counts |
 | `output` | What else cargo printed on standard output: rustdoc's doctest report |
 | `diagnostics` | cargo's standard error: its progress, warnings and errors, rendered |
@@ -1289,6 +1425,10 @@ so that `list` in a std frame shows its lines.
   137 C and 142 C++ macros match. It also compares the position-independence and code-model macros
   for 16 combinations of `-shared`, `-fpic`, `-fPIC`, `-fpie`, `-fno-pic` and `-mcmodel`, and the
   macros that `<atomic.h>`, `<setjmp.h>` and `<csetjmp>` add.
+- `tests/memcheck.sh` checks `run --memcheck`'s reading of librcheck's reports on events recorded
+  from `tests/memerr.c`, symbolised against a program it builds; with `--target` (from
+  `tests/target-tests.sh`) it runs `tests/memerr.c` and `tests/ubcheck.c` on QNX with `--memcheck` and
+  UBSan, in both modes.
 - `tests/driver-args.sh` and `tests/cli.sh` check argument handling, `setup`, `build` and
   `container` on the Mac, without QNX; `tests/cli.sh` uses a fake `docker`, and checks `core list`,
   `show` (its reading of GDB/MI, from a stand-in), `rm` and `export` on a core store made by hand.
@@ -1387,11 +1527,14 @@ for QNX 8.0 aarch64le, running them on QNX in QEMU (one-shot or in a persistent 
 over SSH), source-level debugging with GDB, from a terminal and from VS Code or Zed, CMake projects
 with the toolchain file, Rust programs with `qnx-mac cargo`, editor support through clangd, serial
 devices on the Mac bridged into the VM, recorded and replayed, project templates (`qnx-mac new`),
-kernel event traces viewable in Perfetto (`qnx-mac trace`), and an MCP server for coding agents.
+kernel event traces viewable in Perfetto (`qnx-mac trace`), heap checking with QNX's librcheck
+(`qnx-mac run --memcheck`) and UBSan, and an MCP server for coding agents.
 
 Not yet:
 
-- Static linking (`-static`), LTO and sanitizers.
+- Static linking (`-static`) and LTO.
+- AddressSanitizer, ThreadSanitizer and MemorySanitizer (see
+  [Why there is no AddressSanitizer](#why-there-is-no-addresssanitizer)); `--memcheck` and UBSan work.
 - Symbols in Rust's own backtraces on QNX 8.0 (see [Rust](#rust)); `qnx-mac debug` has them.
 - x86-64 QNX targets.
 - Traces of one-shot runs: `qnx-mac trace` needs the persistent VM.

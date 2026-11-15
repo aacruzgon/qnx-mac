@@ -81,10 +81,12 @@ unless you add `-DCMAKE_CROSSCOMPILING_EMULATOR="$(command -v qnx-mac);run"`, wh
 
 - Use `qnx-ar`, `qnx-ranlib`, `qnx-strip` and the other `qnx-` tools, never macOS's `ar`,
   `ranlib` or `strip`: those only handle Mach-O, and a library made with them links as if empty.
-- Refused on purpose: `-static`, `-no-pie`, `-flto`, `-fsanitize=`, `-arch`, and `--target`,
-  `-target` or qcc's `-V` naming any other target. Build position-independent executables or shared
-  libraries, dynamically linked against QNX's libc, and test without sanitizers. Don't try to get
-  around these refusals. A target the drivers build anyway (`aarch64-unknown-qnx`,
+- Refused on purpose: `-static`, `-no-pie`, `-flto`, `-fsanitize=address` (and `thread`, `memory`,
+  `leak`, `hwaddress`, `vptr`, `function`: QNX has no runtime for them that Clang's code can use),
+  `-arch`, and `--target`, `-target` or qcc's `-V` naming any other target. Build
+  position-independent executables or shared libraries, dynamically linked against QNX's libc. Don't
+  try to get around these refusals. `-fsanitize=undefined` (UBSan) works: see "Memory errors and
+  undefined behaviour" below. A target the drivers build anyway (`aarch64-unknown-qnx`,
   `aarch64-unknown-unknown`, `aarch64-unknown-nto-qnx800`, `aarch64-unknown-nto-qnx8.0.0`, or
   `-Vgcc_ntoaarch64le...`) is accepted and ignored, as Rust's `cc` crate passes them.
 - `-shared` builds a shared library (`qnx-clang -shared foo.c -Wl,-soname,libfoo.so.1 -o libfoo.so.1`).
@@ -188,7 +190,8 @@ first for `test`: without it each test binary boots QNX. The program is an ordin
 ## 4. Run on QNX
 
 ```sh
-qnx-mac run --json [--file <file>]... [--env <NAME>=<value>]... [--timeout <seconds>] [--max-output <bytes>] [--no-core] <program> [args...]
+qnx-mac run --json [--file <file>]... [--env <NAME>=<value>]... [--timeout <seconds>] [--max-output <bytes>] [--no-core]
+  [--memcheck[=report|abort]] [--memcheck-stacks] [--memcheck-status <n>] <program> [args...]
 qnx-mac vm start|stop|status [--json]   # optional: a VM that stays running makes runs fast
 qnx-mac vm shell [-- <command> [args...]]
 ```
@@ -214,6 +217,8 @@ same status as `exit_code`, so `$?` works in scripts too.
 | `deploy_seconds` | Persistent VM only: time to copy the program in |
 | `error` | Only on 124, 125, 126 or an interrupt: what went wrong |
 | `console_tail` | Only when QNX didn't finish booting: its last console lines, to see how far it got |
+| `memcheck` | With `--memcheck`: QNX's librcheck's `errors` and `leaks` (each with a `stack` of `function`, `file`, `line`), `error_count`, `leak_count`, `leaked_bytes`, `complete`, `truncated`, `error`; null without it. See "Memory errors" below |
+| `ubsan` | UBSan's runtime reports, for a program built with `-fsanitize=undefined`: `file`, `line`, `column`, `message`; null when there were none |
 | `output_omitted_bytes`, `stdout_omitted_bytes`, `stderr_omitted_bytes` | Only with `--max-output <bytes>` (at least 256): the bytes left out of each field. A longer field keeps its first quarter and last three quarters, with a line `[… <n> bytes left out by qnx-mac run --max-output …]` where the rest was, in at most that many bytes. Use it for a program that may print a lot |
 
 | Exit status | Meaning | What to do |
@@ -291,6 +296,34 @@ don't copy it into the project. Only the program's own core is kept: a crashed c
 stays in `/data/var/dumper` on QNX, and `qnx-mac core pull --json` keeps it (persistent VM only).
 `core show` warns when the backtrace can't help (no `-g`, a stripped binary) or the core has no heap
 (a process over 128 MB).
+
+### Memory errors and undefined behaviour
+
+When a program corrupts memory, crashes in `free` or `malloc`, or may leak, run it with QNX's heap
+checker; build with `-g` so that its stacks have source lines:
+
+```sh
+qnx-mac run --json --memcheck <program> [args...]            # report every error and leak, let it run on
+qnx-mac run --json --memcheck=abort <program>                # stop at the first error; then qnx-mac core show <core.id>
+qnx-mac run --json --memcheck --memcheck-stacks <program>    # also where each leak was allocated
+```
+
+Read `memcheck.errors` (the `function` given the bad pointer, the `block` and the `stack`: the first
+frame in your own code is where to look) and `memcheck.leaks`. It finds overruns through `memset`,
+`memcpy`, `strcpy` and their kin, double and bad frees, and leaks; it does **not** find a use after
+free, a plain store past a block (until the block is freed, and then at the wrong place), or stack
+and global overruns, so a clean result doesn't rule those out. The exit status stays the program's;
+`--memcheck-status <n>` (1 to 123) makes a run with findings exit `n` instead of 0, for CI.
+`memcheck.error` says why there is nothing to report (a report cut or missing). It slows memory
+functions a lot (100 times or more): give a heavy program a longer `--timeout`. `qnx-mac cargo
+--json --memcheck test` does the same for every Rust test binary (`memcheck` sums them up).
+
+For undefined behaviour (signed overflow, shifts, out-of-bounds indexes, null and misaligned
+accesses), build with `qnx-clang -g -O0 -fsanitize=undefined`: each bug prints `file:line:column:
+runtime error: ...` on stderr, the program goes on, and `run --json`'s `ubsan` lists them; `run`
+installs the runtime it needs on QNX itself. With `-fsanitize-trap=all` too, the first bug stops the
+program with `SIGTRAP` (exit 133) and `qnx-mac core show --json` gives the check as `ubsan_check` on
+the thread that crashed. AddressSanitizer isn't available for QNX with Clang; don't try to build it.
 
 ### Traces: why a thread waited, and at which priority
 
@@ -429,6 +462,9 @@ info, replay, step) are there only if the person started the server with `--allo
 they reach their hardware; `qnx_serial_record` is a job like a run. After `qnx_run` reports a `core`,
 `qnx_core_show` with its `id` gives every thread's frames in one call, and `qnx_debug_start` with
 `mode` core and `core_id` opens it for variables; `qnx_core_list` and `qnx_core_delete` manage them.
+`qnx_run` and `qnx_cargo_test` take `memcheck` (`report` or `abort`), `memcheck_stacks` and
+`memcheck_status`, as `--memcheck` does, and return `memcheck` and `ubsan`; `qnx_core_show`'s threads
+have `ubsan_check`.
 `qnx_trace` is `qnx-mac trace` (a job like a run, persistent VM only), and `qnx_trace_query` reads the
 trace file it wrote: the slices of one thread (`pid`, `tid`), a time window or some `kinds` (`state`,
 `cpu`, `ipc`, `user`, `interrupt`, `kernel`), at most 500.

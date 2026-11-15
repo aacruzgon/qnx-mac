@@ -38,8 +38,10 @@ runs QNX.
 | `libexec/qnx-mac/core-store.pl` | `qnx-mac core`'s work: list, rm, export, pull's add, and show, which reads GDB/MI from `qnx-mac debug --interpreter mi2` |
 | `libexec/qnx-mac/trace-json.pl` | `qnx-mac trace`'s converter: reads what `traceprinter` prints and writes the Chrome Trace Event Format (JSON) for ui.perfetto.dev, and the summary for `--json`; `tests/trace/traceprinter.txt` is its hand-written fixture |
 | `libexec/qnx-mac/RunResult.pm` | Code shared by the two `run` back ends: JSON escaping, signal names, and the files that hold a program's output until the result is printed |
+| `libexec/qnx-mac/Memcheck.pm` | `run --memcheck` for both back ends: reading librcheck's events (QNX's heap checker), symbolising their stacks with `llvm-symbolizer`, the `memcheck` JSON and text, the filter the run's script applies to the events on QNX, the exact-line filter for librcheck's lines on stderr, and UBSan's report lines (`ubsan`) |
+| `libexec/qnx-mac/memcheck.pl` | Prints `Memcheck.pm`'s result for an events file, for `tests/memcheck.sh` |
 | `tests/mcp-golden.sh`, `tests/mcp-cli.sh` | Write `mcp/tests/golden/` from the real `bin/qnx-mac` with fakes; test `qnx-mac mcp` with a fake cargo |
-| `tests/` | Test scripts, the programs that run on QNX (`gonogo.c`, `gonogo.cpp`, `gonogo-shared.*`, `gonogo-atomic.c`, `sockets.c`, `vm-probe.c`, `trace-probe.c`, `forward-probe.c`, `debug/`), `fake-docker`, `vscode-dap.pl`, the Debug Adapter Protocol client with which `vscode-core.sh` drives VS Code's C/C++ extension, and `debug-late-trap.py`, which `debug-tests.sh` runs for a breakpoint two threads reach at once |
+| `tests/` | Test scripts, the programs that run on QNX (`gonogo.c`, `gonogo.cpp`, `gonogo-shared.*`, `gonogo-atomic.c`, `sockets.c`, `vm-probe.c`, `trace-probe.c`, `forward-probe.c`, `memerr.c` and `ubcheck.c`, one memory bug or undefined behaviour per mode, `debug/`), `memcheck/`, librcheck's events recorded from `memerr.c`, with the program's addresses as placeholders `tests/memcheck.sh` fills in, `fake-docker`, `vscode-dap.pl`, the Debug Adapter Protocol client with which `vscode-core.sh` drives VS Code's C/C++ extension, and `debug-late-trap.py`, which `debug-tests.sh` runs for a breakpoint two threads reach at once |
 | `tests/editor/` | Programs that `tests/editor.sh` checks with clangd: a pulse, a resource manager, ABI checks |
 | `tests/cmake/` | The project `tests/cmake.sh` builds with the toolchain file |
 | `share/qnx-mac/templates/` | The `qnx-mac new` templates (0BSD, so generated projects take any license), and `common/`, the files every project gets; their `README.md` explains placeholders and manifests |
@@ -88,6 +90,7 @@ perl -c libexec/qnx-mac/vm-run.pl
 perl -c libexec/qnx-mac/debug-sources.pl
 perl -c libexec/qnx-mac/debug-input.pl
 perl -c libexec/qnx-mac/cargo-summary.pl
+perl -Ilibexec/qnx-mac -c libexec/qnx-mac/memcheck.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/trace-json.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/core-store.pl
 perl -c libexec/qnx-mac/new-project.pl
@@ -101,6 +104,7 @@ perl -c tests/vscode-dap.pl
 /bin/bash tests/driver-args.sh   # driver argument handling; needs LLVM and the target files
 /bin/bash tests/cli.sh           # setup, build, container with a fake docker
 /bin/bash tests/trace-json.sh    # qnx-mac trace's converter on a hand-written traceprinter fixture
+/bin/bash tests/memcheck.sh      # run --memcheck's reading of librcheck's events, recorded; needs LLVM and the target files
 /bin/bash tests/run-host.sh      # qnx-mac run and vm with fake docker, QEMU, ssh and scp
 /bin/bash tests/editor.sh        # qnx-mac editor: clangd --check finds no errors; needs the target files
 /bin/bash tests/debug-host.sh    # qnx-mac debug with fake docker, QEMU and ssh; needs LLVM and the target files
@@ -118,7 +122,7 @@ drivers, `qnx-mac run`, the container or the image:
 
 ```sh
 /bin/bash tests/abi-check.sh     # every ABI macro matches qcc's, for C and C++
-/bin/bash tests/target-tests.sh  # the gonogo programs and sockets pass on QNX in QEMU, with or without a persistent VM
+/bin/bash tests/target-tests.sh  # the gonogo programs, sockets, --memcheck and UBSan (tests/memcheck.sh --target) pass on QNX in QEMU, with or without a persistent VM
 /bin/bash tests/vm-tests.sh      # the persistent VM on real QNX: deploys, timeouts, vm shell, serial ports; a few minutes
 /bin/bash tests/trace-tests.sh   # qnx-mac trace on real QNX, in a VM of its own: threads, priorities, --max-mb, --ring, --seconds; a few minutes
 /bin/bash tests/debug-tests.sh   # qnx-mac debug on real QNX: GDB, attach, core, MI and DAP, cleanup; a few minutes
@@ -226,6 +230,24 @@ bug gets a case in the matching test script. Check that the case fails without t
   `signal_source`, and `core`'s JSON, are interfaces like the rest. `qnx-mac core` exits 0, 1 for an
   id that names no kept core or several, or 126; `core debug` with GDB's status. `qnx-mac debug --core`
   refuses a program whose build ID isn't the core's (126) unless `--force`.
+- `run --memcheck` runs the program with QNX's librcheck preloaded and reports what it found:
+  `memcheck` and `ubsan` in `run --json` (and `cargo --json`'s `memcheck`) are interfaces like the
+  rest, built in `libexec/qnx-mac/Memcheck.pm`. The exit status stays the program's; only
+  `--memcheck-status <n>` (1 to 123, never one of qnx-mac's own) replaces a 0 that came with
+  findings. The variables are the program's alone (assignments before the command in the persistent
+  VM, `/system/bin/env` as it becomes the program in a one-shot boot); a user's `LD_PRELOAD` goes after
+  `librcheck.so`, and their `--env MALLOC_...` wins. Set `MALLOC_ACTION` only for `--memcheck=abort`:
+  librcheck drops its stacks whenever it is set. The events file comes back after the program, without
+  the per-call events, over SSH (at most 16 MB) or over the console (at most 1 MB); a missing or cut
+  file is reported in `memcheck.error`, never fatal. Like a core, the file may hold the program's data
+  (addresses, sizes): it is removed from QNX however the run ends and never kept on the Mac. The
+  stderr filter removes only the exact lines librcheck's settings produce. UBSan's runtime
+  (`libubsan.so.1`, `libstdc++.so.6`) is installed from the target files when the program needs it,
+  in the persistent VM once, under `/data/qnx-mac/lib/<checksum>`; it never goes into the repository.
+  The parser's fixtures hold only librcheck's event text recorded from `tests/memerr.c`: addresses,
+  sizes and QNX library paths.
+- `qnx-clang` takes UBSan's checks and refuses the sanitizers QNX has no runtime for, each with its
+  reason; `-fsanitize=undefined` leaves out `function`, which GCC 12's `libubsan` can't serve.
 - `qnx-mac cargo` exits with cargo's status (for `cargo run`, the program's, with `run`'s meanings),
   or 126 when it refused before cargo ran. It never installs a toolchain or component, and sets
   `RUSTUP_AUTO_INSTALL=0` so that rustup doesn't either. Its `--json` result is an interface like

@@ -146,8 +146,9 @@ Three designs for what remains before the positioning system: reaching a QNX pro
 service from the Mac, installing and updating qnx-mac, and finding memory errors in QNX programs.
 Spiked on 2026-11-12 against QNX 8.0.0 in a persistent VM and one-shot runs under a scratch
 `QNX_MAC_HOME`; `vm forward` has since been implemented, with `ssh -L` after the owner reversed
-the first mechanism and without `--address` (its document says why), and the others are not. The spikes' programs are in [spikes/](spikes/): `netserve.c`
-and `machttp.pl` (forwarding), `memerr.c`, `ubcheck.c` and `rmem.rs` (memory checks), and the draft
+the first mechanism and without `--address` (its document says why), and memory checks (`run
+--memcheck`, UBSan) have been implemented; installing is not. The spikes' programs are in [spikes/](spikes/): `netserve.c`
+and `machttp.pl` (forwarding), `rmem.rs` (memory checks; `memerr.c` and `ubcheck.c` moved to `tests/`), and the draft
 formula `qnx-mac.rb`.
 
 | Document | Feature | Size |
