@@ -284,6 +284,28 @@ async fn on_real_qnx() {
         "{checked}"
     );
     assert_eq!(checked["result"]["stderr"], "", "{checked}");
+    // A crash under memcheck: librcheck catches the SIGSEGV and ends the program with SIGABRT; the
+    // run reports the program's own signal, the signal error first, and leaves out the errors
+    // librcheck found in its own unwinder.
+    let crashed = server
+        .call(
+            "qnx_run",
+            json!({"program": "build/mcp-e2e/memerr", "args": ["null"], "memcheck": "report"}),
+        )
+        .await;
+    let crashed = finish_job(&server, content(&crashed)).await;
+    let memcheck = &crashed["result"]["memcheck"];
+    assert_eq!(crashed["result"]["exit_code"], 139, "{crashed}");
+    assert_eq!(crashed["result"]["signal"], "SIGSEGV", "{crashed}");
+    assert_eq!(crashed["result"]["signal_source"], "memcheck", "{crashed}");
+    assert_eq!(memcheck["signal"], "SIGSEGV", "{crashed}");
+    assert_eq!(memcheck["ended_by_signal"], "SIGABRT", "{crashed}");
+    assert_eq!(memcheck["errors"][0]["code"], 15, "{crashed}");
+    assert!(
+        memcheck["internal_error_count"].as_u64().unwrap() > 0,
+        "{crashed}"
+    );
+    assert_eq!(memcheck["complete"], false, "{crashed}");
     let built = server
         .call(
             "qnx_build",
