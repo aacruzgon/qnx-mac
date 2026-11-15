@@ -10,11 +10,15 @@
 #   @{size}                the size of the program's first segment, as librcheck reports its text
 # The rest (librcheck's own frames, libc's, the blocks) is as recorded. Also checks the stderr filter,
 # UBSan's report lines and the filter that the run's script applies on QNX. Needs LLVM and the target
-# files. Exits 0 only if every check passes.
+# files. With --target, also runs tests/memerr.c and tests/ubcheck.c on QNX with qnx-mac run
+# --memcheck and UBSan (tests/target-tests.sh does), in the persistent VM if one is running, else in
+# one-shot boots. Exits 0 only if every check passes.
 # shellcheck disable=SC2016  # the checks' Perl expressions are single-quoted on purpose
 set -uo pipefail
 trap 'exit 130' INT
 
+run_on_qnx=false
+[[ "${1:-}" != --target ]] || run_on_qnx=true
 root="$(cd "$(dirname "$0")/.." && pwd)"
 fixtures="$root/tests/memcheck"
 llvm="${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}"
@@ -38,8 +42,9 @@ mkdir "$work/run"
 "$llvm/bin/llvm-objdump" -d -l --no-show-raw-insn "$work/run/memerr" > "$work/objdump" || exit 1
 "$llvm/bin/llvm-readelf" -l "$work/run/memerr" > "$work/segments" || exit 1
 
-# The line of tests/memerr.c that holds <text>. Usage: line_of <text> [<n> lines after]
-line_of() { echo $(( $(grep -nF -- "$1" "$root/tests/memerr.c" | head -1 | cut -d: -f1) + ${2:-0} )); }
+# The line of tests/memerr.c (or another file in tests/) that holds <text>.
+# Usage: line_of <text> [<n> lines after [<file>]]
+line_of() { echo $(( $(grep -nF -- "$1" "$root/tests/${3:-memerr.c}" | head -1 | cut -d: -f1) + ${2:-0} )); }
 
 # Writes the fixture <name> with its placeholders filled in to $work/<name>.events.
 fixture() {
@@ -238,6 +243,98 @@ check "UBSan's reports, coloured on a terminal too" "[{\"file\":\"src/ubcheck.c\
 check "UBSan's reports: none is null" "null" "$(perl -I"$root/libexec/qnx-mac" -MMemcheck -e 'print Memcheck::Ubsan->new->to_json')"
 check "UBSan's reports: at most 100 listed" "100 130" "$(perl -I"$root/libexec/qnx-mac" -MMemcheck -MJSON::PP -e 'my $u = Memcheck::Ubsan->new;
   $u->line("a.c:$_:1: runtime error: x\n") for 1 .. 130; print scalar(@{ decode_json($u->to_json) }), " ", $u->count')"
+
+# ------------------------------------------------------------------------------------------ on QNX
+# With --target: qnx-mac run --memcheck and UBSan on real QNX, in whichever kind of run is current (a
+# persistent VM if one is running, else a one-shot boot per run): tests/memerr.c's bugs found with
+# their source lines, a core from --memcheck=abort, UBSan's runtime reports and traps, in C and C++.
+# Crashes go to a core store of this test's own; the person's is checked to be unchanged.
+if [[ "$run_on_qnx" == true ]]; then
+  qnx_mac="$root/bin/qnx-mac"
+  user_cores="${QNX_MAC_CORE_STORE:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/cores}"
+  user_cores_before="$(ls -A "$user_cores" 2>/dev/null || true)"
+  export QNX_MAC_CORE_STORE="$work/cores"
+  out="$root/build/tests/memcheck"
+  rm -rf "$out"
+  mkdir -p "$out"
+  (cd "$root" && bin/qnx-clang -g -O0 tests/memerr.c -o "$out/memerr" &&
+    bin/qnx-clang -g -O0 -fsanitize=undefined tests/ubcheck.c -o "$out/ubcheck" &&
+    bin/qnx-clang -g -O0 -fsanitize=undefined -fsanitize-trap=all tests/ubcheck.c -o "$out/ubcheck-trap" &&
+    bin/qnx-clang++ -g -O0 -fsanitize=undefined -x c++ tests/ubcheck.c -o "$out/ubcheck-cpp") ||
+    { echo "FAIL: building the programs for QNX"; exit 1; }
+  # Runs a program on QNX with --json; the result is $work/qnx.json. Usage: qrun <name> <run arguments...>
+  qrun() {
+    local name="$1"
+    shift
+    "$qnx_mac" run --json "$@" > "$work/$name.json" 2>"$work/$name.err"
+    echo "$?" > "$work/$name.status"
+  }
+  kind="$(if "$qnx_mac" vm status >/dev/null 2>&1; then echo persistent; else echo one-shot; fi)"
+  echo "memcheck on QNX: in a $kind run"
+
+  qrun t-overflow --memcheck "$out/memerr" overflow
+  check "QNX: the run" "0 $kind" "$(cat "$work/t-overflow.status") $(q t-overflow '$r->{vm}')"
+  check "QNX: an overrun through memset, with its stack" \
+    "1 10 memset write_past@memerr.c:$(line_of 'static void write_past'),main@memerr.c:$(line_of 'write_past(p, 36)')" \
+    "$(q t-overflow '"$r->{memcheck}{error_count} $r->{memcheck}{errors}[0]{code} $r->{memcheck}{errors}[0]{function} "')$(stack t-overflow '[@{ $r->{memcheck}{errors}[0]{stack} }[0, 1]]')"
+  check "QNX: librcheck's lines aren't the program's" "" "$(q t-overflow '$r->{stderr}')"
+  check "QNX: the program's output is its own" "$(printf 'memerr: overflow\nmemerr: overflow: reached the end')" "$(q t-overflow '$r->{stdout}')"
+  qrun t-double --memcheck "$out/memerr" double-free
+  check "QNX: a double free, at the second free" "8 main@memerr.c:$(line_of '"double-free"' 3)" \
+    "$(q t-double '"$r->{memcheck}{errors}[0]{code} "')$(stack t-double '[$r->{memcheck}{errors}[0]{stack}[0]]')"
+  qrun t-leak --memcheck "$out/memerr" leak
+  check "QNX: three leaks, the reachable block not one" "3 303 true" \
+    "$(q t-leak '"$r->{memcheck}{leak_count} $r->{memcheck}{leaked_bytes} " . ($r->{memcheck}{complete} ? "true" : "false")')"
+  qrun t-leak-stacks --memcheck --memcheck-stacks "$out/memerr" leak
+  check "QNX: --memcheck-stacks: where the leaks were allocated" "main@memerr.c:$(line_of 'malloc(100 + i)')" \
+    "$(stack t-leak-stacks '[$r->{memcheck}{leaks}[0]{stack}[0]]')"
+  qrun t-threads --memcheck "$out/memerr" threads
+  check "QNX: threads: an overrun in each" "3 overrun" \
+    "$(q t-threads '$r->{memcheck}{error_count} . " " . $r->{memcheck}{errors}[0]{stack}[1]{function}')"
+  qrun t-realloc --memcheck "$out/memerr" realloc
+  check "QNX: realloc of a freed block" "8 realloc" "$(q t-realloc '"$r->{memcheck}{errors}[0]{code} $r->{memcheck}{errors}[0]{function}"')"
+  qrun t-clean --memcheck --memcheck-status 3 "$out/memerr" clean
+  check "QNX: a clean run: nothing found, status 0" "0 0 0 true" \
+    "$(cat "$work/t-clean.status") $(q t-clean '"$r->{memcheck}{error_count} $r->{memcheck}{leak_count} " . ($r->{memcheck}{complete} ? "true" : "false")')"
+  qrun t-status --memcheck --memcheck-status 3 "$out/memerr" leak
+  check "QNX: --memcheck-status 3 with leaks: 3" 3 "$(cat "$work/t-status.status")"
+  # What librcheck can't see (docs): a use after free.
+  qrun t-uaf --memcheck "$out/memerr" uaf
+  check "QNX: a use after free isn't seen" "0 0" "$(q t-uaf '"$r->{memcheck}{error_count} $r->{memcheck}{leak_count}"')"
+  # --memcheck=abort: the first error stops the program; its core's stack reaches the bug.
+  qrun t-abort --memcheck=abort "$out/memerr" overflow
+  id="$(q t-abort '$r->{core}{id}')"
+  check "QNX: --memcheck=abort: SIGABRT, a core, the error" "134 SIGABRT yes 1" \
+    "$(cat "$work/t-abort.status") $(q t-abort '$r->{signal}') $([[ "$id" != null ]] && echo yes || echo no) $(q t-abort '$r->{memcheck}{error_count}')"
+  "$qnx_mac" core show --json "$id" > "$work/t-show.json" 2>"$work/t-show.err"
+  check "QNX: --memcheck=abort: core show reaches write_past and main" "write_past@memerr.c:$(line_of 'static void write_past') main@memerr.c:$(line_of 'write_past(p, 36)')" \
+    "$(q t-show 'my ($t) = grep { $_->{id} == $r->{faulting_thread} } @{ $r->{threads} }; join(" ", map { "$_->{function}\@" . ($_->{file} =~ s{.*/}{}r) . ":$_->{line}" } grep { ($_->{function} // "") =~ /\A(?:write_past|main)\z/ } @{ $t->{frames} })')"
+
+  # UBSan's runtime: installed with the program, a report per bug, the program going on.
+  for mode in add shift bounds align; do
+    qrun "t-ub-$mode" "$out/ubcheck" "$mode"
+    check "QNX: UBSan $mode: reported, and the program goes on" "0 yes 1" \
+      "$(cat "$work/t-ub-$mode.status") $(q "t-ub-$mode" '$r->{ubsan}[0]{file} =~ /ubcheck\.c\z/ ? "yes" : "no"') $(q "t-ub-$mode" 'scalar grep { /reached the end/ } split /\n/, $r->{stdout}')"
+  done
+  check "QNX: UBSan add: its line and message" "$(line_of 'INT_MAX - 1 + n + 1' 0 ubcheck.c) signed integer overflow" \
+    "$(q t-ub-add '"$r->{ubsan}[0]{line} " . ($r->{ubsan}[0]{message} =~ s/:.*//r)')"
+  check "QNX: UBSan bounds: its line" "$(line_of 'table[3 + n]' 0 ubcheck.c)" "$(q t-ub-bounds '$r->{ubsan}[0]{line}')"
+  qrun t-ub-clean "$out/ubcheck" clean
+  check "QNX: UBSan, no bug: ubsan null" "0 null" "$(cat "$work/t-ub-clean.status") $(q t-ub-clean '$r->{ubsan}')"
+  qrun t-ub-cpp "$out/ubcheck-cpp" add
+  check "QNX: UBSan in C++: reported" "0 $(line_of 'INT_MAX - 1 + n + 1' 0 ubcheck.c)" "$(cat "$work/t-ub-cpp.status") $(q t-ub-cpp '$r->{ubsan}[0]{line}')"
+  # Trap mode: SIGTRAP, and core show names the check.
+  qrun t-trap "$out/ubcheck-trap" bounds
+  check "QNX: UBSan trap mode: SIGTRAP, a core" "133 SIGTRAP yes" \
+    "$(cat "$work/t-trap.status") $(q t-trap '$r->{signal}') $(q t-trap 'defined $r->{core}{id} ? "yes" : "no"')"
+  "$qnx_mac" core show --json "$(q t-trap '$r->{core}{id}')" > "$work/t-trap-show.json" 2>"$work/t-trap-show.err"
+  check "QNX: UBSan trap mode: core show names the check" "Array index out of bounds" \
+    "$(q t-trap-show 'my ($t) = grep { $_->{id} == $r->{faulting_thread} } @{ $r->{threads} }; $t->{ubsan_check}')"
+  qrun t-trap-clean "$out/ubcheck-trap" clean
+  check "QNX: UBSan trap mode, no bug: 0" 0 "$(cat "$work/t-trap-clean.status")"
+
+  check "QNX: the person's core store is unchanged" "$user_cores_before" "$(ls -A "$user_cores" 2>/dev/null || true)"
+fi
 
 if [[ $failures -gt 0 ]]; then
   echo "memcheck: $failures FAILED"

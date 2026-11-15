@@ -462,7 +462,7 @@ else
     check "on QNX: cargo test --memcheck, three leaks: found, with their sizes" "0 3 303 100" \
       "$status $(json "$out/out" memcheck/leak_count) $(json "$out/out" memcheck/leaked_bytes) $(json "$out/out" runs/0/memcheck/leaks/0/bytes)"
     rcargo --json --memcheck --memcheck-status 7 --env QNX_MAC_CHECK_LEAK=1 test --locked --test integration
-    check "on QNX: cargo test --memcheck-status 7 with leaks: the test binary fails" "101 7" \
+    check "on QNX: cargo test --memcheck-status 7 with leaks: the test binary fails, and cargo with its status" "7 7" \
       "$status $(json "$out/out" runs/0/exit_code)"
   fi
 
