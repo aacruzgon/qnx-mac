@@ -97,6 +97,34 @@ Usage:
                                    time per state, priorities and longest wait, messages, pulses
                                    and user events (the busiest processes with --seconds alone)
       -h, --help                   Print this part of the usage
+  qnx-mac log [options]            Show QNX's system log (slog2) from the persistent VM: what
+                                   drivers, resource managers, system services and programs wrote
+                                   with slog2f() or syslog(). One line per entry: time on the Mac's
+                                   clock, process[pid], buffer set/buffer, severity, code, message,
+                                   with control characters escaped. Needs a running VM (qnx-mac vm
+                                   start). Exits 0 (no matching entries is not an error), 1 when the
+                                   log couldn't be read, 2 for a usage error; Ctrl-C ends --follow
+                                   with 130. QNX keeps the log in RAM: an exited process's entries
+                                   go once 16 more processes that logged have exited
+      --program <name>             Only this program's entries: a running process with this name,
+                                   or a buffer set named after it (as syslog() and most libraries
+                                   name theirs, with - as _). Repeatable
+      --buffer-set <name>          Only entries of buffer sets with this name (repeatable)
+      --pid <pid>                  Only this process's entries (repeatable)
+      --severity <level>           Only entries this severe or more: critical, error, warning,
+                                   notice, info, debug1 or debug2 (or 0 to 7)
+      -n, --lines <n>|all          The last n matching entries (default 100; 10 with --follow)
+      -f, --follow                 Then print new entries as they come, until Ctrl-C; nothing is
+                                   left running on QNX afterwards
+      --wait <seconds>             Then wait up to this long for new entries, ending half a second
+                                   after the first ones come (1 to 3600)
+      --json                       Print one JSON result: entries (time, epoch_ms, pid, tid,
+                                   process, buffer_set, buffer, severity, severity_level, code,
+                                   message), matched, omitted, warnings and error; with --follow,
+                                   one entry per line instead
+      --max-output <bytes>         With --json, keep only the newest entries whose messages fit in
+                                   this many bytes (at least 256); omitted counts the rest
+      -h, --help                   Print this part of the usage
   qnx-mac vm start [--json] [--timeout <seconds>]
                                    Boot a persistent QNX VM (rebuilding its image if needed); later
                                    qnx-mac runs deploy into it over SSH instead of booting. The
@@ -1875,6 +1903,26 @@ trace_command() {
     say "recording a trace of $(basename "$program")"
   fi
   run_in_vm "$@"
+}
+
+# ---------------------------------------------------------------------------------------------- log
+
+# qnx-mac log: QNX's system log (slog2) in the persistent VM, read with QNX's slog2info over the VM's
+# SSH connection by libexec/qnx-mac/log.pl, which gets the VM's state and ssh options in the
+# environment. Exits 0, 1 when the log couldn't be read, 2 for a usage error, or as an interrupt
+# gives (130, 143, 129; a --follow ends that way), 141 when standard output's reader is gone.
+log_command() {
+  if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then
+    usage | sed -n '/^  qnx-mac log \[options\]/,/^  qnx-mac vm start/p' | sed '$d'
+    return 0
+  fi
+  vm_clear_stale
+  local health
+  health="$(vm_health)"
+  vm_ssh_options
+  QNX_MAC_LOG_VM="$health" QNX_MAC_LOG_SSH_PORT="$(state_get ssh_port)" QNX_MAC_LOG_SSH_USER="$VM_USER" \
+    QNX_MAC_LOG_SSH_OPTIONS="$(printf '%s\n' "${VM_SSH_OPTIONS[@]}")" \
+    exec perl "$root/libexec/qnx-mac/log.pl" "$@"
 }
 
 # Makes sure the VM's SSH key pair exists, mode 600.
@@ -4236,6 +4284,7 @@ case "${1:-help}" in
   build) shift; build "$@" ;;
   run) shift; run_program "$@" ;;
   trace) shift; trace_command "$@" ;;
+  log) shift; log_command "$@" ;;
   vm) shift; vm_command "$@" ;;
   serial) shift; serial_command "$@" ;;
   debug) shift; debug_command "$@" ;;
