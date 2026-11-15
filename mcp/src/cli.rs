@@ -455,6 +455,21 @@ pub struct CargoRun {
     pub run: RunReport,
 }
 
+/// `qnx-mac cargo --memcheck`'s findings, added up over the programs it ran.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CargoMemcheck {
+    /// The runs checked.
+    pub runs: u64,
+    /// Their errors.
+    pub error_count: u64,
+    /// Their leaks.
+    pub leak_count: u64,
+    /// The bytes the leaks hold.
+    pub leaked_bytes: u64,
+    /// The programs (test binaries) with errors or leaks.
+    pub programs_with_findings: Vec<String>,
+}
+
 /// `qnx-mac cargo --json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CargoReport {
@@ -486,6 +501,10 @@ pub struct CargoReport {
     /// `run`, `test` and `bench`: each program cargo ran on QNX.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs: Option<Vec<CargoRun>>,
+    /// `--memcheck`'s findings over all the runs; null without `--memcheck`, or for a command that
+    /// runs nothing.
+    #[serde(default)]
+    pub memcheck: Option<CargoMemcheck>,
     /// What else cargo printed on standard output: rustdoc's doctest report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,

@@ -17,6 +17,7 @@
    "command" : "test",
    "diagnostics" : "(the compiler's messages)",
    "exit_code" : 101,
+   "memcheck" : null,
    "ok" : false,
    "output" : "\nrunning 1 test\ntest src/lib.rs - add (line 3) ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s",
    "runs" : [

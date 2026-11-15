@@ -132,7 +132,22 @@ $summary{output} = text($other) if $other =~ /\S/;
 $summary{runs} = \@runs if $command eq 'run' || $command eq 'test' || $command eq 'bench';
 $summary{tests} = \@tests if $command eq 'test' || $command eq 'bench';
 
+# qnx-mac run --memcheck's findings across the runs (each run's own are in its memcheck): null when
+# no run was checked.
+my @checked = grep { ref $_->{memcheck} eq 'HASH' } @runs;
+if (@checked) {
+  my %total = (runs => scalar @checked, error_count => 0, leak_count => 0, leaked_bytes => 0, programs_with_findings => []);
+  for my $run (@checked) {
+    my $m = $run->{memcheck};
+    $total{$_} += $m->{$_} // 0 for qw(error_count leak_count leaked_bytes);
+    push @{$total{programs_with_findings}}, $run->{program} if $m->{error_count} || $m->{leak_count};
+  }
+  $summary{memcheck} = \%total;
+} elsif ($command eq 'run' || $command eq 'test' || $command eq 'bench') {
+  $summary{memcheck} = undef;
+}
+
 # The fields in a fixed order, the most useful first.
-my @order = qw(ok exit_code seconds command toolchain rustc bootstrap artifacts tests runs output diagnostics);
+my @order = qw(ok exit_code seconds command toolchain rustc bootstrap artifacts tests runs memcheck output diagnostics);
 print '{', join(',', map { $json->encode($_) . ':' . $json->encode($summary{$_}) }
   grep { exists $summary{$_} } @order), "}\n";

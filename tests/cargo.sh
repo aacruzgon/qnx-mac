@@ -126,6 +126,11 @@ if [[ "$*" == *--message-format=json-render-diagnostics* ]]; then
     echo '{"ok":false,"exit_code":124,"signal":null,"vm":"persistent","output":"","stdout":"","stderr":"","error":"timed out"}' > "$results/run.2"
     printf '\nrunning 1 test\ntest src/lib.rs - add (line 3) ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s\n\n'
     echo "   Doc-tests prog" >&2
+    # FAKE_MEMCHECK=1: the runs were checked with --memcheck, and the first had findings.
+    if [[ "${FAKE_MEMCHECK:-0}" == 1 ]]; then
+      perl -pi -e 's/\}$/,"memcheck":{"mode":"report","error_count":1,"leak_count":2,"leaked_bytes":201,"errors":[],"leaks":[]}}/' "$results/run.1"
+      perl -pi -e 's/\}$/,"memcheck":{"mode":"report","error_count":0,"leak_count":0,"leaked_bytes":0,"errors":[],"leaks":[]}}/' "$results/run.2"
+    fi
   fi
 fi
 exit "${FAKE_CARGO_STATUS:-0}"
@@ -275,6 +280,25 @@ check "--json test: a binary that timed out has no counts" "$tmp/crashed 124 nul
 check "--json test: doctests, from rustdoc's report" "prog 0 1 0" \
   "$(json "$tmp/out" tests/2/doctests) $(json "$tmp/out" tests/2/exit_code) $(json "$tmp/out" tests/2/passed) $(json "$tmp/out" tests/2/failed)"
 contains "--json test: rustdoc's report in output" "test src/lib.rs - add (line 3) ... ok" "$tmp/out"
+check "--json test without --memcheck: memcheck null" null "$(json "$tmp/out" memcheck)"
+# --memcheck goes to every run; the summary adds up their findings.
+FAKE_RUNS=1 FAKE_MEMCHECK=1 FAKE_CARGO_STATUS=101 fcargo --json --memcheck --memcheck-stacks --memcheck-status 3 test
+check "--memcheck, --memcheck-stacks and --memcheck-status go to the runner" yes \
+  "$(args_have "target.aarch64-unknown-qnx.runner=[\"$root/libexec/qnx-mac/cargo-runner\", \"--results\", \"$(sed -n 's/.*"--results", "\([^"]*\)".*/\1/p' "$tmp/cargo-args")\", \"--memcheck\", \"--memcheck-stacks\", \"--memcheck-status\", \"3\", \"--\"]")"
+check "--json --memcheck: the findings of all runs" "2 1 2 201 1 $tmp/prog-test" \
+  "$(json "$tmp/out" memcheck/runs) $(json "$tmp/out" memcheck/error_count) $(json "$tmp/out" memcheck/leak_count) $(json "$tmp/out" memcheck/leaked_bytes) $(json "$tmp/out" memcheck/programs_with_findings) $(json "$tmp/out" memcheck/programs_with_findings/0)"
+check "--json --memcheck: each run's own" "1 0" "$(json "$tmp/out" runs/0/memcheck/error_count) $(json "$tmp/out" runs/1/memcheck/error_count)"
+fcargo --json build
+check "--json build: no memcheck field" no "$(grep -q '"memcheck"' "$tmp/out" && echo yes || echo no)"
+fcargo --memcheck=abort run
+check "--memcheck=abort goes to the runner" yes "$(args_have "target.aarch64-unknown-qnx.runner=[\"$root/libexec/qnx-mac/cargo-runner\", \"--memcheck=abort\", \"--\"]")"
+for case in "--memcheck=bogus test|--memcheck takes report" "--memcheck-stacks test|--memcheck-stacks needs --memcheck" \
+  "--memcheck-status 3 test|--memcheck-status needs --memcheck" "--memcheck --memcheck-status 200 test|from 1 to 123"; do
+  # shellcheck disable=SC2086  # the options are words
+  fcargo ${case%%|*}
+  check "refused before cargo runs: ${case%%|*}" "126 none" "$status $([[ -e "$tmp/cargo-args" ]] && echo ran || echo none)"
+  contains "refused: ${case%%|*}: says why" "${case#*|}" "$tmp/err"
+done
 
 # The runner, in a copy of the tree with a fake bin/qnx-mac that records when each run starts and ends:
 # without a persistent VM, runs wait for each other (rustdoc runs doctests several at once, and only
@@ -417,7 +441,7 @@ else
     check "on QNX: cargo test passes" 0 "$status"
     check "on QNX: cargo test: three test binaries ran on QNX" 3 "$(grep -c '^qnx-mac: exit status 0' "$out/err")"
     # A one-shot run's console is a terminal, so the harness colours its output there.
-    check "on QNX: cargo test: their results" "4 0 1 1" \
+    check "on QNX: cargo test: their results" "4 0 2 1" \
       "$(perl -pe 's/\e\[[0-9;?]*[A-Za-z]//g; tr/\x0e\x0f//d' "$out/out" | sed -n 's/^test result: ok\. \([0-9]*\) passed.*/\1/p' | paste -sd ' ' -)"
     contains "on QNX: cargo test: the doctest ran" "test src/lib.rs - add (line" "$out/out"
     rcargo --json --env QNX_MAC_CHECK_FAIL=1 test --locked --no-fail-fast
@@ -429,6 +453,17 @@ else
     check "on QNX: a failing test: the doctest's counts" "qnx_mac_rust_check 1 0" \
       "$(json "$out/out" tests/3/doctests) $(json "$out/out" tests/3/passed) $(json "$out/out" tests/3/failed)"
     check "on QNX: a failing test: four test reports" 4 "$(json "$out/out" tests)"
+    # --memcheck: the integration test's leaks on request (tests/rust/tests/integration.rs), found with
+    # librcheck in that test binary, and nothing in Rust's own test harness without them.
+    rcargo --json --memcheck test --locked --test integration
+    check "on QNX: cargo test --memcheck, no leaks asked for: none found" "0 0 0 1" \
+      "$status $(json "$out/out" memcheck/error_count) $(json "$out/out" memcheck/leak_count) $(json "$out/out" memcheck/runs)"
+    rcargo --json --memcheck --env QNX_MAC_CHECK_LEAK=1 test --locked --test integration
+    check "on QNX: cargo test --memcheck, three leaks: found, with their sizes" "0 3 303 100" \
+      "$status $(json "$out/out" memcheck/leak_count) $(json "$out/out" memcheck/leaked_bytes) $(json "$out/out" runs/0/memcheck/leaks/0/bytes)"
+    rcargo --json --memcheck --memcheck-status 7 --env QNX_MAC_CHECK_LEAK=1 test --locked --test integration
+    check "on QNX: cargo test --memcheck-status 7 with leaks: the test binary fails" "101 7" \
+      "$status $(json "$out/out" runs/0/exit_code)"
   fi
 
   # A nightly with rust-src, if there is one: no RUSTC_BOOTSTRAP.

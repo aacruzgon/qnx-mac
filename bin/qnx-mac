@@ -241,8 +241,10 @@ Usage:
                                    run cargo: no toolchain, no rust-src, another target)
       --json                       Print one JSON result when cargo ends: the programs built,
                                    cargo's messages, and each run's and test binary's result
-      --timeout <seconds>, --env <NAME>=<value>, --file <file>
-                                   Passed to qnx-mac run for each program cargo runs on QNX
+      --timeout <seconds>, --env <NAME>=<value>, --file <file>, --memcheck[=report|abort],
+      --memcheck-stacks, --memcheck-status <n>
+                                   Passed to qnx-mac run for each program cargo runs on QNX:
+                                   with --memcheck-status, a test binary with findings fails
       --max-output <bytes>         With --json, as for qnx-mac run, for each run's output
       --print-config               Print the same settings as a .cargo/config.toml, for plain cargo
       -h, --help                   Print this part of the usage; cargo's own help comes after the
@@ -3939,7 +3941,7 @@ cargo_usage() {
 
 cargo_command() {
   CARGO_JSON=false
-  local print_config=false runner_args=() max_output="" problem
+  local print_config=false runner_args=() max_output="" problem memcheck="" memcheck_status=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --json) CARGO_JSON=true ;;
@@ -3962,6 +3964,15 @@ cargo_command() {
         [[ $# -ge 2 && "$2" =~ ^[1-9][0-9]{0,14}$ ]] && [[ "$2" -ge 256 ]] ||
           cargo_fail "--max-output needs a whole number of bytes, at least 256"
         max_output="$2"; shift ;;
+      # Passed to qnx-mac run for each program, as qnx-mac run takes them; checked here so that a
+      # mistake is said before cargo builds anything.
+      --memcheck | --memcheck=report | --memcheck=abort) memcheck="$1"; runner_args+=("$1") ;;
+      --memcheck=*) cargo_fail "$1: --memcheck takes report (the default: report every error and let the program go on) or abort (stop at the first, with a core file)" ;;
+      --memcheck-stacks) runner_args+=("$1") ;;
+      --memcheck-status)
+        [[ $# -ge 2 && "$2" =~ ^[1-9][0-9]{0,2}$ ]] && [[ "$2" -le 123 ]] ||
+          cargo_fail "--memcheck-status needs a status from 1 to 123: 124 to 126 are qnx-mac's own, and from 128 a status reads as a signal"
+        memcheck_status="$2"; runner_args+=("$1" "$2"); shift ;;
       --) shift; break ;;
       -*) cargo_fail "unknown cargo option: $1. qnx-mac cargo's own options come before the cargo command, and cargo's after it, as in: qnx-mac cargo --json build --release" ;;
       *) break ;;
@@ -3969,6 +3980,10 @@ cargo_command() {
     shift
   done
   [[ -z "$max_output" || "$CARGO_JSON" == true ]] || cargo_fail "--max-output needs --json"
+  if [[ -z "$memcheck" ]]; then
+    [[ " ${runner_args[*]-} " != *" --memcheck-stacks "* ]] || cargo_fail "--memcheck-stacks needs --memcheck"
+    [[ -z "$memcheck_status" ]] || cargo_fail "--memcheck-status needs --memcheck"
+  fi
   local toolchain="${QNX_MAC_RUST_TOOLCHAIN:-}"
   if [[ "${1:-}" == +* ]]; then
     toolchain="${1#+}"
