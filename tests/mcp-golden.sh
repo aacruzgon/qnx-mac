@@ -278,6 +278,9 @@ case "${FAKE_PROG:-exit:0}" in
   # standard error, an error and a leak in MALLOC_FILE, UBSan's report, and a test harness's summary.
   memcheck) echo "MALLOC_VERBOSE=1" >&2
     echo "src/ub.c:3:14: runtime error: signed integer overflow: 2147483647 + 1 cannot be represented in type 'int'" >&2
+    # The helpers read stdout and stderr from two pipes, so writes to both close together may come
+    # back in either order in output: a pause keeps the golden file's order fixed.
+    sleep 0.3
     printf '\nrunning 1 test\ntest checks ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n'
     { echo "APPSTREAM={ver=1.0,pid=$$,app=M}"
       echo "EV={1,1,1,0x10,LIB,$$,type=load,lib={file=\"/proc/boot/libc.so.6\",text=0x2000000000,sz=65536}}"

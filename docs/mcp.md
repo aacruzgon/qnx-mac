@@ -766,7 +766,9 @@ QNX.
 - **Output**: a job reply; `result` has `run --json`'s fields: `ok`, `exit_code`, `signal`,
   `signal_source` (`core` when a core file confirms the signal, `status` when it is inferred from
   the status, `memcheck` for a crash librcheck caught), `vm` (`one-shot` or `persistent`), `boot_seconds`, `run_seconds`, `deploy_seconds?`,
-  `output`, `stdout`, `stderr`, `error?`, `console_tail?`, `core` (the crash's core file, kept with
+  `output` (stdout and stderr interleaved; for writes to both within a few milliseconds of each other
+  the order is best effort, since they come back on two channels), `stdout`, `stderr`, `error?`,
+  `console_tail?`, `core` (the crash's core file, kept with
   the binary that crashed: `{id, path, bytes, pid, build_id, skipped}`, or null), `memcheck`
   (`run --json`'s, null without `memcheck`: `tool`, `mode`, `stacks`, `errors` of `{code, message,
   function, signal, pid, thread, block: {address, bytes, allocated_by}, stack}`, `leaks` of `{address,

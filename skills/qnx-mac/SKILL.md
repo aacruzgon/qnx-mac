@@ -212,7 +212,7 @@ same status as `exit_code`, so `$?` works in scripts too.
 | `core` | The crash's core file, kept on the Mac with the binary that crashed: `id` (for `qnx-mac core show <id>`), `path`, `bytes`, `pid`, `build_id`; or `skipped`, why it wasn't kept, with `id` null. Null when there was no core. See "Crashes" below |
 | `vm` | Where it ran: `"persistent"` (deployed into a running VM from `qnx-mac vm start`) or `"one-shot"` (booted for this run) |
 | `boot_seconds`, `run_seconds` | Time to boot QNX (0 in a persistent VM) and time the program ran; null if it didn't get that far |
-| `output` | The program's stdout and stderr, interleaved, as it wrote them (a one-shot run removes only the `\r` QNX's console adds before each `\n`) |
+| `output` | The program's stdout and stderr, interleaved, as it wrote them (a one-shot run removes only the `\r` QNX's console adds before each `\n`). They come back on two channels, so the order of writes to both within a few milliseconds is best effort |
 | `stdout`, `stderr` | The two streams separately; invalid UTF-8 becomes U+FFFD |
 | `deploy_seconds` | Persistent VM only: time to copy the program in |
 | `error` | Only on 124, 125, 126 or an interrupt: what went wrong |
