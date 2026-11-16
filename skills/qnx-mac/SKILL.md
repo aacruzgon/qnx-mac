@@ -345,7 +345,7 @@ the thread that crashed. AddressSanitizer isn't available for QNX with Clang; do
 A resource manager that won't register, a driver that rejects a device, `syslog()` and `slog2f()`
 report in QNX's system log, not on stderr. `qnx-mac run --json --log` returns a run's own entries;
 `qnx-mac log --json [--program <name>] [--buffer-set <name>] [--pid <n>] [--severity error] [-n <n>]
-[--wait <s>]` reads the persistent VM's (exit 1: couldn't read it; no match is an empty `entries`).
+[--wait <s>]` reads the persistent VM's (exit 1: couldn't read it; 130 if interrupted; no match is an empty `entries`).
 
 ### Traces: why a thread waited, and at which priority
 

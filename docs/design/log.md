@@ -26,11 +26,13 @@ or a driver that rejects a device, says why only there.
 
 ## Sources and labels
 
-- **[tested]**: run on 2026-11-15 on this Mac (macOS 27.2.1, QEMU 11.1.3, Homebrew LLVM 23.1.5), in a
-  persistent VM under a scratch `QNX_MAC_HOME` and in one-shot runs, QNX 8.0.0, with qnx-mac at
-  `dafd4ec` and this branch. The probe is [tests/log-probe.c](../../tests/log-probe.c): every severity
-  from critical to debug2 in two buffers, a message on three lines, control characters, bytes that
-  aren't UTF-8, a 3,000-byte message, a `syslog()` line and a child with a buffer set of its own.
+- **[tested]**: run on 2026-11-15 and 2026-11-16 on this Mac (macOS 27.2.1, QEMU 11.1.3, Homebrew
+  LLVM 23.1.5), in a persistent VM under a scratch `QNX_MAC_HOME` and in one-shot runs, QNX 8.0.0,
+  with qnx-mac at `dafd4ec` and this branch, before and after the audit's fixes. The probe is
+  [tests/log-probe.c](../../tests/log-probe.c): every severity from critical to debug2 in two
+  buffers, a message on three lines, control characters, bytes that aren't UTF-8, a 3,000-byte
+  message, a `syslog()` line and a child with a buffer set of its own; and in modes of their own,
+  forged entries, daemons, a flood and short-lived children.
 - **[docs]**: the SDP's pages *Utilities: slog2info* and *Utilities: slogger2*
   (`com.qnx.doc.neutrino.utilities`, `Bundle-Version: 8.0.0.20241204`), and `use slog2info` in the VM.
   Described here in qnx-mac's own words.
@@ -326,9 +328,10 @@ reader failed or couldn't be built); a missing log never changes the run's exit 
    SSH connections stop pushing finished programs' entries off slogger2's queue. Without it, `log`
    would rarely show a program that has exited. The alternative, a larger queue (`slogger2 -Q`),
    would mean changing how the image starts slogger2, which mkqnximage's snippets don't reach.
-2. **Process names** come from `/proc` (the reader) and so only for running processes; an exited process shows
-   as `[pid]` and `process: null`, while `--program` also matches the buffer set named after the
-   program, which is what `syslog()` and most code use. `run --log` names the program itself.
+2. **Process names** come from `/proc` (the reader) and so only for running processes; an exited
+   process shows as `[pid]` and `process: null`, while `--program` also matches the buffer set named
+   after the program, which is what `syslog()` and most code use. `run --log` names the program
+   itself.
 3. **`--lines` defaults** to 100, and 10 with `--follow`, as `tail -f` does.
 4. **Ctrl-C ends `--follow` with 130**, as an interrupt ends every qnx-mac command, not 0.
 5. **`--wait`** was added for scripts and the MCP tool: a bounded wait that ends soon after new
@@ -338,6 +341,24 @@ reader failed or couldn't be built); a missing log never changes the run's exit 
    still in the program's process group, or a daemon in a session of its own (see above). In a
    persistent VM, another run's processes started meanwhile count too.
 8. **Text output's time** is the Mac's local time; JSON's is UTC (ISO 8601) and `epoch_ms`.
+
+Decided in the audit's fix round, beyond what the owner specified:
+
+9. **A one-shot run kills the program's process group** once it has ended, for every run, not only
+   with `--log`, as the persistent VM always did: the same entries and names in both, and a child
+   left running no longer goes on writing to the console until the VM is shut down.
+10. **New fields, nothing renamed**: `run --json`'s `log.size_omitted` (entries past the capture's
+    limit, not in `matched`), and the MCP's `server_omitted` in `qnx_log` and in `qnx_run`'s `log`
+    (entries the server left out, also counted in `omitted`).
+11. **The MCP's size caps**: 48 KiB of entries' JSON for `qnx_log`, 16 KiB for a run's `log`, beside
+    the streams' 48 KiB.
+12. **An interrupted `--wait`'s JSON** has `ok` false and `error` `interrupted`, like an interrupted
+    `run`, with the entries that came so far.
+13. **Where the reader lives**: `$QNX_MAC_HOME/tools/qnx-mac-slog-<key>` on the Mac,
+    `/data/qnx-mac/slog/<key>/` in the persistent VM (beside UBSan's `/data/qnx-mac/lib`, each
+    directory pruning only its own old versions), `/system/qnx-mac/.qnx-mac-slog` in a one-shot
+    image. `log` installs it the first time a VM needs it, without an extra SSH call when it is
+    there.
 
 ## Limits and what isn't verified
 
