@@ -373,6 +373,32 @@ check "log --follow: the run's entries came, once each" "1 1 1" \
 check "log --follow: nothing on standard error" "" "$(cat "$out/vm-tests-follow.err")"
 check "log --follow: no reader left on QNX" "" "$(reader_left)"
 
+# A follow keeps up with processes that come and go: the reader names them on QNX, with no SSH call
+# per process (one each made it seconds late). 15 children, each logging once: slogger2 keeps the
+# sets of only 16 exited processes, which a follow must see before they go.
+tag="V$$j"
+"$qnx_mac" log --follow --json --buffer-set logprobe_kid -n 1 >"$out/vm-tests-follow.txt" 2>"$out/vm-tests-follow.err" &
+follower=$!
+sleep 3
+"$qnx_mac" run --no-core "$log_probe" --children 15 "$tag" >/dev/null 2>&1
+started="$(perl -MTime::HiRes=time -e 'print time')"
+for _ in $(seq 1 100); do [[ "$(grep -c "kid $tag " "$out/vm-tests-follow.txt")" -ge 15 ]] && break; sleep 0.1; done
+lag="$(perl -MTime::HiRes=time -e 'printf "%.1f", time - $ARGV[0]' "$started")"
+kill -INT "$follower"
+wait "$follower"
+check "log --follow: 15 short-lived processes, the last within 2 s of the run's end" "15 yes" \
+  "$(grep -c "kid $tag " "$out/vm-tests-follow.txt") $(perl -e 'print $ARGV[0] <= 2 ? "yes" : "no (${ARGV[0]}s)"' "$lag")"
+# Processes that appear during a follow and still run are named.
+tag="V$$k"
+"$qnx_mac" log --follow --buffer-set logprobe_daemon --buffer-set logprobe_pmdaemon -n 1 >"$out/vm-tests-follow.txt" 2>"$out/vm-tests-follow.err" &
+follower=$!
+sleep 3
+"$qnx_mac" run --no-core "$log_probe" --no-child --daemon "$tag" >/dev/null 2>&1
+for _ in $(seq 1 100); do [[ "$(grep -c "daemon $tag" "$out/vm-tests-follow.txt")" -ge 2 ]] && break; sleep 0.1; done
+kill -INT "$follower"
+wait "$follower"
+check "log --follow: processes that appear during it, named" 2 "$(grep -c " log-probe\[[0-9]*\] logprobe_\(pm\)\{0,1\}daemon/main ERROR code 8: daemon $tag" "$out/vm-tests-follow.txt")"
+
 # --wait: a run's entries arrive during the wait, which ends soon after.
 tag="V$$c"
 (sleep 3; "$qnx_mac" run --no-core "$log_probe" "$tag" >/dev/null 2>&1) &
@@ -412,6 +438,20 @@ check "run --log: 6,000 entries, all of them" "6000 0 null" \
 "$qnx_mac" run --no-core --log "$log_probe" "V$$e" >/dev/null 2>"$out/vm-tests-log.err"
 check "run --log, text: the entries after the status" 1 "$(grep -c '^qnx-mac: 16 system log entries from the program and its children (slog2):$' "$out/vm-tests-log.err")"
 check "run --log: nothing left in QNX's /tmp" "" "$(deploy_dirs)"
+
+# An interrupted run --log leaves nothing on QNX: not the program, not the capture's files. (SIGTERM:
+# a job this script starts in the background ignores SIGINT.)
+"$qnx_mac" run --json --no-core --log "$log_probe" --sleep 30 "V$$l" >"$log_json" 2>/dev/null &
+runner=$!
+for _ in $(seq 1 100); do [[ -n "$(deploy_dirs)" ]] && break; sleep 0.1; done
+sleep 1
+kill -TERM "$runner"
+wait "$runner"
+# shellcheck disable=SC2016
+check "run --log, interrupted: 143, the log says why it's missing" "143 the run ended before the system log was read" \
+  "$? $(log_query '$j->{log}{error}')"
+check "run --log, interrupted: nothing left in QNX's /tmp" "" \
+  "$(listing="$("$qnx_mac" vm shell -- /proc/boot/ls -a /tmp 2>&1)"; grep -e qnx-mac- <<< "$listing" || true)"
 
 # slogger2 restarting under a follow (stopped, then started again as the image starts it): the follow
 # ends with 1 and says so, and leaves nothing on QNX. The new slogger2 has the log from then on.

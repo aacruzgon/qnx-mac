@@ -336,4 +336,9 @@ reader failed or couldn't be built); a missing log never changes the run's exit 
   only to tell packets apart.
 - Binary packets (type 1) are shown as their bytes, escaped; no program in the VM writes them
   [tested: none in the whole log], so how `slog2info` shows them isn't compared.
-- A system log large enough to take more than 60 seconds to read over SSH fails [untested].
+- A system log large enough to take more than 60 seconds to read over SSH fails, with one JSON
+  error and nothing left on the Mac [tested by the audit, with `slog2info` stopped for 70 s].
+- A follow sees an exited process's entries only while its buffer set is still on slogger2's queue
+  of 16 when the live reader looks: 40 children that each log once and exit within a second give
+  16 entries [tested: the same with the earlier `slog2info -w`]. 15 come whole, the last 0.1 s after
+  the run (4.4 s before the reader named processes, when each new one cost an SSH call).

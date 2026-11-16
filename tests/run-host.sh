@@ -388,6 +388,9 @@ export FAKE_TRACE_FIXTURE="$root/tests/trace/traceprinter.txt"
 cat > "$tmp/bin/base64" <<'EOF'
 #!/bin/sh
 if [ "${FAKE_BASE64_DROP:-}" = 1 ]; then /usr/bin/base64 -b 76 "$@" | sed '$d'; exit; fi
+# FAKE_BASE64_EXTRA=1: four bytes more after the data, as a stray line on the console could add;
+# gunzip takes the data before them as whole, so only its length tells.
+if [ "${FAKE_BASE64_EXTRA:-}" = 1 ]; then { cat "$@"; printf ABCD; } | /usr/bin/base64 -b 76; exit; fi
 exec /usr/bin/base64 -b 76 "$@"
 EOF
 # qnx-mac's reader of the system log, for run --log: prints $FAKE_DIR/slog-lines, only the buffer
@@ -610,6 +613,18 @@ log_reset
 FAKE_QEMU=script FAKE_PROG=slogflood run --log "$tmp/prog"
 check "one-shot --log, over 1 MB, text: says how many were left out" 1 \
   "$(grep -c "^qnx-mac: --log: the system log's entries passed what a run brings back (1 MB): [0-9]* more entries were left out$" "$tmp/err")"
+log_reset
+FAKE_QEMU=script FAKE_PROG=slog FAKE_BASE64_EXTRA=1 run --json --log "$tmp/prog"
+# shellcheck disable=SC2016
+check "one-shot --log, more bytes than its gzipped length: damaged, not taken" \
+  "0 0 the system log's entries arrived damaged over the console" "$status $(log_field '"$l->{matched} $l->{error}"')"
+# --max-output applies to the log too: the newest entries whose messages fit, the rest counted.
+log_reset
+FAKE_QEMU=script FAKE_PROG=slogflood run --json --log --max-output 4096 "$tmp/prog"
+# shellcheck disable=SC2016
+check "one-shot --log --max-output: the newest entries that fit, the rest in omitted" "20 yes" \
+  "$(log_field 'my $n = 0; $n += length $_->{message} for @{$l->{entries}};
+    scalar(@{$l->{entries}}) . " " . ($n <= 4096 && $l->{omitted} == $l->{matched} - 20 ? "yes" : "no: $n $l->{omitted} $l->{matched}")')"
 # The program runs in a process group of its own, killed once it has ended (after --log's capture),
 # as in the persistent VM: a child it left running is gone, in both forms of the script.
 for form in --json ""; do
@@ -1719,6 +1734,15 @@ for case in "INT group 130 interrupted" "TERM process 143 interrupted_by_SIGTERM
   check "SIG$signal during a run: the output so far" waiting "$(json_field stdout)"
   check "SIG$signal during a run: nothing left" "" "$(leftovers)"
 done
+# With --log, the capture's files on QNX (the lists the run's script made before the program) go
+# too.
+log_reset
+interrupt INT group --json --log
+# shellcheck disable=SC2016
+check "SIGINT during a run --log: 130, the log says why it's missing" "130 the run ended before the system log was read" \
+  "$status $(log_field '$l->{error}')"
+check "SIGINT during a run --log: nothing left, the capture's files neither" "" "$(leftovers)"
+rm -rf "$tmp/shmem/slogger2" "$tmp/slog-lines"
 INTERRUPT_STDOUT=closed interrupt TERM process --json
 check "stdout closed, SIGTERM during a run: 143" 143 "$status"
 check "stdout closed, SIGTERM during a run: nothing left" "" "$(leftovers)"

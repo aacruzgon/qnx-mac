@@ -6,6 +6,7 @@
  * Usage: log-probe [--sleep <seconds>] [--exit <status>] [--no-child] [--daemon] <tag>
  *        log-probe --forge <pid> <tag>
  *        log-probe --flood <n> <tag>
+ *        log-probe --children <n> <tag>
  * With --sleep, it waits that long before writing, so that a test can start qnx-mac log --follow
  * first. With --daemon, two more children leave its process group as daemons do, one with setsid()
  * (buffer set logprobe_daemon), one with procmgr_daemon() (logprobe_pmdaemon), each with its standard
@@ -16,7 +17,9 @@
  * line naming the process <pid>'s set, its buffer, its pid and the current time, as a forger who
  * looked them up would. qnx-mac must show each as one entry of log-probe's. With --flood, it writes
  * n entries of 200 bytes, numbered, into a buffer set of its own (logflood) large enough to keep
- * them all, for the limit of what run --log brings back. */
+ * them all, for the limit of what run --log brings back. With --children, n short-lived children one
+ * after another, each with a buffer set of its own (logprobe_kid) and one entry, for a follow that
+ * must keep up with processes that come and go. */
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -131,8 +134,25 @@ static int flood(const char *count_text, const char *tag) {
   return 0;
 }
 
+static int children(const char *count_text, const char *tag) {
+  int count = atoi(count_text);
+  for (int i = 1; i <= count; i++) {
+    pid_t pid = fork();
+    if (pid == 0) {
+      slog2_buffer_t buffer[1];
+      if (register_set("logprobe_kid", buffer, 1) != 0) _exit(1);
+      slog2f(buffer[0], 9, SLOG2_NOTICE, "kid %s %d", tag, i);
+      _exit(0);
+    }
+    if (pid > 0) waitpid(pid, NULL, 0);
+  }
+  printf("log-probe: %d children tagged %s\n", count, tag);
+  return 0;
+}
+
 int main(int argc, char **argv) {
   int sleep_seconds = 0, status = 0, with_child = 1, daemons = 0;
+  if (argc == 4 && strcmp(argv[1], "--children") == 0) return children(argv[2], argv[3]);
   if (argc == 4 && strcmp(argv[1], "--forge") == 0) return forge(argv[2], argv[3]);
   if (argc == 4 && strcmp(argv[1], "--flood") == 0) return flood(argv[2], argv[3]);
   while (argc > 2) {
@@ -155,7 +175,8 @@ int main(int argc, char **argv) {
   if (argc != 2) {
     fprintf(stderr, "usage: log-probe [--sleep <seconds>] [--exit <status>] [--no-child] [--daemon] <tag>\n"
                     "       log-probe --forge <pid> <tag>\n"
-                    "       log-probe --flood <n> <tag>\n");
+                    "       log-probe --flood <n> <tag>\n"
+                    "       log-probe --children <n> <tag>\n");
     return 2;
   }
   const char *tag = argv[1];
