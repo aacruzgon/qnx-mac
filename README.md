@@ -1220,6 +1220,25 @@ qnx-mac vm stop                        # clean shutdown; leaves no QEMU behind
 `--json`); a run it ends exits 125. `vm start` removes the directories that runs and sessions which
 ended with an earlier VM left in its `/tmp`.
 
+**When SSH refuses connections.** The VM's `sshd` writes its own log to `/dev/null`, so that its
+connections don't push programs' entries out of [the system log](#the-system-log). qnx-mac prints
+`ssh`'s last line when a connection fails. For the whole client side, run `ssh -v` with the VM's
+key and port (`qnx-mac vm status --json` gives `ssh_port`, `ssh_key` and `known_hosts`):
+
+```sh
+ssh -v -F /dev/null -p <ssh_port> -i <ssh_key> -o IdentitiesOnly=yes \
+  -o UserKnownHostsFile=<known_hosts> root@127.0.0.1 true
+```
+
+For the server's reasons (`MaxStartups`, a refused key or user), while one connection still works,
+start `sshd` again with its own log in a file: the connections it already serves stay up, and the
+next `vm stop` and `vm start` bring back the image's `sshd`.
+
+```sh
+qnx-mac vm shell -- /bin/sh -c 'a="$(pidin -p sshd -F "%A" | tail -1)"; slay -s TERM sshd; ${a%-E /dev/null*} -E /tmp/sshd.log'
+qnx-mac vm shell -- cat /tmp/sshd.log   # after the connection that failed: "Invalid user ...", and the like
+```
+
 `qnx-mac run` keeps its options and exit statuses, and its JSON adds a `vm` field: `"persistent"`
 when the VM was running and healthy, `"one-shot"` when it booted as usual. In the persistent VM each
 run gets a directory of its own (`/tmp/qnx-mac-<unique>`, also the working directory), so several

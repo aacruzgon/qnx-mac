@@ -154,6 +154,11 @@ anyway, empty [tested]. **`-E /dev/null`**, which sends sshd's own log to a file
 [tested: with it, seven `vm shell` calls after a run, the probe's sets were all still there]. The
 persistent image's sshd now runs with `-E /dev/null`; the image's fingerprint changes with it, so the
 next `vm start` rebuilds the image once. sshd's own messages (logins) are no longer in the system log.
+What that costs: the reasons for refused or dropped connections (`MaxStartups`, a refused key or
+user), which were readable only over SSH anyway. README's "When SSH refuses connections" says how to
+see them: `ssh -v` for the client's side, and `sshd` started again from `vm shell` with `-E
+/tmp/sshd.log` for the server's [tested: a refused user's "Invalid user nobody from 10.0.2.2" in
+the file, while the existing connection stayed up].
 
 ## `qnx-mac log`
 
