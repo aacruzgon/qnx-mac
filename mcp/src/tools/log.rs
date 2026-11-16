@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{advice, in_range};
 use crate::limits;
-use crate::log::{LogEntry, LogReport, cut_messages};
+use crate::log::{LogEntry, LogReport, cut_messages, keep_newest_within};
 use crate::schema;
 use crate::server::{Outcome, Server, refusal, structured};
 
@@ -100,8 +100,11 @@ pub struct LogResult {
     pub entries: Vec<LogEntry>,
     /// The entries that matched the filters.
     pub matched: u64,
-    /// Of those, the ones left out (older than `lines`).
+    /// Of those, the ones left out: older than `lines`, or beyond the 48 KiB of JSON a result holds.
     pub omitted: u64,
+    /// Of `omitted`, the entries this server left out to keep the result within 48 KiB of JSON (a
+    /// message's control characters take 6 bytes each): ask for fewer `lines`, or filter, for those.
+    pub server_omitted: u64,
     /// With `wait_seconds`: the entries that came while waiting, the last ones of `entries`.
     pub new_entries: Option<u64>,
     /// Messages cut to their first 512 bytes.
@@ -116,15 +119,18 @@ pub struct LogResult {
 }
 
 impl LogResult {
-    /// The result for `qnx-mac log`'s report, with messages cut.
+    /// The result for `qnx-mac log`'s report, with messages cut and the newest entries that fit
+    /// [`limits::LOG_JSON_MAX_BYTES`] kept.
     pub fn new(report: LogReport) -> Self {
         let mut entries = report.entries;
         let messages_cut = cut_messages(&mut entries);
+        let server_omitted = keep_newest_within(&mut entries, limits::LOG_JSON_MAX_BYTES);
         Self {
             ok: report.ok,
             entries,
             matched: report.matched,
-            omitted: report.omitted,
+            omitted: report.omitted.saturating_add(server_omitted),
+            server_omitted,
             new_entries: report.new_entries,
             messages_cut,
             unparsed_lines: report.unparsed_lines,

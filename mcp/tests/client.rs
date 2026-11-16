@@ -1511,10 +1511,12 @@ async fn log_results_stay_small() {
     let read = server.call("qnx_log", json!({"lines": 100})).await;
     let result = content(&read);
     // qnx-mac gave 100 entries of 3,000-byte messages: each is cut to 512 bytes, and counted, and
-    // the result stays within Claude Code's 25,000 tokens.
-    assert_eq!(result["entries"].as_array().unwrap().len(), 100);
-    assert_eq!(result["messages_cut"], 100);
-    assert!(serde_json::to_vec(&result).unwrap().len() < 80 * 1024);
+    // the newest whose JSON fits in 48 KiB are kept, so that the result stays within Claude Code's
+    // 25,000 tokens.
+    let kept = result["entries"].as_array().unwrap().len();
+    assert!((60..100).contains(&kept), "{kept}");
+    assert_eq!(result["messages_cut"].as_u64(), Some(100));
+    assert!(text(&read).len() < 52 * 1024, "{}", text(&read).len());
     assert!(
         result["entries"]
             .as_array()
@@ -1523,9 +1525,49 @@ async fn log_results_stay_small() {
             .all(|entry| entry["message"].as_str().unwrap().len() <= 512)
     );
     assert_eq!(
-        (result["matched"].as_u64(), result["omitted"].as_u64()),
-        (Some(300), Some(200))
+        (
+            result["matched"].as_u64(),
+            result["omitted"].as_u64(),
+            result["server_omitted"].as_u64()
+        ),
+        (
+            Some(300),
+            Some(300 - u64::try_from(kept).unwrap()),
+            Some(100 - u64::try_from(kept).unwrap())
+        )
     );
+    assert_eq!(
+        result["entries"][kept - 1]["code"],
+        100,
+        "the newest are kept"
+    );
+    server.close().await;
+
+    // Messages of control characters, 6 bytes of JSON each: the cap is on the JSON's size, so the
+    // result stays as small (it was over 300 KB).
+    let server = fixture.start(&[], &[("FAKE_LOG", "controls")]).await;
+    let read = server.call("qnx_log", json!({"lines": 100})).await;
+    let result = content(&read);
+    let kept = result["entries"].as_array().unwrap().len();
+    assert_eq!(kept, 15, "{}", text(&read).len());
+    assert!(text(&read).len() < 52 * 1024, "{}", text(&read).len());
+    assert_eq!(result["server_omitted"].as_u64(), Some(85));
+    let ran = server
+        .call("qnx_run", json!({"program": "prog", "log": true}))
+        .await;
+    let log = &content(&ran)["result"]["log"];
+    assert_eq!(log["entries"].as_array().unwrap().len(), 5, "{log}");
+    assert_eq!(
+        (log["omitted"].as_u64(), log["server_omitted"].as_u64()),
+        (Some(45), Some(45))
+    );
+    assert!(
+        log.to_string().len() < 17 * 1024,
+        "{}",
+        log.to_string().len()
+    );
+    server.close().await;
+    let server = fixture.start(&[], &[("FAKE_LOG", "many")]).await;
 
     // A run's log keeps its 50 newest entries, and counts the rest.
     let ran = server

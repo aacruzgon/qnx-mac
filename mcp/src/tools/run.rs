@@ -204,8 +204,9 @@ pub struct RunResult {
     /// line, column, message; null when there were none.
     pub ubsan: Option<Vec<UbsanReport>>,
     /// With `log`: what the program and its children wrote to QNX's system log during the run, at
-    /// most 50 entries, the newest (`omitted` counts the rest); `error` says why it is missing. Null
-    /// without `log`.
+    /// most 50 entries, the newest within 16 KiB of JSON (`omitted` counts the rest, and
+    /// `server_omitted` those this server left out); `error` says why it is missing. Null without
+    /// `log`.
     pub log: Option<Box<crate::log::RunLog>>,
 }
 

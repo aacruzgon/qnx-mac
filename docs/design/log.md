@@ -283,12 +283,17 @@ reader failed or couldn't be built); a missing log never changes the run's exit 
 - **`qnx_log`** (read-only): `program`, `buffer_set`, `pid` (lists), `severity`, `lines` (default 50,
   at most `limits::LOG_ENTRIES_MAX`, 100), `wait_seconds` (0 to 40: `--wait`, a bounded wait for new
   entries; no follow mode). The result is `qnx-mac log --json`'s, with each message cut to
-  `limits::LOG_MESSAGE_MAX_BYTES` (512 bytes; slog2's are at most 500 [tested], so it is a guard)
-  and `messages_cut`, the count of messages cut. An entry's fields take about 230 bytes of JSON
-  besides its message, so 100 entries of 500 bytes are about 73 KB, under the 25,000-token budget of
-  `docs/mcp.md`.
+  `limits::LOG_MESSAGE_MAX_BYTES` (512 bytes; slog2's are at most 501 [tested], so it is a guard)
+  and `messages_cut`, the count of messages cut. The size that counts is the JSON's, escapes
+  included: each control character is 6 bytes (`\u0001`), so 100 messages of 500 of them were
+  319,591 bytes [measured in `mcp/src/log.rs`'s tests; the audit saw 312 KB through the server,
+  against the 73 KB this design first estimated]. The server keeps the newest entries whose JSON fits
+  in `limits::LOG_JSON_MAX_BYTES` (48 KiB), counting the rest in `omitted` and `server_omitted`: such
+  a result is now 48,244 bytes of text [measured through the server in `mcp/tests/client.rs`].
 - **`qnx_run`'s `log`** (bool): `run --log`; the result's `log` is the run's, with at most
-  `limits::RUN_LOG_ENTRIES_MAX` (50) entries listed, the newest, and the count left out in `omitted`.
+  `limits::RUN_LOG_ENTRIES_MAX` (50) entries listed, the newest, within
+  `limits::RUN_LOG_JSON_MAX_BYTES` (16 KiB of JSON), and the count left out in `omitted` and
+  `server_omitted`.
 
 ## Tests
 

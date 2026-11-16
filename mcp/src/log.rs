@@ -1,8 +1,9 @@
 //! QNX's system log (slog2), as `qnx-mac log --json` and `run --json`'s `log` give it
 //! (docs/design/log.md), read into typed values: the golden files `log-*.json` and
 //! `run-persistent-log.json` in `mcp/tests/golden/` are parsed with these types, so a renamed or
-//! retyped field fails a test. The server cuts their messages ([`cut_messages`]) and lists a run's
-//! log in part ([`run_listed`]), so that a result stays within the clients' limits.
+//! retyped field fails a test. The server cuts their messages ([`cut_messages`]), keeps the newest
+//! entries whose JSON fits a size ([`keep_newest_within`]) and lists a run's log in part
+//! ([`run_listed`]), so that a result stays within the clients' limits.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -88,6 +89,9 @@ pub struct RunLog {
     /// Messages this server cut to their first 512 bytes.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub messages_cut: u64,
+    /// Of `omitted`, the entries this server left out: beyond 50, or beyond 16 KiB of JSON.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub server_omitted: u64,
 }
 
 #[expect(
@@ -128,8 +132,31 @@ pub fn cut_messages(entries: &mut [LogEntry]) -> u64 {
     )
 }
 
+/// The bytes an entry takes in the server's JSON, escapes included, and the comma after it.
+fn json_size(entry: &LogEntry) -> usize {
+    serde_json::to_string(entry).map_or(usize::MAX, |json| json.len().saturating_add(1))
+}
+
+/// Keeps the newest of `entries` whose JSON, escapes included, fits in `max_bytes`, and returns how
+/// many older ones were left out.
+pub fn keep_newest_within(entries: &mut Vec<LogEntry>, max_bytes: usize) -> u64 {
+    let mut bytes = 0_usize;
+    let fit = entries
+        .iter()
+        .rev()
+        .take_while(|entry| {
+            bytes = bytes.saturating_add(json_size(entry));
+            bytes <= max_bytes
+        })
+        .count();
+    let extra = entries.len() - fit;
+    entries.drain(..extra);
+    crate::convert::u64_of(extra)
+}
+
 /// A run's log as the server returns it: at most [`limits::RUN_LOG_ENTRIES_MAX`] entries, the
-/// newest, with `omitted` counting the rest, and messages cut ([`cut_messages`]).
+/// newest, whose JSON fits in [`limits::RUN_LOG_JSON_MAX_BYTES`] once their messages are cut
+/// ([`cut_messages`]), with `omitted` and `server_omitted` counting the rest.
 pub fn run_listed(log: &RunLog) -> RunLog {
     let mut listed = log.clone();
     let extra = listed
@@ -137,8 +164,13 @@ pub fn run_listed(log: &RunLog) -> RunLog {
         .len()
         .saturating_sub(limits::RUN_LOG_ENTRIES_MAX);
     listed.entries.drain(..extra);
-    listed.omitted = listed.omitted.saturating_add(crate::convert::u64_of(extra));
     listed.messages_cut = cut_messages(&mut listed.entries);
+    let server_omitted = crate::convert::u64_of(extra).saturating_add(keep_newest_within(
+        &mut listed.entries,
+        limits::RUN_LOG_JSON_MAX_BYTES,
+    ));
+    listed.omitted = listed.omitted.saturating_add(server_omitted);
+    listed.server_omitted = server_omitted;
     listed
 }
 
@@ -171,12 +203,66 @@ mod tests {
             size_omitted: 0,
             error: None,
             messages_cut: 0,
+            server_omitted: 0,
         };
         let listed = run_listed(&log);
         assert_eq!(listed.entries.len(), limits::RUN_LOG_ENTRIES_MAX);
         assert_eq!(listed.entries[0].code, 70);
         assert_eq!(listed.omitted, 80);
+        assert_eq!(listed.server_omitted, 70);
         assert_eq!(listed.matched, 130);
+    }
+
+    /// A message of 500 control characters: each is 6 bytes of JSON.
+    fn controls() -> String {
+        "\u{1}".repeat(500)
+    }
+
+    #[test]
+    fn entries_are_kept_within_their_json_size_escapes_included() {
+        let mut entries: Vec<LogEntry> = (0..100).map(|n| entry(n, &controls())).collect();
+        let size = |entries: &[LogEntry]| serde_json::to_string(entries).unwrap().len();
+        // Measured: without the cap, 100 such entries are 319,591 bytes of JSON; with it, 15 are 47,941.
+        assert!(size(&entries) > 300_000, "{}", size(&entries));
+        let left_out = keep_newest_within(&mut entries, limits::LOG_JSON_MAX_BYTES);
+        assert!(
+            size(&entries) <= limits::LOG_JSON_MAX_BYTES,
+            "{}",
+            size(&entries)
+        );
+        assert_eq!(left_out, 85);
+        assert_eq!(entries.len(), 15);
+        assert_eq!(entries[0].code, 85, "the newest are kept");
+        // Ordinary messages all fit.
+        let mut plain: Vec<LogEntry> = (0..100).map(|n| entry(n, &"m".repeat(100))).collect();
+        assert_eq!(
+            keep_newest_within(&mut plain, limits::LOG_JSON_MAX_BYTES),
+            0
+        );
+        assert!(size(&plain) < 32 * 1024, "{}", size(&plain));
+    }
+
+    #[test]
+    fn a_run_s_log_is_kept_within_its_json_size() {
+        let log = RunLog {
+            entries: (0..50).map(|n| entry(n, &controls())).collect(),
+            matched: 50,
+            omitted: 0,
+            size_omitted: 0,
+            error: None,
+            messages_cut: 0,
+            server_omitted: 0,
+        };
+        let listed = run_listed(&log);
+        let json = serde_json::to_string(&listed).unwrap();
+        assert!(
+            json.len() <= limits::RUN_LOG_JSON_MAX_BYTES + 256,
+            "{}",
+            json.len()
+        );
+        assert_eq!(listed.entries.len(), 5);
+        assert_eq!(listed.server_omitted, 45);
+        assert_eq!(listed.omitted, 45);
     }
 
     #[test]

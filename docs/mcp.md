@@ -719,10 +719,17 @@ pid and names slogger2 recorded, so a message can't pass for another process's e
   There is no follow mode: a call has to end, and a bounded wait is what an agent needs to see a
   program it just started come up.
 - **Output**: `{ok, entries: [{time, epoch_ms, pid, tid, process, buffer_set, buffer, severity,
-  severity_level, code, message}], matched, omitted, new_entries?, messages_cut, unparsed_lines,
-  warnings, error}`. Messages are cut to 512 bytes (`limits::LOG_MESSAGE_MAX_BYTES`); slog2 keeps
-  at most 500 bytes of one, so the cut is a guard, counted in `messages_cut`. An entry's fields are
-  about 230 bytes of JSON besides its message: 100 entries of 500 bytes are about 73 KB.
+  severity_level, code, message}], matched, omitted, server_omitted, new_entries?, messages_cut,
+  unparsed_lines, warnings, error}`. Messages are cut to 512 bytes (`limits::LOG_MESSAGE_MAX_BYTES`);
+  slog2 keeps at most 501 bytes of one, so the cut is a guard, counted in `messages_cut`. The size
+  that counts is the JSON's, escapes included: an entry's fields are about 200 bytes besides its
+  message, and each control character in a message is 6 (`\u0001`), so 100 messages of 500 control
+  characters are 319,591 bytes [measured: `log::tests`, the server's own serialization; the audit saw
+  312 KB of text through the server, 678 KB on the wire with the structured copy, before this cap].
+  The server keeps the newest entries whose JSON fits in 48 KiB (`limits::LOG_JSON_MAX_BYTES`) and
+  counts the rest in `omitted` and `server_omitted`: 15 such entries, a result of 48,244 bytes of text
+  and 104,564 on the wire [measured through the server: `tests/client.rs`, `log_results_stay_small`];
+  100 entries of 100-byte messages, 29,591 bytes, all fit.
 - **Errors**: failed operation, with qnx-mac's `error`, when the log couldn't be read (no persistent
   VM: it says to start one; SSH; the reader failing, or impossible to build or install). No
   matching entries is a normal,
@@ -767,7 +774,9 @@ QNX.
   opt-in: it changes only how a program the model can already run is run. `log` (bool, default
   false: `run --log`) returns what the program and its children wrote to QNX's system log, with
   `size_omitted`, the entries past what a run brings back (1 MB of qnx-mac's reader's text in a
-  one-shot run, 16 MB in the persistent VM).
+  one-shot run, 16 MB in the persistent VM). The server lists the newest 50 entries whose JSON fits
+  in 16 KiB (`limits::RUN_LOG_ENTRIES_MAX`, `RUN_LOG_JSON_MAX_BYTES`), counting the rest in
+  `omitted` and `server_omitted`.
 - **Output**: a job reply; `result` has `run --json`'s fields: `ok`, `exit_code`, `signal`,
   `signal_source` (`core` when a core file confirms the signal, `status` when it is inferred from
   the status, `memcheck` for a crash librcheck caught), `vm` (`one-shot` or `persistent`), `boot_seconds`, `run_seconds`, `deploy_seconds?`,
@@ -1374,7 +1383,7 @@ session ended: ..." rather than "unknown session".
 | Cargo fields | 64 features, 128 bytes per name | |
 | Jobs kept | 32 finished, 15 minutes | |
 | Traces | `max_mb` 1 to 512 (default 64; at most 384 with `ring`), `seconds` at most 600, 500 slices per query (default 200) | QNX holds the raw trace in the VM's 1 GB of RAM |
-| System log (`qnx_log`) | 100 entries (default 50), messages cut to 512 bytes, a wait of at most 40 s; a run's `log` the 50 newest entries | 100 entries of slog2's longest message are about 73 KB, under Claude Code's 25,000-token default; a run's 50 (about 36 KB at most) beside the streams' 48 KiB stay under it too |
+| System log (`qnx_log`) | 100 entries (default 50), messages cut to 512 bytes, at most 48 KiB of the entries' JSON (escapes included: the newest that fit), a wait of at most 40 s; a run's `log` the 50 newest entries within 16 KiB | Claude Code's 25,000-token default: without the size cap, 100 messages of control characters were 319,591 bytes of JSON (measured); a run's 16 KiB beside the streams' 48 KiB stays under it too |
 | Session start | 180 s | copying, `pdebug`, the container and an emulated GDB |
 
 ### Paths

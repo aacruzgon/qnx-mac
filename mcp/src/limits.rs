@@ -209,17 +209,24 @@ pub const TRACE_QUERY_SLICES_MAX: u64 = 500;
 
 /// The entries `qnx_log` returns when `lines` isn't given.
 pub const LOG_ENTRIES_DEFAULT: u64 = 50;
-/// The most entries `qnx_log` returns: an entry's fields take about 230 bytes of JSON besides its
-/// message, so 100 entries of slog2's longest message, 500 bytes, are about 73 KB, under Claude
-/// Code's 25,000-token default.
+/// The most entries `qnx_log` returns.
 pub const LOG_ENTRIES_MAX: u64 = 100;
-/// A log message longer than this is cut. slog2 keeps at most 500 bytes of one (docs/design/log.md),
+/// The most bytes of JSON `qnx_log`'s entries take, as the server writes them, escapes included:
+/// the newest that fit are returned, the rest counted. An entry's fields take about 200 bytes besides
+/// its message, so 100 entries of ordinary messages fit; but each control character in a message is
+/// 6 bytes of JSON (`\u0001`), so 100 messages of 500 of them would be about 320 KB. With the cap
+/// the result's text stays under about 50 KB, within Claude Code's 25,000-token default
+/// (docs/mcp.md, measured in `log::tests`).
+pub const LOG_JSON_MAX_BYTES: usize = 48 * 1024;
+/// A log message longer than this is cut. slog2 keeps at most 501 bytes of one (docs/design/log.md),
 /// so this is a guard against a later QNX that keeps more.
 pub const LOG_MESSAGE_MAX_BYTES: usize = 512;
 /// The longest `wait_seconds` of `qnx_log`, within a call's deadline.
 pub const LOG_WAIT_MAX_SECONDS: u64 = 40;
 /// How long `qnx-mac log` may take beyond its wait: one SSH call that reads the log.
 pub const LOG_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
-/// The entries of a run's `log` (`qnx_run`'s `log`) returned, the newest: with the streams' 48 KiB,
-/// under Claude Code's 25,000-token default.
+/// The entries of a run's `log` (`qnx_run`'s `log`) returned, the newest.
 pub const RUN_LOG_ENTRIES_MAX: usize = 50;
+/// The most bytes of JSON a run's `log` entries take, escapes included, as
+/// [`LOG_JSON_MAX_BYTES`]: with the streams' 48 KiB, under Claude Code's 25,000-token default.
+pub const RUN_LOG_JSON_MAX_BYTES: usize = 16 * 1024;
