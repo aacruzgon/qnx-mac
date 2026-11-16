@@ -65,10 +65,12 @@ packet() {
 mkdir -p "$tmp/bin" "$tmp/data/slog/KEY" "$tmp/data/slog/OLDKEY"
 cat > "$tmp/bin/ssh" <<'EOF'
 #!/usr/bin/perl
-# The remote command runs in a child, whose standard input this relays as sshd would: killing this
-# fake ends that input, as a connection that dies does.
+# The remote command runs in a child, whose standard input and output this relays as ssh would:
+# killing this fake ends both, as a connection that dies does.
 use strict;
 use warnings;
+use IO::Select;
+use POSIX ();
 my $remote = $ARGV[-1];
 if (open(my $log, '>>', "$ENV{FAKE_DIR}/ssh-log")) { print $log "$remote\n"; close $log }
 if (($ENV{FAKE_SSH} // '') eq 'refuse') {
@@ -77,32 +79,36 @@ if (($ENV{FAKE_SSH} // '') eq 'refuse') {
 }
 $ENV{PATH} = "/bin:/usr/bin";
 pipe(my $r, my $w) or die;
+pipe(my $out_r, my $out_w) or die;
 my $pid = fork() // die;
 if ($pid == 0) {
     close $w;
+    close $out_r;
     open(STDIN, '<&', $r) or die;
+    open(STDOUT, '>&', $out_w) or die;
     exec('/bin/bash', '-c', $remote) or exit 127;
 }
 close $r;
-# Only the remote command writes the output, and the fake ends with it, as ssh does.
-open(STDOUT, '>', '/dev/null');
-open(STDERR, '>', '/dev/null');
+close $out_w;
 $SIG{PIPE} = 'IGNORE';
-use POSIX ();
-my $in = 1;
-while (1) {
-    my $done = waitpid($pid, POSIX::WNOHANG());
-    exit($? >> 8) if $done == $pid;
-    if ($in) {
-        my $bits = '';
-        vec($bits, 0, 1) = 1;
-        if (select(my $ready = $bits, undef, undef, 0.1) > 0) {
-            if (sysread(STDIN, my $chunk, 4096)) { syswrite($w, $chunk) } else { close $w; $in = 0 }
+my $select = IO::Select->new(\*STDIN, $out_r);
+while ($select->count) {
+    for my $fh ($select->can_read(0.1)) {
+        my $n = sysread($fh, my $chunk, 65536);
+        if (!$n) {
+            $select->remove($fh);
+            close $w if $fh == \*STDIN;
+        } elsif ($fh == $out_r) {
+            syswrite(STDOUT, $chunk);
+        } else {
+            syswrite($w, $chunk);
         }
-    } else {
-        select(undef, undef, undef, 0.1);
     }
+    # The remote command's output ended: the connection closes once the command has.
+    last unless grep { $_ == $out_r } $select->handles;
 }
+waitpid($pid, 0);
+exit($? >> 8);
 EOF
 cat > "$tmp/reader" <<'EOF'
 #!/usr/bin/perl
@@ -409,8 +415,42 @@ ssh_pid="$(pgrep -P "$follower" | head -1)"
 if [[ -n "$ssh_pid" && "$(ps -p "$ssh_pid" -o command=)" == *"$tmp/bin/ssh"* ]]; then kill -KILL "$ssh_pid"; fi
 for _ in $(seq 1 50); do [[ "$(fake_w_alive)" == gone ]] && break; sleep 0.1; done
 check "follow: a lost connection stops the live reader" gone "$(fake_w_alive)"
-kill -INT "$follower" 2>/dev/null
-wait "$follower" 2>/dev/null
+wait "$follower"
+check "follow: a lost connection ends it with 1, and says so" "1 qnx-mac: lost the connection to the VM, so the follow ended (ssh was killed by signal 9)" \
+  "$? $(tail -1 "$err")"
+check "follow: a lost connection, the old entries first" 10 "$(grep -c -v '^    ' "$out")"
+# The same when the VM stopped: its state file no longer says running, or is gone, or its QEMU is.
+# A pid no process has: a process that has ended.
+dead="$(perl -e 'print $$')"
+for case in stopping gone qemu; do
+  rm -f "$tmp/live" "$tmp/reader-w.pid"
+  qemu_pid=$$
+  [[ "$case" != qemu ]] || qemu_pid=$dead
+  printf '%s\n' state=running "pid=$qemu_pid" > "$tmp/state"
+  QNX_MAC_LOG_STATE_FILE="$tmp/state" QNX_MAC_LOG_QEMU_PID=$qemu_pid perl "$helper" --follow >"$out" 2>"$err" &
+  follower=$!
+  wait_for "$tmp/reader-w.pid" .
+  case "$case" in
+    stopping) printf '%s\n' state=stopping "pid=$qemu_pid" > "$tmp/state" ;;
+    gone) rm -f "$tmp/state" ;;
+  esac
+  ssh_pid="$(pgrep -P "$follower" | head -1)"
+  if [[ -n "$ssh_pid" && "$(ps -p "$ssh_pid" -o command=)" == *"$tmp/bin/ssh"* ]]; then kill -KILL "$ssh_pid"; fi
+  wait "$follower"
+  check "follow, the VM's state $case: ends with 1, says the VM stopped" \
+    "1 qnx-mac: the persistent VM stopped (qnx-mac vm stop, or its QEMU ended), so the follow ended" "$? $(tail -1 "$err")"
+done
+# A wait that loses its connection says so too, and gives no result as if it had run its course.
+rm -f "$tmp/live" "$tmp/reader-w.pid"
+perl "$helper" --json --wait 30 >"$out" 2>"$err" &
+follower=$!
+wait_for "$tmp/reader-w.pid" .
+ssh_pid="$(pgrep -P "$follower" | head -1)"
+if [[ -n "$ssh_pid" && "$(ps -p "$ssh_pid" -o command=)" == *"$tmp/bin/ssh"* ]]; then kill -KILL "$ssh_pid"; fi
+wait "$follower"
+check "wait: a lost connection ends it with 1, and says so" "1 false lost the connection to the VM, so the wait ended (ssh was killed by signal 9)" \
+  "$? $(query "$out" 'b($j->{ok}) . " $j->{error}"')"
+follower=""
 
 rm -f "$tmp/live" "$tmp/reader-w.pid"
 perl "$helper" --follow --json -n 2 >"$out" 2>"$err" &

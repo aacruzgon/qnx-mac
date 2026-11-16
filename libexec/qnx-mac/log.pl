@@ -148,6 +148,19 @@ my $remote = join(' ',
 
 sub ssh_argv { return ('ssh', '-p', $ssh_port, '-T', @ssh_options, "$ssh_user\@127.0.0.1", @_) }
 
+# Whether the persistent VM has stopped (qnx-mac vm stop, or QEMU ended): its state file
+# (QNX_MAC_LOG_STATE_FILE) is gone or no longer says running, or its QEMU (QNX_MAC_LOG_QEMU_PID) is.
+sub vm_gone {
+    my $file = $ENV{QNX_MAC_LOG_STATE_FILE} // '';
+    return 0 if $file eq '';
+    open(my $f, '<', $file) or return 1;
+    my ($state) = map { /\Astate=(.*)/ ? $1 : () } <$f>;
+    close $f;
+    return 1 unless defined $state && $state eq 'running';
+    my $pid = $ENV{QNX_MAC_LOG_QEMU_PID} // '';
+    return $pid =~ /\A[1-9][0-9]*\z/ && !kill(0, $pid) ? 1 : 0;
+}
+
 # Starts ssh with the remote command; returns (stdout, stderr, stdin writer, pid). ssh is in a
 # process group of its own, so that Ctrl-C reaches this script, which stops the remote side first.
 # With <input file>, ssh reads that file instead of the pipe.
@@ -350,6 +363,7 @@ if ($missing && !$interrupted) {
     read_log();
 }
 my $ssh_status = $? >> 8;
+my $ssh_ended = $? & 127 ? 'ssh was killed by signal ' . ($? & 127) : "ssh exited with status $ssh_status";
 
 if ($interrupted && !defined $wait) {
     print_old() if $section eq 'live' || $section eq 'done';
@@ -359,7 +373,7 @@ $err_text =~ s/\s+\z//;
 my $err_last = $err_text =~ /([^\n]+)\z/ ? $1 : '';
 fail("qnx-mac's reader of the system log isn't in the VM ($reader), even after installing it") if $missing;
 if (!$printed_old && !defined $end_status && !defined $live_status) {
-    fail('lost the connection to the VM' . ($err_last ne '' ? ": $err_last" : " (ssh exited with status $ssh_status)"))
+    fail('lost the connection to the VM' . ($err_last ne '' ? ": $err_last" : " ($ssh_ended)"))
         if $section ne '' || $ssh_status != 255;
     fail("couldn't reach the VM over SSH" . ($err_last ne '' ? ": $err_last" : '') . '; qnx-mac vm status says whether it is answering');
 }
@@ -370,6 +384,18 @@ if ($dump_status != 0) {
     fail("qnx-mac's reader of the system log failed" . ($said ne '' ? ": $said" : " (status $dump_status)"));
 }
 push @warnings, "$parser->{unparsed} lines of qnx-mac-slog's output weren't understood, and were left out" if $parser->{unparsed};
+
+# A follow or wait whose connection ended before the remote side said it had: the VM stopped, or the
+# connection was lost (ssh killed, the network between them gone).
+if ($section eq 'live' && !defined $end_status && !$interrupted) {
+    my $what = defined $wait ? 'wait' : 'follow';
+    if (!defined $wait) {
+        print_old();
+        print STDERR "qnx-mac: $_\n" for @warnings;
+    }
+    fail("the persistent VM stopped (qnx-mac vm stop, or its QEMU ended), so the $what ended") if vm_gone();
+    fail("lost the connection to the VM, so the $what ended" . ($err_last ne '' ? ": $err_last" : " ($ssh_ended)"));
+}
 
 if ($live && !defined $wait) {
     # A --follow that ended by itself: the live reader stopped.

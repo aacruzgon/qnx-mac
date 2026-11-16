@@ -188,7 +188,11 @@ qnx-mac log [--program <name>]... [--buffer-set <name>]... [--pid <pid>]... [--s
   connection, so the remote shell keeps the connection's standard input on a descriptor of its own
   and kills the reader when it ends: when qnx-mac closes it on Ctrl-C, or when the connection dies
   [tested: after Ctrl-C, `pidin` shows no reader; exit 130]. The reader names a process that appears
-  during the follow itself, from `/proc`, so a follow makes no other SSH call.
+  during the follow itself, from `/proc`, so a follow makes no other SSH call. A follow or wait whose
+  connection ends without the remote side's end line says why, and exits 1: "the persistent VM
+  stopped" when its state file no longer says running or its QEMU is gone, else "lost the connection
+  to the VM" with ssh's last line or how it ended [tested: `vm stop` during a follow in vm-tests.sh;
+  before, both read "slog2info -w stopped (status ?)"].
 - **`--wait <s>`**: the same, but ends half a second after the first new matching entries, or after
   s seconds, and prints one result: for scripts and agents waiting for a program's line [tested:
   returned 0.5 s after a run's entries]. SIGINT, SIGTERM or SIGHUP end it early with what came so

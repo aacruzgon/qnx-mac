@@ -2054,7 +2054,7 @@ log_command() {
   QNX_MAC_LOG_VM="$health" QNX_MAC_LOG_SSH_PORT="$(state_get ssh_port)" QNX_MAC_LOG_SSH_USER="$VM_USER" \
     QNX_MAC_LOG_SSH_OPTIONS="$(printf '%s\n' "${VM_SSH_OPTIONS[@]}")" \
     QNX_MAC_LOG_READER="$SLOG_READER" QNX_MAC_LOG_READER_DIR="${SLOG_READER_KEY:+$VM_SLOG_DIR/$SLOG_READER_KEY}" \
-    QNX_MAC_LOG_READER_ERROR="$SLOG_READER_ERROR" \
+    QNX_MAC_LOG_READER_ERROR="$SLOG_READER_ERROR" QNX_MAC_LOG_STATE_FILE="$VM_STATE" QNX_MAC_LOG_QEMU_PID="$(state_get pid)" \
     exec perl "$root/libexec/qnx-mac/log.pl" "$@"
 }
 

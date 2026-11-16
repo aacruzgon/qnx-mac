@@ -620,10 +620,19 @@ check "forward: QNX still can't reach the Mac" "0 1" "$status $(json "$result" s
 kill "$mac_listener_pid" 2>/dev/null
 wait "$mac_listener_pid" 2>/dev/null
 
-# vm stop keeps the forward, vm start applies it again; the program is started again too.
+# vm stop keeps the forward, vm start applies it again; the program is started again too. A follow
+# of the system log that was running ends, and says the VM stopped.
 kill -TERM "$open_server" 2>/dev/null
 wait "$open_server" 2>/dev/null
+"$qnx_mac" log --follow -n 1 >"$out/vm-tests-follow.txt" 2>"$out/vm-tests-follow.err" &
+follower=$!
+for _ in $(seq 1 100); do [[ -s "$out/vm-tests-follow.txt" ]] && break; sleep 0.1; done
 "$qnx_mac" vm stop >/dev/null 2>&1
+for _ in $(seq 1 100); do kill -0 "$follower" 2>/dev/null || break; sleep 0.1; done
+kill -INT "$follower" 2>/dev/null
+wait "$follower"
+check "log --follow: vm stop ends it with 1, and says the VM stopped" \
+  "1 qnx-mac: the persistent VM stopped (qnx-mac vm stop, or its QEMU ended), so the follow ended" "$? $(tail -1 "$out/vm-tests-follow.err")"
 check "forward: after vm stop, the port on the Mac is closed" "curl 7" "$(get "$fwd_open")"
 "$qnx_mac" vm forward list --json >"$result"
 check "forward: after vm stop, the forward waits" "stopped waiting" \
