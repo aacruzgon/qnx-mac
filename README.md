@@ -1014,8 +1014,8 @@ $ qnx-mac log --severity warning --lines 3
 Each line is the time on the Mac's clock, the process (its name while it runs, else only its pid),
 the buffer set and buffer it wrote to, the severity, the code the program gave (when not 0), and the
 message, whose further lines are indented. The log is data from QNX: control characters come out as
-`\x1b`, `\t`, `\r` and the like, and bytes that aren't UTF-8 as `\xNN`, so nothing in it can drive
-your terminal.
+`\x1b`, `\t`, `\r` and the like, bytes that aren't UTF-8 as `\xNN`, and a backslash as `\\`, so
+nothing in it can drive your terminal, and a message that holds the text `\x1b` reads as `\\x1b`.
 
 | Option | What it does |
 | --- | --- |

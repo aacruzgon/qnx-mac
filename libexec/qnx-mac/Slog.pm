@@ -151,10 +151,11 @@ my $utf8 = qr/[\xc2-\xdf][\x80-\xbf]|\xe0[\xa0-\xbf][\x80-\xbf]|[\xe1-\xec\xee\x
 # the window's title. Tab and carriage return become \t and \r, other control characters (C0, DEL,
 # and C1, U+0080 to U+009F) \xNN or \u{NNNN}, as do the characters that reorder text (U+200E, U+200F,
 # U+202A to U+202E, U+2066 to U+2069) and the Unicode line and paragraph separators; a byte that isn't
-# part of well-formed UTF-8 is \xNN. A backslash stays as it is. Newlines are left to the caller.
+# part of well-formed UTF-8 is \xNN. A backslash becomes \\, so that a message holding the text \x1b
+# reads differently from one holding ESC. Newlines are left to the caller.
 sub text_escape {
     my ($s) = @_;
-    $s =~ s/\G(?:([\x20-\x7e\n]+)|($utf8)|(.))/
+    $s =~ s/\G(?:([\x20-\x5b\x5d-\x7e\n]+)|($utf8)|(.))/
         defined $1 ? $1 : defined $2 ? utf8_char($2) : control($3)/gse;
     return $s;
 }
@@ -163,6 +164,7 @@ sub control {
     my ($c) = @_;
     return '\t' if $c eq "\t";
     return '\r' if $c eq "\r";
+    return "\\\\" if $c eq "\\";
     return sprintf('\x%02x', ord $c);
 }
 

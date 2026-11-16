@@ -243,7 +243,9 @@ check "text: valid UTF-8" valid "$(perl -e 'local $/; my $t = <STDIN>; print utf
 # Characters that reorder text, C1 controls and line separators are escaped; other UTF-8 stays.
 check "text: Unicode controls escaped, other text kept" 'a\u{202e}b\u{2066}c\u{0085}d\u{2028}e é €' \
   "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print Slog::text_escape("a\xe2\x80\xaeb\xe2\x81\xa6c\xc2\x85d\xe2\x80\xa8e \xc3\xa9 \xe2\x82\xac")')"
-check "text: a backslash stays" 'a\b' "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print Slog::text_escape("a\\b")')"
+# A backslash is escaped too, so that the text \x1b in a message reads differently from ESC.
+check "text: a backslash escaped" 'a\\b \\x1b \x1b' \
+  "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print Slog::text_escape("a\\b \\x1b \x1b")')"
 [[ -n "$text" ]] || failures=$((failures + 1))
 
 # --------------------------------------------------------------------------------------- errors

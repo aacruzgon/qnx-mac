@@ -267,7 +267,7 @@ bug gets a case in the matching test script. Check that the case fails without t
 - `qnx-mac log` reads the persistent VM's slog2 with QNX's `slog2info` and never changes it (no `-c`,
   no `-V`); it exits 0 (no match is an empty list), 1 when it couldn't read the log, 2 for a usage
   error, or as an interrupt gives (a `--follow` ends with 130). Log text is data from QNX: text
-  output escapes control characters and bytes that aren't UTF-8 (`Slog.pm`'s `text_escape`). A
+  output escapes control characters, backslashes and bytes that aren't UTF-8 (`Slog.pm`'s `text_escape`). A
   `--follow` or `--wait` leaves no `slog2info` on QNX: the remote shell kills it when the
   connection's input ends, since `slog2info -w` outlives a closed connection. slogger2 keeps only
   the last 16 exited processes' buffer sets, so `run --log` captures in the run's own script, before

@@ -122,7 +122,8 @@ qnx-mac log [--program <name>]... [--buffer-set <name>]... [--pid <pid>]... [--s
   else only `[pid]`), set/buffer, severity, the code when not 0, the message. Lines of a message after
   its first are indented. **Log text is data from QNX**: control characters become `\t`, `\r`,
   `\xNN`, C1 controls and the characters that reorder text (U+200E, U+200F, U+202A to U+202E, U+2066
-  to U+2069) and U+2028, U+2029 `\u{NNNN}`, and a byte that isn't UTF-8 `\xNN` [tested: the probe's
+  to U+2069) and U+2028, U+2029 `\u{NNNN}`, a byte that isn't UTF-8 `\xNN`, and a backslash `\\`,
+  so that the text `\x1b` in a message reads `\\x1b`, not like an escaped ESC [tested: the probe's
   ESC comes out as `\x1b`].
 - **`--follow`**: prints the last `--lines`, then new entries until Ctrl-C. The remote command prints
   the log once, then runs `slog2info -w`, whose reprint of the old entries is skipped on the Mac by
