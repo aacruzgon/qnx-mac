@@ -708,7 +708,9 @@ Reads QNX's system log (slog2) in the persistent VM: what drivers, resource mana
 services and programs that call `slog2f()` or `syslog()` wrote ([docs/design/log.md](design/log.md)).
 Calls `qnx-mac log --json --lines <lines> [--program <p>]... [--buffer-set <b>]... [--pid <n>]...
 [--severity <s>] [--wait <wait_seconds>]` with a limit of 30 seconds beyond the wait. Read-only:
-`slog2info` only reads, and qnx-mac never passes it `-c` or `-V`.
+qnx-mac's reader on QNX (`qnx-mac-slog`, built on `libslog2parse`) only reads the log; the first
+call in a VM installs it there, in `/data/qnx-mac`. Each entry is one packet of the log, with the
+pid and names slogger2 recorded, so a message can't pass for another process's entry.
 
 - **Input**: `program`, `buffer_set` (each at most 16 names of letters, digits and `. _ + -`, at
   most 64 bytes), `pid` (at most 16), `severity?` (`critical` to `debug2`: that and more severe),
@@ -722,7 +724,8 @@ Calls `qnx-mac log --json --lines <lines> [--program <p>]... [--buffer-set <b>].
   at most 500 bytes of one, so the cut is a guard, counted in `messages_cut`. An entry's fields are
   about 230 bytes of JSON besides its message: 100 entries of 500 bytes are about 73 KB.
 - **Errors**: failed operation, with qnx-mac's `error`, when the log couldn't be read (no persistent
-  VM: it says to start one; SSH; `slog2info` missing or failing). No matching entries is a normal,
+  VM: it says to start one; SSH; the reader failing, or impossible to build or install). No
+  matching entries is a normal,
   empty result. Refusal for a name or a range off the schema.
 
 ### qnx_build

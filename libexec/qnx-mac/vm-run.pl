@@ -27,7 +27,9 @@
 # removed, and becomes the result's log. After a timeout the capture is made then.
 # UBSan's runtime reports on standard error become the result's ubsan. QNX_MAC_RUN_LIBS (paths, one
 # per line) are runtime libraries that the program needs and QNX's image hasn't, installed once in
-# the VM's QNX_MAC_RUN_LIBS_DIR, which the remote command puts on the library path.
+# the VM's QNX_MAC_RUN_LIBS_DIR, which the remote command puts on the library path; for --log,
+# QNX_MAC_RUN_SLOG_READER is qnx-mac's reader of the system log, installed once in
+# QNX_MAC_RUN_SLOG_DIR.
 # Exit status: the program's, or 124 (timeout: the program is killed, the VM stays up), 125 (QEMU
 # stopped), 126 (qnx-mac couldn't run the program), or 130, 143 or 129 (interrupted by SIGINT,
 # SIGTERM or SIGHUP: the program is killed), or 141 (standard output closed, its reader gone: the
@@ -77,7 +79,10 @@ my $ubsan = Memcheck::Ubsan->new;
 my $memcheck_file = Memcheck::enabled() ? $ENV{QNX_MAC_MEMCHECK_QNX_FILE} // '' : '';
 # run --log: the capture's file on QNX, and the result.
 my $log_file = ($ENV{QNX_MAC_RUN_LOG} // '') eq '1' ? $ENV{QNX_MAC_RUN_LOG_FILE} // '' : '';
-my $log;
+my $log_files = join(' ', Slog::run_capture_files($log_file));
+my ($log, $log_install_error);
+# A run whose log can't be captured (qnx-mac's reader couldn't be built) says why.
+$log = { entries => [], error => $ENV{QNX_MAC_RUN_LOG_ERROR} } if ($ENV{QNX_MAC_RUN_LOG} // '') eq '1' && ($ENV{QNX_MAC_RUN_LOG_ERROR} // '') ne '';
 
 # Traces (qnx-mac trace). The remote command starts tracelogger, which writes QNX_MAC_TRACE_KEV in
 # QNX's /dev/shmem (RAM), before the program, and writes its own process id to
@@ -162,26 +167,49 @@ sub is_transient {
     return $_[0] =~ /kex_exchange_identification|Connection reset|Connection closed|Connection timed out|lost connection|Broken pipe/i;
 }
 
-# Installs the runtime libraries the program needs (QNX_MAC_RUN_LIBS) in QNX_MAC_RUN_LIBS_DIR, unless
-# an earlier run did: in a directory of this run's first, then moved into place, so that runs at once
-# never see half of it. Other versions' directories are removed. Returns 1 if they are there.
+# Installs what the run needs on QNX and QNX's image hasn't, unless an earlier run did: the runtime
+# libraries the program needs (QNX_MAC_RUN_LIBS) in QNX_MAC_RUN_LIBS_DIR, and for --log qnx-mac's
+# reader of the system log (QNX_MAC_RUN_SLOG_READER) in QNX_MAC_RUN_SLOG_DIR. Each goes in a directory
+# of this run's first, then moved into place, so that runs at once never see half of it; other
+# versions' directories are removed. Returns 1 if they are there.
 sub install_runtime {
-    my $dir = $ENV{QNX_MAC_RUN_LIBS_DIR} // '';
-    return 1 if $dir eq '';
     my @libs = grep { $_ ne '' } split /\n/, $ENV{QNX_MAC_RUN_LIBS} // '';
+    return 0 unless install_kit($ENV{QNX_MAC_RUN_LIBS_DIR} // '', "UBSan's runtime", @libs);
+    # The run goes on without the reader: its log says why it's missing.
+    my $reader = $ENV{QNX_MAC_RUN_SLOG_READER} // '';
+    return 1 if $reader eq '' || install_kit($ENV{QNX_MAC_RUN_SLOG_DIR} // '', "qnx-mac's reader of the system log",
+        "$reader=qnx-mac-slog");
+    return 0 if stopping() || $status == 124;
+    $log_install_error = $failure;
+    ($failure, $status) = (undef, undef);
+    return 1;
+}
+
+# Installs <files> in <dir> on QNX, saying what they are, as install_runtime says. A file given as
+# <path>=<name> is installed as <name>. Returns 1 if they are there.
+sub install_kit {
+    my ($dir, $what, @given) = @_;
+    return 1 if $dir eq '';
+    my $tmp = "$dir.$token";
+    my (@files, $rename);
+    for (@given) {
+        my ($file, $name) = /\A(.*?)(?:=([^=\/]+))?\z/s;
+        push @files, $file;
+        $rename .= "mv -f '$tmp/" . File::Basename::basename($file) . "' '$tmp/$name' && " if defined $name;
+    }
+    $rename //= '';
     my $err = '';
     my $code = run_until($deadline, \$err, 1, ssh_argv("[ -f '$dir/.complete' ]"));
     return 1 if defined $code && $code == 0;
     if (defined $code && $code == 1) {
-        my $names = join(' and ', map { s{.*/}{}r } @libs);
-        print STDERR "qnx-mac: installing UBSan's runtime ($names) in the VM, once\n" unless $json;
-        my $tmp = "$dir.$token";
+        my $names = join(' and ', map { /=([^=\/]+)\z/ ? $1 : s{.*/}{}r } @given);
+        print STDERR "qnx-mac: installing $what ($names) in the VM, once\n" unless $json;
         my $parent = File::Basename::dirname($dir);
         $code = run_until($deadline, \$err, 1, ssh_argv("mkdir -p '$tmp'"));
-        $code = run_until($deadline, \$err, 1, 'scp', '-O', '-q', '-P', $port, @ssh_options, @libs, "$host:$tmp/")
+        $code = run_until($deadline, \$err, 1, 'scp', '-O', '-q', '-P', $port, @ssh_options, @files, "$host:$tmp/")
             if defined $code && $code == 0;
         $code = run_until($deadline, \$err, 1, ssh_argv(join(' ',
-            qq{chmod 755 '$tmp'/* && touch '$tmp/.complete' || exit 1;},
+            qq{${rename}chmod 755 '$tmp'/* && touch '$tmp/.complete' || exit 1;},
             qq{if [ -d '$dir' ]; then rm -rf '$tmp'; else mv '$tmp' '$dir' || exit 1; fi;},
             qq{for o in '$parent'/*; do case "\$o" in ('$dir' | *.qnx-mac-*) ;; (*) rm -rf "\$o" ;; esac; done})))
             if defined $code && $code == 0;
@@ -190,8 +218,8 @@ sub install_runtime {
     }
     if (stopping()) { interrupted_failure(); return 0 }
     $err =~ s/\s+\z//;
-    $failure = !defined $code ? "couldn't install UBSan's runtime in the VM within ${timeout}s"
-        : "couldn't install UBSan's runtime in the VM" . ($err ne '' ? ": $err" : '');
+    $failure = !defined $code ? "couldn't install $what in the VM within ${timeout}s"
+        : "couldn't install $what in the VM" . ($err ne '' ? ": $err" : '');
     $status = defined $code ? 126 : 124;
     return 0;
 }
@@ -545,11 +573,11 @@ sub fetch_log {
     my $code = do {
         local $stdout_to = $local;
         run_until(time + 60, \$err, 1, ssh_argv(join(' ', "[ -f '$log_file' ] || { $after };",
-            "head -c 16777216 '$log_file'; s=\$?; rm -f '$log_file' '$log_file.before' '$log_file.ps'; exit \$s")));
+            "head -c 16777216 '$log_file'; s=\$?; rm -f $log_files; exit \$s")));
     };
     if (!defined $code || $code != 0) {
         unlink $local;
-        run_until(time + 10, undef, 0, ssh_argv("rm -f '$log_file' '$log_file.before' '$log_file.ps'"));
+        run_until(time + 10, undef, 0, ssh_argv("rm -f $log_files"));
         if (stopping()) { interrupted_failure(); return }
         $err =~ s/\s+\z//;
         $log = { entries => [], error => !defined $code ? "couldn't copy the system log's entries from the VM within 60s"
@@ -561,6 +589,7 @@ sub fetch_log {
     close $f;
     unlink $local;
     $log = Slog::run_log($text, $token, $program_pid, $ENV{QNX_MAC_RUN_LOG_NAME});
+    $log = { entries => [], error => $log_install_error } if defined $log_install_error;
 }
 
 # The trace's local files, next to the output: the raw .kev that --kev keeps, or that a failed decode
@@ -670,7 +699,7 @@ sub make_trace {
 if ($mode eq 'stop') {
     kill_container() if $trace_kev ne '';
     stop_remote_program();
-    run_until(time + 10, undef, 0, ssh_argv("rm -f '$log_file' '$log_file.before' '$log_file.ps'")) if $log_file ne '';
+    run_until(time + 10, undef, 0, ssh_argv("rm -f $log_files")) if $log_file ne '';
     exit 0;
 }
 $spool = RunResult::Spool->new($run_dir, RunResult::max_output()) if $json;
@@ -698,7 +727,7 @@ if (deploy()) {
 # program's status came back, remove whatever is left, if the VM is still there.
 run_until(time + 10, undef, 0, ssh_argv("rm -rf '$remote_dir'" . ($trace_kev ne '' ? "; rm -f '$trace_kev'" : '')
     . ($memcheck_file ne '' ? "; rm -f '$memcheck_file' '$memcheck_file.k'" : '')
-    . ($log_file ne '' ? "; rm -f '$log_file' '$log_file.before' '$log_file.ps'" : '')))
+    . ($log_file ne '' ? "; rm -f $log_files" : '')))
     if defined $failure && $status != 125;
 # Whoever started this is gone, and so is the place a result would go.
 if (orphaned()) {

@@ -1449,7 +1449,15 @@ async fn the_system_log_is_read_with_qnx_mac_log_and_its_filters() {
     let result = content(&read);
     assert_eq!(result["ok"], true);
     assert_eq!(result["entries"].as_array().unwrap().len(), 3, "{result}");
-    assert_eq!(result["entries"][1]["message"], "REC done");
+    // A message whose second line imitates another process's entry is one entry, of its writer's.
+    assert_eq!(result["entries"][1]["buffer_set"], "logforge");
+    assert!(
+        result["entries"][1]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("REC forge2\n"),
+        "{result}"
+    );
     assert_eq!(result["messages_cut"], 0);
     let call = fixture.calls().last().unwrap().clone();
     assert_eq!(

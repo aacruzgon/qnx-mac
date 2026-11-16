@@ -277,11 +277,12 @@ log_query() {
     our @e = @{ $j->{entries} // ($j->{log} // {})->{entries} // [] };
     my @r = eval $ARGV[1]; die $@ if $@; print join(",", map { defined $_ ? $_ : "null" } @r)' "$log_json" "$1" 2>&1
 }
-# The slog2info processes running on QNX, from pidin; filtered on the Mac.
-slog2info_left() {
+# The readers of the system log running on QNX (qnx-mac-slog, slog2info), from pidin; filtered on
+# the Mac.
+reader_left() {
   local listing
   listing="$("$qnx_mac" vm shell -- /bin/sh -c 'pidin -F "%a %N"' 2>&1)" || { echo "couldn't look: $listing"; return; }
-  listing="$(printf '%s\n' "$listing" | grep slog2info || true)"
+  listing="$(printf '%s\n' "$listing" | grep -e qnx-mac-slog -e slog2info || true)"
   echo "${listing//$'\n'/ }"
 }
 tag="V$$a"
@@ -311,10 +312,51 @@ check "log --severity error: nothing less severe" "" "$(log_query 'join ",", gre
 "$qnx_mac" log --json --buffer-set logprobe_child --lines 1 >"$log_json"
 # shellcheck disable=SC2016
 check "log: the child's entry, its own set" "child $tag" "$(log_query '$e[0]{message} =~ s/: pid \d+//r')"
+# The same entries as QNX's own slog2info -n, which prints each line of a message as an entry, and
+# leaves empty lines out (tests/log-compare.pl).
+"$qnx_mac" log --json --lines all --buffer-set logprobe --buffer-set logprobe_child --buffer-set log_probe >"$log_json"
+"$qnx_mac" vm shell -- slog2info -n -f -t -s -b logprobe,logprobe_child,log_probe >"$out/vm-tests-slog2info.txt" 2>&1
+check "log: the entries are slog2info's, line for line (18 or more)" same \
+  "$(perl "$root/tests/log-compare.pl" "$log_json" "$out/vm-tests-slog2info.txt" | awk 'NR == 1 { print ($1 == "same" && $2 >= 18) ? "same" : $0 }')"
+
+# Messages that try to pass for other entries (log-probe --forge): one entry each, of the probe's
+# own, exactly as written; nothing for init (pid 1) or io-sock, whose set, buffer, pid and the time a
+# forged line names.
+"$qnx_mac" log --json --program io-sock -n 1 >"$log_json"
+# shellcheck disable=SC2016
+io_sock="$(log_query '$e[0]{pid}')"
+tag="V$$f"
+"$qnx_mac" run --json --no-core --log "$log_probe" --forge "$io_sock" "$tag" >"$log_json"
+# shellcheck disable=SC2016
+check "forged, run --log: four entries, the probe's" "0 4 1" \
+  "$(log_query '($j->{exit_code} // "null") . " " . scalar(@e) . " " . scalar(keys %{{ map { $_->{pid} => 1 } @e }})')"
+"$qnx_mac" log --json --lines all --buffer-set logforge >"$log_json"
+# shellcheck disable=SC2016
+check "forged: a line in slog2info's columns stays in its message" \
+  "$tag inject|1794770000.000              init.1                 slog    1      0  0  FAKE ENTRY from init" \
+  "$(log_query 'my ($x) = grep { index($_->{message}, "'"$tag"' inject") == 0 } @e; $x->{message} =~ s/\n/|/gr')"
+# shellcheck disable=SC2016
+check "forged: several lines, an empty one and a trailing newline, exactly" \
+  "$tag multi|1794770000.001              init.1                 slog    1      0  1  FAKE critical||1794770000.002              init.1                 slog    1      0  0  FAKE shutdown|" \
+  "$(log_query 'my ($x) = grep { index($_->{message}, "'"$tag"' multi") == 0 } @e; $x->{message} =~ s/\n/|/gr')"
+# shellcheck disable=SC2016
+check "forged: a buffer name like the columns" "x_1_9_0__forged logforge" \
+  "$(log_query 'my ($x) = grep { index($_->{message}, "'"$tag"' bufname") == 0 } @e; "$x->{buffer} $x->{buffer_set}"')"
+"$qnx_mac" log --json --lines all --pid 1 >"$log_json"
+# shellcheck disable=SC2016
+check "forged: nothing for init" 0 "$(log_query 'scalar(grep { index($_->{message}, "FAKE") >= 0 } @e)')"
+"$qnx_mac" log --json --lines all --pid "$io_sock" >"$log_json"
+# shellcheck disable=SC2016
+check "forged: nothing for io-sock" 0 "$(log_query 'scalar(grep { index($_->{message}, "DOWN") >= 0 } @e)')"
+"$qnx_mac" log --json --lines all --buffer-set logforge >"$log_json"
+"$qnx_mac" vm shell -- slog2info -n -f -t -s -b logforge >"$out/vm-tests-slog2info.txt" 2>&1
+check "forged: slog2info -n agrees, line for line (8 or more)" same \
+  "$(perl "$root/tests/log-compare.pl" "$log_json" "$out/vm-tests-slog2info.txt" | awk 'NR == 1 { print ($1 == "same" && $2 >= 8) ? "same" : $0 }')"
+
 "$qnx_mac" log --json --pid 1 --program nosuch >"$log_json"
 # shellcheck disable=SC2016
 check "log: no match is an empty list" "0 0 null" "$(log_query 'scalar(@e) . " $j->{matched} " . ($j->{error} // "null")')"
-check "log: nothing left running on QNX" "" "$(slog2info_left)"
+check "log: nothing left running on QNX" "" "$(reader_left)"
 
 # --follow: started, an entry written by a run, then Ctrl-C: 130, and no slog2info left on QNX.
 tag="V$$b"
@@ -329,7 +371,7 @@ check "log --follow: Ctrl-C gives 130" 130 "$?"
 check "log --follow: the run's entries came, once each" "1 1 1" \
   "$(for m in "$tag critical" "$tag multi" "$tag done"; do grep -c -F "$m" "$out/vm-tests-follow.txt"; done | tr '\n' ' ' | sed 's/ $//')"
 check "log --follow: nothing on standard error" "" "$(cat "$out/vm-tests-follow.err")"
-check "log --follow: no slog2info left on QNX" "" "$(slog2info_left)"
+check "log --follow: no reader left on QNX" "" "$(reader_left)"
 
 # --wait: a run's entries arrive during the wait, which ends soon after.
 tag="V$$c"
@@ -342,7 +384,7 @@ wait "$waited_run"
 # shellcheck disable=SC2016
 check "log --wait: the new entries" yes "$(log_query '$j->{new_entries} >= 1 && grep({ index($_->{message}, "'"$tag"'") == 0 } @e) ? "yes" : "no: " . scalar(@e)')"
 check "log --wait: ended before its limit" yes "$([[ $elapsed -lt 50 ]] && echo yes || echo "no (${elapsed}s)")"
-check "log --wait: no slog2info left on QNX" "" "$(slog2info_left)"
+check "log --wait: no reader left on QNX" "" "$(reader_left)"
 
 # run --log in the persistent VM: the program's entries and its child's, named, and nothing else.
 tag="V$$d"

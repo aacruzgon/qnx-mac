@@ -404,7 +404,11 @@ async fn on_real_qnx() {
     assert_eq!(
         shell(
             &server,
-            &["/bin/sh", "-c", "pidin -F '%N' | grep -c slog2info || true"]
+            &[
+                "/bin/sh",
+                "-c",
+                "pidin -F '%N' | grep -c -e qnx-mac-slog -e slog2info || true"
+            ]
         )
         .await
         .trim(),

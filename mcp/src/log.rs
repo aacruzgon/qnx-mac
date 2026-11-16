@@ -56,13 +56,14 @@ pub struct LogReport {
     /// With a wait: the entries that came while waiting (the last ones of `entries`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_entries: Option<u64>,
-    /// Lines of `slog2info`'s output that weren't understood, and were left out.
+    /// Lines of qnx-mac's reader's output that weren't understood, and were left out.
     #[serde(default)]
     pub unparsed_lines: u64,
-    /// What else qnx-mac noticed, such as what `slog2info` said on standard error.
+    /// What else qnx-mac noticed.
     #[serde(default)]
     pub warnings: Vec<String>,
-    /// Why the log couldn't be read: no persistent VM, SSH, `slog2info` missing or failing.
+    /// Why the log couldn't be read: no persistent VM, SSH, qnx-mac's reader failing, or impossible
+    /// to build or install.
     #[serde(default)]
     pub error: Option<String>,
 }

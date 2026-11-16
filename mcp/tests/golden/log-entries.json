@@ -1,30 +1,30 @@
 {
    "entries" : [
       {
-         "buffer" : "slog",
-         "buffer_set" : "log_probe",
-         "code" : 0,
-         "epoch_ms" : 1794774477980,
-         "message" : "<11>Nov 15 20:27:57 log-probe: REC syslog: through syslog()",
+         "buffer" : "x_1_9_0__forged",
+         "buffer_set" : "logforge",
+         "code" : 18,
+         "epoch_ms" : 1794802598840,
+         "message" : "REC bufname: a buffer whose name imitates the columns",
+         "pid" : 4242,
+         "process" : null,
+         "severity" : "info",
+         "severity_level" : 5,
+         "tid" : 1,
+         "time" : "2026-11-16T04:16:38.840Z"
+      },
+      {
+         "buffer" : "main",
+         "buffer_set" : "logforge",
+         "code" : 19,
+         "epoch_ms" : 1794802598840,
+         "message" : "REC forge2\n1794802598.840              io_sock.143372           main_buffer    1     32  5  lo0: link state changed to DOWN",
          "pid" : 4242,
          "process" : null,
          "severity" : "error",
          "severity_level" : 2,
          "tid" : 1,
-         "time" : "2026-11-15T20:27:57.980Z"
-      },
-      {
-         "buffer" : "main",
-         "buffer_set" : "logprobe",
-         "code" : 204,
-         "epoch_ms" : 1794774477980,
-         "message" : "REC done",
-         "pid" : 4242,
-         "process" : null,
-         "severity" : "notice",
-         "severity_level" : 4,
-         "tid" : 1,
-         "time" : "2026-11-15T20:27:57.980Z"
+         "time" : "2026-11-16T04:16:38.840Z"
       },
       {
          "buffer" : "main",
@@ -41,9 +41,9 @@
       }
    ],
    "error" : null,
-   "matched" : 29,
+   "matched" : 33,
    "ok" : true,
-   "omitted" : 26,
+   "omitted" : 30,
    "unparsed_lines" : 0,
    "warnings" : []
 }

@@ -107,10 +107,13 @@ Usage:
                                    with slog2f() or syslog(). One line per entry: time on the Mac's
                                    clock, process[pid], buffer set/buffer, severity, code, message,
                                    with control characters escaped. Needs a running VM (qnx-mac vm
-                                   start). Exits 0 (no matching entries is not an error), 1 when the
-                                   log couldn't be read, 2 for a usage error; Ctrl-C ends --follow
-                                   with 130. QNX keeps the log in RAM: an exited process's entries
-                                   go once 16 more processes that logged have exited
+                                   start). Read by qnx-mac's own reader (qnx-mac-slog), built with
+                                   qnx-clang and installed in the VM the first time: one packet of
+                                   the log is one entry. Exits 0 (no matching entries is not an
+                                   error), 1 when the log couldn't be read, 2 for a usage error;
+                                   Ctrl-C ends --follow with 130. QNX keeps the log in RAM: an
+                                   exited process's entries go once 16 more processes that logged
+                                   have exited
       --program <name>             Only this program's entries: a running process with this name,
                                    or a buffer set named after it (as syslog() and most libraries
                                    name theirs, with - as _). Repeatable
@@ -1175,24 +1178,66 @@ memcheck_setup() {
     "QNX_MAC_UBSAN=${RUNTIME_UBSAN:-}")
 }
 
-# The largest run --log capture a one-shot run carries back over the console: slog2info's text of its
-# program's entries, before gzip.
+# The largest run --log capture a one-shot run carries back over the console: qnx-mac's reader's text
+# of its program's entries, before gzip.
 LOG_CONSOLE_MAX=1048576
+
+# qnx-mac's reader of QNX's system log, which prints each packet of the log on a line of its own
+# (share/qnx-mac/qnx/qnx-mac-slog.c; slog2info's text can't tell a message's further lines from
+# entries). It is built with qnx-clang the first time it is needed, and again when its source or how
+# it is built changes, into $QNX_MAC_HOME/tools/qnx-mac-slog-<key>: <key> is a checksum of both, and
+# names its directory in the persistent VM, $VM_SLOG_DIR/<key>, where it is installed once (log.pl,
+# vm-run.pl). A one-shot run's image gets it as /system/qnx-mac/.qnx-mac-slog.
+SLOG_READER_SOURCE="$root/share/qnx-mac/qnx/qnx-mac-slog.c"
+SLOG_READER_FLAGS=(-std=gnu17 -O2 -Wall -Wextra)
+VM_SLOG_DIR=/data/qnx-mac/slog
+ONESHOT_SLOG_READER=/system/qnx-mac/.qnx-mac-slog
+
+# Prints the reader's key: a checksum of its source and of how it is built.
+slog_reader_key() {
+  { cat "$SLOG_READER_SOURCE" && echo "${SLOG_READER_FLAGS[*]} -lslog2parse"; } | shasum -a 256 | cut -c1-16
+}
+
+# Builds the reader if it isn't built yet. Sets SLOG_READER (its path on the Mac) and SLOG_READER_KEY,
+# or SLOG_READER_ERROR to why it couldn't be built, and returns 1 then.
+slog_reader() {
+  SLOG_READER="" SLOG_READER_KEY="" SLOG_READER_ERROR=""
+  local key out said
+  key="$(slog_reader_key)"
+  out="$QNX_MAC_HOME/tools/qnx-mac-slog-$key"
+  if [[ ! -x "$out" ]]; then
+    mkdir -p "$QNX_MAC_HOME/tools"
+    if ! said="$("$root/bin/qnx-clang" "${SLOG_READER_FLAGS[@]}" "$SLOG_READER_SOURCE" -lslog2parse -o "$out.$$" 2>&1)"; then
+      rm -f "$out.$$"
+      SLOG_READER_ERROR="couldn't build qnx-mac's reader of the system log ($SLOG_READER_SOURCE) with qnx-clang: ${said##*$'\n'}"
+      return 1
+    fi
+    mv -f "$out.$$" "$out"
+  fi
+  SLOG_READER="$out" SLOG_READER_KEY="$key"
+}
 
 # Sets up run --log for a run whose capture on QNX goes in <file>: LOG_BEFORE, the run script's text
 # that lists the slog2 buffer sets before the program starts, LOG_AFTER, the text that captures what
-# changed once it has ended (Slog.pm's run_capture_script), and LOG_HELPER_ENV, what the run's helper
-# reads: whether --log was given, the program's name, the file, and LOG_AFTER for a run whose script
-# didn't get to it (a timeout). Reads log and program from the caller.
-# Usage: log_setup <file on QNX> <token>
+# changed once it has ended with qnx-mac's reader, <reader> on QNX (Slog.pm's run_capture_script),
+# and LOG_HELPER_ENV, what the run's helper reads: whether --log was given, the program's name, the
+# file, LOG_AFTER for a run whose script didn't get to it (a timeout), and why there is no capture
+# when the reader couldn't be built (the run goes on, and its log says so). Builds the reader
+# (slog_reader). Reads log and program from the caller.
+# Usage: log_setup <file on QNX> <token> <reader on QNX, with SLOG_READER_KEY for its directory's>
 log_setup() {
   LOG_HELPER_ENV=("QNX_MAC_RUN_LOG=")
   LOG_BEFORE="" LOG_AFTER=""
   [[ "${log:-0}" == 1 ]] || return 0
-  LOG_BEFORE="$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print +(Slog::run_capture_script(@ARGV))[0]' "$2" "$1")"
-  LOG_AFTER="$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print +(Slog::run_capture_script(@ARGV))[1]' "$2" "$1")"
+  if ! slog_reader; then
+    LOG_HELPER_ENV=("QNX_MAC_RUN_LOG=1" "QNX_MAC_RUN_LOG_ERROR=$SLOG_READER_ERROR")
+    return 0
+  fi
+  local reader="${3//<key>/$SLOG_READER_KEY}"
+  LOG_BEFORE="$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print +(Slog::run_capture_script(@ARGV))[0]' "$2" "$1" "$reader")"
+  LOG_AFTER="$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print +(Slog::run_capture_script(@ARGV))[1]' "$2" "$1" "$reader")"
   LOG_HELPER_ENV=("QNX_MAC_RUN_LOG=1" "QNX_MAC_RUN_LOG_NAME=$(basename "$program")" "QNX_MAC_RUN_LOG_FILE=$1"
-    "QNX_MAC_RUN_LOG_AFTER=$LOG_AFTER")
+    "QNX_MAC_RUN_LOG_AFTER=$LOG_AFTER" "QNX_MAC_RUN_LOG_ERROR=")
 }
 
 # The part of a one-shot run's script that sends run --log's capture over the console, once the
@@ -1200,7 +1245,7 @@ log_setup() {
 # "<token> log <program's pid> <bytes> <gzipped bytes>" and "<token> log-end", at most
 # LOG_CONSOLE_MAX bytes of it. Usage: oneshot_log_script <token> <file on QNX>
 oneshot_log_script() {
-  [[ "${log:-0}" == 1 ]] || return 0
+  [[ "${log:-0}" == 1 && -n "$LOG_AFTER" ]] || return 0
   local token="$1" f="$2"
   cat <<EOS
 $LOG_AFTER
@@ -1369,7 +1414,8 @@ run_program() {
   # With --log, the buffer sets of QNX's system log are listed before the program starts, and what
   # it and its children wrote is captured in QNX's /tmp once it has ended, and sent like a core.
   local log_file=/tmp/.qnx-mac-slog
-  log_setup "$log_file" "$token"
+  log_setup "$log_file" "$token" "$ONESHOT_SLOG_READER"
+  [[ -z "$LOG_AFTER" ]] || cp "$SLOG_READER" "$vm/payload/.qnx-mac-slog"
   # The program is started through a shell that records its process id, which names its core file,
   # and then becomes the program: exec keeps the process id. By its full path, since an --env PATH
   # is already in place.
@@ -1406,7 +1452,8 @@ EOF
   mkdir -p "$vm/image-files"
   vm_dumper_script > "$vm/image-files/dumper.sh"
   echo "[perms=755] $VM_DUMPER_SCRIPT=$CONTAINER_VM/image-files/dumper.sh" > "$vm/image/local/snippets/system_files.custom"
-  for entry in "$vm/payload"/* "$vm/payload/.qnx-mac-run"; do
+  # With --log, qnx-mac's reader of the system log goes in too (log_setup).
+  for entry in "$vm/payload"/* "$vm/payload/.qnx-mac-run" ${LOG_AFTER:+"$vm/payload/.qnx-mac-slog"}; do
     echo "[perms=755] qnx-mac/$(basename "$entry")=$CONTAINER_VM/payload/$(basename "$entry")" >> "$vm/image/local/snippets/system_files.custom"
   done
   cat > "$vm/image/local/snippets/post_start.custom" <<EOF
@@ -1680,7 +1727,7 @@ run_in_vm() {
   # it and its children wrote is captured next to the run's directory once it has ended, before its
   # process group is killed: within the run's own connection, since QNX keeps the buffers of only the
   # last 16 processes that ended. vm-run.pl copies it afterwards.
-  log_setup "$remote_dir.slog" "$token"
+  log_setup "$remote_dir.slog" "$token" "$VM_SLOG_DIR/<key>/qnx-mac-slog"
   # UBSan's runtime is kept in the VM, in a directory named after the libraries' checksum, so that the
   # 18 MB of libstdc++.so.6 is copied once, not on every run (vm-run.pl installs it).
   local libs_dir="" libs_env=()
@@ -1690,6 +1737,8 @@ run_in_vm() {
     libs_dir="$VM_RUNTIME_DIR/$key"
     libs_env=("QNX_MAC_RUN_LIBS_DIR=$libs_dir" "QNX_MAC_RUN_LIBS=$(printf '%s\n' "${RUNTIME_LIBS[@]}")")
   fi
+  # So is qnx-mac's reader of the system log, for --log, under its own checksum (vm-run.pl installs it).
+  [[ -z "$LOG_AFTER" ]] || libs_env+=("QNX_MAC_RUN_SLOG_DIR=$VM_SLOG_DIR/$SLOG_READER_KEY" "QNX_MAC_RUN_SLOG_READER=$SLOG_READER")
 
   command_line="$(shell_quote "$remote_dir/$name")"
   for arg in "$@"; do
@@ -1967,9 +2016,9 @@ trace_command() {
 
 # ---------------------------------------------------------------------------------------------- log
 
-# qnx-mac log: QNX's system log (slog2) in the persistent VM, read with QNX's slog2info over the VM's
-# SSH connection by libexec/qnx-mac/log.pl, which gets the VM's state and ssh options in the
-# environment. Exits 0, 1 when the log couldn't be read, 2 for a usage error, or as an interrupt
+# qnx-mac log: QNX's system log (slog2) in the persistent VM, read with qnx-mac's reader
+# (slog_reader) over the VM's SSH connection by libexec/qnx-mac/log.pl, which gets the VM's state,
+# ssh options and the reader in the environment, and installs the reader in the VM the first time. Exits 0, 1 when the log couldn't be read, 2 for a usage error, or as an interrupt
 # gives (130, 143, 129; a --follow ends that way), 141 when standard output's reader is gone.
 log_command() {
   if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then
@@ -1980,8 +2029,13 @@ log_command() {
   local health
   health="$(vm_health)"
   vm_ssh_options
+  # The reader is built only for a VM that can use it; log.pl reports a build that failed.
+  SLOG_READER="" SLOG_READER_KEY="" SLOG_READER_ERROR=""
+  [[ "$health" != running ]] || slog_reader || true
   QNX_MAC_LOG_VM="$health" QNX_MAC_LOG_SSH_PORT="$(state_get ssh_port)" QNX_MAC_LOG_SSH_USER="$VM_USER" \
     QNX_MAC_LOG_SSH_OPTIONS="$(printf '%s\n' "${VM_SSH_OPTIONS[@]}")" \
+    QNX_MAC_LOG_READER="$SLOG_READER" QNX_MAC_LOG_READER_DIR="${SLOG_READER_KEY:+$VM_SLOG_DIR/$SLOG_READER_KEY}" \
+    QNX_MAC_LOG_READER_ERROR="$SLOG_READER_ERROR" \
     exec perl "$root/libexec/qnx-mac/log.pl" "$@"
 }
 

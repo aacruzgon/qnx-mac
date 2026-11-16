@@ -4,14 +4,14 @@
          "buffer" : "main",
          "buffer_set" : "logprobe",
          "code" : 204,
-         "epoch_ms" : 1794774477980,
+         "epoch_ms" : 1794802598828,
          "message" : "REC done",
          "pid" : 4242,
          "process" : null,
          "severity" : "notice",
          "severity_level" : 4,
          "tid" : 1,
-         "time" : "2026-11-15T20:27:57.980Z"
+         "time" : "2026-11-16T04:16:38.828Z"
       }
    ],
    "error" : null,

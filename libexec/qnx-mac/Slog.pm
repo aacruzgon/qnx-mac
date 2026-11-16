@@ -1,14 +1,14 @@
-# QNX's system log (slog2), as qnx-mac reads it: the text that QNX's slog2info prints with -f -t -s
-# (time in seconds since the epoch, thread id, severity as a number), parsed into entries, filtered,
+# QNX's system log (slog2), as qnx-mac reads it: what qnx-mac's reader on QNX prints
+# (share/qnx-mac/qnx/qnx-mac-slog.c, one line per packet of the log), parsed into entries, filtered,
 # and printed as text with control characters escaped or as JSON. Used by log.pl (qnx-mac log), and
 # by vm-run.pl and watch-console.pl for run --log. Only modules that come with macOS's Perl. See
 # docs/design/log.md.
 #
-# slog2info prints one entry per line:
-#   <seconds>.<ms> <buffer set>.<pid>[..<n>] <buffer>[*] <thread id> <code> <severity>  <message>
-# right-aligned in columns, the message after two spaces. A message written with newlines goes on as
-# lines of its own, without the columns. In wait mode (-w), slogger2 also prints a line with no buffer,
-# "-----ONLINE-----", when a buffer set comes online; it isn't an entry, and is dropped.
+# The reader prints one packet per line, the fields that a program chooses in hexadecimal ("-" when
+# empty), so that no message can pass for another entry or field:
+#   <time ns> <flags> <pid> <tid> <sequence> <code> <severity> <type> <file> <buffer> <process> <data>
+# Type 0 is a text message, which ends with a NUL byte; 1 binary data; 2 (slogger2 lost track of a
+# buffer) and 3 (a buffer set coming online, in live mode) aren't entries, and are dropped.
 package Slog;
 use strict;
 use warnings;
@@ -28,82 +28,59 @@ sub severity_level {
     return $severity_level{$name};
 }
 
-my $header = qr/\A(\d{1,12})\.(\d{3}) +(\S+) +(?:(\S(?:.*?\S)?)(\*?) +)?(\d{1,10}) +(\d{1,5}) +([0-7])(?:  (.*))?\z/s;
+my $hex = qr/-|(?:[0-9a-f]{2})+/;
+my $packet = qr/\A(\d{1,20}) (\d{1,10}) (\d{1,10}) (\d{1,5}) (\d{1,5}) (\d{1,5}) (\d{1,3}) (\d{1,3}) ($hex) ($hex) ($hex) ($hex)\z/;
 
-# Parses slog2info's lines into entries, a line at a time, so that a follow keeps little in memory.
-# Usage: my $p = Slog::Parser->new; my @entries = $p->line($line); ...; my @last = $p->finish;
-# An entry is { epoch_ms, file, buffer_set, pid, buffer, tid, code, level, message, raw }; a line that
-# is neither an entry nor a continuation (before the first entry) is counted in $p->{unparsed}.
+sub unhex { return $_[0] eq '-' ? '' : pack('H*', $_[0]) }
+
+# Parses the reader's lines into entries, one line at a time.
+# Usage: my $p = Slog::Parser->new; my @entries = $p->line($line);
+# An entry is { epoch_ms, ns, file, buffer_set, pid, buffer, tid, code, level, message, process, key }:
+# process is the program's name when the reader saw the process running, else undef; key tells the
+# packet from every other (it leaves out what can change from one read to the next: the process's
+# name, and the flag that marks a buffer's oldest packet). A line that isn't a packet is counted in
+# $p->{unparsed}, a packet that isn't an entry in $p->{markers}.
 package Slog::Parser;
 
-sub new { return bless { pending => undef, unparsed => 0, markers => 0 }, shift }
+sub new { return bless { unparsed => 0, markers => 0 }, shift }
 
-# Takes one line (with or without its newline); returns the entry that it completes, if any.
+# Takes one line (with or without its newline); returns its entry, if it is one.
 sub line {
     my ($self, $line) = @_;
     $line =~ s/\n\z//;
-    if ($line =~ $header) {
-        my ($seconds, $ms, $file, $buffer, $tid, $code, $level, $message) = ($1, $2, $3, $4, $6, $7, $8, $9);
-        my ($set, $pid) = $file =~ /\A(.*?)\.(\d+)(?:\.\.\d+)?\z/s;
-        if (defined $pid) {
-            my $done = $self->{pending};
-            $self->{pending} = undef;
-            if (!defined $buffer && defined $message && $message =~ /\A-+[A-Z]+-+\z/) {
-                $self->{markers}++;
-            } else {
-                $self->{pending} = { epoch_ms => $seconds * 1000 + $ms, file => $file, buffer_set => $set, pid => $pid + 0,
-                    buffer => $buffer // '', tid => $tid + 0, code => $code + 0, level => $level + 0,
-                    message => $message // '', raw => $line };
-            }
-            return defined $done ? ($done) : ();
-        }
-    }
-    if ($self->{pending}) {
-        $self->{pending}{message} .= "\n$line";
-        $self->{pending}{raw} .= "\n$line";
-    } elsif ($line ne '') {
+    return () if $line eq '';
+    my ($ns, $flags, $pid, $tid, $sequence, $code, $level, $type, $file, $buffer, $process, $data) = $line =~ $packet;
+    if (!defined $data || $level > 7 || $type > 3) {
         $self->{unparsed}++;
+        return ();
     }
-    return ();
-}
-
-# Whether an entry is waiting for the line after it, which may continue its message.
-sub pending { return defined $_[0]{pending} }
-
-# Returns the entry still waiting for a continuation: at the end of the text, or when a follow has
-# had no line for a while.
-sub finish {
-    my ($self) = @_;
-    my $done = $self->{pending};
-    $self->{pending} = undef;
-    return defined $done ? ($done) : ();
+    if ($type >= 2) {
+        $self->{markers}++;
+        return ();
+    }
+    my $message = Slog::unhex($data);
+    $message =~ s/\x00.*\z//s if $type == 0;
+    $file = Slog::unhex($file);
+    # The set's name is the file's without the owner's pid (and, for a further set, its number).
+    (my $set = $file) =~ s/\.\Q$pid\E(?:\.\.\d+)?\z//;
+    $process = Slog::unhex($process);
+    return {
+        ns => $ns, epoch_ms => length $ns > 6 ? substr($ns, 0, -6) + 0 : 0, file => $file, buffer_set => $set,
+        pid => $pid + 0, buffer => Slog::unhex($buffer), tid => $tid + 0, code => $code + 0, level => $level + 0,
+        message => $message, process => $process ne '' ? $process : undef,
+        key => join(' ', $ns, $pid, $tid, $sequence, $code, $level, $type, $file, $buffer, $data),
+    };
 }
 
 # Parses a whole text. Returns (entries, unparsed lines).
 sub Slog::parse_text {
     my ($text) = @_;
     my $p = Slog::Parser->new;
-    my @entries;
-    push @entries, $p->line($_) for split /\n/, $text;
-    push @entries, $p->finish;
+    my @entries = map { $p->line($_) } split /\n/, $text;
     return (\@entries, $p->{unparsed});
 }
 
 package Slog;
-
-# Process names by process id, from what `pidin -F '%a %n'` prints: the pid, then the program's path
-# (without its first slash), of which the name is the last part. The header line is skipped.
-sub process_names {
-    my ($text) = @_;
-    my %names;
-    for my $line (split /\n/, $text // '') {
-        next unless $line =~ /\A\s*(\d+)\s+(\S.*?)\s*\z/;
-        my ($pid, $path) = ($1, $2);
-        $path =~ s{.*/}{};
-        $names{$pid} = $path if $path ne '';
-    }
-    return \%names;
-}
 
 # The buffer set name slogger2 gives a program's syslog() lines, and that libraries usually choose:
 # the program's name with characters other than letters, digits and _ as _.
@@ -114,7 +91,7 @@ sub set_name_for { (my $name = $_[0]) =~ s/[^A-Za-z0-9_]/_/g; return $name }
 # A program matches the process's name, when it is known (a running process), or a buffer set named
 # after it.
 sub matches {
-    my ($filter, $entry, $names) = @_;
+    my ($filter, $entry) = @_;
     return 0 if defined $filter->{level} && $entry->{level} > $filter->{level};
     if (@{ $filter->{pids} // [] }) {
         return 0 unless grep { $_ == $entry->{pid} } @{ $filter->{pids} };
@@ -123,7 +100,7 @@ sub matches {
         return 0 unless grep { $_ eq $entry->{buffer_set} } @{ $filter->{buffer_sets} };
     }
     if (@{ $filter->{programs} // [] }) {
-        my $process = $entry->{process} // $names->{ $entry->{pid} };
+        my $process = $entry->{process};
         return 0 unless grep {
             (defined $process && $process eq $_) || $entry->{buffer_set} eq $_ || $entry->{buffer_set} eq set_name_for($_)
         } @{ $filter->{programs} };
@@ -260,27 +237,37 @@ sub entries_json {
 
 # What a run's script on QNX writes for run --log, between "<token> <part>" lines: before (the
 # buffer set files in /dev/shmem/slogger2 before the program started), after (the same once it
-# ended), ps (`pidin -F '%a %P %n'` once it ended, before its process group was killed), slog2info
-# (the entries of the buffer sets that appeared meanwhile), then "<token> end <status>". A shell
-# text for both run back ends; <dir> is where its files go, <program pid> a shell expression.
-# Usage: Slog::run_capture_script(<token>, <file prefix>) -> (before the program, after it)
+# ended), ps (`pidin -F '%a %P %n'` once it ended, before its process group was killed), entries
+# (what qnx-mac's reader, <reader> on QNX, prints of the buffer set files that appeared meanwhile),
+# stderr (what the reader said there), then "<token> end <the reader's status>", 127 when it isn't
+# there. A shell text for both run back ends: its files are <file prefix> and next to it.
+# Usage: Slog::run_capture_script(<token>, <file prefix>, <reader>) -> (before the program, after it)
 sub run_capture_script {
-    my ($token, $prefix) = @_;
+    my ($token, $prefix, $reader) = @_;
     my $before = qq{ls /dev/shmem/slogger2 >'$prefix.before' 2>/dev/null;};
     my $after = join(' ',
         qq{pidin -F '%a %P %n' >'$prefix.ps' 2>/dev/null;},
-        q{n=;},
+        q{n=; l=;},
+        # A file is <set>.<pid>, or <set>.<pid>..<n>; a set's name may hold dots.
         qq{for f in \$(ls /dev/shmem/slogger2 2>/dev/null); do grep -q -x -F "\$f" '$prefix.before' 2>/dev/null ||},
-        q{{ b=${f%%.[0-9]*}; case ",$n," in (*",$b,"*) ;; (*) n=${n:+$n,}$b ;; esac; }; done;},
+        q{{ b=${f%..[0-9]*}; b=${b%.*}; case ",$n," in (*",$b,"*) ;; (*) n=${n:+$n,}$b ;; esac; l=${l:+$l,}$f; }; done;},
         q[{],
         qq{echo '$token before'; cat '$prefix.before' 2>/dev/null;},
         qq{echo '$token after'; ls /dev/shmem/slogger2 2>/dev/null;},
         qq{echo '$token ps'; cat '$prefix.ps' 2>/dev/null;},
-        qq{echo '$token slog2info';},
-        q{if [ -z "$n" ]; then e=0; elif command -v slog2info >/dev/null 2>&1; then slog2info -f -t -s -b "$n" 2>&1; e=$?; else e=127; fi;},
+        qq{echo '$token entries';},
+        qq{if [ -z "\$n" ]; then e=0; elif [ -x '$reader' ]; then '$reader' -b "\$n" -F "\$l" 2>'$prefix.err'; e=\$?; else e=127; fi;},
+        qq{echo '$token stderr'; cat '$prefix.err' 2>/dev/null;},
         qq{echo "$token end \$e";},
-        qq[} >'$prefix' 2>&1; rm -f '$prefix.before' '$prefix.ps';]);
+        qq[} >'$prefix' 2>&1; rm -f '$prefix.before' '$prefix.ps' '$prefix.err';]);
     return ($before, $after);
+}
+
+# The files next to <file prefix> that run_capture_script may leave on QNX, for a run that ended
+# before it removed them.
+sub run_capture_files {
+    my ($prefix) = @_;
+    return map { "'$prefix$_'" } '', '.before', '.ps', '.err';
 }
 
 # Reads what run_capture_script wrote, and returns the run's log as
@@ -297,37 +284,37 @@ sub run_log {
         if (index($line, "$token ") == 0) {
             my $rest = substr($line, length("$token "));
             if ($rest =~ /\Aend (\d+)/) { $status = $1; $current = undef; next }
-            if ($rest =~ /\A(before|after|ps|slog2info)\z/) { $current = $1; $part{$1} = ''; next }
+            if ($rest =~ /\A(before|after|ps|entries|stderr)\z/) { $current = $1; $part{$1} = ''; next }
         }
         $part{$current} .= "$line\n" if defined $current;
     }
     return { entries => [], error => "the run's log wasn't read: the script that reads it on QNX didn't finish" }
         unless defined $status;
-    return { entries => [], error => "slog2info isn't in QNX's image, so the system log can't be read" } if $status == 127;
+    return { entries => [], error => "qnx-mac's reader of the system log (qnx-mac-slog) isn't on QNX, so the log can't be read" }
+        if $status == 127;
+    if ($status != 0) {
+        my $said = ($part{stderr} // '') =~ /([^\n]+)\n*\z/ ? $1 : '';
+        $said =~ s/\Aqnx-mac-slog: //;
+        return { entries => [], error => "qnx-mac's reader of the system log failed" . ($said ne '' ? ": $said" : " (status $status)") };
+    }
     my %before = map { $_ => 1 } grep { $_ ne '' } split /\n/, $part{before} // '';
     my %new = map { $_ => 1 } grep { $_ ne '' && !$before{$_} } split /\n/, $part{after} // '';
     # The processes alive at the program's end, with their process groups.
-    my (%alive, %names);
+    my %alive;
     for my $line (split /\n/, $part{ps} // '') {
-        my ($alive_pid, $group, $path) = $line =~ /\A\s*(\d+)\s+(\d+)\s+(\S.*?)\s*\z/ or next;
+        my ($alive_pid, $group) = $line =~ /\A\s*(\d+)\s+(\d+)\s/ or next;
         $alive{$alive_pid} = $group;
-        $path =~ s{.*/}{};
-        $names{$alive_pid} = $path;
     }
-    my ($entries) = parse_text($part{slog2info} // '');
+    my ($entries) = parse_text($part{entries} // '');
     my @kept;
     for my $e (@$entries) {
         next unless $new{ $e->{file} };
         next unless (defined $pid && $e->{pid} == $pid) || !exists $alive{ $e->{pid} }
             || (defined $pid && $alive{ $e->{pid} } == $pid);
-        $e->{process} = defined $pid && $e->{pid} == $pid ? $name : $names{ $e->{pid} };
+        $e->{process} = $name if defined $pid && $e->{pid} == $pid;
         push @kept, $e;
     }
-    my $error;
-    if (@kept == 0 && ($part{slog2info} // '') =~ /\A(slog2info[^\n]*|Error[^\n]*)/) {
-        $error = "slog2info failed: $1";
-    }
-    return { entries => \@kept, error => $error };
+    return { entries => \@kept, error => undef };
 }
 
 # Text for run --log, after the run's result: the entries, or that there were none.

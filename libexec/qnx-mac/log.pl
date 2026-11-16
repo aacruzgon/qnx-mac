@@ -1,19 +1,21 @@
 #!/usr/bin/perl
-# qnx-mac log: QNX's system log (slog2) from the persistent VM, over its SSH connection. QNX's own
-# slog2info prints the log on QNX (-f: the time in seconds since the epoch, -t: thread ids, -s:
-# severities as numbers; -b: only these buffer sets), pidin gives the running processes' names, and
-# Slog.pm parses, filters and prints the entries. bin/qnx-mac runs it with the VM's state and ssh
-# options in the environment. Only modules that come with macOS's Perl. See docs/design/log.md.
+# qnx-mac log: QNX's system log (slog2) from the persistent VM, over its SSH connection. qnx-mac's
+# reader on QNX, qnx-mac-slog (share/qnx-mac/qnx/qnx-mac-slog.c, -b: only these buffer sets, -w:
+# live), prints each packet of the log on a line of its own, with the running processes' names, and
+# Slog.pm parses, filters and prints the entries. bin/qnx-mac builds the reader and runs this with
+# the VM's state and ssh options in the environment; the first time a VM needs the reader, this
+# installs it there (QNX_MAC_LOG_READER, into QNX_MAC_LOG_READER_DIR). Only modules that come with
+# macOS's Perl. See docs/design/log.md.
 #
 # Usage: log.pl [--program <name>]... [--buffer-set <name>]... [--pid <pid>]... [--severity <level>]
 #               [--lines <n>|all] [--follow | --wait <seconds>] [--json] [--max-output <bytes>]
 #
 # --follow and --wait first print the last --lines entries, then the new ones: the remote command
-# prints the log once (slog2info), then runs slog2info -w, which prints it all again before the new
-# entries; those it had already printed are skipped. slog2info -w runs until killed, and nothing
+# prints the log once, then runs the reader live (-w), which prints it all again before the new
+# entries; those it had already printed are skipped. The live reader runs until killed, and nothing
 # would kill it when the connection ends without it writing, so the remote command keeps the
 # connection's standard input open on descriptor 4 and kills it when that ends: when this script
-# closes it, or ssh dies. Exit status: 0, 1 when the log couldn't be read (no VM, SSH or slog2info
+# closes it, or ssh dies. Exit status: 0, 1 when the log couldn't be read (no VM, SSH or the reader
 # failed), 2 for a usage error, or 130, 143 or 129 when SIGINT, SIGTERM or SIGHUP ended it (the way a
 # --follow ends), and 141 when standard output's reader went away.
 use strict;
@@ -33,10 +35,10 @@ my @ssh_options = grep { length } split /\n/, $ENV{QNX_MAC_LOG_SSH_OPTIONS} // '
 $| = 1;
 
 # How long reading the log may take, how long a follow waits for the remote side to stop once asked,
-# and how long without a line before the last entry is printed (a message may go on, on the next line).
+# and how long installing the reader in the VM may take.
 my $dump_timeout = 60;
 my $stop_timeout = 10;
-my $quiet_flush = 0.3;
+my $install_timeout = 60;
 # --wait: once new entries arrive, how long more come before it ends; its longest wait.
 my $wait_settle = 0.5;
 my $wait_max = 3600;
@@ -128,25 +130,29 @@ $SIG{$_} = do { my $n = $_; sub { $interrupted //= $n } } for keys %signal_statu
 my $token = 'qnx-mac-log-' . join('', map { sprintf '%02x', int rand 256 } 1 .. 8);
 my $live = $follow || defined $wait;
 my $sets = @buffer_sets ? ' -b ' . join(',', @buffer_sets) : '';
+my $reader_dir = $ENV{QNX_MAC_LOG_READER_DIR} // '';
+my $reader = "$reader_dir/qnx-mac-slog";
+fail($ENV{QNX_MAC_LOG_READER_ERROR}) if ($ENV{QNX_MAC_LOG_READER_ERROR} // '') ne '';
+fail("qnx-mac's reader of the system log isn't set up (QNX_MAC_LOG_READER_DIR)") if $reader_dir !~ m{\A/[A-Za-z0-9_./-]+\z};
 my $remote = join(' ',
-    # The shell's own messages (a job killed) stay off standard error, which is slog2info's.
+    # The shell's own messages (a job killed) stay off standard error, which is the reader's.
     ($live ? 'exec 4<&0 </dev/null 3>&2 2>/dev/null;' : 'exec </dev/null 3>&2 2>/dev/null;'),
-    qq{command -v slog2info >/dev/null 2>&1 || { echo '$token missing'; exit 0; };},
-    qq{echo '$token pidin'; pidin -F '%a %n' 2>/dev/null;},
-    qq{echo '$token slog2info'; slog2info -f -t -s$sets 2>&3; e=\$?;},
+    qq{r='$reader'; [ -f '$reader_dir/.complete' ] && [ -x "\$r" ] || { echo '$token missing'; exit 0; };},
+    qq{echo '$token dump'; "\$r"$sets 2>&3; e=\$?;},
     ($live
-        ? (qq{echo "$token live \$e";},
-           qq{slog2info -w -f -t -s$sets 2>&3 & w=\$!;},
-           q{{ read x <&4; kill $w 2>/dev/null; } & r=$!;},
-           qq{wait \$w; e=\$?; kill \$r 2>/dev/null; echo "$token end \$e"})
+        ? (qq{echo "$token live \$e"; [ \$e = 0 ] || exit 0;},
+           qq{"\$r" -w$sets 2>&3 & w=\$!;},
+           q{{ read x <&4; kill $w 2>/dev/null; } & k=$!;},
+           qq{wait \$w; e=\$?; kill \$k 2>/dev/null; echo "$token end \$e"})
         : qq{echo "$token end \$e"}));
 
 sub ssh_argv { return ('ssh', '-p', $ssh_port, '-T', @ssh_options, "$ssh_user\@127.0.0.1", @_) }
 
 # Starts ssh with the remote command; returns (stdout, stderr, stdin writer, pid). ssh is in a
 # process group of its own, so that Ctrl-C reaches this script, which stops the remote side first.
+# With <input file>, ssh reads that file instead of the pipe.
 sub start_ssh {
-    my ($command) = @_;
+    my ($command, $input) = @_;
     pipe(my $in_r, my $in_w) or die "qnx-mac: pipe: $!\n";
     pipe(my $out_r, my $out_w) or die "qnx-mac: pipe: $!\n";
     pipe(my $err_r, my $err_w) or die "qnx-mac: pipe: $!\n";
@@ -155,7 +161,11 @@ sub start_ssh {
         POSIX::setpgid(0, 0);
         $SIG{$_} = 'DEFAULT' for keys %signal_status;
         close $_ for $in_w, $out_r, $err_r;
-        open(STDIN, '<&', $in_r) or POSIX::_exit(126);
+        if (defined $input) {
+            open(STDIN, '<', $input) or POSIX::_exit(126);
+        } else {
+            open(STDIN, '<&', $in_r) or POSIX::_exit(126);
+        }
         open(STDOUT, '>&', $out_w) or POSIX::_exit(126);
         open(STDERR, '>&', $err_w) or POSIX::_exit(126);
         exec(ssh_argv($command)) or POSIX::_exit(127);
@@ -164,28 +174,37 @@ sub start_ssh {
     return ($out_r, $err_r, $in_w, $pid);
 }
 
-# The names of processes that appear during a follow, looked up once each, with a short time limit.
-my %names;
-my %looked_up;
-sub name_of {
-    my ($pid) = @_;
-    return $names{$pid} if exists $names{$pid} || !$live || $looked_up{$pid}++;
-    my ($out, $err, $in, $child) = start_ssh("exec </dev/null; pidin -p $pid -F '%a %n' 2>/dev/null");
+# Installs qnx-mac's reader (QNX_MAC_LOG_READER, built by bin/qnx-mac) in the VM's <reader dir>, the
+# first time the VM needs it: as vm-run.pl installs UBSan's runtime, in a directory of this call's
+# first, then moved into place, other versions' directories removed. Exits with an error if it
+# couldn't.
+sub install_reader {
+    my $local = $ENV{QNX_MAC_LOG_READER} // '';
+    fail("qnx-mac's reader of the system log isn't in the VM, and wasn't built on the Mac") unless $local ne '' && -f $local;
+    print STDERR "qnx-mac: installing qnx-mac's reader of the system log in the VM, once\n" unless $json;
+    (my $parent = $reader_dir) =~ s{/[^/]+\z}{};
+    my $tmp = "$reader_dir.$token";
+    my ($out, $err, $in, $child) = start_ssh(join(' ',
+        qq{t='$tmp'; mkdir -p "\$t" && cat > "\$t/qnx-mac-slog" && chmod 755 "\$t/qnx-mac-slog" && touch "\$t/.complete" || { rm -rf "\$t"; exit 1; };},
+        qq{if [ -f '$reader_dir/.complete' ]; then rm -rf "\$t"; else rm -rf '$reader_dir'; mv "\$t" '$reader_dir' || { rm -rf "\$t"; exit 1; }; fi;},
+        qq{for o in '$parent'/*; do case "\$o" in ('$reader_dir' | *.qnx-mac-*) ;; (*) rm -rf "\$o" ;; esac; done}), $local);
     close $in;
     my $text = '';
     my $select = IO::Select->new($out, $err);
-    my $until = time + 5;
+    my $until = time + $install_timeout;
     while ($select->count && time < $until && !$interrupted) {
         for my $fh ($select->can_read(0.1)) {
             my $n = sysread($fh, my $chunk, 65536);
-            if (!$n) { $select->remove($fh) } elsif ($fh == $out) { $text .= $chunk }
+            if (!$n) { $select->remove($fh) } elsif ($fh == $err) { $text = substr($text . $chunk, -4096) }
         }
     }
     kill 'TERM', $child if $select->count;
     waitpid($child, 0);
-    my $found = Slog::process_names($text);
-    $names{$pid} = $found->{$pid} if exists $found->{$pid};
-    return $names{$pid};
+    exit $signal_status{$interrupted} if $interrupted;
+    return if $? == 0 && !$select->count;
+    $text =~ s/\s+\z//;
+    fail("couldn't install qnx-mac's reader of the system log in the VM"
+        . ($select->count ? " within ${install_timeout}s" : $text =~ /([^\n]+)\z/ ? ": $1" : ''));
 }
 
 # ------------------------------------------------------------------------------------------- output
@@ -202,15 +221,13 @@ sub out {
 # An entry from the log as it was (before the follow): kept, to print the last --lines of.
 sub old_entry {
     my ($e) = @_;
-    $e->{process} = $names{ $e->{pid} };
-    push @matched, $e if Slog::matches($filter, $e, \%names);
+    push @matched, $e if Slog::matches($filter, $e);
 }
 
 # A new entry, during --follow or --wait.
 sub new_entry {
     my ($e) = @_;
-    $e->{process} = name_of($e->{pid});
-    return unless Slog::matches($filter, $e, \%names);
+    return unless Slog::matches($filter, $e);
     $new_count++;
     $first_new_at //= time;
     if (defined $wait) {
@@ -235,17 +252,10 @@ sub print_old {
 
 # ------------------------------------------------------------------------------------------ reading
 
-my ($out, $err, $in, $ssh) = start_ssh($remote);
-# Only a follow's remote side reads its input, to know when to stop.
-close $in unless $live;
-my $select = IO::Select->new($out, $err);
-my ($section, $end_status, $missing, $live_status) = ('', undef, 0, undef);
-my ($partial, $err_text) = ('', '');
+my ($out, $err, $in, $ssh, $select);
+my ($section, $end_status, $missing, $live_status, $partial, $err_text);
 my $parser = Slog::Parser->new;
-my $live_parser = Slog::Parser->new;
-my %seen;    # the entries printed before the follow, which slog2info -w prints again
-my $pidin_text = '';
-my $last_data = time;
+my %seen;    # the packets printed before the follow, which the live reader prints again
 my $started = time;
 my $closing;    # when standard input was closed, asking the remote side to stop
 
@@ -254,92 +264,91 @@ sub take_line {
     if (index($line, "$token ") == 0) {
         my $rest = substr($line, length("$token "));
         if ($rest eq 'missing') { $missing = 1; return }
-        if ($rest eq 'pidin') { $section = 'pidin'; return }
-        if ($rest eq 'slog2info') { %names = %{ Slog::process_names($pidin_text) }; $section = 'dump'; return }
+        if ($rest eq 'dump') { $section = 'dump'; return }
         if ($rest =~ /\Alive (\d+)\z/) {
+            # A dump that failed isn't followed: the remote side ends there.
             $live_status = $1;
-            my @rest = $parser->finish;
-            old_entry($_) for @rest;
-            $seen{ $_->{raw} }++ for @{ $parser->{all} // [] }, @rest;
-            delete $parser->{all};
+            if ($live_status != 0) { $section = 'done'; return }
             print_old();
             $section = 'live';
             return;
         }
         if ($rest =~ /\Aend (\d+)\z/) {
             $end_status = $1;
-            if ($section eq 'dump') { old_entry($_) for $parser->finish }
-            if ($section eq 'live') { live_entries($live_parser->finish) }
             $section = 'done';
             return;
         }
     }
-    if ($section eq 'pidin') {
-        $pidin_text .= "$line\n";
-    } elsif ($section eq 'dump') {
+    if ($section eq 'dump') {
         for my $e ($parser->line($line)) {
-            push @{ $parser->{all} }, $e if $live;
+            $seen{ $e->{key} } = 1 if $live;
             old_entry($e);
         }
     } elsif ($section eq 'live') {
-        live_entries($live_parser->line($line));
+        for my $e ($parser->line($line)) {
+            next if delete $seen{ $e->{key} };
+            new_entry($e);
+        }
     }
 }
 
-sub live_entries {
-    for my $e (@_) {
-        if ($seen{ $e->{raw} }) { $seen{ $e->{raw} }--; next }
-        new_entry($e);
+# Runs the remote command and reads its output until it ends. Returns once it has; when the reader
+# wasn't in the VM, $missing is set and nothing else.
+sub read_log {
+    ($out, $err, $in, $ssh) = start_ssh($remote);
+    # Only a follow's remote side reads its input, to know when to stop.
+    close $in unless $live;
+    $select = IO::Select->new($out, $err);
+    ($section, $end_status, $missing, $live_status, $partial, $err_text) = ('', undef, 0, undef, '', '');
+    while ($select->count) {
+        my $now = time;
+        if ($interrupted && !$live) {
+            kill 'TERM', $ssh;
+            waitpid($ssh, 0);
+            exit $signal_status{$interrupted};
+        }
+        if ($interrupted || (defined $wait && !$closing
+                && ($now - $started >= $wait || (defined $first_new_at && $now - $first_new_at >= $wait_settle)))) {
+            # Closing ssh's standard input makes the remote side kill the live reader.
+            $closing //= $now;
+            close $in if defined fileno($in);
+        }
+        if (!$live && $now - $started > $dump_timeout) {
+            kill 'TERM', $ssh;
+            fail("reading the system log took longer than ${dump_timeout}s; the VM may be overloaded");
+        }
+        last if defined $closing && $now - $closing > $stop_timeout;
+        for my $fh ($select->can_read(0.1)) {
+            my $n = sysread($fh, my $chunk, 65536);
+            if (!$n) {
+                $select->remove($fh);
+                next;
+            }
+            if ($fh == $err) {
+                $err_text = substr($err_text . $chunk, -8192);
+                next;
+            }
+            $partial .= $chunk;
+            while ($partial =~ s/\A([^\n]*)\n//) {
+                take_line($1);
+            }
+        }
     }
+    $partial ne '' and take_line($partial);
+    close $in if defined fileno($in);
+    if ($select->count) {
+        kill 'TERM', $ssh;
+        sleep 0.2;
+        kill 'KILL', $ssh;
+    }
+    waitpid($ssh, 0);
 }
 
-while ($select->count) {
-    my $now = time;
-    if ($interrupted && !$live) {
-        kill 'TERM', $ssh;
-        waitpid($ssh, 0);
-        exit $signal_status{$interrupted};
-    }
-    if ($interrupted || (defined $wait && !$closing
-            && ($now - $started >= $wait || (defined $first_new_at && $now - $first_new_at >= $wait_settle)))) {
-        # Closing ssh's standard input makes the remote side kill slog2info -w.
-        $closing //= $now;
-        close $in if defined fileno($in);
-    }
-    if (!$live && $now - $started > $dump_timeout) {
-        kill 'TERM', $ssh;
-        fail("reading the system log took longer than ${dump_timeout}s; the VM may be overloaded");
-    }
-    last if defined $closing && $now - $closing > $stop_timeout;
-    # The last entry of a burst is printed once nothing has come for a moment.
-    if ($section eq 'live' && $live_parser->pending && $now - $last_data >= $quiet_flush) {
-        live_entries($live_parser->finish);
-    }
-    for my $fh ($select->can_read(0.1)) {
-        my $n = sysread($fh, my $chunk, 65536);
-        if (!$n) {
-            $select->remove($fh);
-            next;
-        }
-        if ($fh == $err) {
-            $err_text = substr($err_text . $chunk, -8192);
-            next;
-        }
-        $last_data = time;
-        $partial .= $chunk;
-        while ($partial =~ s/\A([^\n]*)\n//) {
-            take_line($1);
-        }
-    }
+read_log();
+if ($missing && !$interrupted) {
+    install_reader();
+    read_log();
 }
-$partial ne '' and take_line($partial);
-close $in if defined fileno($in);
-if ($select->count) {
-    kill 'TERM', $ssh;
-    sleep 0.2;
-    kill 'KILL', $ssh;
-}
-waitpid($ssh, 0);
 my $ssh_status = $? >> 8;
 
 if ($interrupted && !defined $wait) {
@@ -348,27 +357,29 @@ if ($interrupted && !defined $wait) {
 }
 $err_text =~ s/\s+\z//;
 my $err_last = $err_text =~ /([^\n]+)\z/ ? $1 : '';
-fail("slog2info isn't in QNX's image, so the system log can't be read") if $missing;
+fail("qnx-mac's reader of the system log isn't in the VM ($reader), even after installing it") if $missing;
 if (!$printed_old && !defined $end_status && !defined $live_status) {
     fail('lost the connection to the VM' . ($err_last ne '' ? ": $err_last" : " (ssh exited with status $ssh_status)"))
         if $section ne '' || $ssh_status != 255;
     fail("couldn't reach the VM over SSH" . ($err_last ne '' ? ": $err_last" : '') . '; qnx-mac vm status says whether it is answering');
 }
-# slog2info exits 0 even when it fails: what it says on standard error is the failure, when there
-# are no entries.
-my $said = $err_text ne '' ? "slog2info: $err_last" =~ s/\Aslog2info: slog2info: /slog2info: /r : '';
-if ($said ne '') {
-    fail("slog2info failed: $said") unless @matched || $printed_old;
-    push @warnings, $said;
+# The reader says why it failed on standard error, and exits 1.
+my $dump_status = $live_status // $end_status // 0;
+if ($dump_status != 0) {
+    (my $said = $err_last) =~ s/\Aqnx-mac-slog: //;
+    fail("qnx-mac's reader of the system log failed" . ($said ne '' ? ": $said" : " (status $dump_status)"));
 }
-push @warnings, "$parser->{unparsed} lines of slog2info's output weren't understood, and were left out"
-    if $parser->{unparsed} + $live_parser->{unparsed};
+push @warnings, "$parser->{unparsed} lines of qnx-mac-slog's output weren't understood, and were left out" if $parser->{unparsed};
 
 if ($live && !defined $wait) {
-    # A --follow that ended by itself: slog2info -w stopped (slogger2 restarted, say).
+    # A --follow that ended by itself: the live reader stopped.
     print_old();
     print STDERR "qnx-mac: $_\n" for @warnings;
-    fail("slog2info -w stopped (status " . ($end_status // '?') . "), so new entries can't be followed") unless $interrupted;
+    if (!$interrupted) {
+        (my $said = $err_last) =~ s/\Aqnx-mac-slog: //;
+        fail("qnx-mac's reader of the system log stopped" . ($said ne '' ? ": $said" : " (status " . ($end_status // '?') . ")")
+            . ", so new entries can't be followed");
+    }
     exit $signal_status{$interrupted};
 }
 
@@ -385,7 +396,7 @@ if (defined $wait) {
 if ($json) {
     out(Slog::entries_json(head => ['ok' => 'true'], shown => $shown, matched => scalar @matched, omitted => $omitted,
         extra => [(defined $wait ? ('new_entries' => $new_count) : ()),
-            'unparsed_lines' => $parser->{unparsed} + $live_parser->{unparsed},
+            'unparsed_lines' => $parser->{unparsed},
             'warnings' => '[' . join(',', map { json_string($_) } @warnings) . ']']) . "\n");
 } else {
     out(Slog::entry_text($_)) for @$shown;

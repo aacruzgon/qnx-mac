@@ -1,7 +1,8 @@
 # `qnx-mac log`: QNX's system log from the Mac
 
-Status: **implemented** (`qnx-mac log`, `run --log`, `libexec/qnx-mac/Slog.pm` and `log.pl`, the MCP
-tool `qnx_log` and `log` on `qnx_run`), as this design describes. Size: **small to medium**.
+Status: **implemented** (`qnx-mac log`, `run --log`, qnx-mac's reader on QNX
+`share/qnx-mac/qnx/qnx-mac-slog.c`, `libexec/qnx-mac/Slog.pm` and `log.pl`, the MCP tool `qnx_log` and
+`log` on `qnx_run`), as this design describes. Size: **small to medium**.
 
 `qnx-mac run` returns a program's standard output and error. On QNX, drivers, resource managers and
 system services (`io-sock`, `devc-*`, `devb-*`, `random`) and programs that call `slog2f()` or
@@ -13,6 +14,7 @@ or a driver that rejects a device, says why only there.
 
 - [Sources and labels](#sources-and-labels)
 - [What QNX provides](#what-qnx-provides)
+- [qnx-mac's reader](#qnx-macs-reader)
 - [What qnx-mac changes in the persistent image](#what-qnx-mac-changes-in-the-persistent-image)
 - [`qnx-mac log`](#qnx-mac-log)
 - [`run --log`](#run---log)
@@ -59,12 +61,18 @@ minute later, after a few `vm shell` calls.]
   `CLOCK_REALTIME` (slogger2 `-m` would make it monotonic; the image doesn't) [docs].
 - Entries of all sets come merged in time order [tested].
 - A message with newlines continues on lines of its own, with no columns; `-n` instead repeats the
-  columns on each line, as separate entries [tested]. qnx-mac uses the first form and joins the lines
-  back into one message.
+  columns on each line, as separate entries, and leaves empty lines out [tested]. Neither form can
+  be read back exactly: in the first, a program can write a message whose second line is in
+  `slog2info`'s columns and names another process (pid 1, or io-sock with its real set, buffer, pid
+  and the current time), which reads as that process's entry; in the second, where messages begin
+  and end is lost [tested by the audit of this design: its `A1 inject`, `multi`, `bufname` and
+  `forge2` cases, now `tests/log-probe.c --forge`]. There is no option for a delimiter. So qnx-mac
+  doesn't parse this text: it has a reader of its own (below).
 - Control characters reach the output raw: ESC, BEL, CR, tab, DEL [tested: `cat -v`].
-- A 3,000-byte message comes back as its first 500 bytes [tested]. A message comes back cut just
-  after its first byte that isn't UTF-8 (`latin1[\xe9`, the rest gone) [tested]. Which of `slog2f`
-  and `slog2info` does either isn't known.
+- A 3,000-byte message comes back as its first 501 bytes, and a message comes back cut just after
+  its first byte that isn't UTF-8 (`latin1[\xe9`, the rest gone) [tested]. Both are `slog2f`'s: the
+  packets that slogger2 holds are already cut [tested: qnx-mac's reader shows the same bytes]. An
+  empty message isn't stored at all [tested].
 - `-b set1,set2`: only those buffer sets, by exact name [tested: `-b logprobe` leaves out
   `logprobe_child`]. `-l <file>`: one set file; `-e code,...`: only those codes (numbers) [tested].
   There is no filter by severity or by process.
@@ -81,12 +89,60 @@ minute later, after a few `vm shell` calls.]
 - `-c` clears buffers and `-V` changes a set's verbosity: both change the system, and qnx-mac never
   uses them.
 
-`pidin -F '%a %n'` gives each running process's id and path [tested]; `%P` its process group. An
-exited process has no name anywhere; its buffer set's name is often the program's.
+`pidin -F '%a %n'` gives each running process's id and path [tested], as `/proc/<pid>/exefile`
+does [tested: the same names for every process in the VM]; `%P` its process group. An exited
+process has no name anywhere; its buffer set's name is often the program's.
+
+**libslog2parse** is QNX's library for reading the log, which `slog2info` uses [tested: `pidin mem`
+of a running `slog2info` lists `libslog2parse.so.1`] [docs: the SDP's `slog2_parse.h`; described
+here in qnx-mac's own words]. `slog2_parse_all()` walks every buffer set
+file of the live log (or of a directory), optionally only the sets named in a comma-separated list,
+and calls a function once per packet, merged in time order. Each packet comes with its time stamp in
+nanoseconds, its type (text, binary, a loss of synchronisation, or a buffer set coming online), its
+thread, code and severity, slogger2's sequence number, the owner's pid, the set's file name and the
+buffer's name, and its bytes. With its "dynamic" flag it goes on after the last packet and calls
+again for each packet as it is written, until stopped. It only reads. [tested: `libslog2parse.so.1`
+is in `/system/lib`, in the persistent image and in a one-shot run's.]
 
 **The system's own noise** [tested]: in the VM, `io-sock` and `io-usb-otg` log a failed USB attach
 every second (`iousb0: IOUSB rw connect failed`), about 1,100 entries in the first ten minutes. A
 filter is what makes the log readable.
+
+## qnx-mac's reader
+
+`share/qnx-mac/qnx/qnx-mac-slog.c` (about 150 lines) prints the log through `libslog2parse`, one
+packet per line, every field that a program chooses in hexadecimal:
+
+```text
+<time ns> <flags> <pid> <tid> <sequence> <code> <severity> <type> <file> <buffer> <process> <data>
+```
+
+so that nothing a program writes, in its message or its set's and buffer's names, can pass for
+another entry or another field: one packet is one entry, with its pid, set and buffer from the
+packet, and its message exactly as stored, newlines, empty lines and a final newline included.
+`<process>` is the base name of `/proc/<pid>/exefile` when the process runs as the packet is read
+(cached by pid; in live mode for a second), so that no name lookups go over SSH. `-b` passes a list
+of set names to the library, `-F` keeps only the packets of the given set files, `-w` is the live
+mode. It exits 1 with the reason on standard error when the library fails. [tested: on the whole VM
+log, `tests/log-compare.pl` finds its entries identical, line for line, to `slog2info -n`'s; it
+reads 1,100 entries in 0.04 s, as `slog2info` does.]
+
+Only the source is in the repository. `bin/qnx-mac` builds it with `qnx-clang -std=gnu17 -O2 -Wall
+-Wextra ... -lslog2parse` the first time it is needed, into `$QNX_MAC_HOME/tools/qnx-mac-slog-<key>`,
+where `<key>` is a checksum of the source and those flags, so a changed source is built again. It is
+deployed the way UBSan's runtime is:
+
+- **The persistent VM**: once, into `/data/qnx-mac/slog/<key>/`, with a `.complete` mark, through a
+  directory of the installing call's own that is then moved into place, other keys' directories
+  removed. `qnx-mac log` tries it, and installs it only when the VM says it's missing (one SSH call
+  more, the first time; the remote command checks for it in the same call that reads the log);
+  `run --log` installs it before the program starts, as `vm-run.pl` does UBSan's runtime.
+- **A one-shot boot**: in the image, as `/system/qnx-mac/.qnx-mac-slog` (a name no `--file` can
+  have), only with `--log`.
+
+There is no fallback to `slog2info`: a reader that can't be built (no target files), installed or
+run is an error with its reason, `log`'s exit 1 or `run --log`'s `log.error`, and the run itself
+goes on.
 
 ## What qnx-mac changes in the persistent image
 
@@ -109,8 +165,8 @@ qnx-mac log [--program <name>]... [--buffer-set <name>]... [--pid <pid>]... [--s
 - Reads the **persistent VM's** log over its SSH connection, as `vm shell` does. Without a running VM
   it says so and exits 1; there is no one-shot boot (a fresh boot has nothing of the user's in its
   log).
-- One SSH call runs `pidin -F '%a %n'` (names of running processes), then `slog2info -f -t -s`, with
-  `-b` for `--buffer-set`; the Mac parses and filters. [tested: 0.7 s for 1,124 entries.]
+- One SSH call runs the reader, with `-b` for `--buffer-set`; the Mac parses and filters. [tested:
+  0.7 s for 1,100 entries; 2.3 s the first time, which builds and installs the reader.]
 - **Filters** (each one given must match; within one, any item): `--program` matches a running
   process's name, or a buffer set named after the program (as is, or with characters other than
   letters, digits and `_` as `_`, which is what `syslog()` gives); `--buffer-set` the set's name;
@@ -126,22 +182,24 @@ qnx-mac log [--program <name>]... [--buffer-set <name>]... [--pid <pid>]... [--s
   so that the text `\x1b` in a message reads `\\x1b`, not like an escaped ESC [tested: the probe's
   ESC comes out as `\x1b`].
 - **`--follow`**: prints the last `--lines`, then new entries until Ctrl-C. The remote command prints
-  the log once, then runs `slog2info -w`, whose reprint of the old entries is skipped on the Mac by
-  their exact text, so that nothing is lost between the two and nothing is shown twice. Since
-  `slog2info -w` outlives a closed connection, the remote shell keeps the connection's standard input
-  on a descriptor of its own and kills `slog2info` when it ends: when qnx-mac closes it on Ctrl-C, or
-  when the connection dies [tested: after Ctrl-C, `pidin` shows no `slog2info`; exit 130]. A process
-  that appears during the follow is named with one `pidin -p` call.
+  the log once, then runs the reader live (`-w`), whose reprint of the old entries is skipped on the
+  Mac by each packet's time stamp in nanoseconds, sequence number and bytes, so that nothing is lost
+  between the two and nothing is shown twice. Like `slog2info -w`, the live reader outlives a closed
+  connection, so the remote shell keeps the connection's standard input on a descriptor of its own
+  and kills the reader when it ends: when qnx-mac closes it on Ctrl-C, or when the connection dies
+  [tested: after Ctrl-C, `pidin` shows no reader; exit 130]. The reader names a process that appears
+  during the follow itself, from `/proc`, so a follow makes no other SSH call.
 - **`--wait <s>`**: the same, but ends half a second after the first new matching entries, or after
   s seconds, and prints one result: for scripts and agents waiting for a program's line [tested:
   returned 0.5 s after a run's entries].
 - **Exit status**: 0 (no matching entries is not an error: an empty list), 1 when the log couldn't
-  be read (no VM, SSH failed, `slog2info` missing or saying it failed), 2 for a usage error; 130, 143
+  be read (no VM, SSH failed, the reader failed or couldn't be built or installed), 2 for a usage
+  error; 130, 143
   or 129 for SIGINT, SIGTERM or SIGHUP (how a `--follow` ends), 141 when standard output's reader went
   away.
 - **Errors say what to do**: no VM (`start it with: qnx-mac vm start`), SSH (`qnx-mac vm status says
-  whether it is answering`), `slog2info` missing from the image, `slog2info failed: <its message>`
-  when it says something on standard error and no entries came.
+  whether it is answering`), the reader's build failing (with `qnx-clang`'s last line), its install
+  failing, `qnx-mac's reader of the system log failed: <its reason>`.
 
 ## `run --log`
 
@@ -149,8 +207,9 @@ qnx-mac log [--program <name>]... [--buffer-set <name>]... [--pid <pid>]... [--s
 it ends, to the text output (on standard error, after the exit status) and to `--json` as `log`.
 
 Which entries [tested]: the run's script lists the buffer set files before the program starts, and
-once it has ended (before its process group is killed) lists them again and runs `pidin -F '%a %P
-%n'`. The entries kept are those of **sets that appeared during the run** whose process is the
+once it has ended (before its process group is killed) lists them again, runs `pidin -F '%a %P
+%n'`, and has the reader print the new sets' packets (`-b` their names, `-F` the new files). The
+entries kept are those of **sets that appeared during the run** whose process is the
 program, or was in its process group at its end, or **had already exited** (its children). A set of a
 process still running elsewhere is left out. In a persistent VM where other runs start programs at the
 same time, a program of theirs that logged and exited during this run is counted too: QNX keeps no
@@ -164,7 +223,8 @@ helper makes the capture itself, then. [tested]
 **One-shot boots**: supported. The run's script does the same once the program has ended, and sends
 the capture over the console as it sends librcheck's events (gzipped, base64, lines starting with
 `:`, between `<token> log <pid> <bytes> <gzipped bytes>` and `<token> log-end`), at most 1 MB of
-`slog2info` text [tested: 16 entries, the child's among them].
+the reader's text [tested: 16 entries, the child's among them]. The image has the reader with
+`--log`.
 
 ## JSON
 
@@ -186,8 +246,8 @@ that aren't UTF-8, control characters escaped).
 
 `run --json`'s `log` is null without `--log`, else `{"entries": [...], "matched": n, "omitted": n,
 "error": null}`, the same entries; `--max-output` keeps the newest entries whose messages fit in it.
-`error` says why the log is missing (the run ended first, the console brought it damaged, no
-`slog2info`); a missing log never changes the run's exit status.
+`error` says why the log is missing (the run ended first, the console brought it damaged, the
+reader failed or couldn't be built); a missing log never changes the run's exit status.
 
 ## MCP
 
@@ -203,18 +263,22 @@ that aren't UTF-8, control characters escaped).
 
 ## Tests
 
-- **`tests/log-host.sh`** (Mac only, with a fake `ssh` on PATH): the parser on `slog2info` text
-  recorded from the VM ([tests/log/slog2info.txt](../../tests/log/slog2info.txt): QNX's services and
-  the probe), the multi-line message, the dropped ONLINE marker, every filter, `--lines`, escaping,
-  the JSON (valid for any bytes, the fields), `--max-output`, the errors (no VM, SSH refused,
-  `slog2info` missing or failing, a usage error), `--follow` and `--wait` against a fake
-  `slog2info -w` (old entries not repeated, Ctrl-C's 130, the remote side stopped), and `run_log`'s
-  choice of entries.
+- **`tests/log-host.sh`** (Mac only, with a fake `ssh` and a fake reader): the parser on what the
+  reader printed in the VM ([tests/log/qnx-mac-slog.txt](../../tests/log/qnx-mac-slog.txt): QNX's
+  services, the probe and its forged messages), the multi-line message, a message that tries to pass
+  for init's or io-sock's entry, dropped ONLINE packets, every filter, `--lines`, escaping, the JSON
+  (valid for any bytes, the fields), `--max-output` and its boundary, the reader's install, the
+  errors (no VM, SSH refused, the reader failing, missing or not built, a usage error), `--follow`
+  and `--wait` against a fake live reader (old entries not repeated, Ctrl-C's 130, the remote side
+  stopped), and `run_log`'s choice of entries.
 - **`tests/run-host.sh`**: `run --log` in both back ends with fakes (the capture in the scripts, the
-  JSON `log`, the files removed).
+  reader in the one-shot image and installed in the VM once, the JSON `log`, the files removed, the
+  reader failing or not built).
 - **`tests/vm-tests.sh`** on real QNX: the probe through `log` (filters, severities, escaping, the
-  child), `log --follow` (started, an entry written, stopped, no `slog2info` left), `log --wait`, and
-  `run --log` in the persistent VM; **`tests/target-tests.sh`**: `run --log` in a one-shot boot.
+  child), its entries against `slog2info -n`'s line for line (`tests/log-compare.pl`), the forged
+  messages (`log-probe --forge`: each one entry of the probe's, nothing for init or io-sock),
+  `log --follow` (started, an entry written, stopped, no reader left), `log --wait`, and `run --log`
+  in the persistent VM; **`tests/target-tests.sh`**: `run --log` in a one-shot boot.
 - MCP: schema and golden files, the client test, and `qnx_log` in the end-to-end test.
 
 ## Decisions for the owner
@@ -223,7 +287,7 @@ that aren't UTF-8, control characters escaped).
    SSH connections stop pushing finished programs' entries off slogger2's queue. Without it, `log`
    would rarely show a program that has exited. The alternative, a larger queue (`slogger2 -Q`),
    would mean changing how the image starts slogger2, which mkqnximage's snippets don't reach.
-2. **Process names** come from `pidin` and so only for running processes; an exited process shows
+2. **Process names** come from `/proc` (the reader) and so only for running processes; an exited process shows
    as `[pid]` and `process: null`, while `--program` also matches the buffer set named after the
    program, which is what `syslog()` and most code use. `run --log` names the program itself.
 3. **`--lines` defaults** to 100, and 10 with `--follow`, as `tail -f` does.
@@ -236,9 +300,10 @@ that aren't UTF-8, control characters escaped).
 
 ## Limits and what isn't verified
 
-- A message line that itself looks exactly like `slog2info`'s columns would be read as a new entry.
-- Entries are kept at millisecond resolution, so two identical entries in the same millisecond are
-  told apart from the old ones in a follow only by their count.
-- The 500-byte cut and the cut at a byte that isn't UTF-8 are QNX's.
+- The 501-byte cut and the cut at a byte that isn't UTF-8 are `slog2f`'s: the packets hold no more.
+- JSON and text keep millisecond times (`epoch_ms`), as before; the reader's nanoseconds are used
+  only to tell packets apart.
+- Binary packets (type 1) are shown as their bytes, escaped; no program in the VM writes them
+  [tested: none in the whole log], so how `slog2info` shows them isn't compared.
 - `slogger2` restarting under a `--follow` ends it with an error [untested].
 - A system log large enough to take more than 60 seconds to read over SSH fails [untested].

@@ -265,9 +265,10 @@ case "${FAKE_PROG:-exit:0}" in
   traced) echo "$$" > "$FAKE_DIR/fake-prog-pid"; echo "traced"; sleep 0.5 ;;
   cwd) pwd ;;
   # A program that writes to QNX's system log (run --log), as in tests/run-host.sh: its buffer set's file
-  # and its entry for the fake slog2info.
+  # and its packet for the fake reader.
   slog) touch "$FAKE_DIR/shmem/slogger2/fakeprog.$$"
-    printf '1794774477.974 %30s %20s %4d %6d %2d  %s\n' "fakeprog.$$" 'main*' 1 100 2 "the program wrote this" >> "$FAKE_DIR/slog-lines"
+    perl -e 'printf "1794774477974000000 0 %d 1 0 100 2 0 %s 6d61696e - %s\n", $ARGV[0], unpack("H*", "fakeprog.$ARGV[0]"),
+      unpack("H*", "the program wrote this\0")' "$$" >> "$FAKE_DIR/slog-lines"
     echo logged ;;
   libpath) printf '%s\n%s\n' "$PWD" "$LD_LIBRARY_PATH" ;;
   lines) for ((i = 1; i <= 400; i++)); do echo "line $i"; done ;;
@@ -334,20 +335,27 @@ trap 'printf ", then events" >> "$file"; exit 0' INT
 if [[ -n "$seconds" ]]; then sleep "$seconds"; printf ', then events' >> "$file"; exit 0; fi
 while :; do sleep 0.05 & wait $!; done
 EOF
-# QNX's slog2info and pidin for qnx-mac log and run --log: what they printed in the VM
-# (tests/log/slog2info.txt and pidin.txt), then what the fake program logged, only the buffer sets
-# of -b; with -w, then nothing more until killed. pidin -F '%a %P %n' lists no process.
-cat > "$tmp/bin/slog2info" <<'EOF'
+# qnx-mac's reader of the system log, for qnx-mac log and run --log: what the real one printed in the
+# VM (tests/log/qnx-mac-slog.txt), then what the fake program logged, only the buffer sets of -b and
+# the files of -F; with -w, then nothing more until killed. bin/qnx-mac finds it built already
+# (slog_reader), and installs it in the fake VM's /data/qnx-mac. pidin -F '%a %P %n' lists no process.
+cat > "$tmp/fake-reader" <<'EOF'
 #!/usr/bin/perl
-my ($wait, %sets) = (0);
-while (@ARGV) { my $a = shift @ARGV; $wait = 1 if $a eq '-w'; if ($a eq '-b') { $sets{$_} = 1 for split /,/, shift @ARGV } }
+my ($wait, %sets, %files) = (0);
+while (@ARGV) {
+    my $a = shift @ARGV;
+    $wait = 1 if $a eq '-w';
+    if ($a eq '-b') { $sets{$_} = 1 for split /,/, shift @ARGV }
+    if ($a eq '-F') { $files{$_} = 1 for split /,/, shift @ARGV }
+}
 $| = 1;
 for my $file ($ENV{FAKE_SLOG_FIXTURE}, "$ENV{FAKE_DIR}/slog-lines") {
     open(my $f, '<:raw', $file) or next;
-    my $keep = 1;
     while (<$f>) {
-        if (/\A\d+\.\d{3} +(\S+?)\.\d+/) { $keep = !%sets || $sets{$1} }
-        print if $keep;
+        my @f = split / /;
+        my $name = pack('H*', $f[8]);
+        (my $set = $name) =~ s/\.$f[2](?:\.\.\d+)?\z//;
+        print unless (%sets && !$sets{$set}) || (%files && !$files{$name});
     }
 }
 sleep 1 while $wait;
@@ -356,13 +364,12 @@ cat > "$tmp/bin/pidin" <<'EOF'
 #!/bin/sh
 case "$*" in
   *%P*) echo '     pid  group name' ;;
-  *"%a %n"*) cat "$FAKE_SLOG_PIDIN" ;;
   *) exit 1 ;;
 esac
 EOF
-export FAKE_SLOG_FIXTURE="$root/tests/log/slog2info.txt" FAKE_SLOG_PIDIN="$root/tests/log/pidin.txt"
+export FAKE_SLOG_FIXTURE="$root/tests/log/qnx-mac-slog.txt"
 chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog" "$tmp/bin/tracelogger" \
-  "$tmp/bin/slog2info" "$tmp/bin/pidin"
+  "$tmp/fake-reader" "$tmp/bin/pidin"
 mkdir -p "$tmp/shmem"
 export FAKE_TRACE_FIXTURE="$root/tests/trace/traceprinter.txt"
 
@@ -372,6 +379,8 @@ echo ubsan > "$tmp/sysroot/target/qnx/aarch64le/lib/libubsan.so.1"
 echo stdcxx > "$tmp/sysroot/target/qnx/aarch64le/lib/libstdc++.so.6"
 export PATH="$tmp/bin:$PATH" FAKE_DIR="$tmp" FAKE_QEMU=die FAKE_TEST_PID=$$
 home="$tmp/home"
+mkdir -p "$home/tools"
+cp "$tmp/fake-reader" "$home/tools/qnx-mac-slog-$(/bin/bash -c 'source "$1" && slog_reader_key' _ "$qnx_mac")"
 qm() { QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot" "$qnx_mac" "$@" > "$tmp/out" 2>/dev/null; }
 
 # interrupted <signal> <name> <file|pgrep:<pattern>> <qnx-mac arguments...>: runs qnx-mac in the

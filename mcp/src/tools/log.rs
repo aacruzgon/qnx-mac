@@ -1,6 +1,6 @@
 //! `qnx_log`: QNX's system log (slog2) in the persistent VM, read with `qnx-mac log --json`
-//! (docs/design/log.md). Read-only: `slog2info` only reads the log. There is no follow mode; a
-//! bounded wait for new entries (`qnx-mac log --wait`) takes its place.
+//! (docs/design/log.md). Read-only: qnx-mac's reader on QNX only reads the log. There is no follow
+//! mode; a bounded wait for new entries (`qnx-mac log --wait`) takes its place.
 
 use std::time::Duration;
 
@@ -106,12 +106,12 @@ pub struct LogResult {
     pub new_entries: Option<u64>,
     /// Messages cut to their first 512 bytes.
     pub messages_cut: u64,
-    /// Lines of `slog2info`'s output that weren't understood, and were left out.
+    /// Lines of qnx-mac's reader's output that weren't understood, and were left out.
     pub unparsed_lines: u64,
     /// What else qnx-mac noticed.
     pub warnings: Vec<String>,
     /// Why the log couldn't be read, and what to do: no persistent VM (`qnx_vm_start`), SSH not
-    /// answering, `slog2info` missing or failing.
+    /// answering, qnx-mac's reader failing, or impossible to build or install.
     pub error: Option<String>,
 }
 

@@ -107,6 +107,7 @@ if [[ "$FAKE_QEMU" == exit:* || "$FAKE_QEMU" == unterminated || "$FAKE_QEMU" == 
   elif [[ "$FAKE_QEMU" == script ]]; then
     sed -e "s#'/system/qnx-mac/prog'#'$FAKE_DIR/fake-prog'#" -e "s#/tmp/.qnx-mac-#$FAKE_DIR/oneshot-#g" \
       -e "s#/data/var/dumper#$FAKE_DIR/dumper#g" -e "s#/system/bin/env #/usr/bin/env #g" -e "s#/dev/shmem/#$FAKE_DIR/shmem/#g" \
+      -e "s#/system/qnx-mac/.qnx-mac-slog#$QNX_MAC_HOME/vm/payload/.qnx-mac-slog#g" \
       "$QNX_MAC_HOME/vm/payload/.qnx-mac-run" > "$FAKE_DIR/oneshot-run"
     { printf 'booting\r\n%s start\r\n' "$token"; /bin/sh "$FAKE_DIR/oneshot-run" 2>&1; printf '%s exit %s\n' "$token" "$?"; } |
       sed 's/$/\r/' > "$FAKE_DIR/oneshot-console"
@@ -260,8 +261,8 @@ case "${FAKE_PROG:-exit:0}" in
   # first; slogsleep then waits to be killed by the timeout.
   slog | slogsleep) d="$FAKE_DIR/shmem/slogger2"
     touch "$d/fakeprog.$$"
-    printf '1794774477.974 %30s %20s %4d %6d %2d  %s\n' "fakeprog.$$" 'main*' 1 100 2 "the program wrote this" >> "$FAKE_DIR/slog-lines"
-    bash -c 'touch "$1/fakechild.$$"; printf "1794774477.975 %30s %20s %4d %6d %2d  %s\n" "fakechild.$$" "main*" 1 7 3 "and its child this" >> "$2"' \
+    slog-packet 1794774477974 $$ 1 100 2 "fakeprog.$$" "the program wrote this" >> "$FAKE_DIR/slog-lines"
+    bash -c 'touch "$1/fakechild.$$"; slog-packet 1794774477975 $$ 1 7 3 "fakechild.$$" "and its child this" >> "$2"' \
       _ "$d" "$FAKE_DIR/slog-lines"
     echo "logged"
     [[ "${FAKE_PROG}" != slogsleep ]] || { echo "$$" > "$FAKE_DIR/fake-prog-pid"; sleep 120; } ;;
@@ -381,14 +382,37 @@ cat > "$tmp/bin/base64" <<'EOF'
 if [ "${FAKE_BASE64_DROP:-}" = 1 ]; then /usr/bin/base64 -b 76 "$@" | sed '$d'; exit; fi
 exec /usr/bin/base64 -b 76 "$@"
 EOF
-# QNX's slog2info, for run --log: prints $FAKE_DIR/slog-lines, only the buffer sets of -b. pidin
-# -F '%a %P %n' lists the processes in $FAKE_DIR/pidin-alive; other uses find nothing.
-cat > "$tmp/bin/slog2info" <<'EOF'
+# qnx-mac's reader of the system log, for run --log: prints $FAKE_DIR/slog-lines, only the buffer
+# sets of -b and the files of -F, naming the processes in $FAKE_DIR/pidin-alive; FAKE_READER=fail
+# fails as the reader does. bin/qnx-mac finds it built already (slog_reader), so that no target files
+# are needed. slog-packet <ms> <pid> <tid> <code> <severity> <file> <message> prints a packet as the
+# reader does. pidin -F '%a %P %n' lists the processes in $FAKE_DIR/pidin-alive; other uses find
+# nothing.
+cat > "$tmp/fake-reader" <<'EOF'
 #!/usr/bin/perl
-my %sets;
-while (@ARGV) { my $a = shift @ARGV; if ($a eq '-b') { $sets{$_} = 1 for split /,/, shift @ARGV } }
+if (($ENV{FAKE_READER} // '') eq 'fail') { print STDERR "qnx-mac-slog: can't read the system log: No such file or directory\n"; exit 1 }
+my (%sets, %files);
+while (@ARGV) {
+    my $a = shift @ARGV;
+    if ($a eq '-b') { $sets{$_} = 1 for split /,/, shift @ARGV }
+    if ($a eq '-F') { $files{$_} = 1 for split /,/, shift @ARGV }
+}
+my %names;
+if (open(my $p, '<', "$ENV{FAKE_DIR}/pidin-alive")) { while (<$p>) { $names{$1} = $2 if m{^\s*(\d+)\s+\d+\s+(?:\S*/)?(\S+)} } }
 open(my $f, '<', "$ENV{FAKE_DIR}/slog-lines") or exit 0;
-while (<$f>) { my ($set) = /^\S+\s+(\S+?)\.\d+/; print if !%sets || $sets{$set} }
+while (<$f>) {
+    my @f = split / /;
+    my $file = pack('H*', $f[8]);
+    (my $set = $file) =~ s/\.$f[2]\z//;
+    next if (%sets && !$sets{$set}) || (%files && !$files{$file});
+    $f[10] = unpack('H*', $names{ $f[2] }) if $names{ $f[2] };
+    print join(' ', @f);
+}
+EOF
+cat > "$tmp/bin/slog-packet" <<'EOF'
+#!/usr/bin/perl
+my ($ms, $pid, $tid, $code, $sev, $file, $message) = @ARGV;
+printf "%s000000 0 %d %d 0 %d %d 0 %s 6d61696e - %s\n", $ms, $pid, $tid, $code, $sev, unpack('H*', $file), unpack('H*', "$message\0");
 EOF
 cat > "$tmp/bin/pidin" <<'EOF'
 #!/bin/sh
@@ -398,7 +422,7 @@ case "$*" in
 esac
 EOF
 chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog" "$tmp/bin/base64" \
-  "$tmp/bin/slog2info" "$tmp/bin/pidin"
+  "$tmp/fake-reader" "$tmp/bin/slog-packet" "$tmp/bin/pidin"
 # Runs a command with its standard output a pipe whose reader has gone, as when a client that ran
 # qnx-mac exits. Usage: $tmp/closed-stdout <command> [args...]
 cat > "$tmp/closed-stdout" <<'EOF'
@@ -410,7 +434,15 @@ mkdir -p "$tmp/remote"
 export PATH="$tmp/bin:$PATH" FAKE_DIR="$tmp" FAKE_QEMU=die FAKE_TEST_PID=$$
 
 home="$tmp/home"
+reader_key="$(/bin/bash -c 'source "$1" && slog_reader_key' _ "$root/bin/qnx-mac")"
+# The reader as bin/qnx-mac would have built it, in each QNX_MAC_HOME the test uses.
+seed_reader() {
+  [[ -f "$home/tools/qnx-mac-slog-$reader_key" || -e "$home/tools.kept" ]] && return
+  mkdir -p "$home/tools"
+  cp "$tmp/fake-reader" "$home/tools/qnx-mac-slog-$reader_key"
+}
 run() {
+  seed_reader
   rm -f "$tmp/qemu-pid" "$tmp/docker-args"
   QNX_MAC_HOME="$home" "$root/bin/qnx-mac" run "$@" >"$tmp/out" 2>"$tmp/err"
   status=$?
@@ -522,7 +554,7 @@ log_reset() {
   rm -rf "$tmp/shmem/slogger2" "$tmp/slog-lines" "$tmp/pidin-alive"
   mkdir -p "$tmp/shmem/slogger2"
   touch "$tmp/shmem/slogger2/console.16387"
-  printf '1794774400.000 %30s %20s %4d %6d %2d  %s\n' console.16387 'out*' 1 0 5 "before the run" > "$tmp/slog-lines"
+  slog-packet 1794774400000 16387 1 0 5 console.16387 "before the run" > "$tmp/slog-lines"
 }
 log_field() {  # Usage: log_field <Perl expression with $l, the result's log>
   perl -MJSON::PP -e 'local $/; my $j = JSON::PP->new->utf8->decode(<STDIN>); our $l = $j->{log};
@@ -1141,7 +1173,7 @@ check "one-shot, SIGTERM during the image build: the build is stopped" "" "$(pgr
 
 # ------------------------------------------------------------------------------------- persistent VM
 vm="$home/vm/persistent"
-qemu() { QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot" "$root/bin/qnx-mac" "$@"; }
+qemu() { seed_reader; QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot" "$root/bin/qnx-mac" "$@"; }
 vm_cmd() { qemu vm "$@" >"$tmp/out" 2>"$tmp/err"; status=$?; }
 vm_field() { json_field "$1"; }
 vm_stop_all() { qemu vm stop >/dev/null 2>&1; rm -rf "$home"; }
@@ -1478,11 +1510,26 @@ FAKE_PROG=slogsleep run --json --log --timeout 3 "$tmp/prog"
 check "persistent --log, a timeout: 124, the entries written before it" "124 2" "$status $(log_field '$l->{matched}')"
 check "persistent --log, a timeout: nothing left on QNX" "" "$(memcheck_left)"
 log_reset
-rm -f "$tmp/bin/slog2info"
+FAKE_READER=fail FAKE_PROG=slog run --json --log "$tmp/prog"
+# shellcheck disable=SC2016
+check "persistent --log, the reader fails on QNX: the program's status, the reason" \
+  "0 qnx-mac's reader of the system log failed: can't read the system log: No such file or directory" "$status $(log_field '$l->{error}')"
+log_reset
+rm -rf "$tmp/data/qnx-mac/slog"
+: > "$tmp/ssh-log"
 FAKE_PROG=slog run --json --log "$tmp/prog"
 # shellcheck disable=SC2016
-check "persistent --log without slog2info on QNX: the program's status, the reason" \
-  "0 slog2info isn't in QNX's image, so the system log can't be read" "$status $(log_field '$l->{error}')"
+check "persistent --log: the reader installed in the VM once, then used" "0 2 1" \
+  "$status $(log_field '$l->{matched}') $(grep -c "^scp .*qnx-mac-slog-$reader_key .*/data/qnx-mac/slog/$reader_key\.qnx-mac-" "$tmp/ssh-log")"
+check "persistent --log: the reader's directory" "$(printf '%s\n' .complete qnx-mac-slog)" "$(ls -A "$tmp/data/qnx-mac/slog/$reader_key")"
+# The reader can't be built (no target files): the run goes on, and its log says why.
+mv "$home/tools" "$home/tools.kept"
+log_reset
+FAKE_PROG=slog run --json --log "$tmp/prog"
+# shellcheck disable=SC2016
+check "persistent --log, the reader can't be built: the program's status, why" "0 logged couldn't build qnx-mac's reader of the system log" \
+  "$status $(json_field stdout) $(log_field '$l->{error} =~ s/ \(.*//r')"
+mv "$home/tools.kept" "$home/tools"
 rm -rf "$tmp/shmem/slogger2" "$tmp/slog-lines" "$tmp/pidin-alive"
 FAKE_PROG=rcheck:killed run --memcheck --timeout 2 "$tmp/prog"
 check "persistent plain --memcheck, a timeout: the error, and that leaks weren't looked for" "1 1" \

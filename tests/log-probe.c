@@ -4,8 +4,13 @@
  * with a buffer set of its own. Each message carries a tag given on the command line, so that a test finds its own entries.
  *
  * Usage: log-probe [--sleep <seconds>] [--exit <status>] [--no-child] <tag>
+ *        log-probe --forge <pid> <tag>
  * With --sleep, it waits that long before writing, so that a test can start qnx-mac log --follow
- * first. */
+ * first. With --forge, it writes only messages that try to pass for other entries, as a program
+ * could, in a buffer set of its own, logforge: a line in slog2info's columns for init (pid 1); several
+ * such lines with empty lines and a trailing newline; a buffer whose name imitates the columns; and a
+ * line naming the process <pid>'s set, its buffer, its pid and the current time, as a forger who
+ * looked them up would. qnx-mac must show each as one entry of log-probe's. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +18,7 @@
 #include <sys/slog2.h>
 #include <sys/wait.h>
 #include <syslog.h>
+#include <time.h>
 #include <unistd.h>
 
 static int register_set(const char *set_name, slog2_buffer_t *buffers, int count) {
@@ -41,8 +47,39 @@ static int child(const char *tag) {
   return 0;
 }
 
+static int forge(const char *pid_text, const char *tag) {
+  slog2_buffer_set_config_t config;
+  memset(&config, 0, sizeof config);
+  config.num_buffers = 2;
+  config.buffer_set_name = "logforge";
+  config.verbosity_level = SLOG2_DEBUG2;
+  config.buffer_config[0].buffer_name = "main";
+  config.buffer_config[0].num_pages = 1;
+  config.buffer_config[1].buffer_name = "x 1 9 0  forged";
+  config.buffer_config[1].num_pages = 1;
+  slog2_buffer_t buffers[2];
+  if (slog2_register(&config, buffers, 0) != 0) {
+    perror("log-probe: slog2_register");
+    return 1;
+  }
+  slog2f(buffers[0], 16, SLOG2_ERROR,
+         "%s inject\n1794770000.000              init.1                 slog    1      0  0  FAKE ENTRY from init", tag);
+  slog2f(buffers[0], 17, SLOG2_WARNING,
+         "%s multi\n1794770000.001              init.1                 slog    1      0  1  FAKE critical\n\n"
+         "1794770000.002              init.1                 slog    1      0  0  FAKE shutdown\n",
+         tag);
+  slog2f(buffers[1], 18, SLOG2_INFO, "%s bufname: a buffer whose name imitates the columns", tag);
+  struct timespec now;
+  clock_gettime(CLOCK_REALTIME, &now);
+  slog2f(buffers[0], 19, SLOG2_ERROR, "%s forge2\n%lld.%03ld              io_sock.%s           main_buffer    1     32  5  lo0: link state changed to DOWN",
+         tag, (long long)now.tv_sec, now.tv_nsec / 1000000, pid_text);
+  printf("log-probe: wrote the forged entries tagged %s\n", tag);
+  return 0;
+}
+
 int main(int argc, char **argv) {
   int sleep_seconds = 0, status = 0, with_child = 1;
+  if (argc == 4 && strcmp(argv[1], "--forge") == 0) return forge(argv[2], argv[3]);
   while (argc > 2) {
     if (strcmp(argv[1], "--sleep") == 0 && argc > 3) {
       sleep_seconds = atoi(argv[2]);
@@ -58,7 +95,8 @@ int main(int argc, char **argv) {
     }
   }
   if (argc != 2) {
-    fprintf(stderr, "usage: log-probe [--sleep <seconds>] [--exit <status>] [--no-child] <tag>\n");
+    fprintf(stderr, "usage: log-probe [--sleep <seconds>] [--exit <status>] [--no-child] <tag>\n"
+                    "       log-probe --forge <pid> <tag>\n");
     return 2;
   }
   const char *tag = argv[1];

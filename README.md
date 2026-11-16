@@ -1000,8 +1000,9 @@ itself.
 Drivers, resource managers and system services on QNX (`io-sock`, `devb-virtio`, `devc-*`,
 `random`), and programs that call `slog2f()` or `syslog()`, report through **slog2**, QNX's system
 log, not on a program's standard error. A resource manager that fails to register, or a driver that
-rejects a device, says why only there. `qnx-mac log` reads it from the persistent VM, with QNX's own
-`slog2info`, over the VM's SSH:
+rejects a device, says why only there. `qnx-mac log` reads it from the persistent VM, over the VM's
+SSH, with a small reader of qnx-mac's own built on QNX's `libslog2parse` (`qnx-mac-slog`: qnx-mac
+builds it with `qnx-clang` the first time, and installs it in the VM once):
 
 ```text
 $ qnx-mac vm start
@@ -1013,7 +1014,10 @@ $ qnx-mac log --severity warning --lines 3
 
 Each line is the time on the Mac's clock, the process (its name while it runs, else only its pid),
 the buffer set and buffer it wrote to, the severity, the code the program gave (when not 0), and the
-message, whose further lines are indented. The log is data from QNX: control characters come out as
+message, whose further lines are indented. Each entry is one packet of the log as slogger2 keeps
+it, with its process id and names: a program can't write a message whose second line passes for an
+entry of another process, as it can in `slog2info`'s text, and a message's empty lines and final
+newline are kept. The log is data from QNX: control characters come out as
 `\x1b`, `\t`, `\r` and the like, bytes that aren't UTF-8 as `\xNN`, and a backslash as `\\`, so
 nothing in it can drive your terminal, and a message that holds the text `\x1b` reads as `\\x1b`.
 
@@ -1029,7 +1033,8 @@ nothing in it can drive your terminal, and a message that holds the text `\x1b` 
 | `--json` | One result: `entries` (`time` in UTC, `epoch_ms`, `pid`, `tid`, `process`, `buffer_set`, `buffer`, `severity`, `severity_level`, `code`, `message`), `matched`, `omitted`, `warnings`, `error`; with `--wait`, `new_entries`; with `--follow`, one entry per line. `--max-output <bytes>` keeps the newest entries whose messages fit. |
 
 `qnx-mac log` exits 0 when it read the log, matching entries or not, 1 when it couldn't (no VM, SSH,
-`slog2info` failing), and 2 for a usage error; each error says what to do.
+the reader failing or impossible to build or install), and 2 for a usage error; each error says what
+to do.
 
 **A run's own entries.** `qnx-mac run --log` adds, after the exit status (and as `--json`'s `log`),
 what the program and its children wrote to the system log during the run, in a persistent VM or a
@@ -1054,7 +1059,7 @@ latest entries; an exited process's stay until 16 more processes that logged hav
 `run --log` reads them before that, in the run's own connection. qnx-mac's own SSH connections no
 longer count toward the 16: the persistent VM's `sshd` writes its log to `/dev/null` (each connection
 used to leave four buffer sets), so its logins aren't in the system log. The design, with what
-`slog2info` does on QNX 8.0, is in [docs/design/log.md](docs/design/log.md).
+`slog2info` and `libslog2parse` do on QNX 8.0, is in [docs/design/log.md](docs/design/log.md).
 
 ## Coding agents
 

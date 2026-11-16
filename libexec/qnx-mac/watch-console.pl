@@ -83,6 +83,8 @@ my $ubsan = Memcheck::Ubsan->new;
 # --log: the capture being received ({ pid, bytes, gzipped, base64 }), and the result.
 my $log_on = ($ENV{QNX_MAC_RUN_LOG} // '') eq '1';
 my ($log_capture, $run_log);
+# A run whose log can't be captured (qnx-mac's reader couldn't be built) says why.
+$run_log = { entries => [], error => $ENV{QNX_MAC_RUN_LOG_ERROR} } if $log_on && ($ENV{QNX_MAC_RUN_LOG_ERROR} // '') ne '';
 my $transfer_seconds = 120;
 my @recent;
 # The program's lines, each followed by \n in its files; the last \n is left out of the result.
