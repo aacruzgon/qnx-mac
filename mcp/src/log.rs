@@ -78,6 +78,10 @@ pub struct RunLog {
     pub matched: u64,
     /// Of those, the ones left out (the oldest), by qnx-mac or by this server.
     pub omitted: u64,
+    /// Entries the run wrote beyond what `run --log` brings back (1 MB of qnx-mac's reader's text in
+    /// a one-shot run, 16 MB in the persistent VM), not in `matched`: the entries kept are the first.
+    #[serde(default)]
+    pub size_omitted: u64,
     /// Why the log is missing, such as a run that ended before it was read; the run's status is
     /// the program's all the same.
     pub error: Option<String>,
@@ -164,6 +168,7 @@ mod tests {
             entries: (0..120).map(|n| entry(n, "m")).collect(),
             matched: 130,
             omitted: 10,
+            size_omitted: 0,
             error: None,
             messages_cut: 0,
         };

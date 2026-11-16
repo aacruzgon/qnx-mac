@@ -206,7 +206,7 @@ pub struct RunResult {
     /// With `log`: what the program and its children wrote to QNX's system log during the run, at
     /// most 50 entries, the newest (`omitted` counts the rest); `error` says why it is missing. Null
     /// without `log`.
-    pub log: Option<crate::log::RunLog>,
+    pub log: Option<Box<crate::log::RunLog>>,
 }
 
 impl RunResult {
@@ -253,7 +253,10 @@ impl RunResult {
                 .as_deref()
                 .map(|memcheck| Box::new(listed(memcheck))),
             ubsan: report.ubsan.clone(),
-            log: report.log.as_ref().map(crate::log::run_listed),
+            log: report
+                .log
+                .as_deref()
+                .map(|log| Box::new(crate::log::run_listed(log))),
         }
     }
 }

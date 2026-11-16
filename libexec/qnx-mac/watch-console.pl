@@ -82,6 +82,10 @@ my ($events, $memcheck, $memcheck_why);
 my $ubsan = Memcheck::Ubsan->new;
 # --log: the capture being received ({ pid, bytes, gzipped, base64 }), and the result.
 my $log_on = ($ENV{QNX_MAC_RUN_LOG} // '') eq '1';
+# The most bytes of entries the capture holds; the run's script sends 256 KB more at most, for its
+# lists of files and processes.
+my $log_max = ($ENV{QNX_MAC_RUN_LOG_MAX} // '') =~ /\A[1-9][0-9]{0,11}\z/ ? $ENV{QNX_MAC_RUN_LOG_MAX} : 1048576;
+my $log_text_max = $log_max + 262144;
 my ($log_capture, $run_log);
 # A run whose log can't be captured (qnx-mac's reader couldn't be built) says why.
 $run_log = { entries => [], error => $ENV{QNX_MAC_RUN_LOG_ERROR} } if $log_on && ($ENV{QNX_MAC_RUN_LOG_ERROR} // '') ne '';
@@ -160,7 +164,7 @@ sub handle_line {
     if ($log_on && !$log_capture && !$events && !$receiving && defined $ended_at && !defined $run_log) {
         if ((my $c = index($line, "$token log ")) >= 0) {
             my ($pid, $bytes, $gzipped) = substr($line, $c + length("$token log ")) =~ /\A(\d{1,10})\s+(\d{1,12})\s+(\d{1,12})\s*\z/;
-            if (defined $gzipped && $gzipped <= 2 * 1048576 + 65536) {
+            if (defined $gzipped && $gzipped <= 2 * $log_text_max + 65536) {
                 $log_capture = { pid => $pid, bytes => $bytes, gzipped => $gzipped, base64 => '' };
             } else {
                 $log_capture = { discard => 1, gzipped => 0, base64 => '' };
@@ -292,14 +296,14 @@ sub log_received {
         my $chunk;
         while ((my $n = $z->read($chunk, 65536)) > 0) {
             $text .= $chunk;
-            last if length $text > 1048576;
+            last if length $text > $log_text_max;
         }
     }
-    if (!$z || $z->error || length $text > 1048576) {
+    if (!$z || $z->error || length $text > $log_text_max) {
         $run_log = { entries => [], error => "the system log's entries arrived damaged over the console" };
         return;
     }
-    $run_log = Slog::run_log($text, $token, $c->{pid} || undef, $ENV{QNX_MAC_RUN_LOG_NAME});
+    $run_log = Slog::run_log($text, $token, $c->{pid} || undef, $ENV{QNX_MAC_RUN_LOG_NAME}, $log_max);
 }
 
 # Why the run's script didn't send a core it found.

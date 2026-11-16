@@ -5,6 +5,7 @@
  *
  * Usage: log-probe [--sleep <seconds>] [--exit <status>] [--no-child] [--daemon] <tag>
  *        log-probe --forge <pid> <tag>
+ *        log-probe --flood <n> <tag>
  * With --sleep, it waits that long before writing, so that a test can start qnx-mac log --follow
  * first. With --daemon, two more children leave its process group as daemons do, one with setsid()
  * (buffer set logprobe_daemon), one with procmgr_daemon() (logprobe_pmdaemon), each with its standard
@@ -13,7 +14,9 @@
  * could, in a buffer set of its own, logforge: a line in slog2info's columns for init (pid 1); several
  * such lines with empty lines and a trailing newline; a buffer whose name imitates the columns; and a
  * line naming the process <pid>'s set, its buffer, its pid and the current time, as a forger who
- * looked them up would. qnx-mac must show each as one entry of log-probe's. */
+ * looked them up would. qnx-mac must show each as one entry of log-probe's. With --flood, it writes
+ * n entries of 200 bytes, numbered, into a buffer set of its own (logflood) large enough to keep
+ * them all, for the limit of what run --log brings back. */
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -106,9 +109,32 @@ static void daemon_child(const char *tag, int with_procmgr) {
   _exit(0);
 }
 
+static int flood(const char *count_text, const char *tag) {
+  slog2_buffer_set_config_t config;
+  memset(&config, 0, sizeof config);
+  config.num_buffers = 1;
+  config.buffer_set_name = "logflood";
+  config.verbosity_level = SLOG2_DEBUG2;
+  config.buffer_config[0].buffer_name = "main";
+  config.buffer_config[0].num_pages = 1024;
+  slog2_buffer_t buffer[1];
+  if (slog2_register(&config, buffer, 0) != 0) {
+    perror("log-probe: slog2_register");
+    return 1;
+  }
+  int count = atoi(count_text);
+  char filler[181];
+  memset(filler, 'f', sizeof filler - 1);
+  filler[sizeof filler - 1] = '\0';
+  for (int i = 1; i <= count; i++) slog2f(buffer[0], 1, SLOG2_INFO, "%s flood %06d %s", tag, i, filler);
+  printf("log-probe: wrote %d entries tagged %s\n", count, tag);
+  return 0;
+}
+
 int main(int argc, char **argv) {
   int sleep_seconds = 0, status = 0, with_child = 1, daemons = 0;
   if (argc == 4 && strcmp(argv[1], "--forge") == 0) return forge(argv[2], argv[3]);
+  if (argc == 4 && strcmp(argv[1], "--flood") == 0) return flood(argv[2], argv[3]);
   while (argc > 2) {
     if (strcmp(argv[1], "--sleep") == 0 && argc > 3) {
       sleep_seconds = atoi(argv[2]);
@@ -128,7 +154,8 @@ int main(int argc, char **argv) {
   }
   if (argc != 2) {
     fprintf(stderr, "usage: log-probe [--sleep <seconds>] [--exit <status>] [--no-child] [--daemon] <tag>\n"
-                    "       log-probe --forge <pid> <tag>\n");
+                    "       log-probe --forge <pid> <tag>\n"
+                    "       log-probe --flood <n> <tag>\n");
     return 2;
   }
   const char *tag = argv[1];

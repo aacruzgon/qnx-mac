@@ -403,6 +403,12 @@ tag="V$$g"
 # shellcheck disable=SC2016
 check "run --log: daemons it started, named while they run" "log-probe:logprobe_daemon:setsid log-probe:logprobe_pmdaemon:procmgr_daemon" \
   "$(log_query 'join " ", map { ($_->{process} // "null") . ":$_->{buffer_set}:" . ($_->{message} =~ /: (\w+), pid/)[0] } grep { index($_->{message}, "daemon '"$tag"'") == 0 } @e')"
+# 6,000 entries of 200 bytes, about 2.8 MB of the reader's text: all of them come back over SSH,
+# within its 16 MB (a one-shot run's 1 MB would cut them: tests/target-tests.sh).
+"$qnx_mac" run --json --no-core --log "$log_probe" --flood 6000 "V$$h" >"$log_json"
+# shellcheck disable=SC2016
+check "run --log: 6,000 entries, all of them" "6000 0 null" \
+  "$(log_query 'scalar(grep { $_->{buffer_set} eq "logflood" } @e) . " $j->{log}{size_omitted} " . ($j->{log}{error} // "null")')"
 "$qnx_mac" run --no-core --log "$log_probe" "V$$e" >/dev/null 2>"$out/vm-tests-log.err"
 check "run --log, text: the entries after the status" 1 "$(grep -c '^qnx-mac: 16 system log entries from the program and its children (slog2):$' "$out/vm-tests-log.err")"
 check "run --log: nothing left in QNX's /tmp" "" "$(deploy_dirs)"

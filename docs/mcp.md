@@ -765,7 +765,9 @@ QNX.
   program is built with `-fno-builtin`), so that a clean result isn't read as proof, and that
   `report` slows a program holding many blocks (a longer `timeout_seconds`, or `leaks`). It isn't
   opt-in: it changes only how a program the model can already run is run. `log` (bool, default
-  false: `run --log`) returns what the program and its children wrote to QNX's system log.
+  false: `run --log`) returns what the program and its children wrote to QNX's system log, with
+  `size_omitted`, the entries past what a run brings back (1 MB of qnx-mac's reader's text in a
+  one-shot run, 16 MB in the persistent VM).
 - **Output**: a job reply; `result` has `run --json`'s fields: `ok`, `exit_code`, `signal`,
   `signal_source` (`core` when a core file confirms the signal, `status` when it is inferred from
   the status, `memcheck` for a crash librcheck caught), `vm` (`one-shot` or `persistent`), `boot_seconds`, `run_seconds`, `deploy_seconds?`,

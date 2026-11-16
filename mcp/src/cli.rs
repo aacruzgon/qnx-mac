@@ -391,7 +391,7 @@ pub struct RunReport {
     pub ubsan: Option<Vec<UbsanReport>>,
     /// What the program and its children wrote to QNX's system log (`run --log`); null without it.
     #[serde(default)]
-    pub log: Option<crate::log::RunLog>,
+    pub log: Option<Box<crate::log::RunLog>>,
     /// `one-shot` or `persistent`; absent when qnx-mac stopped before choosing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vm: Option<RunVm>,

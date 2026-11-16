@@ -266,6 +266,12 @@ case "${FAKE_PROG:-exit:0}" in
       _ "$d" "$FAKE_DIR/slog-lines"
     echo "logged"
     [[ "${FAKE_PROG}" != slogsleep ]] || { echo "$$" > "$FAKE_DIR/fake-prog-pid"; sleep 120; } ;;
+  # A program that writes more to the system log than a one-shot run brings back: 5,000 entries of
+  # 200 bytes, which the reader prints as about 2.3 MB.
+  slogflood) touch "$FAKE_DIR/shmem/slogger2/fakeprog.$$"
+    perl -e 'for my $i (1 .. 5000) { printf "1794774477%03d000000 0 %d 1 %d 1 5 0 %s 6d61696e - %s\n", $i % 1000, $ARGV[0], $i,
+      unpack("H*", "fakeprog.$ARGV[0]"), unpack("H*", sprintf("flood %06d %s\0", $i, "f" x 186)) }' "$$" >> "$FAKE_DIR/slog-lines"
+    echo flooded ;;
   # A program that leaves a child running when it exits, still in its process group.
   bgchild) sleep 30 & echo "$!" > "$FAKE_DIR/bgchild-pid"; echo started ;;
   libpath) printf '%s\n%s\n' "$PWD" "$LD_LIBRARY_PATH" ;;
@@ -589,6 +595,21 @@ FAKE_QEMU=script FAKE_PROG=slog FAKE_BASE64_DROP=1 run --json --log "$tmp/prog"
 check "one-shot --log, damaged on the console: the error, the program's status" \
   "0 the system log's entries arrived damaged over the console" "$status $(log_field '$l->{error}')"
 rm -rf "$tmp/shmem/slogger2" "$tmp/slog-lines"
+# More than the 1 MB of the reader's text that a one-shot run brings back: the complete entries
+# within it, the rest counted, and no error.
+log_reset
+FAKE_QEMU=script FAKE_PROG=slogflood run --json --log "$tmp/prog"
+# shellcheck disable=SC2016
+check "one-shot --log, over 1 MB: whole entries kept, the rest counted" "0 yes null flood 000001" \
+  "$status $(log_field '($l->{matched} > 1000 && $l->{matched} < 5000 && $l->{matched} + $l->{size_omitted} == 5000 ? "yes" : "no: $l->{matched} $l->{size_omitted}") . " " . ($l->{error} // "null") . " " . substr($l->{entries}[0]{message}, 0, 12)')"
+# shellcheck disable=SC2016
+check "one-shot --log, over 1 MB: the last entry is whole" yes "$(log_field '$l->{entries}[-1]{message} =~ /\Aflood \d{6} f{186}\z/ ? "yes" : "no"')"
+check "one-shot --log: the script cuts the reader's text at 1 MB" 1 \
+  "$(grep -c "head -c 1048576 '/tmp/.qnx-mac-slog.entries'" "$home/vm/payload/.qnx-mac-run")"
+log_reset
+FAKE_QEMU=script FAKE_PROG=slogflood run --log "$tmp/prog"
+check "one-shot --log, over 1 MB, text: says how many were left out" 1 \
+  "$(grep -c "^qnx-mac: --log: the system log's entries passed what a run brings back (1 MB): [0-9]* more entries were left out$" "$tmp/err")"
 # The program runs in a process group of its own, killed once it has ended (after --log's capture),
 # as in the persistent VM: a child it left running is gone, in both forms of the script.
 for form in --json ""; do
@@ -1508,6 +1529,9 @@ check "persistent --log: the program's and its child's entries" "0 persistent pr
 # shellcheck disable=SC2016  # the remote command's own text
 check "persistent --log: captured in the run's own connection" 1 "$(grep -c 'ssh .*slogger2.*wait \$p; s=\$?; n=; l=; for f in' "$tmp/ssh-log")"
 check "persistent --log: the capture's files are gone from QNX" "" "$(cd "$tmp/remote" && ls -d -- *.slog* 2>/dev/null)"
+# shellcheck disable=SC2016  # the remote command's own text
+check "persistent --log: the reader's text cut at 16 MB, and 1 MB more copied at most" "1 1" \
+  "$(grep 'wait \$p; s=\$?' "$tmp/ssh-log" | grep -c "head -c 16777216 '/tmp/qnx-mac-[0-9a-f]*\.slog\.entries'") $(grep -c "head -c 17825792 '/tmp/qnx-mac-[0-9a-f]*\.slog'; s=" "$tmp/ssh-log")"
 log_reset
 FAKE_PROG=slog run --json --log --max-output 256 "$tmp/prog"
 # shellcheck disable=SC2016

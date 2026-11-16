@@ -1057,6 +1057,11 @@ new buffer set. In a persistent VM where other runs start programs at the same t
 that logged meanwhile counts too: QNX keeps no record of an exited process's parent. A one-shot run
 and a persistent VM give the same entries.
 
+A run brings back at most 1 MB of the reader's text over the console in a one-shot run (about 2,000
+entries of 200 bytes), and 16 MB over SSH in the persistent VM. Beyond that, the first entries
+within the limit come back whole, and a line (`--json`: the log's `size_omitted`) says how many more
+were left out.
+
 **How long QNX keeps it.** slog2 lives in RAM. A running process's buffers are rings that keep its
 latest entries; an exited process's stay until 16 more processes that logged have exited, then go.
 `run --log` reads them before that, in the run's own connection. qnx-mac's own SSH connections no

@@ -93,6 +93,22 @@ else
   echo "target-tests: FAIL run --log: expected [0 17 1 2 null], got [$log_result]"
   failed+=("run-log")
 fi
+# More than run --log brings back (1 MB of the reader's text in a one-shot run, 16 MB in the persistent
+# VM): log-probe --flood writes 6,000 entries of 200 bytes, about 2.8 MB of it. Whole entries come
+# back, the rest is counted, and nothing is an error.
+"$root/bin/qnx-mac" run --json --no-core --log "$out/log-probe" --flood 6000 "$log_tag" >"$out/log-flood.json" || true
+# shellcheck disable=SC2016  # a Perl expression
+flood_result="$(perl -MJSON::PP -e 'local $/; my $j = JSON::PP->new->utf8->decode(<STDIN>); my $l = $j->{log} or exit;
+  my @mine = grep { $_->{buffer_set} eq "logflood" } @{$l->{entries}};
+  my $whole = !grep { $_->{message} !~ /\A\Q$ARGV[0]\E flood \d{6} f{180}\z/ } @mine;
+  my $cut = $j->{vm} eq "one-shot" ? ($l->{size_omitted} > 0 ? "limit-kept" : "not-cut") : ($l->{size_omitted} == 0 ? "limit-kept" : "cut-in-the-VM");
+  print "$j->{exit_code} ", scalar(@mine) + $l->{size_omitted}, " ", ($whole ? "whole" : "broken"), " $cut ", $l->{error} // "null"' "$log_tag" < "$out/log-flood.json" 2>&1)"
+if [[ "$flood_result" == "0 6000 whole limit-kept null" ]]; then
+  echo "target-tests: ok run --log over its limit ($(perl -MJSON::PP -e 'local $/; my $j = JSON::PP->new->decode(<STDIN>); print "$j->{vm}: $j->{log}{matched} kept, $j->{log}{size_omitted} left out"' < "$out/log-flood.json"))"
+else
+  echo "target-tests: FAIL run --log over its limit: expected [0 6000 whole limit-kept null], got [$flood_result]"
+  failed+=("run-log-flood")
+fi
 
 # Rust: the project in tests/rust, built with qnx-mac cargo and run and tested on QNX. Skipped without
 # a Rust toolchain that has rust-src.

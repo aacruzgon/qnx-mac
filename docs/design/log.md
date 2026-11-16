@@ -231,9 +231,17 @@ helper makes the capture itself, then. [tested]
 
 **One-shot boots**: supported. The run's script does the same once the program has ended, and sends
 the capture over the console as it sends librcheck's events (gzipped, base64, lines starting with
-`:`, between `<token> log <pid> <bytes> <gzipped bytes>` and `<token> log-end`), at most 1 MB of
-the reader's text [tested: 16 entries, the child's among them]. The image has the reader with
-`--log`.
+`:`, between `<token> log <pid> <bytes> <gzipped bytes>` and `<token> log-end`) [tested: 16
+entries, the child's among them]. The image has the reader with `--log`.
+
+**How much**: the reader's text of the run's entries is cut at **1 MB** in a one-shot run (the
+console's limit, about 2,000 entries of 200 bytes: the reader's hexadecimal doubles each message)
+and **16 MB** in the persistent VM. The script writes the reader's output to a file, then the
+capture holds its line and byte counts and its first 1 MB or 16 MB; the Mac keeps the whole entries
+in that part, drops a last line the cut left incomplete, and counts the rest in `size_omitted`
+[tested: `log-probe --flood 6000`, 2.8 MB of text, gives 2,182 entries and `size_omitted` 3,818 in a
+one-shot run, all 6,000 in the persistent VM]. Before, the cut also took the capture's end marker, so
+a run over 1 MB came back with no entries and the wrong reason.
 
 ## JSON
 
@@ -254,7 +262,9 @@ fit in it. Messages go through qnx-mac's JSON escaping: valid JSON for any bytes
 that aren't UTF-8, control characters escaped).
 
 `run --json`'s `log` is null without `--log`, else `{"entries": [...], "matched": n, "omitted": n,
-"error": null}`, the same entries; `--max-output` keeps the newest entries whose messages fit in it.
+"size_omitted": n, "error": null}`, the same entries; `--max-output` keeps the newest entries whose
+messages fit in it, and `size_omitted` counts the entries past what the run brings back (1 MB or 16
+MB of the reader's text, above), which aren't in `matched`.
 `error` says why the log is missing (the run ended first, the console brought it damaged, the
 reader failed or couldn't be built); a missing log never changes the run's exit status.
 

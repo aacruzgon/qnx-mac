@@ -80,6 +80,8 @@ my $memcheck_file = Memcheck::enabled() ? $ENV{QNX_MAC_MEMCHECK_QNX_FILE} // '' 
 # run --log: the capture's file on QNX, and the result.
 my $log_file = ($ENV{QNX_MAC_RUN_LOG} // '') eq '1' ? $ENV{QNX_MAC_RUN_LOG_FILE} // '' : '';
 my $log_files = join(' ', Slog::run_capture_files($log_file));
+# The most bytes of entries the capture holds; with its lists, 1 MB more is copied at most.
+my $log_max = ($ENV{QNX_MAC_RUN_LOG_MAX} // '') =~ /\A[1-9][0-9]{0,11}\z/ ? $ENV{QNX_MAC_RUN_LOG_MAX} : 16777216;
 my ($log, $log_install_error);
 # A run whose log can't be captured (qnx-mac's reader couldn't be built) says why.
 $log = { entries => [], error => $ENV{QNX_MAC_RUN_LOG_ERROR} } if ($ENV{QNX_MAC_RUN_LOG} // '') eq '1' && ($ENV{QNX_MAC_RUN_LOG_ERROR} // '') ne '';
@@ -573,7 +575,7 @@ sub fetch_log {
     my $code = do {
         local $stdout_to = $local;
         run_until(time + 60, \$err, 1, ssh_argv(join(' ', "[ -f '$log_file' ] || { $after };",
-            "head -c 16777216 '$log_file'; s=\$?; rm -f $log_files; exit \$s")));
+            "head -c " . ($log_max + 1048576) . " '$log_file'; s=\$?; rm -f $log_files; exit \$s")));
     };
     if (!defined $code || $code != 0) {
         unlink $local;
@@ -588,7 +590,7 @@ sub fetch_log {
     my $text = do { local $/; <$f> } // '';
     close $f;
     unlink $local;
-    $log = Slog::run_log($text, $token, $program_pid, $ENV{QNX_MAC_RUN_LOG_NAME});
+    $log = Slog::run_log($text, $token, $program_pid, $ENV{QNX_MAC_RUN_LOG_NAME}, $log_max);
     $log = { entries => [], error => $log_install_error } if defined $log_install_error;
 }
 

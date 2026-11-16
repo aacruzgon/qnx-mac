@@ -238,12 +238,15 @@ sub entries_json {
 # What a run's script on QNX writes for run --log, between "<token> <part>" lines: before (the
 # buffer set files in /dev/shmem/slogger2 before the program started), pids (the processes running
 # then: what `ls /proc` lists), after (the buffer set files once it ended, before its process group
-# was killed), entries (what qnx-mac's reader, <reader> on QNX, prints of the files that appeared
-# meanwhile), stderr (what the reader said there), then "<token> end <the reader's status>", 127 when
+# was killed), "entries <lines> <bytes>" (what qnx-mac's reader, <reader> on QNX, printed of the files
+# that appeared meanwhile, and its first <max bytes>, then a newline: a cut may leave the last line
+# incomplete), stderr (what the reader said there), then "<token> end <the reader's status>", 127 when
 # it isn't there. A shell text for both run back ends: its files are <file prefix> and next to it.
-# Usage: Slog::run_capture_script(<token>, <file prefix>, <reader>) -> (before the program, after it)
+# Usage: Slog::run_capture_script(<token>, <file prefix>, <reader>, <max bytes>)
+#        -> (before the program, after it)
 sub run_capture_script {
-    my ($token, $prefix, $reader) = @_;
+    my ($token, $prefix, $reader, $max) = @_;
+    $max = 16777216 unless defined $max && $max =~ /\A[1-9][0-9]{0,11}\z/;
     my $before = qq{ls /dev/shmem/slogger2 >'$prefix.before' 2>/dev/null; ls /proc >'$prefix.pids' 2>/dev/null;};
     my $after = join(' ',
         q{n=; l=;},
@@ -254,11 +257,13 @@ sub run_capture_script {
         qq{echo '$token before'; cat '$prefix.before' 2>/dev/null;},
         qq{echo '$token pids'; cat '$prefix.pids' 2>/dev/null;},
         qq{echo '$token after'; ls /dev/shmem/slogger2 2>/dev/null;},
-        qq{echo '$token entries';},
-        qq{if [ -z "\$n" ]; then e=0; elif [ -x '$reader' ]; then '$reader' -b "\$n" -F "\$l" 2>'$prefix.err'; e=\$?; else e=127; fi;},
+        qq{: >'$prefix.entries'; if [ -z "\$n" ]; then e=0;},
+        qq{elif [ -x '$reader' ]; then '$reader' -b "\$n" -F "\$l" >'$prefix.entries' 2>'$prefix.err'; e=\$?; else e=127; fi;},
+        qq{echo "$token entries \$((\$(wc -l <'$prefix.entries'))) \$((\$(wc -c <'$prefix.entries')))";},
+        qq{head -c $max '$prefix.entries'; echo;},
         qq{echo '$token stderr'; cat '$prefix.err' 2>/dev/null;},
         qq{echo "$token end \$e";},
-        qq[} >'$prefix' 2>&1; rm -f '$prefix.before' '$prefix.pids' '$prefix.err';]);
+        qq[} >'$prefix' 2>&1; rm -f '$prefix.before' '$prefix.pids' '$prefix.entries' '$prefix.err';]);
     return ($before, $after);
 }
 
@@ -266,27 +271,31 @@ sub run_capture_script {
 # before it removed them.
 sub run_capture_files {
     my ($prefix) = @_;
-    return map { "'$prefix$_'" } '', '.before', '.pids', '.err';
+    return map { "'$prefix$_'" } '', '.before', '.pids', '.entries', '.err';
 }
 
 # Reads what run_capture_script wrote, and returns the run's log as
-# { entries => [...], error => text or undef }: the entries of buffer sets that appeared during the
-# run, of processes that weren't running when it started: the program (<pid>, whose name is <name>)
+# { entries => [...], error => text or undef, size_omitted => n, limit => <max bytes> }: the entries
+# of buffer sets that appeared during the run, of processes that weren't running when it started: the program (<pid>, whose name is <name>)
 # and every process started meanwhile, its children whether they still run (in its process group or
 # a session of their own: a daemon), or have exited. A process that was already running, such as
 # io-sock, isn't the run's, even with a new buffer set; in a VM where other runs start programs at
-# the same time, theirs are counted too: QNX keeps no record of an exited process's parent.
-# Usage: Slog::run_log(<text>, <token>, <pid>, <name>)
+# the same time, theirs are counted too: QNX keeps no record of an exited process's parent. When the
+# reader printed more than the capture's <max bytes>, the complete entries within them are kept, and
+# size_omitted counts the packets left out.
+# Usage: Slog::run_log(<text>, <token>, <pid>, <name>, <max bytes>)
 sub run_log {
-    my ($text, $token, $pid, $name) = @_;
+    my ($text, $token, $pid, $name, $max) = @_;
     my %part;
     my $current;
     my $status;
-    for my $line (split /\n/, $text // '') {
+    my ($lines, $bytes) = (0, 0);
+    for my $line (split /\n/, $text // '', -1) {
         if (index($line, "$token ") == 0) {
             my $rest = substr($line, length("$token "));
             if ($rest =~ /\Aend (\d+)/) { $status = $1; $current = undef; next }
-            if ($rest =~ /\A(before|pids|after|entries|stderr)\z/) { $current = $1; $part{$1} = ''; next }
+            if ($rest =~ /\A(before|pids|after|stderr)\z/) { $current = $1; $part{$1} = ''; next }
+            if ($rest =~ /\Aentries (\d+) (\d+)\z/) { ($lines, $bytes) = ($1, $2); $current = 'entries'; $part{entries} = ''; next }
         }
         $part{$current} .= "$line\n" if defined $current;
     }
@@ -302,14 +311,21 @@ sub run_log {
     my %before = map { $_ => 1 } grep { $_ ne '' } split /\n/, $part{before} // '';
     my %new = map { $_ => 1 } grep { $_ ne '' && !$before{$_} } split /\n/, $part{after} // '';
     my %running = map { $_ => 1 } grep { /\A\d+\z/ } split /\n/, $part{pids} // '';
-    my ($entries) = parse_text($part{entries} // '');
+    # The entries' text ends with the newline the script added after it. Cut short, its last line is
+    # incomplete, unless the cut fell at a line's end.
+    my $head = $part{entries} // '';
+    $head =~ s/\n\z//;
+    my $cut = length($head) < $bytes;
+    $head =~ s/[^\n]*\z// if $cut;
+    my $complete = () = $head =~ /\n/g;
+    my ($entries) = parse_text($head);
     my @kept;
     for my $e (@$entries) {
         next unless $new{ $e->{file} } && !$running{ $e->{pid} };
         $e->{process} = $name if defined $pid && $e->{pid} == $pid;
         push @kept, $e;
     }
-    return { entries => \@kept, error => undef };
+    return { entries => \@kept, error => undef, size_omitted => $cut ? $lines - $complete : 0, limit => $max };
 }
 
 # Text for run --log, after the run's result: the entries, or that there were none.
@@ -327,16 +343,32 @@ sub run_log_text {
             @shown == 1 ? 'y' : 'ies');
         $text .= entry_text($_) for @shown;
     }
+    $text .= cut_text($log) if $log->{size_omitted};
     return $text;
 }
 
+# What a cut capture lost: the reader printed more than a run brings back.
+sub cut_text {
+    my ($log) = @_;
+    my $n = $log->{size_omitted};
+    my $limit = defined $log->{limit} ? sprintf(' (%s)', size_text($log->{limit})) : '';
+    return sprintf("qnx-mac: --log: the system log's entries passed what a run brings back%s: %d more entr%s left out\n",
+        $limit, $n, $n == 1 ? 'y was' : 'ies were');
+}
+
+sub size_text {
+    my ($bytes) = @_;
+    return $bytes % 1048576 == 0 ? ($bytes / 1048576) . ' MB' : $bytes % 1024 == 0 ? ($bytes / 1024) . ' KB' : "$bytes bytes";
+}
+
 # run --json's "log" for a run's log: the newest entries whose messages fit in <max bytes> (run
-# --max-output), and how many were left out.
+# --max-output), how many were left out, and size_omitted: how many the capture's own limit left out.
 sub run_log_json {
     my ($log, $max_bytes) = @_;
     return 'null' unless $log;
     my ($shown, $omitted) = select_last($log->{entries}, undef, $max_bytes);
-    return entries_json(shown => $shown, matched => scalar @{ $log->{entries} }, omitted => $omitted, error => $log->{error});
+    return entries_json(shown => $shown, matched => scalar @{ $log->{entries} }, omitted => $omitted,
+        extra => ['size_omitted' => $log->{size_omitted} // 0], error => $log->{error});
 }
 
 1;

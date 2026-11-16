@@ -21,7 +21,8 @@
       ],
       "error" : null,
       "matched" : 1,
-      "omitted" : 0
+      "omitted" : 0,
+      "size_omitted" : 0
    },
    "memcheck" : null,
    "ok" : true,

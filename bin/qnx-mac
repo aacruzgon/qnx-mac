@@ -71,7 +71,9 @@ Usage:
                                    process started during the run, daemons too) wrote to QNX's
                                    system log (slog2) during the run, after the exit status
                                    (--json's log: entries as qnx-mac log gives them, matched,
-                                   omitted, error; with --max-output, the newest that fit). In both
+                                   omitted, size_omitted, error; with --max-output, the newest that
+                                   fit). At most 1 MB of them in a one-shot run, 16 MB in the
+                                   persistent VM: the first whole entries, the rest counted. In both
                                    kinds of run; a missing log never changes the exit status
   qnx-mac trace [options] <program> [args...]
                                    Run the program in the persistent VM while QNX's tracelogger
@@ -1179,9 +1181,11 @@ memcheck_setup() {
     "QNX_MAC_UBSAN=${RUNTIME_UBSAN:-}")
 }
 
-# The largest run --log capture a one-shot run carries back over the console: qnx-mac's reader's text
-# of its program's entries, before gzip.
+# The most of qnx-mac's reader's text of a run's entries that run --log brings back: over the console
+# in a one-shot run (1 MB, before gzip), over SSH in the persistent VM (16 MB). Beyond it, the
+# complete entries within it are kept, and the rest counted.
 LOG_CONSOLE_MAX=1048576
+LOG_SSH_MAX=16777216
 
 # qnx-mac's reader of QNX's system log, which prints each packet of the log on a line of its own
 # (share/qnx-mac/qnx/qnx-mac-slog.c; slog2info's text can't tell a message's further lines from
@@ -1226,6 +1230,7 @@ slog_reader() {
 # when the reader couldn't be built (the run goes on, and its log says so). Builds the reader
 # (slog_reader). Reads log and program from the caller.
 # Usage: log_setup <file on QNX> <token> <reader on QNX, with SLOG_READER_KEY for its directory's>
+#        <most bytes of entries>
 log_setup() {
   LOG_HELPER_ENV=("QNX_MAC_RUN_LOG=")
   LOG_BEFORE="" LOG_AFTER=""
@@ -1235,23 +1240,24 @@ log_setup() {
     return 0
   fi
   local reader="${3//<key>/$SLOG_READER_KEY}"
-  LOG_BEFORE="$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print +(Slog::run_capture_script(@ARGV))[0]' "$2" "$1" "$reader")"
-  LOG_AFTER="$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print +(Slog::run_capture_script(@ARGV))[1]' "$2" "$1" "$reader")"
+  LOG_BEFORE="$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print +(Slog::run_capture_script(@ARGV))[0]' "$2" "$1" "$reader" "$4")"
+  LOG_AFTER="$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print +(Slog::run_capture_script(@ARGV))[1]' "$2" "$1" "$reader" "$4")"
   LOG_HELPER_ENV=("QNX_MAC_RUN_LOG=1" "QNX_MAC_RUN_LOG_NAME=$(basename "$program")" "QNX_MAC_RUN_LOG_FILE=$1"
-    "QNX_MAC_RUN_LOG_AFTER=$LOG_AFTER" "QNX_MAC_RUN_LOG_ERROR=")
+    "QNX_MAC_RUN_LOG_AFTER=$LOG_AFTER" "QNX_MAC_RUN_LOG_ERROR=" "QNX_MAC_RUN_LOG_MAX=$4")
 }
 
 # The part of a one-shot run's script that sends run --log's capture, which the script made once the
 # program had ended, over the console: gzipped and in base64, each line starting with a colon, between
-# "<token> log <program's pid> <bytes> <gzipped bytes>" and "<token> log-end", at most
-# LOG_CONSOLE_MAX bytes of it. Usage: oneshot_log_script <token> <file on QNX>
+# "<token> log <program's pid> <bytes> <gzipped bytes>" and "<token> log-end". The capture holds at
+# most LOG_CONSOLE_MAX bytes of entries; the script sends at most 256 KB more, for its lists of files
+# and processes. Usage: oneshot_log_script <token> <file on QNX>
 oneshot_log_script() {
   [[ "${log:-0}" == 1 && -n "$LOG_AFTER" ]] || return 0
   local token="$1" f="$2"
   cat <<EOS
 p=\$(cat /tmp/.qnx-mac-pid 2>/dev/null)
 n=\$((\$(wc -c <'$f' 2>/dev/null)))
-if head -c $LOG_CONSOLE_MAX '$f' | gzip -1 -c >'$f.gz'; then
+if head -c $((LOG_CONSOLE_MAX + 262144)) '$f' | gzip -1 -c >'$f.gz'; then
   echo "$token log \${p:-0} \$n \$((\$(wc -c <'$f.gz')))"
   base64 <'$f.gz' | sed 's/^/:/'
   echo "$token log-end"
@@ -1415,7 +1421,7 @@ run_program() {
   # it and its children wrote is captured in QNX's /tmp once it has ended, before its process group
   # is killed, and sent like a core.
   local log_file=/tmp/.qnx-mac-slog
-  log_setup "$log_file" "$token" "$ONESHOT_SLOG_READER"
+  log_setup "$log_file" "$token" "$ONESHOT_SLOG_READER" "$LOG_CONSOLE_MAX"
   [[ -z "$LOG_AFTER" ]] || cp "$SLOG_READER" "$vm/payload/.qnx-mac-slog"
   # The program is started through a shell that records its process id, which names its core file,
   # and then becomes the program: exec keeps the process id. By its full path, since an --env PATH
@@ -1740,7 +1746,7 @@ run_in_vm() {
   # it and its children wrote is captured next to the run's directory once it has ended, before its
   # process group is killed: within the run's own connection, since QNX keeps the buffers of only the
   # last 16 processes that ended. vm-run.pl copies it afterwards.
-  log_setup "$remote_dir.slog" "$token" "$VM_SLOG_DIR/<key>/qnx-mac-slog"
+  log_setup "$remote_dir.slog" "$token" "$VM_SLOG_DIR/<key>/qnx-mac-slog" "$LOG_SSH_MAX"
   # UBSan's runtime is kept in the VM, in a directory named after the libraries' checksum, so that the
   # 18 MB of libstdc++.so.6 is copied once, not on every run (vm-run.pl installs it).
   local libs_dir="" libs_env=()

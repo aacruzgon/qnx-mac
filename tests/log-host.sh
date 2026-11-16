@@ -443,34 +443,58 @@ check "wait: none came" "0 0 0" "$status $(query "$out" 'scalar(@e) . " $j->{new
 # still in the program's group (4002), a daemon it started, in a session of its own (4003), a set
 # that was there before (4004), and a process that was running before the run with a new set (4005).
 {
-  printf '%s\n' 'T before' console.16387 other.4004 'T pids' 1 16387 4004 4005 self 'T after' console.16387 other.4004 \
-    prog.4000 prog_child.4001 grandchild.4002 daemon.4003 iosock.4005..0 'T entries'
   packet 1794774477974 4000 1 100 2 0 prog.4000 main '' 'the program'
   packet 1794774477975 4001 1 7 3 0 prog_child.4001 main '' 'an exited child'
   packet 1794774477976 4002 1 0 5 0 grandchild.4002 main grandchild 'in the group'
   packet 1794774477977 4003 1 0 5 0 daemon.4003 main daemon 'a daemon'
   packet 1794774477978 4004 1 0 5 0 other.4004 main other 'from before'
   packet 1794774477979 4005 1 0 5 0 iosock.4005..0 main io-sock 'running before the run'
-  printf '%s\n' 'T stderr' 'T end 0'
+} > "$tmp/capture-entries"
+{
+  printf '%s\n' 'T before' console.16387 other.4004 'T pids' 1 16387 4004 4005 self 'T after' console.16387 other.4004 \
+    prog.4000 prog_child.4001 grandchild.4002 daemon.4003 iosock.4005..0
+  echo "T entries $(wc -l < "$tmp/capture-entries" | tr -d ' ') $(wc -c < "$tmp/capture-entries" | tr -d ' ')"
+  cat "$tmp/capture-entries"
+  printf '\n%s\n' 'T stderr' 'T end 0'
 } > "$tmp/capture"
 check "run --log: the program, its children and a daemon it started, named while they run" \
   "prog:the program,null:an exited child,grandchild:in the group,daemon:a daemon" \
   "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'local $/; open(my $f, "<", shift) or die; my $l = Slog::run_log(<$f>, "T", 4000, "prog");
     print join(",", map { ($_->{process} // "null") . ":$_->{message}" } @{$l->{entries}})' "$tmp/capture")"
+# The reader printed more than the run brings back: the complete entries within the limit are kept,
+# and the rest counted, whether the cut falls inside a line, at its end, or not at all.
+for p in 1 2 3; do packet "179477447797$p" 4000 1 "$p" 5 0 prog.4000 main '' "entry $p"; done > "$tmp/three"
+three_bytes="$(wc -c < "$tmp/three" | tr -d ' ')"
+two_bytes="$(head -2 "$tmp/three" | wc -c | tr -d ' ')"
+cut_log() {  # Usage: cut_log <bytes of the reader's text that came>: prints matched, size_omitted, the last message
+  { printf '%s\n' 'T before' 'T pids' 'T after' prog.4000; echo "T entries 3 $three_bytes"; head -c "$1" "$tmp/three"; echo
+    printf '%s\n' 'T stderr' 'T end 0'; } > "$tmp/cut"
+  perl -I"$root/libexec/qnx-mac" -MSlog -e 'local $/; open(my $f, "<", shift) or die; my $l = Slog::run_log(<$f>, "T", 4000, "prog", 4096);
+    print scalar(@{$l->{entries}}), " $l->{size_omitted} ", ($l->{entries}[-1] // {})->{message} // "none", " ", $l->{error} // "null"' "$tmp/cut"
+}
+check "run --log, cut inside a line: the complete entries, the rest counted" "2 1 entry 2 null" "$(cut_log $((two_bytes + 20)))"
+check "run --log, cut inside a line's data: not taken for a shorter entry" "2 1 entry 2 null" "$(cut_log $((three_bytes - 4)))"
+check "run --log, cut at a line's end" "2 1 entry 2 null" "$(cut_log "$two_bytes")"
+check "run --log, not cut" "3 0 entry 3 null" "$(cut_log "$three_bytes")"
+check "run --log, cut: the text says so" \
+  "qnx-mac: --log: the system log's entries passed what a run brings back (1 MB): 1 more entry was left out" \
+  "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print Slog::run_log_text({ entries => [], size_omitted => 1, limit => 1048576 })' | tail -1)"
+check "run --log, cut: JSON's size_omitted" '{"entries":[],"matched":0,"omitted":0,"size_omitted":7,"error":null}' \
+  "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print Slog::run_log_json({ entries => [], size_omitted => 7 }, 300)')"
 check "run --log: a capture cut short" "the run's log wasn't read: the script that reads it on QNX didn't finish" \
   "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print Slog::run_log("T before\n", "T", 1, "p")->{error}')"
 check "run --log: no reader on QNX" "qnx-mac's reader of the system log (qnx-mac-slog) isn't on QNX, so the log can't be read" \
   "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print Slog::run_log("T before\nT end 127\n", "T", 1, "p")->{error}')"
 check "run --log: the reader failed" "qnx-mac's reader of the system log failed: can't read the system log: Bad" \
   "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print Slog::run_log("T entries\nT stderr\nqnx-mac-slog: can'"'"'t read the system log: Bad\nT end 1\n", "T", 1, "p")->{error}')"
-check "run --log: JSON with --max-output" '{"entries":[],"matched":0,"omitted":0,"error":null}' \
+check "run --log: JSON with --max-output" '{"entries":[],"matched":0,"omitted":0,"size_omitted":0,"error":null}' \
   "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print Slog::run_log_json({ entries => [] }, 300)')"
 check "run --log: null without it" null "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print Slog::run_log_json(undef)')"
 # The capture script, run here with bash against a fake /dev/shmem/slogger2 and /proc, and the fake
 # reader.
 mkdir -p "$tmp/shmem/slogger2" "$tmp/proc/1" "$tmp/proc/16387"
 touch "$tmp/shmem/slogger2/console.16387" "$tmp/shmem/slogger2/logprobe.1"
-capture_parts="$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print join("\n#AFTER\n", Slog::run_capture_script("T", $ARGV[0], $ARGV[1]))' \
+capture_parts="$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print join("\n#AFTER\n", Slog::run_capture_script("T", $ARGV[0], $ARGV[1], $ARGV[2]))' \
   "$tmp/run.slog" "$tmp/reader")"
 capture_before="${capture_parts%%$'\n'#AFTER$'\n'*}"
 capture_after="${capture_parts#*$'\n'#AFTER$'\n'}"
@@ -489,8 +513,25 @@ check "capture: the program's entries, not an older set's of the same name" "16 
   "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'local $/; open(my $f, "<", shift) or die; my $l = Slog::run_log(<$f>, "T", 2850833, "log-probe");
     print scalar(@{$l->{entries}}), " ", $l->{error} // "null"' "$tmp/run.slog")"
 check "capture: its working files removed" "run.slog" "$(cd "$tmp" && ls run.slog*)"
+# The same with a limit of 2,000 bytes, which the probe's sets pass: cut there, at a whole entry.
+rm -f "$tmp/shmem/slogger2/"*.2850833* "$tmp/shmem/slogger2/"*.2854939
+capture_parts="$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print join("\n#AFTER\n", Slog::run_capture_script("T", $ARGV[0], $ARGV[1], 2000))' \
+  "$tmp/run.slog" "$tmp/reader")"
+capture_before="${capture_parts%%$'\n'#AFTER$'\n'*}"
+capture_after="${capture_parts#*$'\n'#AFTER$'\n'}"
+capture_before="${capture_before//\/dev\/shmem/$tmp/shmem}"
+capture_before="${capture_before//\/proc/$tmp/proc}"
+capture_after="${capture_after//\/dev\/shmem/$tmp/shmem}"
+/bin/bash -c "$capture_before"
+touch "$tmp/shmem/slogger2/logprobe.2850833" "$tmp/shmem/slogger2/logprobe_child.2854939" "$tmp/shmem/slogger2/log_probe.2850833"
+/bin/bash -c "$capture_after"
+check "capture: cut at its limit, whole entries kept and the rest counted" "yes no partial" \
+  "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'local $/; open(my $f, "<", shift) or die; my $l = Slog::run_log(<$f>, "T", 2850833, "log-probe", 2000);
+    my $n = @{$l->{entries}}; print $n > 0 && $l->{size_omitted} > 0 && $n + $l->{size_omitted} == 16 ? "yes" : "no: $n + $l->{size_omitted}",
+    " ", (grep { $_->{code} == 203 && length $_->{message} < 501 } @{$l->{entries}}) ? "partial" : "no partial"' "$tmp/run.slog")"
+check "capture: cut, its working files removed" "run.slog" "$(cd "$tmp" && ls run.slog*)"
 check "capture: the processes running before, listed" "1 16387" "$(sed -n '/^T pids$/,/^T after$/p' "$tmp/run.slog" | grep -E '^[0-9]+$' | paste -sd' ' -)"
-check "capture: the files a run that ended early removes" "'P' 'P.before' 'P.pids' 'P.err'" \
+check "capture: the files a run that ended early removes" "'P' 'P.before' 'P.pids' 'P.entries' 'P.err'" \
   "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print join(" ", Slog::run_capture_files("P"))')"
 
 if [[ $failures -gt 0 ]]; then
