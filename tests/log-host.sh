@@ -482,6 +482,21 @@ wait "$follower"
 check "wait: slogger2 restarted: exit 1, says so" "1 false slogger2 restarted, so the wait ended: the system log it held is gone; qnx-mac log reads the new one" \
   "$? $(query "$out" 'b($j->{ok}) . " $j->{error}"')"
 follower=""
+# The VM's shutdown may stop the live reader before the connection closes: the remote side's end
+# line comes, and it is still the VM that stopped. A reader that stops by itself says so.
+for case in vm:"the persistent VM stopped (qnx-mac vm stop, or its QEMU ended), so the follow ended" \
+  reader:"qnx-mac's reader of the system log stopped (status 143), so the follow ended"; do
+  rm -f "$tmp/live" "$tmp/reader-w.pid"
+  printf '%s\n' state=running "pid=$$" > "$tmp/state"
+  QNX_MAC_LOG_STATE_FILE="$tmp/state" QNX_MAC_LOG_QEMU_PID=$$ perl "$helper" --follow >"$out" 2>"$err" &
+  follower=$!
+  wait_for "$tmp/reader-w.pid" .
+  [[ "${case%%:*}" != vm ]] || printf '%s\n' state=stopping "pid=$$" > "$tmp/state"
+  kill "$(cat "$tmp/reader-w.pid")"
+  wait "$follower"
+  check "follow, the live reader stopped (${case%%:*}): ends with 1, says why" "1 qnx-mac: ${case#*:}" "$? $(tail -1 "$err")"
+done
+follower=""
 # A wait that loses its connection says so too, and gives no result as if it had run its course.
 rm -f "$tmp/live" "$tmp/reader-w.pid"
 perl "$helper" --json --wait 30 >"$out" 2>"$err" &

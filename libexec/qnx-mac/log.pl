@@ -403,28 +403,27 @@ if ($slogger2_gone && !$interrupted) {
     fail("slogger2 restarted, so the $what ended: the system log it held is gone; qnx-mac log reads the new one");
 }
 
-# A follow or wait whose connection ended before the remote side said it had: the VM stopped, or the
-# connection was lost (ssh killed, the network between them gone).
-if ($section eq 'live' && !defined $end_status && !$interrupted) {
+# A follow or wait whose live part ended though nothing asked it to: the VM stopped (its shutdown
+# may stop the reader before the connection closes), the connection was lost (ssh killed, the network
+# between them gone), or the reader stopped.
+if (($section eq 'live' || $section eq 'done') && ($live_status // 1) == 0 && !$interrupted && !defined $closing) {
     my $what = defined $wait ? 'wait' : 'follow';
     if (!defined $wait) {
         print_old();
         print STDERR "qnx-mac: $_\n" for @warnings;
     }
     fail("the persistent VM stopped (qnx-mac vm stop, or its QEMU ended), so the $what ended") if vm_gone();
-    fail("lost the connection to the VM, so the $what ended" . ($err_last ne '' ? ": $err_last" : " ($ssh_ended)"));
+    fail("lost the connection to the VM, so the $what ended" . ($err_last ne '' ? ": $err_last" : " ($ssh_ended)"))
+        unless defined $end_status;
+    (my $said = $err_last) =~ s/\Aqnx-mac-slog: //;
+    fail("qnx-mac's reader of the system log stopped" . ($said ne '' ? ": $said" : " (status $end_status)") . ", so the $what ended");
 }
 
 if ($live && !defined $wait) {
-    # A --follow that ended by itself: the live reader stopped.
+    # A --follow that Ctrl-C (or SIGTERM, SIGHUP) ended.
     print_old();
     print STDERR "qnx-mac: $_\n" for @warnings;
-    if (!$interrupted) {
-        (my $said = $err_last) =~ s/\Aqnx-mac-slog: //;
-        fail("qnx-mac's reader of the system log stopped" . ($said ne '' ? ": $said" : " (status " . ($end_status // '?') . ")")
-            . ", so new entries can't be followed");
-    }
-    exit $signal_status{$interrupted};
+    exit $signal_status{$interrupted // 'INT'};
 }
 
 my ($shown, $omitted);
