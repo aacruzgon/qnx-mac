@@ -440,20 +440,21 @@ check "wait: none came" "0 0 0" "$status $(query "$out" 'scalar(@e) . " $j->{new
 # ---------------------------------------------------------------------------------------- run --log
 
 # A capture as run --log's script writes it: the program (4000), a child that exited (4001), a child
-# still in the program's group (4002), another process that started meanwhile and still runs (4003),
-# and a set that was there before (4004).
+# still in the program's group (4002), a daemon it started, in a session of its own (4003), a set
+# that was there before (4004), and a process that was running before the run with a new set (4005).
 {
-  printf '%s\n' 'T before' console.16387 other.4004 'T after' console.16387 other.4004 prog.4000 prog_child.4001 \
-    grandchild.4002 unrelated.4003 'T ps' '     pid  group name' '   16387  16387 proc/boot/slogger2' \
-    '    4002   4000 tmp/qnx-mac-1/grandchild' '    4003   4003 system/bin/unrelated' 'T entries'
+  printf '%s\n' 'T before' console.16387 other.4004 'T pids' 1 16387 4004 4005 self 'T after' console.16387 other.4004 \
+    prog.4000 prog_child.4001 grandchild.4002 daemon.4003 iosock.4005..0 'T entries'
   packet 1794774477974 4000 1 100 2 0 prog.4000 main '' 'the program'
   packet 1794774477975 4001 1 7 3 0 prog_child.4001 main '' 'an exited child'
   packet 1794774477976 4002 1 0 5 0 grandchild.4002 main grandchild 'in the group'
-  packet 1794774477977 4003 1 0 5 0 unrelated.4003 main unrelated "not the program's"
+  packet 1794774477977 4003 1 0 5 0 daemon.4003 main daemon 'a daemon'
   packet 1794774477978 4004 1 0 5 0 other.4004 main other 'from before'
+  packet 1794774477979 4005 1 0 5 0 iosock.4005..0 main io-sock 'running before the run'
   printf '%s\n' 'T stderr' 'T end 0'
 } > "$tmp/capture"
-check "run --log: the program, its exited child and its group, named" "prog:the program,null:an exited child,grandchild:in the group" \
+check "run --log: the program, its children and a daemon it started, named while they run" \
+  "prog:the program,null:an exited child,grandchild:in the group,daemon:a daemon" \
   "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'local $/; open(my $f, "<", shift) or die; my $l = Slog::run_log(<$f>, "T", 4000, "prog");
     print join(",", map { ($_->{process} // "null") . ":$_->{message}" } @{$l->{entries}})' "$tmp/capture")"
 check "run --log: a capture cut short" "the run's log wasn't read: the script that reads it on QNX didn't finish" \
@@ -465,23 +466,22 @@ check "run --log: the reader failed" "qnx-mac's reader of the system log failed:
 check "run --log: JSON with --max-output" '{"entries":[],"matched":0,"omitted":0,"error":null}' \
   "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print Slog::run_log_json({ entries => [] }, 300)')"
 check "run --log: null without it" null "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print Slog::run_log_json(undef)')"
-# The capture script, run here with bash against a fake /dev/shmem/slogger2 and pidin, and the fake
+# The capture script, run here with bash against a fake /dev/shmem/slogger2 and /proc, and the fake
 # reader.
-mkdir -p "$tmp/shmem/slogger2" "$tmp/qnx"
-printf '#!/bin/bash\necho "     pid  group name"\n' > "$tmp/qnx/pidin"
-chmod +x "$tmp/qnx/pidin"
+mkdir -p "$tmp/shmem/slogger2" "$tmp/proc/1" "$tmp/proc/16387"
 touch "$tmp/shmem/slogger2/console.16387" "$tmp/shmem/slogger2/logprobe.1"
 capture_parts="$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print join("\n#AFTER\n", Slog::run_capture_script("T", $ARGV[0], $ARGV[1]))' \
   "$tmp/run.slog" "$tmp/reader")"
 capture_before="${capture_parts%%$'\n'#AFTER$'\n'*}"
 capture_after="${capture_parts#*$'\n'#AFTER$'\n'}"
 capture_before="${capture_before//\/dev\/shmem/$tmp/shmem}"
+capture_before="${capture_before//\/proc/$tmp/proc}"
 capture_after="${capture_after//\/dev\/shmem/$tmp/shmem}"
-PATH="$tmp/qnx:$PATH" /bin/bash -c "$capture_before"
+/bin/bash -c "$capture_before"
 touch "$tmp/shmem/slogger2/logprobe.2850833" "$tmp/shmem/slogger2/logprobe_child.2854939" "$tmp/shmem/slogger2/log_probe.2850833" \
   "$tmp/shmem/slogger2/logprobe.2850833..0" "$tmp/shmem/slogger2/a.5.2850833"
 : > "$tmp/reader-args"
-PATH="$tmp/qnx:$PATH" /bin/bash -c "$capture_after"
+/bin/bash -c "$capture_after"
 check "capture: the reader asked for the new sets (a name with dots too) and files, once each" \
   "-F a.5.2850833,log_probe.2850833,logprobe.2850833,logprobe.2850833..0,logprobe_child.2854939 -b a.5,log_probe,logprobe,logprobe_child" \
   "$(perl -ne 'my %a = /(-[bF]) (\S+)/g; print join(" ", map { "$_ " . join(",", sort split /,/, $a{$_}) } sort keys %a)' "$tmp/reader-args")"
@@ -489,7 +489,8 @@ check "capture: the program's entries, not an older set's of the same name" "16 
   "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'local $/; open(my $f, "<", shift) or die; my $l = Slog::run_log(<$f>, "T", 2850833, "log-probe");
     print scalar(@{$l->{entries}}), " ", $l->{error} // "null"' "$tmp/run.slog")"
 check "capture: its working files removed" "run.slog" "$(cd "$tmp" && ls run.slog*)"
-check "capture: the files a run that ended early removes" "'P' 'P.before' 'P.ps' 'P.err'" \
+check "capture: the processes running before, listed" "1 16387" "$(sed -n '/^T pids$/,/^T after$/p' "$tmp/run.slog" | grep -E '^[0-9]+$' | paste -sd' ' -)"
+check "capture: the files a run that ended early removes" "'P' 'P.before' 'P.pids' 'P.err'" \
   "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print join(" ", Slog::run_capture_files("P"))')"
 
 if [[ $failures -gt 0 ]]; then

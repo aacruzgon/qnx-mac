@@ -90,7 +90,7 @@ minute later, after a few `vm shell` calls.]
   uses them.
 
 `pidin -F '%a %n'` gives each running process's id and path [tested], as `/proc/<pid>/exefile`
-does [tested: the same names for every process in the VM]; `%P` its process group. An exited
+does [tested: the same names for every process in the VM]. An exited
 process has no name anywhere; its buffer set's name is often the program's.
 
 **libslog2parse** is QNX's library for reading the log, which `slog2info` uses [tested: `pidin mem`
@@ -206,14 +206,23 @@ qnx-mac log [--program <name>]... [--buffer-set <name>]... [--pid <pid>]... [--s
 `run --log` adds what the program **and its children** wrote to the system log during the run, after
 it ends, to the text output (on standard error, after the exit status) and to `--json` as `log`.
 
-Which entries [tested]: the run's script lists the buffer set files before the program starts, and
-once it has ended (before its process group is killed) lists them again, runs `pidin -F '%a %P
-%n'`, and has the reader print the new sets' packets (`-b` their names, `-F` the new files). The
-entries kept are those of **sets that appeared during the run** whose process is the
-program, or was in its process group at its end, or **had already exited** (its children). A set of a
-process still running elsewhere is left out. In a persistent VM where other runs start programs at the
-same time, a program of theirs that logged and exited during this run is counted too: QNX keeps no
-record of an exited process's parent.
+Which entries [tested]: the run's script lists the buffer set files and the running processes (`ls
+/proc`) before the program starts, and once it has ended (before its process group is killed) lists
+the files again and has the reader print the new ones' packets (`-b` their names, `-F` the files).
+The entries kept are those of **sets that appeared during the run** of **processes that weren't
+running when it started**: the program, and its children, whether they had exited, still ran in its
+process group, or had left it as daemons do (`setsid()`, `procmgr_daemon()`, which resource managers
+call), named by the reader while they run. A process that was running before, such as `io-sock`
+registering a new set, is left out. In a persistent VM where other runs start programs at the same
+time, a program of theirs that logged during this run is counted too: QNX keeps no record of an
+exited process's parent, so "started during the run" is the closest test there is.
+
+Both back ends run the program in a **process group of its own** (`set -m`), capture once it has
+ended, then kill the group, so a one-shot run and a persistent VM give the same entries and the same
+names [tested: `tests/target-tests.sh` runs `log-probe --daemon` in either; `vm-tests.sh` in the
+persistent VM]. Before, a one-shot run left the program in the boot script's group: a child still
+running was left out, and one that held standard output open was captured only after it exited,
+unnamed.
 
 **When**: in the persistent VM the capture is made **by the run's own script**, in its SSH session,
 and copied back afterwards like librcheck's events: a capture made after the run, from another
@@ -295,7 +304,9 @@ reader failed or couldn't be built); a missing log never changes the run's exit 
 5. **`--wait`** was added for scripts and the MCP tool: a bounded wait that ends soon after new
    entries come.
 6. **`--follow --json`** prints one entry object per line (JSON Lines) instead of one result.
-7. **`run --log`'s children** include any process that logged and exited during the run (see above).
+7. **`run --log`'s children** are every process that started during the run and logged: exited,
+   still in the program's process group, or a daemon in a session of its own (see above). In a
+   persistent VM, another run's processes started meanwhile count too.
 8. **Text output's time** is the Mac's local time; JSON's is UTC (ISO 8601) and `epoch_ms`.
 
 ## Limits and what isn't verified

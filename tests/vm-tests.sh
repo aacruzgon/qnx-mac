@@ -396,6 +396,13 @@ check "run --log: every entry is the run's" "16 0 null" \
 # shellcheck disable=SC2016
 check "run --log: the program named, the child by its set" "log-probe logprobe_child" \
   "$(log_query '$e[0]{process} . " " . join(",", map { $_->{buffer_set} } grep { !defined $_->{process} } @e)')"
+# Children that leave the program's process group as daemons do (setsid(), procmgr_daemon()) and
+# still run at its end: theirs too, named.
+tag="V$$g"
+"$qnx_mac" run --json --no-core --log "$log_probe" --daemon "$tag" >"$log_json"
+# shellcheck disable=SC2016
+check "run --log: daemons it started, named while they run" "log-probe:logprobe_daemon:setsid log-probe:logprobe_pmdaemon:procmgr_daemon" \
+  "$(log_query 'join " ", map { ($_->{process} // "null") . ":$_->{buffer_set}:" . ($_->{message} =~ /: (\w+), pid/)[0] } grep { index($_->{message}, "daemon '"$tag"'") == 0 } @e')"
 "$qnx_mac" run --no-core --log "$log_probe" "V$$e" >/dev/null 2>"$out/vm-tests-log.err"
 check "run --log, text: the entries after the status" 1 "$(grep -c '^qnx-mac: 16 system log entries from the program and its children (slog2):$' "$out/vm-tests-log.err")"
 check "run --log: nothing left in QNX's /tmp" "" "$(deploy_dirs)"

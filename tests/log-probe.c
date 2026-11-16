@@ -3,18 +3,23 @@
  * characters, a byte that isn't UTF-8, a long message, a line through syslog(), and a child process
  * with a buffer set of its own. Each message carries a tag given on the command line, so that a test finds its own entries.
  *
- * Usage: log-probe [--sleep <seconds>] [--exit <status>] [--no-child] <tag>
+ * Usage: log-probe [--sleep <seconds>] [--exit <status>] [--no-child] [--daemon] <tag>
  *        log-probe --forge <pid> <tag>
  * With --sleep, it waits that long before writing, so that a test can start qnx-mac log --follow
- * first. With --forge, it writes only messages that try to pass for other entries, as a program
+ * first. With --daemon, two more children leave its process group as daemons do, one with setsid()
+ * (buffer set logprobe_daemon), one with procmgr_daemon() (logprobe_pmdaemon), each with its standard
+ * streams on /dev/null, and each logs and then runs 3 seconds more, so that it is still running when
+ * the probe has ended. With --forge, it writes only messages that try to pass for other entries, as a program
  * could, in a buffer set of its own, logforge: a line in slog2info's columns for init (pid 1); several
  * such lines with empty lines and a trailing newline; a buffer whose name imitates the columns; and a
  * line naming the process <pid>'s set, its buffer, its pid and the current time, as a forger who
  * looked them up would. qnx-mac must show each as one entry of log-probe's. */
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/procmgr.h>
 #include <sys/slog2.h>
 #include <sys/wait.h>
 #include <syslog.h>
@@ -77,8 +82,32 @@ static int forge(const char *pid_text, const char *tag) {
   return 0;
 }
 
+/* A child that leaves the probe's process group (setsid(), or procmgr_daemon() as a resource
+ * manager does), logs, and runs 3 seconds more. */
+static void daemon_child(const char *tag, int with_procmgr) {
+  pid_t pid = fork();
+  if (pid != 0) {
+    /* procmgr_daemon() lets the parent's wait return, as if the child had exited. */
+    if (pid > 0 && with_procmgr) waitpid(pid, NULL, 0);
+    return;
+  }
+  /* Its standard streams go to /dev/null, as a daemon's do, so that the run doesn't wait for it. */
+  if (with_procmgr) {
+    if (procmgr_daemon(0, PROCMGR_DAEMON_NOCHDIR) == -1) _exit(1);
+  } else {
+    if (setsid() == -1) _exit(1);
+    int null = open("/dev/null", O_RDWR);
+    if (null < 0 || dup2(null, 0) < 0 || dup2(null, 1) < 0 || dup2(null, 2) < 0) _exit(1);
+  }
+  slog2_buffer_t buffer[1];
+  if (register_set(with_procmgr ? "logprobe_pmdaemon" : "logprobe_daemon", buffer, 1) != 0) _exit(1);
+  slog2f(buffer[0], 8, SLOG2_ERROR, "daemon %s: %s, pid %d", tag, with_procmgr ? "procmgr_daemon" : "setsid", (int)getpid());
+  sleep(3);
+  _exit(0);
+}
+
 int main(int argc, char **argv) {
-  int sleep_seconds = 0, status = 0, with_child = 1;
+  int sleep_seconds = 0, status = 0, with_child = 1, daemons = 0;
   if (argc == 4 && strcmp(argv[1], "--forge") == 0) return forge(argv[2], argv[3]);
   while (argc > 2) {
     if (strcmp(argv[1], "--sleep") == 0 && argc > 3) {
@@ -90,12 +119,15 @@ int main(int argc, char **argv) {
     } else if (strcmp(argv[1], "--no-child") == 0) {
       with_child = 0;
       argv += 1, argc -= 1;
+    } else if (strcmp(argv[1], "--daemon") == 0) {
+      daemons = 1;
+      argv += 1, argc -= 1;
     } else {
       break;
     }
   }
   if (argc != 2) {
-    fprintf(stderr, "usage: log-probe [--sleep <seconds>] [--exit <status>] [--no-child] <tag>\n"
+    fprintf(stderr, "usage: log-probe [--sleep <seconds>] [--exit <status>] [--no-child] [--daemon] <tag>\n"
                     "       log-probe --forge <pid> <tag>\n");
     return 2;
   }
@@ -130,6 +162,10 @@ int main(int argc, char **argv) {
     pid_t pid = fork();
     if (pid == 0) _exit(child(tag));
     if (pid > 0) waitpid(pid, NULL, 0);
+  }
+  if (daemons) {
+    daemon_child(tag, 0);
+    daemon_child(tag, 1);
   }
   syslog(LOG_ERR, "%s syslog: through syslog()", tag);
   slog2f(buffers[0], 204, SLOG2_NOTICE, "%s done", tag);

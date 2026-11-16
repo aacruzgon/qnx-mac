@@ -78,16 +78,19 @@ fi
 # kind of run this is (tests/vm-tests.sh checks qnx-mac log itself in the persistent VM).
 "$root/bin/qnx-mac" build -std=gnu17 -O2 -Wall -Wextra "$root/tests/log-probe.c" -lslog2 -o "$out/log-probe" >/dev/null
 log_tag="T$$"
-"$root/bin/qnx-mac" run --json --no-core --log "$out/log-probe" "$log_tag" >"$out/log-probe.json" || true
+# With --daemon, two more children leave the program's process group (setsid(), procmgr_daemon())
+# and still run at its end: they count too, named, in both kinds of run.
+"$root/bin/qnx-mac" run --json --no-core --log "$out/log-probe" --daemon "$log_tag" >"$out/log-probe.json" || true
 # shellcheck disable=SC2016  # a Perl expression
 log_result="$(perl -MJSON::PP -e 'local $/; my $j = JSON::PP->new->utf8->decode(<STDIN>); my $l = $j->{log} or exit;
   my @mine = grep { index($_->{message}, $ARGV[0]) >= 0 } @{$l->{entries}};
   my @child = grep { $_->{buffer_set} eq "logprobe_child" } @mine;
-  print "$j->{exit_code} ", scalar(@mine), " ", scalar(@child), " ", $l->{error} // "null"' "$log_tag" < "$out/log-probe.json" 2>&1)"
-if [[ "$log_result" == "0 15 1 null" ]]; then
+  my @daemons = grep { $_->{buffer_set} =~ /\Alogprobe_(pm)?daemon\z/ && ($_->{process} // "") eq "log-probe" } @mine;
+  print "$j->{exit_code} ", scalar(@mine), " ", scalar(@child), " ", scalar(@daemons), " ", $l->{error} // "null"' "$log_tag" < "$out/log-probe.json" 2>&1)"
+if [[ "$log_result" == "0 17 1 2 null" ]]; then
   echo "target-tests: ok run --log ($(perl -MJSON::PP -e 'local $/; print JSON::PP->new->decode(<STDIN>)->{vm}' < "$out/log-probe.json"))"
 else
-  echo "target-tests: FAIL run --log: expected [0 15 1 null], got [$log_result]"
+  echo "target-tests: FAIL run --log: expected [0 17 1 2 null], got [$log_result]"
   failed+=("run-log")
 fi
 

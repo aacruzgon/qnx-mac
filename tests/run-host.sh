@@ -266,6 +266,8 @@ case "${FAKE_PROG:-exit:0}" in
       _ "$d" "$FAKE_DIR/slog-lines"
     echo "logged"
     [[ "${FAKE_PROG}" != slogsleep ]] || { echo "$$" > "$FAKE_DIR/fake-prog-pid"; sleep 120; } ;;
+  # A program that leaves a child running when it exits, still in its process group.
+  bgchild) sleep 30 & echo "$!" > "$FAKE_DIR/bgchild-pid"; echo started ;;
   libpath) printf '%s\n%s\n' "$PWD" "$LD_LIBRARY_PATH" ;;
   env) env ;;
   vars) printf '[%s]\n' "${E1-unset}" "${E2-unset}" "${E3-unset}" "${E4-unset}" "$LD_LIBRARY_PATH" ;;
@@ -587,6 +589,21 @@ FAKE_QEMU=script FAKE_PROG=slog FAKE_BASE64_DROP=1 run --json --log "$tmp/prog"
 check "one-shot --log, damaged on the console: the error, the program's status" \
   "0 the system log's entries arrived damaged over the console" "$status $(log_field '$l->{error}')"
 rm -rf "$tmp/shmem/slogger2" "$tmp/slog-lines"
+# The program runs in a process group of its own, killed once it has ended (after --log's capture),
+# as in the persistent VM: a child it left running is gone, in both forms of the script.
+for form in --json ""; do
+  rm -f "$tmp/bgchild-pid"
+  log_reset
+  # shellcheck disable=SC2086  # an empty form is no argument
+  FAKE_QEMU=script FAKE_PROG=bgchild run $form --log "$tmp/prog"
+  child="$(cat "$tmp/bgchild-pid" 2>/dev/null)"
+  check "one-shot${form:+ $form}: the program's child is stopped with its process group" "0 gone" \
+    "$status $([[ -n "$child" ]] && ! kill -0 "$child" 2>/dev/null && echo gone || echo "running ($child)")"
+  [[ -z "$child" ]] || kill "$child" 2>/dev/null
+  check "one-shot${form:+ $form}: the capture is made before the group is killed" yes \
+    "$(perl -0ne 'print m{wait \$p\n[^\n]*\n[^\n]*slogger2[^\n]*\nkill -KILL -- -\$p} ? "yes" : "no"' "$home/vm/payload/.qnx-mac-run")"
+done
+rm -rf "$tmp/shmem/slogger2" "$tmp/slog-lines"
 
 # A crash in a one-shot run: the run script (run here on the Mac) finds dumper's core of the program by
 # its process id and sends it over the console; the watcher decodes it into the core store, with a
@@ -711,7 +728,7 @@ snippets="$home/vm/image/local/snippets"
 check "the program goes in /system/qnx-mac" 1 "$(grep -c "^\[perms=755\] qnx-mac/prog=/tmp/qnx-mac-vm/payload/prog$" "$snippets/system_files.custom")"
 check "no arguments in the preprocessed snippet" "" "$(grep -e BIN_PATH -e define "$snippets/post_start.custom")"
 check "arguments reach the command line verbatim" "$(printf '[%s]\n' /system/qnx-mac/prog "${args[@]}")" \
-  "$(sed -n '/^exec <\/dev\/null/,/^)$/p' "$home/vm/payload/.qnx-mac-run" | sed -e '1d' -e '$d' -e "s|^exec /bin/sh -c '[^']*' sh |printf '[%s]\\\\n' |" | /bin/sh)"
+  "$(sed -n '/^exec <\/dev\/null/,/^) &$/p' "$home/vm/payload/.qnx-mac-run" | sed -e '1d' -e '$d' -e "s|^exec /bin/sh -c '[^']*' sh |printf '[%s]\\\\n' |" | /bin/sh)"
 # A library installed with --file is next to the program, where QNX's loader doesn't look.
 check "the install directory goes on the library path" /system/qnx-mac:/other \
   "$(LD_LIBRARY_PATH=/other /bin/sh -c "$(sed -n '2,3p' "$home/vm/payload/.qnx-mac-run"); printf %s \"\$LD_LIBRARY_PATH\"")"
@@ -843,7 +860,7 @@ FAKE_QEMU=script FAKE_PROG=rcheck:errors run --json --memcheck "$tmp/prog"
 check "one-shot --memcheck: the program's status" "0 true" "$status $(json_field ok)"
 check "one-shot --memcheck: librcheck's variables" "$oneshot_env" "$(rcheck_env)"
 check "one-shot --memcheck: the variables are set as the program starts, not for the shell" "0 1" \
-  "$(grep -c 'export.*LD_PRELOAD' "$home/vm/payload/.qnx-mac-run") $(grep -c "^( ( exec /bin/sh -c '.*' sh /system/bin/env 'LD_PRELOAD=librcheck.so' 'MALLOC_FILE=/tmp/.qnx-mac-memcheck.events' " "$home/vm/payload/.qnx-mac-run")"
+  "$(grep -c 'export.*LD_PRELOAD' "$home/vm/payload/.qnx-mac-run") $(grep -c "^( exec /bin/sh -c '.*' sh /system/bin/env 'LD_PRELOAD=librcheck.so' 'MALLOC_FILE=/tmp/.qnx-mac-memcheck.events' " "$home/vm/payload/.qnx-mac-run")"
 # shellcheck disable=SC2016  # a Perl expression
 check "one-shot --memcheck: the findings" "1 1 100 memset main report" \
   "$(mc '"$m->{error_count} $m->{leak_count} $m->{leaked_bytes} $m->{errors}[0]{function} $m->{errors}[0]{stack}[0]{function} $m->{mode}"')"
@@ -1489,7 +1506,7 @@ FAKE_PROG=slog run --json --log "$tmp/prog"
 check "persistent --log: the program's and its child's entries" "0 persistent prog:the program wrote this,null:and its child this" \
   "$status $(json_field vm) $(log_field 'map { ($_->{process} // "null") . ":$_->{message}" } @{$l->{entries}}')"
 # shellcheck disable=SC2016  # the remote command's own text
-check "persistent --log: captured in the run's own connection" 1 "$(grep -c 'ssh .*slogger2.*wait \$p; s=\$?; pidin -F' "$tmp/ssh-log")"
+check "persistent --log: captured in the run's own connection" 1 "$(grep -c 'ssh .*slogger2.*wait \$p; s=\$?; n=; l=; for f in' "$tmp/ssh-log")"
 check "persistent --log: the capture's files are gone from QNX" "" "$(cd "$tmp/remote" && ls -d -- *.slog* 2>/dev/null)"
 log_reset
 FAKE_PROG=slog run --json --log --max-output 256 "$tmp/prog"

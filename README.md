@@ -1048,11 +1048,14 @@ qnx-mac: 1 system log entry from the program and its children (slog2):
 2026-11-15 15:40:02.118 resmgr[602117] resmgr/slog ERROR <11>Nov 15 20:40:02 resmgr: resmgr_attach: Permission denied
 ```
 
-The run's script notes slogger2's buffer sets before the program starts and reads the new ones once
-it ends, so the entries are those of the program, of processes still in its process group, and of
-processes that had already exited (its children). In a persistent VM where other runs start
-programs at the same time, one of theirs that logged and exited meanwhile counts too: QNX keeps no
-record of an exited process's parent.
+The run's script notes slogger2's buffer sets and the running processes before the program starts,
+and reads the new sets once it ends, before its process group is killed, so the entries are those
+of the program and of every process that started during the run: its children, whether they have
+exited, still run in its process group, or became daemons (`setsid()`, `procmgr_daemon()`), named
+while they run. A process that was already running, such as `io-sock`, isn't counted, even with a
+new buffer set. In a persistent VM where other runs start programs at the same time, one of theirs
+that logged meanwhile counts too: QNX keeps no record of an exited process's parent. A one-shot run
+and a persistent VM give the same entries.
 
 **How long QNX keeps it.** slog2 lives in RAM. A running process's buffers are rings that keep its
 latest entries; an exited process's stay until 16 more processes that logged have exited, then go.
@@ -1187,8 +1190,9 @@ network gives the Mac, refuses every connection (it would lead to the Mac's own 
 forward in the persistent VM ([below](#reaching-a-qnx-program-from-the-mac)). It and its `--file` files are
 in `/system/qnx-mac`, which is on `LD_LIBRARY_PATH` so that QNX's loader finds libraries installed
 with it;
-their names can only use letters, digits and `. _ + -`. qnx-mac stops reading the output when the
-program exits, so output from a background process it started is lost after that. One virtual
+their names can only use letters, digits and `. _ + -`. The program runs in a process group of its
+own, as in the persistent VM: once it exits, whatever it started that is still in that group is
+killed, so output from a background process it started is lost after that. One virtual
 machine runs at a time, and Ctrl-C stops it, also while the image is being built. The image and
 console log are in `~/.qnx-mac/vm`.
 

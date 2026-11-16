@@ -236,30 +236,29 @@ sub entries_json {
 # --------------------------------------------------------------------------------------- run --log
 
 # What a run's script on QNX writes for run --log, between "<token> <part>" lines: before (the
-# buffer set files in /dev/shmem/slogger2 before the program started), after (the same once it
-# ended), ps (`pidin -F '%a %P %n'` once it ended, before its process group was killed), entries
-# (what qnx-mac's reader, <reader> on QNX, prints of the buffer set files that appeared meanwhile),
-# stderr (what the reader said there), then "<token> end <the reader's status>", 127 when it isn't
-# there. A shell text for both run back ends: its files are <file prefix> and next to it.
+# buffer set files in /dev/shmem/slogger2 before the program started), pids (the processes running
+# then: what `ls /proc` lists), after (the buffer set files once it ended, before its process group
+# was killed), entries (what qnx-mac's reader, <reader> on QNX, prints of the files that appeared
+# meanwhile), stderr (what the reader said there), then "<token> end <the reader's status>", 127 when
+# it isn't there. A shell text for both run back ends: its files are <file prefix> and next to it.
 # Usage: Slog::run_capture_script(<token>, <file prefix>, <reader>) -> (before the program, after it)
 sub run_capture_script {
     my ($token, $prefix, $reader) = @_;
-    my $before = qq{ls /dev/shmem/slogger2 >'$prefix.before' 2>/dev/null;};
+    my $before = qq{ls /dev/shmem/slogger2 >'$prefix.before' 2>/dev/null; ls /proc >'$prefix.pids' 2>/dev/null;};
     my $after = join(' ',
-        qq{pidin -F '%a %P %n' >'$prefix.ps' 2>/dev/null;},
         q{n=; l=;},
         # A file is <set>.<pid>, or <set>.<pid>..<n>; a set's name may hold dots.
         qq{for f in \$(ls /dev/shmem/slogger2 2>/dev/null); do grep -q -x -F "\$f" '$prefix.before' 2>/dev/null ||},
         q{{ b=${f%..[0-9]*}; b=${b%.*}; case ",$n," in (*",$b,"*) ;; (*) n=${n:+$n,}$b ;; esac; l=${l:+$l,}$f; }; done;},
         q[{],
         qq{echo '$token before'; cat '$prefix.before' 2>/dev/null;},
+        qq{echo '$token pids'; cat '$prefix.pids' 2>/dev/null;},
         qq{echo '$token after'; ls /dev/shmem/slogger2 2>/dev/null;},
-        qq{echo '$token ps'; cat '$prefix.ps' 2>/dev/null;},
         qq{echo '$token entries';},
         qq{if [ -z "\$n" ]; then e=0; elif [ -x '$reader' ]; then '$reader' -b "\$n" -F "\$l" 2>'$prefix.err'; e=\$?; else e=127; fi;},
         qq{echo '$token stderr'; cat '$prefix.err' 2>/dev/null;},
         qq{echo "$token end \$e";},
-        qq[} >'$prefix' 2>&1; rm -f '$prefix.before' '$prefix.ps' '$prefix.err';]);
+        qq[} >'$prefix' 2>&1; rm -f '$prefix.before' '$prefix.pids' '$prefix.err';]);
     return ($before, $after);
 }
 
@@ -267,14 +266,17 @@ sub run_capture_script {
 # before it removed them.
 sub run_capture_files {
     my ($prefix) = @_;
-    return map { "'$prefix$_'" } '', '.before', '.ps', '.err';
+    return map { "'$prefix$_'" } '', '.before', '.pids', '.err';
 }
 
 # Reads what run_capture_script wrote, and returns the run's log as
 # { entries => [...], error => text or undef }: the entries of buffer sets that appeared during the
-# run, from the program (<pid>, whose name is <name>), from processes in its process group at its end
-# and from processes that had ended by then (its children; in a VM where other runs start programs at
-# the same time, also theirs). Usage: Slog::run_log(<text>, <token>, <pid>, <name>)
+# run, of processes that weren't running when it started: the program (<pid>, whose name is <name>)
+# and every process started meanwhile, its children whether they still run (in its process group or
+# a session of their own: a daemon), or have exited. A process that was already running, such as
+# io-sock, isn't the run's, even with a new buffer set; in a VM where other runs start programs at
+# the same time, theirs are counted too: QNX keeps no record of an exited process's parent.
+# Usage: Slog::run_log(<text>, <token>, <pid>, <name>)
 sub run_log {
     my ($text, $token, $pid, $name) = @_;
     my %part;
@@ -284,7 +286,7 @@ sub run_log {
         if (index($line, "$token ") == 0) {
             my $rest = substr($line, length("$token "));
             if ($rest =~ /\Aend (\d+)/) { $status = $1; $current = undef; next }
-            if ($rest =~ /\A(before|after|ps|entries|stderr)\z/) { $current = $1; $part{$1} = ''; next }
+            if ($rest =~ /\A(before|pids|after|entries|stderr)\z/) { $current = $1; $part{$1} = ''; next }
         }
         $part{$current} .= "$line\n" if defined $current;
     }
@@ -299,18 +301,11 @@ sub run_log {
     }
     my %before = map { $_ => 1 } grep { $_ ne '' } split /\n/, $part{before} // '';
     my %new = map { $_ => 1 } grep { $_ ne '' && !$before{$_} } split /\n/, $part{after} // '';
-    # The processes alive at the program's end, with their process groups.
-    my %alive;
-    for my $line (split /\n/, $part{ps} // '') {
-        my ($alive_pid, $group) = $line =~ /\A\s*(\d+)\s+(\d+)\s/ or next;
-        $alive{$alive_pid} = $group;
-    }
+    my %running = map { $_ => 1 } grep { /\A\d+\z/ } split /\n/, $part{pids} // '';
     my ($entries) = parse_text($part{entries} // '');
     my @kept;
     for my $e (@$entries) {
-        next unless $new{ $e->{file} };
-        next unless (defined $pid && $e->{pid} == $pid) || !exists $alive{ $e->{pid} }
-            || (defined $pid && $alive{ $e->{pid} } == $pid);
+        next unless $new{ $e->{file} } && !$running{ $e->{pid} };
         $e->{process} = $name if defined $pid && $e->{pid} == $pid;
         push @kept, $e;
     }

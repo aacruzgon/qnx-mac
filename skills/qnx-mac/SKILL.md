@@ -266,9 +266,9 @@ How a run works, and what it means for testing:
   `--env LD_LIBRARY_PATH=<dirs>` goes after the program's own directory. `qnx-mac debug` takes
   `--env` too, except with `--attach` or `--core`.
 - Output is collected until the program exits. Output from a background process it started is
-  lost after that, so wait for children before returning. In a persistent VM, children still
-  running in the program's process group are then killed; a daemon that called `setsid` escapes
-  and runs until `qnx-mac vm stop`.
+  lost after that, so wait for children before returning. Children still running in the program's
+  process group are then killed, in a one-shot run as in a persistent VM; a daemon that called
+  `setsid` escapes, and in a persistent VM runs until `qnx-mac vm stop`.
 - QEMU emulates the CPU, so time measured inside QNX doesn't reflect real hardware. Don't treat
   timings as benchmarks.
 - If the tool you run commands with has a timeout, make it longer than `--timeout` (default 300
