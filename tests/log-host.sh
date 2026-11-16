@@ -21,6 +21,7 @@ follower=""
 cleanup() {
   local pid
   [[ -z "$follower" ]] || kill "$follower" 2>/dev/null
+  [[ -z "${slogger2:-}" ]] || kill "$slogger2" 2>/dev/null
   while read -r pid; do kill "$pid" 2>/dev/null; done < "$tmp/reader-w.all" 2>/dev/null
   rm -rf "$tmp"
 }
@@ -77,7 +78,7 @@ if (($ENV{FAKE_SSH} // '') eq 'refuse') {
     print STDERR "ssh: connect to host 127.0.0.1 port 2222: Connection refused\n";
     exit 255;
 }
-$ENV{PATH} = "/bin:/usr/bin";
+$ENV{PATH} = "$ENV{FAKE_DIR}/qnx:/bin:/usr/bin";
 pipe(my $r, my $w) or die;
 pipe(my $out_r, my $out_w) or die;
 my $pid = fork() // die;
@@ -152,7 +153,14 @@ while (1) {
     select(undef, undef, undef, 0.1);
 }
 EOF
-chmod +x "$tmp/bin/ssh" "$tmp/reader"
+# QNX's pidin, for slogger2's pid: FAKE_SLOGGER2's, a process on the Mac that stands for it.
+mkdir -p "$tmp/qnx"
+cat > "$tmp/qnx/pidin" <<'EOF'
+#!/bin/sh
+echo "     pid"
+[ -z "${FAKE_SLOGGER2:-}" ] || echo "$FAKE_SLOGGER2"
+EOF
+chmod +x "$tmp/bin/ssh" "$tmp/reader" "$tmp/qnx/pidin"
 install_reader() {
   rm -rf "$tmp/data/slog/KEY"
   mkdir -p "$tmp/data/slog/KEY"
@@ -440,6 +448,40 @@ for case in stopping gone qemu; do
   check "follow, the VM's state $case: ends with 1, says the VM stopped" \
     "1 qnx-mac: the persistent VM stopped (qnx-mac vm stop, or its QEMU ended), so the follow ended" "$? $(tail -1 "$err")"
 done
+# slogger2 restarting under a follow: its pid ends, the remote side stops the live reader within a
+# second or two, and the follow ends with an error that says so.
+perl -e 'sleep 300' &
+slogger2=$!
+rm -f "$tmp/live" "$tmp/reader-w.pid"
+FAKE_SLOGGER2=$slogger2 perl "$helper" --follow -n 1 >"$out" 2>"$err" &
+follower=$!
+wait_for "$tmp/reader-w.pid" .
+check "follow: slogger2 restarting, the follow still runs before" alive "$(fake_w_alive)"
+kill "$slogger2"
+wait "$slogger2" 2>/dev/null
+started="$(perl -MTime::HiRes=time -e 'print time')"
+for _ in $(seq 1 100); do kill -0 "$follower" 2>/dev/null || break; sleep 0.1; done
+elapsed="$(perl -MTime::HiRes=time -e 'printf "%d", time - $ARGV[0]' "$started")"
+kill -INT "$follower" 2>/dev/null
+wait "$follower"
+check "follow: slogger2 restarted: exit 1, says so, within 3 seconds" \
+  "1 qnx-mac: slogger2 restarted, so the follow ended: the system log it held is gone; qnx-mac log reads the new one yes" \
+  "$? $(tail -1 "$err") $([[ $elapsed -le 3 ]] && echo yes || echo "no (${elapsed}s)")"
+check "follow: slogger2 restarted: the live reader stopped" gone "$(fake_w_alive)"
+check "follow: slogger2's pid comes from pidin" 1 "$(tail -1 "$tmp/ssh-log" | grep -c "pidin -p slogger2 -F '%a'")"
+# A wait the same way.
+perl -e 'sleep 300' &
+slogger2=$!
+rm -f "$tmp/live" "$tmp/reader-w.pid"
+FAKE_SLOGGER2=$slogger2 perl "$helper" --json --wait 30 >"$out" 2>"$err" &
+follower=$!
+wait_for "$tmp/reader-w.pid" .
+kill "$slogger2"
+wait "$slogger2" 2>/dev/null
+wait "$follower"
+check "wait: slogger2 restarted: exit 1, says so" "1 false slogger2 restarted, so the wait ended: the system log it held is gone; qnx-mac log reads the new one" \
+  "$? $(query "$out" 'b($j->{ok}) . " $j->{error}"')"
+follower=""
 # A wait that loses its connection says so too, and gives no result as if it had run its course.
 rm -f "$tmp/live" "$tmp/reader-w.pid"
 perl "$helper" --json --wait 30 >"$out" 2>"$err" &

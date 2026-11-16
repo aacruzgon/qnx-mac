@@ -192,7 +192,12 @@ qnx-mac log [--program <name>]... [--buffer-set <name>]... [--pid <pid>]... [--s
   connection ends without the remote side's end line says why, and exits 1: "the persistent VM
   stopped" when its state file no longer says running or its QEMU is gone, else "lost the connection
   to the VM" with ssh's last line or how it ended [tested: `vm stop` during a follow in vm-tests.sh;
-  before, both read "slog2info -w stopped (status ?)"].
+  before, both read "slog2info -w stopped (status ?)"]. A live reader doesn't notice slogger2
+  restarting, which also wipes the log, and would show nothing more [tested by the audit with
+  `slog2info -w`]; so the remote command notes slogger2's pid (`pidin -p slogger2`) and checks once a
+  second that it still runs, and if it doesn't, stops the reader and says so: the follow or wait
+  ends with exit 1 and "slogger2 restarted" [tested: vm-tests.sh restarts slogger2 under a
+  follow].
 - **`--wait <s>`**: the same, but ends half a second after the first new matching entries, or after
   s seconds, and prints one result: for scripts and agents waiting for a program's line [tested:
   returned 0.5 s after a run's entries]. SIGINT, SIGTERM or SIGHUP end it early with what came so
@@ -331,5 +336,4 @@ reader failed or couldn't be built); a missing log never changes the run's exit 
   only to tell packets apart.
 - Binary packets (type 1) are shown as their bytes, escaped; no program in the VM writes them
   [tested: none in the whole log], so how `slog2info` shows them isn't compared.
-- `slogger2` restarting under a `--follow` ends it with an error [untested].
 - A system log large enough to take more than 60 seconds to read over SSH fails [untested].

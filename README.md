@@ -1028,7 +1028,7 @@ nothing in it can drive your terminal, and a message that holds the text `\x1b` 
 | `--pid <pid>` | That process. Repeatable. |
 | `--severity <level>` | That severity and more severe: `critical`, `error`, `warning`, `notice`, `info`, `debug1`, `debug2` (or 0 to 7). |
 | `-n`, `--lines <n>\|all` | The last n matching entries (default 100, 10 with `--follow`). |
-| `-f`, `--follow` | Then print new entries as they come, until Ctrl-C (exit 130); nothing is left running on QNX. If the VM stops or the connection is lost, it says which and exits 1. |
+| `-f`, `--follow` | Then print new entries as they come, until Ctrl-C (exit 130); nothing is left running on QNX. If the VM stops, the connection is lost, or slogger2 restarts (which wipes the log), it says which and exits 1. |
 | `--wait <s>` | Then wait up to s seconds for new entries, ending half a second after the first ones come: for a script that starts a server and waits for its line. Ctrl-C (or SIGTERM, SIGHUP) ends it with 130 (143, 129) and what came so far; with `--json`, `ok` false and `error` `interrupted`. |
 | `--json` | One result: `entries` (`time` in UTC, `epoch_ms`, `pid`, `tid`, `process`, `buffer_set`, `buffer`, `severity`, `severity_level`, `code`, `message`), `matched`, `omitted`, `warnings`, `error`; with `--wait`, `new_entries`; with `--follow`, one entry per line. `--max-output <bytes>` keeps the newest entries whose messages fit. |
 

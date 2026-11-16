@@ -413,6 +413,29 @@ check "run --log: 6,000 entries, all of them" "6000 0 null" \
 check "run --log, text: the entries after the status" 1 "$(grep -c '^qnx-mac: 16 system log entries from the program and its children (slog2):$' "$out/vm-tests-log.err")"
 check "run --log: nothing left in QNX's /tmp" "" "$(deploy_dirs)"
 
+# slogger2 restarting under a follow (stopped, then started again as the image starts it): the follow
+# ends with 1 and says so, and leaves nothing on QNX. The new slogger2 has the log from then on.
+slogger2_args="$("$qnx_mac" vm shell -- /bin/sh -c "pidin -p slogger2 -F '%A'" 2>/dev/null | tail -1 | sed 's/ *$//')"
+slogger2_old="$("$qnx_mac" vm shell -- /bin/sh -c "pidin -p slogger2 -F '%a'" 2>/dev/null | tail -1 | tr -d ' ')"
+"$qnx_mac" log --follow -n 1 >"$out/vm-tests-follow.txt" 2>"$out/vm-tests-follow.err" &
+follower=$!
+for _ in $(seq 1 100); do [[ -s "$out/vm-tests-follow.txt" ]] && break; sleep 0.1; done
+"$qnx_mac" vm shell -- /bin/sh -c "slay -s TERM slogger2 >/dev/null; sleep 1; $slogger2_args </dev/null >/dev/null 2>&1 & sleep 1" >/dev/null 2>&1
+for _ in $(seq 1 100); do kill -0 "$follower" 2>/dev/null || break; sleep 0.1; done
+kill -INT "$follower" 2>/dev/null
+wait "$follower"
+check "log --follow: slogger2 restarting ends it with 1, and says so" \
+  "1 qnx-mac: slogger2 restarted, so the follow ended: the system log it held is gone; qnx-mac log reads the new one" \
+  "$? $(tail -1 "$out/vm-tests-follow.err")"
+check "log --follow: slogger2 is running again, with another pid" yes \
+  "$(new="$("$qnx_mac" vm shell -- /bin/sh -c "pidin -p slogger2 -F '%a'" 2>/dev/null | tail -1 | tr -d ' ')"
+    [[ "$new" =~ ^[0-9]+$ && "$new" != "$slogger2_old" ]] && echo yes || echo "no: [$slogger2_old] [$new] [$slogger2_args]")"
+check "log --follow, slogger2 restarted: no reader left on QNX" "" "$(reader_left)"
+"$qnx_mac" run --no-core "$log_probe" --no-child "V$$i" >/dev/null 2>&1
+"$qnx_mac" log --json --buffer-set logprobe >"$log_json"
+# shellcheck disable=SC2016
+check "log: the new slogger2's log is read" yes "$(log_query 'grep({ index($_->{message}, "V'"$$"'i ") == 0 } @e) ? "yes" : "no"')"
+
 # ------------------------------------------------------------------------------------- serial ports
 
 # The guest side of qnx-mac vm serial: /dev/ser2 (a UART) and /dev/ser3 to /dev/ser8 (links to the

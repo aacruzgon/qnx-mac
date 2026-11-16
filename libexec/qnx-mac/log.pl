@@ -15,7 +15,9 @@
 # entries; those it had already printed are skipped. The live reader runs until killed, and nothing
 # would kill it when the connection ends without it writing, so the remote command keeps the
 # connection's standard input open on descriptor 4 and kills it when that ends: when this script
-# closes it, or ssh dies. Exit status: 0, 1 when the log couldn't be read (no VM, SSH or the reader
+# closes it, or ssh dies. A live reader doesn't notice slogger2 restarting, and would show nothing
+# more: the remote command notes slogger2's pid and, once a second, whether it still runs; if not, it
+# stops the reader and says so, and the follow ends with an error. Exit status: 0, 1 when the log couldn't be read (no VM, SSH or the reader
 # failed), 2 for a usage error, or 130, 143 or 129 when SIGINT, SIGTERM or SIGHUP ended it (the way a
 # --follow ends), and 141 when standard output's reader went away.
 use strict;
@@ -141,9 +143,13 @@ my $remote = join(' ',
     qq{echo '$token dump'; "\$r"$sets 2>&3; e=\$?;},
     ($live
         ? (qq{echo "$token live \$e"; [ \$e = 0 ] || exit 0;},
+           q{sl=; for x in $(pidin -p slogger2 -F '%a' 2>/dev/null); do case "$x" in (*[!0-9]*) ;; (*) sl=$x ;; esac; done;},
            qq{"\$r" -w$sets 2>&3 & w=\$!;},
            q{{ read x <&4; kill $w 2>/dev/null; } & k=$!;},
-           qq{wait \$w; e=\$?; kill \$k 2>/dev/null; echo "$token end \$e"})
+           q{g=; if [ -n "$sl" ]; then { while kill -0 $sl 2>/dev/null; do sleep 1; done; kill $w 2>/dev/null; } & g=$!; fi;},
+           qq{wait \$w; e=\$?; kill \$k \$g 2>/dev/null;},
+           qq{[ -z "\$sl" ] || kill -0 \$sl 2>/dev/null || echo '$token slogger2-gone';},
+           qq{echo "$token end \$e"})
         : qq{echo "$token end \$e"}));
 
 sub ssh_argv { return ('ssh', '-p', $ssh_port, '-T', @ssh_options, "$ssh_user\@127.0.0.1", @_) }
@@ -266,7 +272,7 @@ sub print_old {
 # ------------------------------------------------------------------------------------------ reading
 
 my ($out, $err, $in, $ssh, $select);
-my ($section, $end_status, $missing, $live_status, $partial, $err_text);
+my ($section, $end_status, $missing, $live_status, $partial, $err_text, $slogger2_gone);
 my $parser = Slog::Parser->new;
 my %seen;    # the packets printed before the follow, which the live reader prints again
 my $started = time;
@@ -278,6 +284,7 @@ sub take_line {
         my $rest = substr($line, length("$token "));
         if ($rest eq 'missing') { $missing = 1; return }
         if ($rest eq 'dump') { $section = 'dump'; return }
+        if ($rest eq 'slogger2-gone') { $slogger2_gone = 1; return }
         if ($rest =~ /\Alive (\d+)\z/) {
             # A dump that failed isn't followed: the remote side ends there.
             $live_status = $1;
@@ -312,7 +319,7 @@ sub read_log {
     # Only a follow's remote side reads its input, to know when to stop.
     close $in unless $live;
     $select = IO::Select->new($out, $err);
-    ($section, $end_status, $missing, $live_status, $partial, $err_text) = ('', undef, 0, undef, '', '');
+    ($section, $end_status, $missing, $live_status, $partial, $err_text, $slogger2_gone) = ('', undef, 0, undef, '', '', undef);
     while ($select->count) {
         my $now = time;
         if ($interrupted && !$live) {
@@ -384,6 +391,17 @@ if ($dump_status != 0) {
     fail("qnx-mac's reader of the system log failed" . ($said ne '' ? ": $said" : " (status $dump_status)"));
 }
 push @warnings, "$parser->{unparsed} lines of qnx-mac-slog's output weren't understood, and were left out" if $parser->{unparsed};
+
+# slogger2 ended during a follow or wait (restarted, say): the log it held is gone, and a live reader
+# would show nothing more.
+if ($slogger2_gone && !$interrupted) {
+    my $what = defined $wait ? 'wait' : 'follow';
+    if (!defined $wait) {
+        print_old();
+        print STDERR "qnx-mac: $_\n" for @warnings;
+    }
+    fail("slogger2 restarted, so the $what ended: the system log it held is gone; qnx-mac log reads the new one");
+}
 
 # A follow or wait whose connection ended before the remote side said it had: the VM stopped, or the
 # connection was lost (ssh killed, the network between them gone).
