@@ -393,18 +393,24 @@ if (defined $wait) {
 } else {
     ($shown, $omitted) = Slog::select_last(\@matched, $last, $max_output);
 }
+# A --wait that SIGINT, SIGTERM or SIGHUP ended gives what came so far, and exits as an interrupt
+# does, so that a script can tell it from a wait that ran its course.
+my $stopped_by = defined $wait && $interrupted && $interrupted ne 'PIPE' ? $interrupted : undef;
+my $error = !defined $stopped_by ? undef : $stopped_by eq 'INT' ? 'interrupted' : "interrupted by SIG$stopped_by";
 if ($json) {
-    out(Slog::entries_json(head => ['ok' => 'true'], shown => $shown, matched => scalar @matched, omitted => $omitted,
-        extra => [(defined $wait ? ('new_entries' => $new_count) : ()),
+    out(Slog::entries_json(head => ['ok' => defined $error ? 'false' : 'true'], shown => $shown, matched => scalar @matched,
+        omitted => $omitted, extra => [(defined $wait ? ('new_entries' => $new_count) : ()),
             'unparsed_lines' => $parser->{unparsed},
-            'warnings' => '[' . join(',', map { json_string($_) } @warnings) . ']']) . "\n");
+            'warnings' => '[' . join(',', map { json_string($_) } @warnings) . ']'], error => $error) . "\n");
 } else {
     out(Slog::entry_text($_)) for @$shown;
     print STDERR "qnx-mac: $_\n" for @warnings;
-    if (!@matched) {
+    if (defined $error) {
+        print STDERR "qnx-mac: $error\n";
+    } elsif (!@matched) {
         print STDERR "qnx-mac: no entries in the system log match", (defined $wait ? ", and none came in ${wait}s" : ''), "\n";
     } elsif ($omitted) {
         printf STDERR "qnx-mac: the last %d of %d matching entries; --lines all shows every one\n", scalar @$shown, scalar @matched;
     }
 }
-exit(($interrupted // '') eq 'PIPE' ? 141 : 0);
+exit(defined $stopped_by ? $signal_status{$stopped_by} : ($interrupted // '') eq 'PIPE' ? 141 : 0);

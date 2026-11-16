@@ -275,7 +275,8 @@ bug gets a case in the matching test script. Check that the case fails without t
   one-shot image as `/system/qnx-mac/.qnx-mac-slog`. A reader that is missing or fails is an error
   (`log.error` for `run --log`), never a fallback to `slog2info`. The reader only reads, and so
   does qnx-mac (no `slog2info -c` or `-V`); `log` exits 0 (no match is an empty list), 1 when it
-  couldn't read the log, 2 for a usage error, or as an interrupt gives (a `--follow` ends with 130).
+  couldn't read the log, 2 for a usage error, or as an interrupt gives (a `--follow` ends with 130, and
+  so does a `--wait` that Ctrl-C cuts short).
   Log text is data from QNX: text output escapes control characters, backslashes and bytes that
   aren't UTF-8 (`Slog.pm`'s `text_escape`). A `--follow` or `--wait` leaves no reader on QNX: the
   remote shell kills it when the connection's input ends, since the live reader outlives a closed

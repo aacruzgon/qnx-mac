@@ -436,6 +436,28 @@ check "wait: the live reader stopped" gone "$(fake_w_alive)"
 rm -f "$tmp/live" "$tmp/reader-w.pid"
 log --json --wait 1 --pid 1
 check "wait: none came" "0 0 0" "$status $(query "$out" 'scalar(@e) . " $j->{new_entries}"')"
+# An interrupted wait exits as an interrupt does, with one result: what came so far, and why it ended.
+for signal in INT:130:interrupted TERM:143:"interrupted by SIGTERM" HUP:129:"interrupted by SIGHUP"; do
+  rm -f "$tmp/live" "$tmp/reader-w.pid"
+  perl "$helper" --json --wait 30 --lines 1 --buffer-set logprobe >"$out" 2>"$err" &
+  follower=$!
+  wait_for "$tmp/reader-w.pid" .
+  kill "-${signal%%:*}" "$follower"
+  wait "$follower"
+  status=$?
+  rest="${signal#*:}"
+  check "wait: SIG${signal%%:*} gives ${rest%%:*}, one result" "${rest%%:*} false ${rest#*:} 1 gone" \
+    "$status $(query "$out" 'b($j->{ok}) . " $j->{error} " . scalar(@e)') $(fake_w_alive)"
+done
+follower=""
+rm -f "$tmp/live" "$tmp/reader-w.pid"
+perl "$helper" --wait 30 --lines 1 --buffer-set logprobe >"$out" 2>"$err" &
+follower=$!
+wait_for "$tmp/reader-w.pid" .
+kill -INT "$follower"
+wait "$follower"
+check "wait, text: Ctrl-C gives 130, says so" "130 qnx-mac: interrupted" "$? $(tail -1 "$err")"
+follower=""
 
 # ---------------------------------------------------------------------------------------- run --log
 

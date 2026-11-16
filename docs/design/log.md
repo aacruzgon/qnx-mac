@@ -191,12 +191,13 @@ qnx-mac log [--program <name>]... [--buffer-set <name>]... [--pid <pid>]... [--s
   during the follow itself, from `/proc`, so a follow makes no other SSH call.
 - **`--wait <s>`**: the same, but ends half a second after the first new matching entries, or after
   s seconds, and prints one result: for scripts and agents waiting for a program's line [tested:
-  returned 0.5 s after a run's entries].
+  returned 0.5 s after a run's entries]. SIGINT, SIGTERM or SIGHUP end it early with what came so
+  far, `ok` false and `error` `interrupted` (`interrupted by SIGTERM`, ...), and exit 130, 143 or 129,
+  so that a script can tell it from a wait that ran its course (it exited 0 before).
 - **Exit status**: 0 (no matching entries is not an error: an empty list), 1 when the log couldn't
   be read (no VM, SSH failed, the reader failed or couldn't be built or installed), 2 for a usage
-  error; 130, 143
-  or 129 for SIGINT, SIGTERM or SIGHUP (how a `--follow` ends), 141 when standard output's reader went
-  away.
+  error; 130, 143 or 129 for SIGINT, SIGTERM or SIGHUP (how a `--follow` ends; a `--wait` cut short
+  too), 141 when standard output's reader went away.
 - **Errors say what to do**: no VM (`start it with: qnx-mac vm start`), SSH (`qnx-mac vm status says
   whether it is answering`), the reader's build failing (with `qnx-clang`'s last line), its install
   failing, `qnx-mac's reader of the system log failed: <its reason>`.

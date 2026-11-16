@@ -114,9 +114,9 @@ Usage:
                                    qnx-clang and installed in the VM the first time: one packet of
                                    the log is one entry. Exits 0 (no matching entries is not an
                                    error), 1 when the log couldn't be read, 2 for a usage error;
-                                   Ctrl-C ends --follow with 130. QNX keeps the log in RAM: an
-                                   exited process's entries go once 16 more processes that logged
-                                   have exited
+                                   Ctrl-C ends --follow or --wait with 130. QNX keeps the log in
+                                   RAM: an exited process's entries go once 16 more processes that
+                                   logged have exited
       --program <name>             Only this program's entries: a running process with this name,
                                    or a buffer set named after it (as syslog() and most libraries
                                    name theirs, with - as _). Repeatable

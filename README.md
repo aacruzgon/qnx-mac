@@ -1029,12 +1029,13 @@ nothing in it can drive your terminal, and a message that holds the text `\x1b` 
 | `--severity <level>` | That severity and more severe: `critical`, `error`, `warning`, `notice`, `info`, `debug1`, `debug2` (or 0 to 7). |
 | `-n`, `--lines <n>\|all` | The last n matching entries (default 100, 10 with `--follow`). |
 | `-f`, `--follow` | Then print new entries as they come, until Ctrl-C (exit 130); nothing is left running on QNX. |
-| `--wait <s>` | Then wait up to s seconds for new entries, ending half a second after the first ones come: for a script that starts a server and waits for its line. |
+| `--wait <s>` | Then wait up to s seconds for new entries, ending half a second after the first ones come: for a script that starts a server and waits for its line. Ctrl-C (or SIGTERM, SIGHUP) ends it with 130 (143, 129) and what came so far; with `--json`, `ok` false and `error` `interrupted`. |
 | `--json` | One result: `entries` (`time` in UTC, `epoch_ms`, `pid`, `tid`, `process`, `buffer_set`, `buffer`, `severity`, `severity_level`, `code`, `message`), `matched`, `omitted`, `warnings`, `error`; with `--wait`, `new_entries`; with `--follow`, one entry per line. `--max-output <bytes>` keeps the newest entries whose messages fit. |
 
 `qnx-mac log` exits 0 when it read the log, matching entries or not, 1 when it couldn't (no VM, SSH,
-the reader failing or impossible to build or install), and 2 for a usage error; each error says what
-to do.
+the reader failing or impossible to build or install), 2 for a usage error, and 130, 143 or 129 when
+SIGINT, SIGTERM or SIGHUP ended it (the way a `--follow` ends; a `--wait` cut short too); each error
+says what to do.
 
 **A run's own entries.** `qnx-mac run --log` adds, after the exit status (and as `--json`'s `log`),
 what the program and its children wrote to the system log during the run, in a persistent VM or a
