@@ -10,9 +10,11 @@
 # running, as GDB's replies show (^running or *running, until *stopped), and never after GDB's ^exit.
 # A SIGINT that GDB gets while it ends the session, as it detaches from or kills the program, ends GDB
 # with "terminate called after throwing an instance of 'gdb_exception_quit'" (a bug in the SDP's GDB),
-# and docker delivers it when it can, so it is never sent to a GDB that will read the request anyway.
-# A command that resumed the program just before the request is caught by its ^running. With DAP,
-# whose replies aren't followed here, and without the reply side, every request to end is signalled.
+# and docker delivers it when it can, so it is never sent to a GDB that will read the request anyway:
+# nor while an interrupt asked for just before (-exec-interrupt, or Ctrl-C to qnx-mac) is still on its
+# way, which stops the program by itself. A command that resumed the program just before the request
+# is caught by its ^running. With DAP, whose replies aren't followed here, and without the reply side,
+# every request to end is signalled.
 #
 # Replies (MI only): GDB reports a program it stopped for a SIGINT with signal-name="0", because of
 # how pdebug reports it. VS Code's debugger treats only SIGINT or SIGTRAP as the pause it asked for, and
@@ -62,6 +64,7 @@ use strict;
 use warnings;
 use Fcntl qw(F_GETFL F_SETFL O_NONBLOCK);
 use POSIX ();
+use Time::HiRes qw(time);
 
 my ($mode, $container, $gdb_output, $separator, @program_args) = @ARGV;
 # Text, for the JSON they go into; a word that isn't UTF-8 stays as it is.
@@ -70,6 +73,9 @@ $| = 1;
 
 # Tokens of qnx-mac's own commands to GDB: digits, as MI tokens are, that an editor won't use.
 my $own = '4242424242';
+# Seconds a request to end the session waits for the stop of an interrupt on its way, before GDB is
+# signalled for it anyway.
+use constant INTERRUPT_GRACE => 5;
 # The commands that the recovery below repeats: a step goes on from where it was.
 my $step_command = qr/-exec-(?:next|step|next-instruction|step-instruction|finish|until)\b/;
 
@@ -167,8 +173,25 @@ sub replies {
     # qnx-mac to show if GDB crashes.
     my ($gdb_running, $exiting, $exit_signalled, $exited) = (0, 0, 0, 0);
     my $tail = '';
+    # When a request to end the session found an interrupt still on its way (see below).
+    my $interrupt_pending_since;
+    my $read_asked = sub {
+        while (sysread($asked_read, my $bytes, 64)) {
+            $asked += length $bytes;
+        }
+    };
     my $end_if_running = sub {
         return unless $exiting && $gdb_running && !$exit_signalled && !$exited;
+        # An interrupt that the request side asked for (-exec-interrupt, or Ctrl-C to qnx-mac) and that no
+        # stop has answered yet is on its way: GDB stops the program for it and then reads the request.
+        # A second SIGINT would reach GDB as it ends the session, and crash it. Should that stop never
+        # come (an interrupt asked for while the program was already stopped is never answered), the
+        # SIGINT goes after INTERRUPT_GRACE seconds.
+        $read_asked->();
+        if ($asked > 0) {
+            $interrupt_pending_since //= time;
+            return if time - $interrupt_pending_since < INTERRUPT_GRACE;
+        }
         $exit_signalled = 1;
         # The stop that follows is the pause asked for, as for an interrupt from the request side.
         $asked++;
@@ -199,27 +222,39 @@ sub replies {
         return $_[0];
     };
     while (1) {
-        if ($exit_read) {
-            my $wanted = '';
-            vec($wanted, fileno($from_gdb), 1) = 1;
-            vec($wanted, fileno($exit_read), 1) = 1;
-            my $ready = select(my $readable = $wanted, undef, undef, undef);
-            if ($ready < 0) {
-                next if $!{EINTR};
-                last;
+        # What is waited for: GDB's output, requests to end the session, and the time limits above.
+        my @deadlines;
+        push @deadlines, $interrupt_pending_since + INTERRUPT_GRACE
+            if defined $interrupt_pending_since && $exiting && $gdb_running && !$exit_signalled;
+        my $timeout;
+        if (@deadlines) {
+            my ($first) = sort { $a <=> $b } @deadlines;
+            $timeout = $first - time;
+            $timeout = 0 if $timeout < 0;
+        }
+        my $wanted = '';
+        vec($wanted, fileno($from_gdb), 1) = 1;
+        vec($wanted, fileno($exit_read), 1) = 1 if $exit_read;
+        my $ready = select(my $readable = $wanted, undef, undef, $timeout);
+        if ($ready < 0) {
+            next if $!{EINTR};
+            last;
+        }
+        if ($ready == 0) {
+            $end_if_running->();
+            next;
+        }
+        if (!vec($readable, fileno($from_gdb), 1)) {
+            # A request to end the session, or the request side gone: the same at end-of-file.
+            my $n = sysread($exit_read, my $bytes, 64);
+            next if !defined $n && $!{EINTR};
+            if (!$n) {
+                close($exit_read);
+                undef $exit_read;
             }
-            if (!vec($readable, fileno($from_gdb), 1)) {
-                # A request to end the session, or the request side gone: the same at end-of-file.
-                my $n = sysread($exit_read, my $bytes, 64);
-                next if !defined $n && $!{EINTR};
-                if (!$n) {
-                    close($exit_read);
-                    undef $exit_read;
-                }
-                $exiting = 1;
-                $end_if_running->();
-                next;
-            }
+            $exiting = 1;
+            $end_if_running->();
+            next;
         }
         my $n = sysread($from_gdb, my $chunk, 65536);
         if (!defined $n) {
@@ -241,6 +276,7 @@ sub replies {
                 $gdb_running = 1;
             } elsif ($line =~ /\A\d*\*stopped,/) {
                 ($gdb_running, $exit_signalled) = (0, 0);
+                $interrupt_pending_since = undef;
             } elsif ($line =~ /\A\d*\^exit\b/) {
                 $exited = 1;
             }
@@ -294,9 +330,7 @@ sub replies {
             if ($line =~ /\A\d*\*stopped,/) {
                 my $was_running = $running;
                 $running = 0;
-                while (sysread($asked_read, my $bytes, 64)) {
-                    $asked += length $bytes;
-                }
+                $read_asked->();
                 if ($asked > 0) {
                     $asked--;
                     $line =~ s/\A(\d*\*stopped,reason="signal-received",)signal-name="0",signal-meaning="Signal 0"/$1signal-name="SIGINT",signal-meaning="Interrupt"/;

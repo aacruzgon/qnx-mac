@@ -550,8 +550,9 @@ process that crashes ends with 127, which looked like a missing command, or does
 GDB also crashed, with `terminate called after throwing an instance of 'gdb_exception_quit'`, when an
 interrupt reached it as it ended a session (`-gdb-exit` in MI, or the end of its input). qnx-mac
 interrupts GDB to end a session only while the program runs, when GDB can't read the request
-otherwise. In the testing above, it ended 11 of 100 sessions before that change, and none of 100
-after.
+otherwise, and not while an interrupt asked for just before (`-exec-interrupt`, or Ctrl-C to qnx-mac)
+is still on its way: that one stops the program, and GDB then reads the request. In the testing
+above, it ended 11 of 100 sessions before that change, and none of 100 after.
 
 ### Debugging from an editor
 

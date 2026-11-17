@@ -1351,6 +1351,16 @@ check "ending: one signal until the program stops again" "1 1" "$ending_before_e
 # A stop resets that: a program resumed after it (by a command already queued, say) gets its own.
 ending $'*running,thread-id="all"\n' $'5-gdb-exit\n' "$stop0"$'\n*running,thread-id="all"\n'
 check "ending: the program resumed after the stop: a signal again" "2 2" "$ending_before_eof $ending_signals"
+# An interrupt asked for just before the request to end, in the same write, while the program runs: its
+# stop lets GDB read the request, and a second SIGINT could reach GDB as it ends the session.
+ending $'*running,thread-id="all"\n' $'11-exec-interrupt\n12-gdb-exit\n' "$stop0"$'\n11^done\n12^exit\n'
+check "ending after -exec-interrupt: one signal, the interrupt's" "1 1" "$ending_before_eof $ending_signals"
+check "ending after -exec-interrupt: the stop says SIGINT" "$stop_int" "$(grep -F '*stopped' "$tmp/out")"
+check "ending after -exec-interrupt: both requests reach GDB" "11-gdb-set confirm off|12-gdb-exit|" "$(tr '\n' '|' <"$tmp/gdb-in")"
+# An interrupt asked for while the program was stopped is never answered by a stop: a request to end
+# while the program runs later waits for it a few seconds, then signals GDB.
+ending "$at_break" $'7-exec-interrupt\n3-exec-continue\n5-gdb-exit\n' $'7^done\n3^running\n*running,thread-id="all"\n' 6
+check "ending, an interrupt never answered: GDB is signalled after a few seconds" "2 2" "$ending_before_eof $ending_signals"
 ending $'*running,thread-id="all"\n'"$stop0"$'\n5^exit\n' '' $'*running,thread-id="all"\n'
 check "ending: never after GDB's ^exit" 0 "$ending_signals"
 # GDB writes its crash message in pieces: the lines kept for qnx-mac's message are read whole, GDB's

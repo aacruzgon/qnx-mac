@@ -197,8 +197,9 @@ bug gets a case in the matching test script. Check that the case fails without t
 - `qnx-mac debug` exits with GDB's status, or 126 if the session couldn't start. A crash of GDB, which
   `container/gdb-run.pl` records, gives 128 + the signal's number (134, 139) and a `qnx-mac: GDB crashed`
   message on standard error: GDB runs under `docker run --init` with `TINI_KILL_PROCESS_GROUP=1`, never
-  as the container's PID 1. It must leave nothing behind however it ends: the program and `pdebug` on
-  QNX, the container and its ssh, while the VM stays up. Under `--interpreter`, standard output belongs to the protocol: no progress on it.
+  as the container's PID 1. A SIGINT that reaches GDB as it ends the session crashes it:
+  `debug-input.pl` sends one only while the program runs and no interrupt is on its way. It must leave
+  nothing behind however it ends: the program and `pdebug` on QNX, the container and its ssh, while the VM stays up. Under `--interpreter`, standard output belongs to the protocol: no progress on it.
   `pdebug` gives the first client root on QNX, so its port is never opened on the Mac: GDB reaches it
   with `target qnx | ssh -W` from its own container, with the VM's key mounted read-only.
 - The MCP server's tool names, parameters and output fields are an interface, like `--json`: add
