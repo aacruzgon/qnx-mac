@@ -236,34 +236,33 @@ sub entries_json {
 # --------------------------------------------------------------------------------------- run --log
 
 # What a run's script on QNX writes for run --log, between "<token> <part>" lines: before (the
-# buffer set files in /dev/shmem/slogger2 before the program started), pids (the processes running
-# then: what `ls /proc` lists), after (the buffer set files once it ended, before its process group
-# was killed), "entries <lines> <bytes>" (what qnx-mac's reader, <reader> on QNX, printed of the files
-# that appeared meanwhile, and its first <max bytes>, then a newline: a cut may leave the last line
-# incomplete), stderr (what the reader said there), then "<token> end <the reader's status>", 127 when
-# it isn't there. A shell text for both run back ends: its files are <file prefix> and next to it.
+# buffer set files in /dev/shmem/slogger2 before the program started, as qnx-mac's reader, <reader>
+# on QNX, lists them with -l: each name in hexadecimal, since a set's name may hold a newline), pids
+# (the processes running then: what `ls /proc` lists), "entries <lines> <bytes>" (what the reader
+# printed, once the program had ended and before its process group was killed, of the files that
+# weren't there before: -N, which compares whole names; then its first <max bytes>, and a newline: a
+# cut may leave the last line incomplete), stderr (what the reader said there), then "<token> end
+# <the reader's status>", 127 when it isn't there. A shell text for both run back ends: its files
+# are <file prefix> and next to it.
 # Usage: Slog::run_capture_script(<token>, <file prefix>, <reader>, <max bytes>)
 #        -> (before the program, after it)
 sub run_capture_script {
     my ($token, $prefix, $reader, $max) = @_;
     $max = 16777216 unless defined $max && $max =~ /\A[1-9][0-9]{0,11}\z/;
-    my $before = qq{ls /dev/shmem/slogger2 >'$prefix.before' 2>/dev/null; ls /proc >'$prefix.pids' 2>/dev/null;};
+    # A listing that failed (no /dev/shmem/slogger2) is marked, so that the capture fails with the
+    # reader's reason rather than take every set for new.
+    my $before = qq{'$reader' -l >'$prefix.before' 2>'$prefix.err' || : >'$prefix.nolist'; ls /proc >'$prefix.pids' 2>/dev/null;};
     my $after = join(' ',
-        q{n=; l=;},
-        # A file is <set>.<pid>, or <set>.<pid>..<n>; a set's name may hold dots.
-        qq{for f in \$(ls /dev/shmem/slogger2 2>/dev/null); do grep -q -x -F "\$f" '$prefix.before' 2>/dev/null ||},
-        q{{ b=${f%..[0-9]*}; b=${b%.*}; case ",$n," in (*",$b,"*) ;; (*) n=${n:+$n,}$b ;; esac; l=${l:+$l,}$f; }; done;},
         q[{],
         qq{echo '$token before'; cat '$prefix.before' 2>/dev/null;},
         qq{echo '$token pids'; cat '$prefix.pids' 2>/dev/null;},
-        qq{echo '$token after'; ls /dev/shmem/slogger2 2>/dev/null;},
-        qq{: >'$prefix.entries'; if [ -z "\$n" ]; then e=0;},
-        qq{elif [ -x '$reader' ]; then '$reader' -b "\$n" -F "\$l" >'$prefix.entries' 2>'$prefix.err'; e=\$?; else e=127; fi;},
+        qq{: >'$prefix.entries'; if [ ! -x '$reader' ]; then e=127; elif [ -e '$prefix.nolist' ]; then e=1;},
+        qq{else '$reader' -N '$prefix.before' >'$prefix.entries' 2>'$prefix.err'; e=\$?; fi;},
         qq{echo "$token entries \$((\$(wc -l <'$prefix.entries'))) \$((\$(wc -c <'$prefix.entries')))";},
         qq{head -c $max '$prefix.entries'; echo;},
         qq{echo '$token stderr'; cat '$prefix.err' 2>/dev/null;},
         qq{echo "$token end \$e";},
-        qq[} >'$prefix' 2>&1; rm -f '$prefix.before' '$prefix.pids' '$prefix.entries' '$prefix.err';]);
+        qq[} >'$prefix' 2>&1; rm -f '$prefix.before' '$prefix.pids' '$prefix.entries' '$prefix.err' '$prefix.nolist';]);
     return ($before, $after);
 }
 
@@ -271,7 +270,7 @@ sub run_capture_script {
 # before it removed them.
 sub run_capture_files {
     my ($prefix) = @_;
-    return map { "'$prefix$_'" } '', '.before', '.pids', '.entries', '.err';
+    return map { "'$prefix$_'" } '', '.before', '.pids', '.entries', '.err', '.nolist';
 }
 
 # Reads what run_capture_script wrote, and returns the run's log as
@@ -294,7 +293,7 @@ sub run_log {
         if (index($line, "$token ") == 0) {
             my $rest = substr($line, length("$token "));
             if ($rest =~ /\Aend (\d+)/) { $status = $1; $current = undef; next }
-            if ($rest =~ /\A(before|pids|after|stderr)\z/) { $current = $1; $part{$1} = ''; next }
+            if ($rest =~ /\A(before|pids|stderr)\z/) { $current = $1; $part{$1} = ''; next }
             if ($rest =~ /\Aentries (\d+) (\d+)\z/) { ($lines, $bytes) = ($1, $2); $current = 'entries'; $part{entries} = ''; next }
         }
         $part{$current} .= "$line\n" if defined $current;
@@ -308,8 +307,8 @@ sub run_log {
         $said =~ s/\Aqnx-mac-slog: //;
         return { entries => [], error => "qnx-mac's reader of the system log failed" . ($said ne '' ? ": $said" : " (status $status)") };
     }
-    my %before = map { $_ => 1 } grep { $_ ne '' } split /\n/, $part{before} // '';
-    my %new = map { $_ => 1 } grep { $_ ne '' && !$before{$_} } split /\n/, $part{after} // '';
+    # The files listed before the program started, each name in hexadecimal.
+    my %before = map { pack('H*', $_) => 1 } grep { /\A(?:[0-9a-f]{2})+\z/ } split /\n/, $part{before} // '';
     my %running = map { $_ => 1 } grep { /\A\d+\z/ } split /\n/, $part{pids} // '';
     # The entries' text ends with the newline the script added after it. Cut short, its last line is
     # incomplete, unless the cut fell at a line's end.
@@ -321,7 +320,7 @@ sub run_log {
     my ($entries) = parse_text($head);
     my @kept;
     for my $e (@$entries) {
-        next unless $new{ $e->{file} } && !$running{ $e->{pid} };
+        next if $before{ $e->{file} } || $running{ $e->{pid} };
         $e->{process} = $name if defined $pid && $e->{pid} == $pid;
         push @kept, $e;
     }

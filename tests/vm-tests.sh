@@ -429,6 +429,13 @@ tag="V$$g"
 # shellcheck disable=SC2016
 check "run --log: daemons it started, named while they run" "log-probe:logprobe_daemon:setsid log-probe:logprobe_pmdaemon:procmgr_daemon" \
   "$(log_query 'join " ", map { ($_->{process} // "null") . ":$_->{buffer_set}:" . ($_->{message} =~ /: (\w+), pid/)[0] } grep { index($_->{message}, "daemon '"$tag"'") == 0 } @e')"
+# Buffer sets whose names hold a newline, a carriage return, a tab, a final dot, "..2" or "..1x",
+# which slogger2 keeps: each one found, by its whole name.
+"$qnx_mac" run --json --no-core --log "$log_probe" --names "V$$n" >"$log_json"
+# shellcheck disable=SC2016
+check "run --log: sets whose names no shell can split or cut, each one" \
+  'names\nforged/main namesbuf/main\nforged names\rcr/main names\ttab/main names./main names..2/main names..1x/main' \
+  "$(log_query 'join " ", map { "$_->{buffer_set}/$_->{buffer}" =~ s/\n/\\n/gr =~ s/\r/\\r/gr =~ s/\t/\\t/gr } grep { index($_->{message}, "V'"$$"'n names") == 0 } @e')"
 # 6,000 entries of 200 bytes, about 2.8 MB of the reader's text: all of them come back over SSH,
 # within its 16 MB (a one-shot run's 1 MB would cut them: tests/target-tests.sh).
 "$qnx_mac" run --json --no-core --log "$log_probe" --flood 6000 "V$$h" >"$log_json"

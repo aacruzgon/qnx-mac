@@ -394,20 +394,31 @@ if [ "${FAKE_BASE64_EXTRA:-}" = 1 ]; then { cat "$@"; printf ABCD; } | /usr/bin/
 exec /usr/bin/base64 -b 76 "$@"
 EOF
 # qnx-mac's reader of the system log, for run --log: prints $FAKE_DIR/slog-lines, only the buffer
-# sets of -b and the files of -F, naming the processes in $FAKE_DIR/pidin-alive; FAKE_READER=fail
-# fails as the reader does. bin/qnx-mac finds it built already (slog_reader), so that no target files
-# are needed. slog-packet <ms> <pid> <tid> <code> <severity> <file> <message> prints a packet as the
-# reader does. pidin -F '%a %P %n' lists the processes in $FAKE_DIR/pidin-alive; other uses find
-# nothing.
+# sets of -b, and with -N <listing> only the files in $FAKE_DIR/shmem/slogger2 that aren't in the
+# listing, naming the processes in $FAKE_DIR/pidin-alive; -l lists $FAKE_DIR/shmem/slogger2, each
+# name in hexadecimal; FAKE_READER=fail fails as the reader does when it reads. bin/qnx-mac finds
+# it built already (slog_reader), so that no target files are needed. slog-packet <ms> <pid> <tid>
+# <code> <severity> <file> <message> prints a packet as the reader does. pidin -F '%a %P %n' lists
+# the processes in $FAKE_DIR/pidin-alive; other uses find nothing.
 cat > "$tmp/fake-reader" <<'EOF'
 #!/usr/bin/perl
-if (($ENV{FAKE_READER} // '') eq 'fail') { print STDERR "qnx-mac-slog: can't read the system log: No such file or directory\n"; exit 1 }
-my (%sets, %files);
+my (%sets, $listing, %before);
+my $shmem = "$ENV{FAKE_DIR}/shmem/slogger2";
 while (@ARGV) {
     my $a = shift @ARGV;
     if ($a eq '-b') { $sets{$_} = 1 for split /,/, shift @ARGV }
-    if ($a eq '-F') { $files{$_} = 1 for split /,/, shift @ARGV }
+    if ($a eq '-N') {
+        $listing = shift @ARGV;
+        open(my $l, '<', $listing) or die "qnx-mac-slog: can't read $listing\n";
+        while (<$l>) { chomp; $before{ pack('H*', $_) } = 1 }
+    }
+    if ($a eq '-l') {
+        opendir(my $d, $shmem) or exit 1;
+        print unpack('H*', $_), "\n" for grep { $_ ne '.' && $_ ne '..' } readdir $d;
+        exit 0;
+    }
 }
+if (($ENV{FAKE_READER} // '') eq 'fail') { print STDERR "qnx-mac-slog: can't read the system log: No such file or directory\n"; exit 1 }
 my %names;
 if (open(my $p, '<', "$ENV{FAKE_DIR}/pidin-alive")) { while (<$p>) { $names{$1} = $2 if m{^\s*(\d+)\s+\d+\s+(?:\S*/)?(\S+)} } }
 open(my $f, '<', "$ENV{FAKE_DIR}/slog-lines") or exit 0;
@@ -415,7 +426,7 @@ while (<$f>) {
     my @f = split / /;
     my $file = pack('H*', $f[8]);
     (my $set = $file) =~ s/\.$f[2]\z//;
-    next if (%sets && !$sets{$set}) || (%files && !$files{$file});
+    next if (%sets && !$sets{$set}) || (defined $listing && ($before{$file} || !-e "$shmem/$file"));
     $f[10] = unpack('H*', $names{ $f[2] }) if $names{ $f[2] };
     print join(' ', @f);
 }
@@ -637,7 +648,7 @@ for form in --json ""; do
     "$status $([[ -n "$child" ]] && ! kill -0 "$child" 2>/dev/null && echo gone || echo "running ($child)")"
   [[ -z "$child" ]] || kill "$child" 2>/dev/null
   check "one-shot${form:+ $form}: the capture is made before the group is killed" yes \
-    "$(perl -0ne 'print m{wait \$p\n[^\n]*\n[^\n]*slogger2[^\n]*\nkill -KILL -- -\$p} ? "yes" : "no"' "$home/vm/payload/.qnx-mac-run")"
+    "$(perl -0ne 'print m{wait \$p\n[^\n]*\n[^\n]*qnx-mac-slog\x27 -N [^\n]*\nkill -KILL -- -\$p} ? "yes" : "no"' "$home/vm/payload/.qnx-mac-run")"
 done
 rm -rf "$tmp/shmem/slogger2" "$tmp/slog-lines"
 
@@ -1542,7 +1553,7 @@ FAKE_PROG=slog run --json --log "$tmp/prog"
 check "persistent --log: the program's and its child's entries" "0 persistent prog:the program wrote this,null:and its child this" \
   "$status $(json_field vm) $(log_field 'map { ($_->{process} // "null") . ":$_->{message}" } @{$l->{entries}}')"
 # shellcheck disable=SC2016  # the remote command's own text
-check "persistent --log: captured in the run's own connection" 1 "$(grep -c 'ssh .*slogger2.*wait \$p; s=\$?; n=; l=; for f in' "$tmp/ssh-log")"
+check "persistent --log: captured in the run's own connection" 1 "$(grep -c "ssh .*qnx-mac-slog' -l .*wait \$p; s=\$?; .*qnx-mac-slog' -N " "$tmp/ssh-log")"
 check "persistent --log: the capture's files are gone from QNX" "" "$(cd "$tmp/remote" && ls -d -- *.slog* 2>/dev/null)"
 # shellcheck disable=SC2016  # the remote command's own text
 check "persistent --log: the reader's text cut at 16 MB, and 1 MB more copied at most" "1 1" \

@@ -59,10 +59,11 @@ packet() {
 
 # The fakes. ssh runs the remote command with bash, as QNX's shell would; FAKE_SSH=refuse fails as
 # ssh does when nothing answers. The reader, installed in $tmp/data/slog/KEY as bin/qnx-mac would
-# have it, prints the fixture: only the sets of -b and the files of -F, with FAKE_NAMES ("pid=name
-# ...") as the names of processes it would find running; with -w it then prints each line added to
-# $FAKE_DIR/live until killed, writing its pid to $FAKE_DIR/reader-w.pid. FAKE_READER=fail fails as
-# the reader does, with its reason on standard error.
+# have it, prints the fixture: only the sets of -b, and with -N <listing> only the packets of files
+# in $FAKE_DIR/shmem/slogger2 that aren't in the listing, with FAKE_NAMES ("pid=name ...") as the
+# names of processes it would find running; with -w it then prints each line added to $FAKE_DIR/live
+# until killed, writing its pid to $FAKE_DIR/reader-w.pid. -l lists $FAKE_DIR/shmem/slogger2, each
+# name in hexadecimal. FAKE_READER=fail fails as the reader does, with its reason on standard error.
 mkdir -p "$tmp/bin" "$tmp/data/slog/KEY" "$tmp/data/slog/OLDKEY"
 cat > "$tmp/bin/ssh" <<'EOF'
 #!/usr/bin/perl
@@ -119,12 +120,22 @@ $| = 1;
 my $dir = $ENV{FAKE_DIR};
 if (open(my $log, '>>', "$dir/reader-args")) { print $log "@ARGV\n"; close $log }
 if (($ENV{FAKE_READER} // '') eq 'fail') { print STDERR "qnx-mac-slog: can't read the system log: No such file or directory\n"; exit 1 }
-my ($wait, %sets, %files) = (0);
+my ($wait, %sets, $listing, %before) = (0);
+my $shmem = "$dir/shmem/slogger2";
 while (@ARGV) {
     my $a = shift @ARGV;
     $wait = 1 if $a eq '-w';
     if ($a eq '-b') { $sets{$_} = 1 for split /,/, shift @ARGV }
-    if ($a eq '-F') { $files{$_} = 1 for split /,/, shift @ARGV }
+    if ($a eq '-N') {
+        $listing = shift @ARGV;
+        open(my $l, '<', $listing) or die "qnx-mac-slog: can't read $listing\n";
+        while (<$l>) { chomp; $before{ pack('H*', $_) } = 1 }
+    }
+    if ($a eq '-l') {
+        opendir(my $d, $shmem) or do { print STDERR "qnx-mac-slog: can't list /dev/shmem/slogger2: No such file or directory\n"; exit 1 };
+        print unpack('H*', $_), "\n" for grep { $_ ne '.' && $_ ne '..' } readdir $d;
+        exit 0;
+    }
 }
 my %names = map { split /=/, $_, 2 } split ' ', $ENV{FAKE_NAMES} // '';
 my $show = sub {
@@ -133,7 +144,7 @@ my $show = sub {
     my $file = pack('H*', $f[8]);
     (my $set = $file) =~ s/\.$f[2](?:\.\.\d+)?\z//;
     return if %sets && !$sets{$set};
-    return if %files && !$files{$file};
+    return if defined $listing && ($before{$file} || !-e "$shmem/$file");
     $f[10] = unpack('H*', $names{ $f[2] }) if exists $names{ $f[2] };
     print join(' ', @f);
 };
@@ -625,9 +636,7 @@ touch "$tmp/shmem/slogger2/logprobe.2850833" "$tmp/shmem/slogger2/logprobe_child
   "$tmp/shmem/slogger2/logprobe.2850833..0" "$tmp/shmem/slogger2/a.5.2850833"
 : > "$tmp/reader-args"
 /bin/bash -c "$capture_after"
-check "capture: the reader asked for the new sets (a name with dots too) and files, once each" \
-  "-F a.5.2850833,log_probe.2850833,logprobe.2850833,logprobe.2850833..0,logprobe_child.2854939 -b a.5,log_probe,logprobe,logprobe_child" \
-  "$(perl -ne 'my %a = /(-[bF]) (\S+)/g; print join(" ", map { "$_ " . join(",", sort split /,/, $a{$_}) } sort keys %a)' "$tmp/reader-args")"
+check "capture: the reader asked for the files that weren't listed before" "-N $tmp/run.slog.before" "$(cat "$tmp/reader-args")"
 check "capture: the program's entries, not an older set's of the same name" "16 null" \
   "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'local $/; open(my $f, "<", shift) or die; my $l = Slog::run_log(<$f>, "T", 2850833, "log-probe");
     print scalar(@{$l->{entries}}), " ", $l->{error} // "null"' "$tmp/run.slog")"
@@ -650,7 +659,31 @@ check "capture: cut at its limit, whole entries kept and the rest counted" "yes 
     " ", (grep { $_->{code} == 203 && length $_->{message} < 501 } @{$l->{entries}}) ? "partial" : "no partial"' "$tmp/run.slog")"
 check "capture: cut, its working files removed" "run.slog" "$(cd "$tmp" && ls run.slog*)"
 check "capture: the processes running before, listed" "1 16387" "$(sed -n '/^T pids$/,/^T after$/p' "$tmp/run.slog" | grep -E '^[0-9]+$' | paste -sd' ' -)"
-check "capture: the files a run that ended early removes" "'P' 'P.before' 'P.pids' 'P.entries' 'P.err'" \
+# Names no shell can split or cut: slogger2 keeps a newline or a tab in a set's name, and a name may
+# end in a dot or hold "..2" or "..1x" [tested on QNX: tests/log-probe.c --names]; the listing
+# before is in hexadecimal, and the reader compares whole names.
+rm -rf "$tmp/shmem/slogger2"
+mkdir -p "$tmp/shmem/slogger2"
+touch "$tmp/shmem/slogger2/old.4000" "$tmp/shmem/slogger2/old.4000..0"
+capture_parts="$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print join("\n#AFTER\n", Slog::run_capture_script("T", $ARGV[0], $ARGV[1], $ARGV[2]))' \
+  "$tmp/run.slog" "$tmp/reader")"
+capture_before="${capture_parts%%$'\n'#AFTER$'\n'*}"
+capture_after="${capture_parts#*$'\n'#AFTER$'\n'}"
+capture_before="${capture_before//\/proc/$tmp/proc}"
+/bin/bash -c "$capture_before"
+names=("nl"$'\n'"set.5000" "tab"$'\t'"set.5000" "dot..2.5000" "tr..5000" "dot..1x.5000..0" "old.4000..1")
+for f in "${names[@]}" old.4000; do
+  touch "$tmp/shmem/slogger2/$f"
+  pid=5000
+  [[ "$f" != old.* ]] || pid=4000
+  packet 1794774477974 "$pid" 1 0 2 0 "$f" main '' "in $f"
+done > "$tmp/names.txt"
+FAKE_FIXTURE="$tmp/names.txt" /bin/bash -c "$capture_after"
+check "capture: names with a newline, a tab, dots and digits, each set exactly" \
+  'nl\nset tab\tset dot..2 tr. dot..1x old' \
+  "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'local $/; open(my $f, "<", shift) or die; my $l = Slog::run_log(<$f>, "T", 5000, "p");
+    print join(" ", map { $_->{buffer_set} =~ s/\n/\\n/gr =~ s/\t/\\t/gr } @{$l->{entries}}), $l->{error} // ""' "$tmp/run.slog")"
+check "capture: the files a run that ended early removes" "'P' 'P.before' 'P.pids' 'P.entries' 'P.err' 'P.nolist'" \
   "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print join(" ", Slog::run_capture_files("P"))')"
 
 if [[ $failures -gt 0 ]]; then

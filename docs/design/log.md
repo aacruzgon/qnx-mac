@@ -32,7 +32,8 @@ or a driver that rejects a device, says why only there.
   [tests/log-probe.c](../../tests/log-probe.c): every severity from critical to debug2 in two
   buffers, a message on three lines, control characters, bytes that aren't UTF-8, a 3,000-byte
   message, a `syslog()` line and a child with a buffer set of its own; and in modes of their own,
-  forged entries, daemons, a flood and short-lived children.
+  forged entries, daemons, a flood, short-lived children and buffer sets with names no shell can
+  split or cut.
 - **[docs]**: the SDP's pages *Utilities: slog2info* and *Utilities: slogger2*
   (`com.qnx.doc.neutrino.utilities`, `Bundle-Version: 8.0.0.20241204`), and `use slog2info` in the VM.
   Described here in qnx-mac's own words.
@@ -42,7 +43,11 @@ or a driver that rejects a device, says why only there.
 
 **slogger2** keeps the log in shared memory [docs]. Each process that logs registers a *buffer set*
 (up to four buffers) and gets a file `/dev/shmem/slogger2/<set name>.<pid>`; a second set of the same
-process is `<set name>.<pid>..<n>` [tested: `ls /dev/shmem/slogger2`]. The image starts it as
+process is `<set name>.<pid>..<n>`, `<n>` counting from 0 [tested: `ls /dev/shmem/slogger2`]. A set's
+name may hold any byte but NUL, and slogger2 rewrites only spaces, commas and slashes as `_`: a
+newline, a carriage return or a tab stays, a name may end in a dot (`tr.` gives the file
+`tr..<pid>`) or hold `..2` or `..1x`, and an empty name is refused [tested: `slog2_register` in the
+VM]. A buffer's name keeps commas too, and may be empty. The image starts it as
 `slogger2 -U 21:21` [tested: `pidin -p slogger2 arg`]. A program's `syslog()` lines land in a set
 named after the program with `-` as `_` (`log-probe` gives `log_probe`), in a buffer called `slog`,
 with syslog's own `<11>Nov 15 20:24:39 log-probe:` prefix in the message [tested]. Severities are 0
@@ -124,8 +129,12 @@ another entry or another field: one packet is one entry, with its pid, set and b
 packet, and its message exactly as stored, newlines, empty lines and a final newline included.
 `<process>` is the base name of `/proc/<pid>/exefile` when the process runs as the packet is read
 (cached by pid; in live mode for a second), so that no name lookups go over SSH. `-b` passes a list
-of set names to the library, `-F` keeps only the packets of the given set files, `-w` is the live
-mode. It exits 1 with the reason on standard error when the library fails: the library's own `errno`, which the lookups in `/proc` leave as it was (an exited process's name, not found, would otherwise blame the failure on `ENOENT`) [tested: with `tests/log-shim.c`, a stand-in for the library preloaded into the reader]. [tested: on the whole VM
+of set names to the library, `-w` is the live mode; for `run --log`, `-l` lists the buffer set files,
+each name in hexadecimal, and `-N <listing>` keeps only the packets of files that aren't in an
+earlier listing, comparing whole names (below). It exits 1 with the reason on standard error when
+the library fails, with the library's own `errno`: the lookups in `/proc` leave it as it was, where
+an exited process's name, not found, used to blame the failure on `ENOENT` [tested: with
+`tests/log-shim.c`, a stand-in for the library preloaded into the reader]. [tested: on the whole VM
 log, `tests/log-compare.pl` finds its entries identical, line for line, to `slog2info -n`'s; it
 reads 1,100 entries in 0.04 s, as `slog2info` does.]
 
@@ -223,9 +232,12 @@ qnx-mac log [--program <name>]... [--buffer-set <name>]... [--pid <pid>]... [--s
 `run --log` adds what the program **and its children** wrote to the system log during the run, after
 it ends, to the text output (on standard error, after the exit status) and to `--json` as `log`.
 
-Which entries [tested]: the run's script lists the buffer set files and the running processes (`ls
-/proc`) before the program starts, and once it has ended (before its process group is killed) lists
-the files again and has the reader print the new ones' packets (`-b` their names, `-F` the files).
+Which entries [tested]: the run's script has the reader list the buffer set files (`-l`, each name
+in hexadecimal) and lists the running processes (`ls /proc`) before the program starts, and once it
+has ended (before its process group is killed) has the reader print the packets of the files that
+weren't listed (`-N`). The reader compares whole names, so a set whose name holds a newline, a tab
+or dots and digits is found exactly [tested: `log-probe --names`'s seven sets all came back; before,
+when the script split `ls`'s output and cut the names in the shell, two].
 The entries kept are those of **sets that appeared during the run** of **processes that weren't
 running when it started**: the program, and its children, whether they had exited, still ran in its
 process group, or had left it as daemons do (`setsid()`, `procmgr_daemon()`, which resource managers
@@ -319,7 +331,8 @@ reader failed or couldn't be built); a missing log never changes the run's exit 
   child), its entries against `slog2info -n`'s line for line (`tests/log-compare.pl`), the forged
   messages (`log-probe --forge`: each one entry of the probe's, nothing for init or io-sock),
   `log --follow` (started, an entry written, stopped, no reader left), `log --wait`, and `run --log`
-  in the persistent VM; **`tests/target-tests.sh`**: `run --log` in a one-shot boot.
+  in the persistent VM (`log-probe --names`' sets among them), and the reader's errors with
+  `tests/log-shim.c`; **`tests/target-tests.sh`**: `run --log` in a one-shot boot.
 - MCP: schema and golden files, the client test, and `qnx_log` in the end-to-end test.
 
 ## Decisions for the owner

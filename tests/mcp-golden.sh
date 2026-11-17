@@ -336,17 +336,34 @@ if [[ -n "$seconds" ]]; then sleep "$seconds"; printf ', then events' >> "$file"
 while :; do sleep 0.05 & wait $!; done
 EOF
 # qnx-mac's reader of the system log, for qnx-mac log and run --log: what the real one printed in the
-# VM (tests/log/qnx-mac-slog.txt), then what the fake program logged, only the buffer sets of -b and
-# the files of -F; with -w, then nothing more until killed. bin/qnx-mac finds it built already
+# VM (tests/log/qnx-mac-slog.txt), then what the fake program logged, only the buffer sets of -b,
+# and with -N <listing> only the files in $FAKE_DIR/shmem/slogger2 that aren't in the listing (-P:
+# nor of the processes in a file of pids; -e: no packets of types 2 and 3); with -w, then nothing
+# more until killed. -l lists $FAKE_DIR/shmem/slogger2, each name in hexadecimal. bin/qnx-mac finds it built already
 # (slog_reader), and installs it in the fake VM's /data/qnx-mac. pidin -F '%a %P %n' lists no process.
 cat > "$tmp/fake-reader" <<'EOF'
 #!/usr/bin/perl
-my ($wait, %sets, %files) = (0);
+my ($wait, %sets, $listing, %before, %running, $entries_only) = (0);
+my $shmem = "$ENV{FAKE_DIR}/shmem/slogger2";
 while (@ARGV) {
     my $a = shift @ARGV;
     $wait = 1 if $a eq '-w';
+    $entries_only = 1 if $a eq '-e';
     if ($a eq '-b') { $sets{$_} = 1 for split /,/, shift @ARGV }
-    if ($a eq '-F') { $files{$_} = 1 for split /,/, shift @ARGV }
+    if ($a eq '-P') {
+        open(my $l, '<', shift @ARGV) or die "qnx-mac-slog: can't read the pids\n";
+        while (<$l>) { chomp; $running{$_} = 1 if /\A\d+\z/ }
+    }
+    if ($a eq '-N') {
+        $listing = shift @ARGV;
+        open(my $l, '<', $listing) or die "qnx-mac-slog: can't read $listing\n";
+        while (<$l>) { chomp; $before{ pack('H*', $_) } = 1 }
+    }
+    if ($a eq '-l') {
+        opendir(my $d, $shmem) or exit 1;
+        print unpack('H*', $_), "\n" for sort grep { $_ ne '.' && $_ ne '..' } readdir $d;
+        exit 0;
+    }
 }
 $| = 1;
 for my $file ($ENV{FAKE_SLOG_FIXTURE}, "$ENV{FAKE_DIR}/slog-lines") {
@@ -355,7 +372,9 @@ for my $file ($ENV{FAKE_SLOG_FIXTURE}, "$ENV{FAKE_DIR}/slog-lines") {
         my @f = split / /;
         my $name = pack('H*', $f[8]);
         (my $set = $name) =~ s/\.$f[2](?:\.\.\d+)?\z//;
-        print unless (%sets && !$sets{$set}) || (%files && !$files{$name});
+        next if (%sets && !$sets{$set}) || (defined $listing && ($before{$name} || !-e "$shmem/$name"));
+        next if $running{ $f[2] } || ($entries_only && $f[7] >= 2);
+        print;
     }
 }
 sleep 1 while $wait;

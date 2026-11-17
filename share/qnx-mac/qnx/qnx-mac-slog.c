@@ -31,12 +31,19 @@
  * qnx-clang and copies it into QNX: into the persistent VM once, and into a one-shot run's image. See
  * docs/design/log.md.
  *
- * Usage: qnx-mac-slog [-w] [-b <set>[,<set>...]] [-F <file>[,<file>...]]
+ * Usage: qnx-mac-slog [-w] [-b <set>[,<set>...]] [-N <listing>]
+ *        qnx-mac-slog -l
  *   -w  live: the whole log, then each packet as it is written, until killed
  *   -b  only the buffer sets with these names
- *   -F  only the packets of these buffer set files
+ *   -N  only the packets of buffer set files that aren't in <listing>, a file that -l wrote earlier
+ *   -l  list the buffer set files in /dev/shmem/slogger2, one per line, each name in hexadecimal
+ * run --log runs -l before the program starts, and -N once it has ended: the packets of the buffer
+ * sets that appeared meanwhile. Files are compared by their whole names, whatever bytes those hold:
+ * slogger2 keeps a newline or a tab in a set's name, and a name may end in a dot or hold "..2", so
+ * no shell could split the listing or cut the names exactly.
  * Exit status: 0, 1 when the log couldn't be read (the reason on standard error), 2 for a usage
  * error. */
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <slog2_parse.h>
@@ -46,13 +53,20 @@
 #include <time.h>
 #include <unistd.h>
 
+#define SLOG2_DIR "/dev/shmem/slogger2"
+
 static int live;
-/* -F's list as ",a,b,", so that a name is found as ",name,". slogger2 turns commas in names into _. */
-static char *files;
 
 static void usage(void) {
-  fputs("usage: qnx-mac-slog [-w] [-b <set>[,<set>...]] [-F <file>[,<file>...]]\n", stderr);
+  fputs("usage: qnx-mac-slog [-w] [-b <set>[,<set>...]] [-N <listing>]\n"
+        "       qnx-mac-slog -l\n",
+        stderr);
   exit(2);
+}
+
+static void fail(const char *what, const char *path) {
+  fprintf(stderr, "qnx-mac-slog: %s %s: %s\n", what, path, strerror(errno));
+  exit(1);
 }
 
 /* A packet's line is built here and written at once: the hexadecimal of up to 64 KB of data, of
@@ -71,6 +85,93 @@ static char *hex(char *at, const void *data, size_t size) {
     *at++ = digits[p[i] & 15];
   }
   return at;
+}
+
+static int digit(int c) {
+  return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+/* -l: each buffer set file's name, in hexadecimal. */
+static int list_files(void) {
+  DIR *dir = opendir(SLOG2_DIR);
+  if (!dir) fail("can't list", SLOG2_DIR);
+  struct dirent *entry;
+  errno = 0;
+  while ((entry = readdir(dir)) != NULL) {
+    if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+    char *at = hex(line, entry->d_name, strlen(entry->d_name));
+    *at++ = '\n';
+    fwrite(line, 1, (size_t)(at - line), stdout);
+    errno = 0;
+  }
+  if (errno != 0) fail("can't list", SLOG2_DIR);
+  closedir(dir);
+  return fflush(stdout) != 0 || ferror(stdout) ? 1 : 0;
+}
+
+/* The lines of a file, in a list that grows. */
+struct list {
+  char **items;
+  size_t count, size;
+};
+
+static void add(struct list *list, char *item) {
+  if (list->count == list->size) {
+    list->size = list->size ? 2 * list->size : 64;
+    list->items = realloc(list->items, list->size * sizeof *list->items);
+    if (!list->items) {
+      fputs("qnx-mac-slog: out of memory\n", stderr);
+      exit(1);
+    }
+  }
+  list->items[list->count++] = item;
+}
+
+static void read_lines(const char *path, struct list *list) {
+  FILE *f = fopen(path, "r");
+  if (!f) fail("can't read", path);
+  char *text = NULL;
+  size_t size = 0;
+  ssize_t n;
+  while ((n = getline(&text, &size, f)) != -1) {
+    if (n > 0 && text[n - 1] == '\n') text[--n] = '\0';
+    add(list, strdup(text));
+  }
+  if (ferror(f)) fail("can't read", path);
+  free(text);
+  fclose(f);
+}
+
+/* -N: the files listed before, their names decoded from hexadecimal; a line that isn't a name in
+ * hexadecimal is ignored. */
+static struct list before;
+static int have_before;
+
+static void read_before(const char *path) {
+  struct list lines = {0};
+  read_lines(path, &lines);
+  for (size_t i = 0; i < lines.count; i++) {
+    char *text = lines.items[i];
+    size_t size = strlen(text);
+    if (size == 0 || size % 2 != 0) continue;
+    size_t j;
+    for (j = 0; j < size / 2; j++) {
+      int high = digit(text[2 * j]), low = digit(text[2 * j + 1]);
+      if (high < 0 || low < 0) break;
+      text[j] = (char)(high << 4 | low);
+    }
+    if (j < size / 2 || memchr(text, '\0', j)) continue;
+    text[j] = '\0';
+    add(&before, text);
+  }
+  have_before = 1;
+}
+
+static int listed_before(const char *file) {
+  for (size_t i = 0; i < before.count; i++) {
+    if (strcmp(before.items[i], file) == 0) return 1;
+  }
+  return 0;
 }
 
 /* The base names of running processes' programs, by pid. In live mode a name is looked up again
@@ -111,14 +212,6 @@ static const char *process_name(unsigned pid) {
   return names[slot].name;
 }
 
-static int listed(const char *file) {
-  size_t size = strlen(file);
-  for (const char *at = strstr(files, file); at; at = strstr(at + 1, file)) {
-    if (at[-1] == ',' && at[size] == ',') return 1;
-  }
-  return 0;
-}
-
 static int packet(slog2_packet_info_t *info, void *data, void *param) {
   (void)param;
   /* What this does here (a process's name looked up in /proc, where an exited process has none)
@@ -129,7 +222,7 @@ static int packet(slog2_packet_info_t *info, void *data, void *param) {
   file[sizeof info->file_name] = '\0';
   memcpy(buffer, info->buffer_name, sizeof info->buffer_name);
   buffer[sizeof info->buffer_name] = '\0';
-  if (files && !listed(file)) {
+  if (have_before && listed_before(file)) {
     errno = saved;
     return 0;
   }
@@ -156,22 +249,20 @@ static int packet(slog2_packet_info_t *info, void *data, void *param) {
 
 int main(int argc, char **argv) {
   char *sets = NULL;
-  int option;
-  while ((option = getopt(argc, argv, "wb:F:")) != -1) {
+  int option, list = 0;
+  while ((option = getopt(argc, argv, "wb:N:l")) != -1) {
     switch (option) {
       case 'w': live = 1; break;
       case 'b': sets = optarg; break;
-      case 'F':
-        files = malloc(strlen(optarg) + 3);
-        if (!files) return 1;
-        sprintf(files, ",%s,", optarg);
-        break;
+      case 'N': read_before(optarg); break;
+      case 'l': list = 1; break;
       default: usage();
     }
   }
-  if (optind != argc) usage();
+  if (optind != argc || (list && (live || sets || have_before))) usage();
   static char buffer[65536];
   setvbuf(stdout, buffer, _IOFBF, sizeof buffer);
+  if (list) return list_files();
   slog2_packet_info_t info = SLOG2_PACKET_INFO_INIT;
   errno = 0;
   int result = slog2_parse_all(live ? SLOG2_PARSE_FLAGS_DYNAMIC : 0, NULL, sets, &info, packet, NULL);

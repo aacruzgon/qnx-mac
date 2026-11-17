@@ -7,6 +7,7 @@
  *        log-probe --forge <pid> <tag>
  *        log-probe --flood <n> <tag>
  *        log-probe --children <n> <tag>
+ *        log-probe --names <tag>
  * With --sleep, it waits that long before writing, so that a test can start qnx-mac log --follow
  * first. With --daemon, two more children leave its process group as daemons do, one with setsid()
  * (buffer set logprobe_daemon), one with procmgr_daemon() (logprobe_pmdaemon), each with its standard
@@ -19,7 +20,9 @@
  * n entries of 200 bytes, numbered, into a buffer set of its own (logflood) large enough to keep
  * them all, for the limit of what run --log brings back. With --children, n short-lived children one
  * after another, each with a buffer set of its own (logprobe_kid) and one entry, for a follow that
- * must keep up with processes that come and go. */
+ * must keep up with processes that come and go. With --names, one entry in each of seven buffer sets
+ * whose names no shell can split or cut, which slogger2 keeps as they are: a newline (in a buffer's
+ * name too), a carriage return, a tab, a final dot, "..2" and "..1x"; it prints its pid. */
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -134,6 +137,32 @@ static int flood(const char *count_text, const char *tag) {
   return 0;
 }
 
+static int names(const char *tag) {
+  static const struct {
+    const char *set, *buffer;
+  } sets[] = {
+      {"names\nforged", "main"}, {"namesbuf", "main\nforged"}, {"names\rcr", "main"}, {"names\ttab", "main"},
+      {"names.", "main"},         {"names..2", "main"},          {"names..1x", "main"},
+  };
+  for (size_t i = 0; i < sizeof sets / sizeof sets[0]; i++) {
+    slog2_buffer_set_config_t config;
+    memset(&config, 0, sizeof config);
+    config.num_buffers = 1;
+    config.buffer_set_name = sets[i].set;
+    config.verbosity_level = SLOG2_DEBUG2;
+    config.buffer_config[0].buffer_name = sets[i].buffer;
+    config.buffer_config[0].num_pages = 1;
+    slog2_buffer_t buffer[1];
+    if (slog2_register(&config, buffer, 0) != 0) {
+      perror("log-probe: slog2_register");
+      return 1;
+    }
+    slog2f(buffer[0], 30, SLOG2_ERROR, "%s names %zu", tag, i + 1);
+  }
+  printf("log-probe: pid %d, names tagged %s\n", (int)getpid(), tag);
+  return 0;
+}
+
 static int children(const char *count_text, const char *tag) {
   int count = atoi(count_text);
   for (int i = 1; i <= count; i++) {
@@ -155,6 +184,7 @@ int main(int argc, char **argv) {
   if (argc == 4 && strcmp(argv[1], "--children") == 0) return children(argv[2], argv[3]);
   if (argc == 4 && strcmp(argv[1], "--forge") == 0) return forge(argv[2], argv[3]);
   if (argc == 4 && strcmp(argv[1], "--flood") == 0) return flood(argv[2], argv[3]);
+  if (argc == 3 && strcmp(argv[1], "--names") == 0) return names(argv[2]);
   while (argc > 2) {
     if (strcmp(argv[1], "--sleep") == 0 && argc > 3) {
       sleep_seconds = atoi(argv[2]);
@@ -176,7 +206,8 @@ int main(int argc, char **argv) {
     fprintf(stderr, "usage: log-probe [--sleep <seconds>] [--exit <status>] [--no-child] [--daemon] <tag>\n"
                     "       log-probe --forge <pid> <tag>\n"
                     "       log-probe --flood <n> <tag>\n"
-                    "       log-probe --children <n> <tag>\n");
+                    "       log-probe --children <n> <tag>\n"
+                    "       log-probe --names <tag>\n");
     return 2;
   }
   const char *tag = argv[1];
