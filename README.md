@@ -527,10 +527,9 @@ The SDP's GDB (14.2) crashes now and then in a program with several threads; the
 which qnx-mac can't change. While one thread steps (`next`) and another reaches a breakpoint, GDB can
 fail one of its own checks, `internal-error: finish_step_over: Assertion
 'ecs->event_thread->control.trap_expected' failed` (or `resume_1: Assertion ...`), and then end with
-`Fatal signal: Segmentation fault`. GDB writes the message to its output, which with
-`--interpreter mi2` an editor shows in its debug console. In testing (`tests/debug-stress.sh`:
-sessions that stop at a breakpoint in a worker thread of `tests/debug/threads.cpp` and step once, two
-at a time on a busy Mac) it happened in 4 of 200 sessions, and each `resume_1` failure also crashed
+`Fatal signal: Segmentation fault`. In testing (`tests/debug-stress.sh`: sessions that stop at a
+breakpoint in a worker thread of `tests/debug/threads.cpp` and step once, two at a time on a busy Mac)
+it happened in 4 of 200 sessions, and each `resume_1` failure also crashed
 or hung the session running beside it. No GDB setting avoids it on this target: GDB's `qnx` target
 refuses `set scheduler-locking step` and non-stop mode, and doesn't use displaced stepping.
 
@@ -543,6 +542,13 @@ qnx-mac: GDB crashed (signal 11, SIGSEGV): a fault in the SDP's GDB, not in the 
 qnx-mac: the last of what GDB wrote:
 qnx-mac:   &".../gdb/infrun.c:6265: internal-error: finish_step_over: Assertion `ecs->event_thread->control.trap_expected' failed.\n"
 ```
+
+With `--interpreter mi2`, the editor's debug console also gets the first of those lines and GDB's
+`internal-error` text, as console output (`~` records): VS Code shows those, and not GDB's own
+message, which GDB writes as log records (`&`), which VS Code drops. VS Code then adds "GDB exited
+unexpectedly with exit code 139". A crash during a command typed in VS Code's Debug Console (`-exec
+...`) shows only that: the C/C++ extension takes what GDB writes until the command's reply as that
+command's output, and no reply comes.
 
 Start the session again. GDB runs under the container's init, not as its first process: a first
 process that crashes ends with 127, which looked like a missing command, or doesn't end at all.

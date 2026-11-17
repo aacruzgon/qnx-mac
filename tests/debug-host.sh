@@ -384,12 +384,19 @@ FAKE_GDB=crash:11 debug --interpreter mi2 "$program"
 check "GDB crashed, MI: 128 + its signal" 139 "$status"
 contains "GDB crashed, MI: says so" "qnx-mac: GDB crashed (signal 11, SIGSEGV)" "$tmp/err"
 contains "GDB crashed, MI: GDB's last lines" 'qnx-mac:   &"../../gdb/infrun.c:6265: internal-error: finish_step_over' "$tmp/err"
-check "GDB crashed, MI: standard output is the protocol alone" \
-  '&"../../gdb/infrun.c:6265: internal-error: finish_step_over: Assertion failed.\n"' "$(cat "$tmp/out")"
+check "GDB crashed, MI: standard output is the protocol alone, GDB's and then qnx-mac's" \
+  '&"../../gdb/infrun.c:6265: internal-error: finish_step_over: Assertion failed.\n"|~"qnx-mac: GDB crashed|~"qnx-mac: GDB message' \
+  "$(sed -e 's/GDB crashed.*/GDB crashed/' -e "s/GDB's message.*/GDB message/" "$tmp/out" | paste -sd '|' -)"
 session_was_torn_down "GDB crashed, MI"
+check "GDB crashed, MI: the editor's console says so too" \
+  '~"qnx-mac: GDB crashed (signal 11, SIGSEGV): a fault in the SDP'"'"'s GDB, not in the program or qnx-mac. The session has ended; start it again.\n"' \
+  "$(grep -F '~"qnx-mac: GDB crashed' "$tmp/out")"
+check "GDB crashed, MI: and gives GDB's own words" \
+  '~"qnx-mac: GDB'"'"'s message: internal-error: finish_step_over: Assertion failed.\n"' "$(grep -F '~"qnx-mac: GDB'"'"'s message' "$tmp/out")"
 FAKE_GDB=exit:134 debug --interpreter mi2 "$program"
 check "GDB's own exit status 134: passed on" 134 "$status"
 lacks "GDB's own exit status 134: not a crash" "crashed" "$tmp/err"
+lacks "GDB's own exit status 134: not a crash in the editor's console" "crashed" "$tmp/out"
 
 # --env: the variables go to pdebug, whose environment the program inherits, quoted for QNX's shell, and
 # LD_LIBRARY_PATH's value after the session's directory.

@@ -3468,16 +3468,19 @@ debug_command() {
 # Says so when a signal ended GDB, which gdb-run.pl recorded: a crash of the SDP's GDB, which qnx-mac
 # can't fix (README, "When GDB crashes"), with the last lines of the protocol GDB wrote, where its message
 # usually is (an internal error goes there with --interpreter). Without --interpreter, GDB's messages
-# are already on the terminal.
+# are already on the terminal. With MI, the editor's console gets the message too, and GDB's own words
+# about the crash, as console records (~): VS Code shows those and drops log records (&), GDB's own
+# message among them.
 debug_report_crash() {
-  local signal i name
+  local signal i name message said=""
   signal="$(sed -n 's/^signal \([0-9][0-9]*\)$/\1/p' "$DEBUG_WORK/gdb/status" 2>/dev/null || true)"
   [[ -n "$signal" ]] || return 0
   name="$(kill -l "$signal" 2>/dev/null)" || name=""
-  printf 'qnx-mac: GDB crashed (signal %s%s): a fault in the SDP'"'"'s GDB, not in the program or qnx-mac. The session has ended; start it again.\n' \
-    "$signal" "${name:+, SIG${name#SIG}}" >&2
+  message="qnx-mac: GDB crashed (signal $signal${name:+, SIG${name#SIG}}): a fault in the SDP's GDB, not in the program or qnx-mac. The session has ended; start it again."
+  printf '%s\n' "$message" >&2
   [[ "$DEBUG_INTERPRETER" == mi2 ]] || return 0
-  # debug-input.pl writes the lines once GDB's output has ended, which may be just after docker exits.
+  # debug-input.pl writes the lines once GDB's output has ended, which may be just after docker exits,
+  # and has then written all of GDB's output to the editor.
   for ((i = 0; i < 20; i++)); do
     [[ ! -e "$DEBUG_WORK/gdb/tail" ]] || break
     sleep 0.1
@@ -3485,7 +3488,14 @@ debug_report_crash() {
   if [[ -s "$DEBUG_WORK/gdb/tail" ]]; then
     printf 'qnx-mac: the last of what GDB wrote:\n' >&2
     sed 's/^/qnx-mac:   /' "$DEBUG_WORK/gdb/tail" >&2
+    # Up to the end of the C string or an escape, so that it needs no escaping of its own.
+    said="$(sed -n 's/^&".*\(internal-error: [^\\"]*\).*/\1/p' "$DEBUG_WORK/gdb/tail" | head -1)"
   fi
+  # In a subshell: an editor that has gone (SIGPIPE) must not keep the session from being torn down.
+  (
+    printf '~"%s\\n"\n' "$message"
+    [[ -z "$said" ]] || printf '~"qnx-mac: GDB'"'"'s message: %s\\n"\n' "$said"
+  ) 2>/dev/null || true
 }
 
 # ------------------------------------------------------------------------------------------------ core
