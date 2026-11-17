@@ -725,6 +725,24 @@ check "one-shot --log: a capture out of its time: the program's status, why, the
 $([[ $((SECONDS - started)) -lt 15 ]] && echo yes || echo "no: $((SECONDS - started))s")"
 # shellcheck disable=SC2016  # the script's own text
 check "one-shot --log: the capture script has the time it was given" 1 "$(grep -c '\[ \$i -lt 10 \]' "$home/vm/payload/.qnx-mac-run")"
+# A value that isn't a whole number from 1 to 3600 gives 30, with one warning on standard error.
+capture_seconds() {  # Usage: capture_seconds <value>: prints the seconds, then what went to stderr
+  QNX_MAC_LOG_CAPTURE_SECONDS="$1" /bin/bash -c 'source "$1" && log_capture_seconds' _ "$root/bin/qnx-mac" 2>"$tmp/seconds.err"
+  printf ' %s' "$(cat "$tmp/seconds.err")"
+}
+for seconds in 1 45 3600; do
+  check "QNX_MAC_LOG_CAPTURE_SECONDS=$seconds: taken, no warning" "$seconds " "$(capture_seconds "$seconds")"
+done
+for seconds in 0 -5 3601 99999 abc 1.5 " 10" 010 $'1\n2'; do
+  check "QNX_MAC_LOG_CAPTURE_SECONDS=[$seconds]: 30, and a warning" \
+    "30 qnx-mac: warning: QNX_MAC_LOG_CAPTURE_SECONDS must be a whole number of seconds from 1 to 3600, not '${seconds//$'\n'/?}'; the capture has 30" \
+    "$(capture_seconds "$seconds")"
+done
+log_reset
+QNX_MAC_LOG_CAPTURE_SECONDS=abc FAKE_QEMU=script FAKE_PROG=slog run --json --log "$tmp/prog"
+# shellcheck disable=SC2016  # the script's own text
+check "QNX_MAC_LOG_CAPTURE_SECONDS=abc: the run's JSON valid, one warning on stderr, a capture of 30 s" "0 valid 1 1" \
+  "$status $(valid_json "$tmp/out") $(grep -c 'warning: QNX_MAC_LOG_CAPTURE_SECONDS' "$tmp/err") $(grep -c '\[ \$i -lt 300 \]' "$home/vm/payload/.qnx-mac-run")"
 # --max-output applies to the log too: the newest entries whose messages fit, the rest counted.
 log_reset
 FAKE_QEMU=script FAKE_PROG=slogflood run --json --log --max-output 4096 "$tmp/prog"
@@ -1689,6 +1707,11 @@ check "persistent --log: a capture out of its time: the program's status, why, t
   "0 qnx-mac's reader of the system log didn't finish within 1s, so the run's log is missing (QNX_MAC_LOG_CAPTURE_SECONDS gives it longer) gone" \
   "$status $(log_field '$l->{error}') $(kill -0 "$(cat "$tmp/reader-pid" 2>/dev/null)" 2>/dev/null && echo running || echo gone)"
 check "persistent --log: a capture out of its time: nothing left on QNX" "" "$(memcheck_left)"
+log_reset
+QNX_MAC_LOG_CAPTURE_SECONDS=0 FAKE_PROG=slog run --json --log "$tmp/prog"
+# shellcheck disable=SC2016
+check "persistent --log, QNX_MAC_LOG_CAPTURE_SECONDS=0: the run's JSON valid, one warning on stderr, its entries" "0 valid 1 2" \
+  "$status $(valid_json "$tmp/out") $(grep -c 'warning: QNX_MAC_LOG_CAPTURE_SECONDS' "$tmp/err") $(log_field '$l->{matched}')"
 log_reset
 FAKE_READER=fail FAKE_PROG=slog run --json --log "$tmp/prog"
 # shellcheck disable=SC2016

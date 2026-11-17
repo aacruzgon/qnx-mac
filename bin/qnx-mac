@@ -76,8 +76,9 @@ Usage:
                                    persistent VM: the first whole entries, the rest counted. In both
                                    kinds of run, after the program's status: it counts neither
                                    against --timeout nor in run_seconds, and has 30 seconds of its
-                                   own (QNX_MAC_LOG_CAPTURE_SECONDS); a missing log never changes
-                                   the exit status
+                                   own (QNX_MAC_LOG_CAPTURE_SECONDS, 1 to 3600; another value
+                                   gives 30, with a warning); a missing log never changes the exit
+                                   status
   qnx-mac trace [options] <program> [args...]
                                    Run the program in the persistent VM while QNX's tracelogger
                                    records kernel events (thread states and priorities, messages,
@@ -1267,11 +1268,15 @@ slog_reader() {
 }
 
 # How long run --log's capture may take on QNX once the program has ended, in seconds: 30, or
-# QNX_MAC_LOG_CAPTURE_SECONDS (1 to 3600). It counts neither against --timeout nor in run_seconds;
-# a capture that runs out of time leaves the run without its log (log.error), with the program's status.
+# QNX_MAC_LOG_CAPTURE_SECONDS (a whole number from 1 to 3600; any other value gives 30, with a
+# warning on standard error). It counts neither against --timeout nor in run_seconds; a capture that
+# runs out of time leaves the run without its log (log.error), with the program's status.
 log_capture_seconds() {
   local seconds="${QNX_MAC_LOG_CAPTURE_SECONDS:-30}"
-  [[ "$seconds" =~ ^[1-9][0-9]{0,3}$ && "$seconds" -le 3600 ]] || seconds=30
+  if [[ ! "$seconds" =~ ^[1-9][0-9]{0,3}$ || "$seconds" -gt 3600 ]]; then
+    echo "qnx-mac: warning: QNX_MAC_LOG_CAPTURE_SECONDS must be a whole number of seconds from 1 to 3600, not '${seconds//[[:cntrl:]]/?}'; the capture has 30" >&2
+    seconds=30
+  fi
   printf '%d' "$seconds"
 }
 

@@ -292,7 +292,8 @@ helper makes the capture itself, then. [tested]
 program has ended, before the capture, so the capture counts neither against `--timeout` nor in
 `run_seconds`, in either back end [tested in `run-host.sh`: a reader that took 4 s under `--timeout
 3` gave exit 124 and no log before; now the program's 0, its entries, `run_seconds` under 2]. The
-capture has a time of its own on QNX, 30 seconds (`QNX_MAC_LOG_CAPTURE_SECONDS`, 1 to 3600): the
+capture has a time of its own on QNX, 30 seconds (`QNX_MAC_LOG_CAPTURE_SECONDS`, 1 to 3600; another
+value gives 30, with a warning on standard error, never in `--json`'s standard output): the
 script runs the reader in the background, looks every tenth of a second whether it has ended (QNX
 has no `timeout` command), and kills it when the time runs out; the log's `error` says so and the
 exit status stays the program's. The persistent VM's helper gives what follows the program (the
