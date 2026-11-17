@@ -1707,6 +1707,21 @@ check "persistent --log: a capture out of its time: the program's status, why, t
   "0 qnx-mac's reader of the system log didn't finish within 1s, so the run's log is missing (QNX_MAC_LOG_CAPTURE_SECONDS gives it longer) gone" \
   "$status $(log_field '$l->{error}') $(kill -0 "$(cat "$tmp/reader-pid" 2>/dev/null)" 2>/dev/null && echo running || echo gone)"
 check "persistent --log: a capture out of its time: nothing left on QNX" "" "$(memcheck_left)"
+# What follows the program (here a capture that takes 30 s) passes the helper's backstop
+# (QNX_MAC_TEST_AFTER_SECONDS, a test's stand-in for its 30 s and the capture's time): the remote
+# command is stopped, the status is the program's, and librcheck's events, complete since the
+# program ended, are still read, then removed.
+log_reset
+started=$SECONDS
+QNX_MAC_TEST_AFTER_SECONDS=2 FAKE_READER=slow:30 FAKE_PROG=rcheck:errors run --json --memcheck --log "$tmp/prog"
+# shellcheck disable=SC2016  # Perl expressions
+check "persistent backstop: the program's status, librcheck's findings, why the log is missing, soon" \
+  "0 1 1 null the system log's capture didn't finish within 2s of the program's end yes" \
+  "$status $(mc '"$m->{error_count} $m->{leak_count} " . ($m->{error} // "null")') $(log_field '$l->{error}') \
+$([[ $((SECONDS - started)) -lt 15 ]] && echo yes || echo "no: $((SECONDS - started))s")"
+check "persistent backstop: nothing left on QNX, the events included" "" "$(memcheck_left)"
+check "persistent backstop: the reader stopped" gone \
+  "$(kill -0 "$(cat "$tmp/reader-pid" 2>/dev/null)" 2>/dev/null && echo running || echo gone)"
 log_reset
 QNX_MAC_LOG_CAPTURE_SECONDS=0 FAKE_PROG=slog run --json --log "$tmp/prog"
 # shellcheck disable=SC2016
@@ -2152,6 +2167,14 @@ rm -f "$tmp/fake-prog-pid"
 FAKE_TRACELOGGER=stuck FAKE_PROG="sleep" trace --json --timeout 3 "$tmp/prog"
 check "a timeout with tracelogger not answering: 124" 124 "$status"
 check "a timeout with tracelogger not answering: nothing left" "" "$(trace_left)"
+# tracelogger not answering once the program has ended: its stop has the helper's backstop
+# (QNX_MAC_TEST_AFTER_SECONDS for its 30 s), not the rest of --timeout; then it is sent SIGINT once
+# more, killed after 10 s, and the trace is made from what it wrote. The status is the program's.
+started=$SECONDS
+QNX_MAC_TEST_AFTER_SECONDS=1 FAKE_TRACELOGGER=stuck FAKE_PROG=exit:3 trace --json --timeout 300 "$tmp/prog"
+check "tracelogger not answering after the program: the program's status, a trace, within the backstop" "3 valid yes" \
+  "$status $(valid_json "$tmp/traces/prog-trace.json") $([[ $((SECONDS - started)) -lt 25 ]] && echo yes || echo "no: $((SECONDS - started))s")"
+check "tracelogger not answering after the program: nothing left" "" "$(trace_left)"
 
 # Ctrl-C while traceprinter decodes: its container is killed too, not only the docker client.
 rm -rf "$tmp/containers"
@@ -2231,6 +2254,37 @@ for how in stopping ended; do
   vm_cmd stop
   FAKE_QEMU=hang vm_cmd start
 done
+# The connection lost during the capture, with the VM still there (the fake ssh killed with its
+# remote session, whose processes hold the connection's pipes, as sshd ends a session whose
+# connection dropped): the program's status stands, and librcheck's events, complete since the
+# program ended, are still read.
+log_reset
+rm -f "$tmp/fake-prog-pid" "$tmp/reader-pid"
+QNX_MAC_HOME="$home" FAKE_PROG=rcheck:errors FAKE_READER=slow:10 "$root/bin/qnx-mac" run --json --memcheck --log "$tmp/prog" \
+  >"$tmp/out" 2>"$tmp/err" &
+runner=$!
+for _ in $(seq 1 100); do [[ -s "$tmp/reader-pid" ]] && break; sleep 0.1; done
+# The run's own connection: the fake ssh (perl -MPOSIX) that the reader descends from.
+lost_ssh="" p="$(cat "$tmp/reader-pid" 2>/dev/null)"
+while [[ "$p" =~ ^[0-9]+$ && "$p" -gt 1 ]]; do
+  p="$(ps -o ppid= -p "$p" | tr -d ' ')"
+  [[ "$(ps -o command= -p "$p" 2>/dev/null)" == *-MPOSIX* ]] && { lost_ssh="$p"; break; }
+done
+check "the connection lost during the capture: the run's connection found" yes "$([[ -n "$lost_ssh" ]] && echo yes || echo no)"
+if [[ -n "$lost_ssh" ]]; then
+  lost=("$lost_ssh")
+  for ((i = 0; i < ${#lost[@]}; i++)); do
+    while read -r child parent; do [[ "$parent" == "${lost[i]}" ]] && lost+=("$child"); done < <(ps -axo pid=,ppid=)
+  done
+  kill -9 "${lost[@]}" 2>/dev/null
+fi
+wait "$runner"
+status=$?
+# shellcheck disable=SC2016  # Perl expressions
+check "the connection lost during the capture: the program's status, librcheck's findings, why the log is missing" \
+  "0 1 1 null the connection to the VM was lost before the system log's capture finished" \
+  "$status $(mc '"$m->{error_count} $m->{leak_count} " . ($m->{error} // "null")') $(log_field '$l->{error}')"
+check "the connection lost during the capture: nothing left on QNX, the events included" "" "$(memcheck_left)"
 rm -rf "$tmp/shmem/slogger2" "$tmp/slog-lines"
 
 # vm shell: runs one command, keeps its arguments and status; a dead VM is reported.

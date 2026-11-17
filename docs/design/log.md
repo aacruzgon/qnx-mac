@@ -312,7 +312,14 @@ script runs the reader in the background, looks every tenth of a second whether 
 has no `timeout` command), and kills it when the time runs out; the log's `error` says so and the
 exit status stays the program's. The persistent VM's helper gives what follows the program (the
 capture, the group's kill, `tracelogger`'s stop) that time and 30 seconds more before it stops the
-remote command itself; a one-shot run's watcher gives what the script sends after the program 120
+remote command itself. The status then stays the program's, librcheck's events (`--memcheck`),
+complete once the program has ended, are still read, and a trace is still made from what
+`tracelogger` wrote, which gets SIGINT once more and 10 seconds [tested: in `run-host.sh`, and on
+QNX with the backstop shortened (`QNX_MAC_TEST_AFTER_SECONDS`, for tests only) and a reader made to
+sleep: before, the events were removed first and `memcheck.error` said "librcheck wrote no events";
+a trace whose stop the backstop cut still had all its events]. Those 30 seconds, not what is left of
+`--timeout`, are all `tracelogger`'s stop gets now: a full 384 MB ring took 3 s to stop and write on
+QNX [tested]. A one-shot run's watcher gives what the script sends after the program 120
 seconds and the capture's time. The capture writes `<file>.part` and renames it once whole, and
 stopping the run's shell (a timeout, an interrupt) also kills what it started besides the program,
 each in a process group of its own under `set -m`: before, the reader went on writing its file

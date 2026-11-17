@@ -29,7 +29,8 @@
 # the program's status, and where the timeout and run_seconds stop. What follows (the capture, which
 # has QNX_MAC_RUN_LOG_SECONDS on QNX, the group's kill, tracelogger's stop) must end with "<token>
 # exit" within that and 30 seconds more; if it doesn't, the remote command is stopped, the status
-# stays the program's, and the log says why it is missing.
+# stays the program's, the log says why it is missing, and librcheck's events, complete since the
+# program ended, are still read.
 # UBSan's runtime reports on standard error become the result's ubsan. QNX_MAC_RUN_LIBS (paths, one
 # per line) are runtime libraries that the program needs and QNX's image hasn't, installed once in
 # the VM's QNX_MAC_RUN_LIBS_DIR, which the remote command puts on the library path; for --log,
@@ -91,6 +92,9 @@ my ($log, $log_install_error);
 # How long the capture may take on QNX, and whether the remote command's end ("exit") came.
 my $log_seconds = ($ENV{QNX_MAC_RUN_LOG_SECONDS} // '') =~ /\A[1-9][0-9]{0,3}\z/ ? $ENV{QNX_MAC_RUN_LOG_SECONDS} : 30;
 my $after_seconds = ($log_file ne '' ? $log_seconds : 0) + 30;
+# For tests only: QNX_MAC_TEST_AFTER_SECONDS replaces that time (0: at once), so that a test can
+# reach it.
+$after_seconds = $ENV{QNX_MAC_TEST_AFTER_SECONDS} if ($ENV{QNX_MAC_TEST_AFTER_SECONDS} // '') =~ /\A[0-9]{1,4}\z/;
 # Whether the remote command said the program ended, and then that it was done ("exit"); whether the
 # VM was going away when the program ended (vm stop's guest shutdown ends it with SIGTERM).
 my ($ended, $exited, $after_cut, $ended_by_stop);
@@ -275,11 +279,13 @@ sub deploy {
 # yet written its process id, the program is found as the shell's child.
 # Sets $program_pid if it wasn't known. A trace's tracelogger: when the trace is discarded (an
 # interrupt, a lost connection), it is killed before anything else, so that nothing waits on it. When
-# the trace is kept (a timeout), it is sent SIGINT, which makes it write what it holds, so that the
-# trace ends with the program as it was; then the program is killed, and only then is tracelogger
-# waited for, up to 10 seconds. The ssh command has longer than that, so that it can't be cut short
-# with the program still running. librcheck's events (--memcheck) are kept for fetch_memcheck after a
-# timeout, and removed otherwise.
+# the trace is kept (a timeout, or what follows the program cut short: tracelogger's stop then had
+# the 30 seconds after the program's end, ten times what a full 384 MB ring took to write on QNX),
+# it is sent SIGINT, which makes it write what it holds, so that the trace ends with the program as
+# it was; then the program is killed, and only then is tracelogger waited for, up to 10 seconds.
+# The ssh command has longer than that, so that it can't be cut short with the program still
+# running. librcheck's events (--memcheck) are kept for fetch_memcheck after a timeout, or once the
+# program has ended (what came after it was cut short), and removed otherwise.
 sub stop_remote_program {
     my ($keep_trace, $keep_events) = @_;
     my $logger = q{t=$(cat "$d/.qnx-mac-tracelogger" 2>/dev/null);};
@@ -459,9 +465,10 @@ sub launch {
             last;
         }
         # The program has ended, but what comes after it (run --log's capture) hasn't within its
-        # time: stopped, and the program's status stands.
+        # time: stopped, and the program's status stands. librcheck's events are complete once the
+        # program has ended, so they are kept for fetch_memcheck.
         if ($ended && !$exited && $now >= $program_ended + $after_seconds) {
-            stop_remote_program($mode eq 'trace');
+            stop_remote_program($mode eq 'trace', 1);
             $after_cut = 1;
             last;
         }
@@ -522,7 +529,7 @@ sub launch {
                                            : "QEMU stopped before the program finished";
             $status = 125;
         } elsif (!vm_going(3)) {
-            stop_remote_program($mode eq 'trace');
+            stop_remote_program($mode eq 'trace', 1);
         }
         $after_cut = 'lost';
     }
