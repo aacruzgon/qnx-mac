@@ -709,7 +709,7 @@ services and programs that call `slog2f()` or `syslog()` wrote ([docs/design/log
 Calls `qnx-mac log --json --lines <lines> [--program <p>]... [--buffer-set <b>]... [--pid <n>]...
 [--severity <s>] [--wait <wait_seconds>]` with a limit of 30 seconds beyond the wait. Read-only:
 qnx-mac's reader on QNX (`qnx-mac-slog`, built on `libslog2parse`) only reads the log; the first
-call in a VM installs it there, in `/data/qnx-mac`. Each entry is one packet of the log, with the
+call in a VM installs it there, in `/data/qnx-mac/slog/<key>`. Each entry is one packet of the log, with the
 pid and names slogger2 recorded, so a message can't pass for another process's entry.
 
 - **Input**: `program`, `buffer_set` (each at most 16 names of letters, digits and `. _ + -`, at

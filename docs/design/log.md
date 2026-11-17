@@ -117,7 +117,7 @@ filter is what makes the log readable.
 
 ## qnx-mac's reader
 
-`share/qnx-mac/qnx/qnx-mac-slog.c` (about 150 lines) prints the log through `libslog2parse`, one
+`share/qnx-mac/qnx/qnx-mac-slog.c` (about 300 lines, 220 of them code) prints the log through `libslog2parse`, one
 packet per line, every field that a program chooses in hexadecimal:
 
 ```text
