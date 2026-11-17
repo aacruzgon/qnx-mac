@@ -270,9 +270,10 @@ bug gets a case in the matching test script. Check that the case fails without t
   `share/qnx-mac/qnx/qnx-mac-slog.c`, never by parsing `slog2info`'s text, whose multi-line messages
   let a program forge other processes' entries: one packet is one entry, its pid and names come from
   the packet. Only its source is in the repository; `bin/qnx-mac` builds it with `qnx-clang` into
-  `$QNX_MAC_HOME/tools/qnx-mac-slog-<key>` (a checksum of its source and flags), installs it once in
-  the persistent VM's `/data/qnx-mac/slog/<key>` (as UBSan's runtime is installed), and puts it in a
-  one-shot image as `/system/qnx-mac/.qnx-mac-slog`. A reader that is missing or fails is an error
+  `$QNX_MAC_HOME/tools/qnx-mac-slog-<key>` (a checksum of what decides its binary; a build unused
+  for 30 days is removed, never sooner, since checkouts sharing a home may each need theirs),
+  installs it once in the persistent VM's `/data/qnx-mac/slog/<key>` (as UBSan's runtime is
+  installed), and puts it in a one-shot image as `/system/qnx-mac/.qnx-mac-slog`. A reader that is missing or fails is an error
   (`log.error` for `run --log`), never a fallback to `slog2info`. The reader only reads, and so
   does qnx-mac (no `slog2info -c` or `-V`); `log` exits 0 (no match is an empty list), 1 when it
   couldn't read the log, 2 for a usage error, or as an interrupt gives (a `--follow` ends with 130, and

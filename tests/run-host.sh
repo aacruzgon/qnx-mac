@@ -501,13 +501,30 @@ check "the reader's key: another SDP library, another key; the same, the same" "
 $([[ "$(key_with "$tmp/keys/a" /nonexistent)" == "$(key_with "$tmp/keys/a" /nonexistent)" ]] && echo yes || echo no)"
 check "the reader's key: another Clang, another key" yes \
   "$([[ "$(key_with "$tmp/keys/a" "$tmp/keys/llvm")" != "$(key_with "$tmp/keys/a" /nonexistent)" ]] && echo yes || echo no)"
-# Readers built for other keys are removed from the Mac, not one being built.
-mkdir -p "$tmp/keys/home/tools"
-touch "$tmp/keys/home/tools/qnx-mac-slog-0123456789abcdef" "$tmp/keys/home/tools/qnx-mac-slog-fedcba9876543210" \
-  "$tmp/keys/home/tools/qnx-mac-slog-0123456789abcdef.4242" "$tmp/keys/home/tools/other"
-QNX_MAC_HOME="$tmp/keys/home" /bin/bash -c 'source "$1" && slog_reader_prune fedcba9876543210' _ "$root/bin/qnx-mac"
-check "the reader: older builds on the Mac removed" "other qnx-mac-slog-0123456789abcdef.4242 qnx-mac-slog-fedcba9876543210" \
-  "$(cd "$tmp/keys/home/tools" && echo *)"
+# slog_reader marks the build it uses, and removes the builds unused for 30 days: not newer ones,
+# which another checkout sharing the QNX_MAC_HOME may use, nor its own however old, nor one being
+# built (<name>.<pid>) or another file. Its own build is there, so nothing is built.
+keys_tools="$tmp/keys/home/tools"
+mkdir -p "$keys_tools"
+keys_key="$(QNX_MAC_HOME="$tmp/keys/home" /bin/bash -c 'source "$1" && slog_reader_key' _ "$root/bin/qnx-mac")"
+printf '#!/bin/sh\n' > "$keys_tools/qnx-mac-slog-$keys_key"
+chmod +x "$keys_tools/qnx-mac-slog-$keys_key"
+touch "$keys_tools/qnx-mac-slog-0123456789abcdef" "$keys_tools/qnx-mac-slog-fedcba9876543210" \
+  "$keys_tools/qnx-mac-slog-0123456789abcdef.4242" "$keys_tools/other" "$keys_tools/qnx-mac-slog-00000000000000001"
+ln -s "$keys_tools/other" "$keys_tools/qnx-mac-slog-1111111111111111"
+touch -t "$(date -v-29d +%Y%m%d%H%M)" "$keys_tools/qnx-mac-slog-fedcba9876543210"
+touch -t "$(date -v-31d +%Y%m%d%H%M)" "$keys_tools/qnx-mac-slog-0123456789abcdef" "$keys_tools/qnx-mac-slog-0123456789abcdef.4242" \
+  "$keys_tools/other" "$keys_tools/qnx-mac-slog-00000000000000001"
+touch -h -t "$(date -v-31d +%Y%m%d%H%M)" "$keys_tools/qnx-mac-slog-1111111111111111"
+touch -t "$(date -v-40d +%Y%m%d%H%M)" "$keys_tools/qnx-mac-slog-$keys_key"
+check "the reader: slog_reader uses its build, older than 30 days, without building it" "$keys_tools/qnx-mac-slog-$keys_key" \
+  "$(QNX_MAC_HOME="$tmp/keys/home" /bin/bash -c 'source "$1" && slog_reader && echo "$SLOG_READER"' _ "$root/bin/qnx-mac" 2>&1)"
+check "the reader: builds unused for 30 days removed, the rest kept" \
+  "$(printf '%s\n' other qnx-mac-slog-0123456789abcdef.4242 qnx-mac-slog-00000000000000001 "qnx-mac-slog-$keys_key" \
+    qnx-mac-slog-fedcba9876543210 | sort | tr '\n' ' ')" "$(cd "$keys_tools" && printf "%s\n" * | sort | tr "\n" " ")"
+check "the reader: a removed link's target kept" yes "$([[ -f "$keys_tools/other" ]] && echo yes || echo no)"
+check "the reader: its build marked as used now" yes \
+  "$(perl -e 'print +(time - (stat $ARGV[0])[9] < 60) ? "yes" : "no"' "$keys_tools/qnx-mac-slog-$keys_key")"
 # The reader as bin/qnx-mac would have built it, in each QNX_MAC_HOME the test uses.
 seed_reader() {
   [[ -f "$home/tools/qnx-mac-slog-$reader_key" || -e "$home/tools.kept" ]] && return

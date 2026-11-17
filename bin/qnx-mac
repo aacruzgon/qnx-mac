@@ -1194,13 +1194,15 @@ LOG_SSH_MAX=16777216
 # qnx-mac's reader of QNX's system log, which prints each packet of the log on a line of its own
 # (share/qnx-mac/qnx/qnx-mac-slog.c; slog2info's text can't tell a message's further lines from
 # entries). It is built with qnx-clang the first time it is needed, and again when anything that
-# decides the binary changes, into $QNX_MAC_HOME/tools/qnx-mac-slog-<key>, other versions there
-# removed: <key> is a checksum of its source, its flags, the compiler driver, Clang's and lld's
-# versions, and the SDP's version, header and library that it is built against, and names its
-# directory in the persistent VM, $VM_SLOG_DIR/<key>, where it is installed once (log.pl,
-# vm-run.pl). A one-shot run's image gets it as /system/qnx-mac/.qnx-mac-slog.
+# decides the binary changes, into $QNX_MAC_HOME/tools/qnx-mac-slog-<key>: <key> is a checksum of its
+# source, its flags, the compiler driver, Clang's and lld's versions, and the SDP's version, header
+# and library that it is built against, and names its directory in the persistent VM,
+# $VM_SLOG_DIR/<key>, where it is installed once (log.pl, vm-run.pl). A one-shot run's image gets it
+# as /system/qnx-mac/.qnx-mac-slog. Checkouts that share a QNX_MAC_HOME may need different builds at
+# once, so a build is kept until it has gone unused for SLOG_READER_KEEP_DAYS.
 SLOG_READER_SOURCE="$root/share/qnx-mac/qnx/qnx-mac-slog.c"
 SLOG_READER_FLAGS=(-std=gnu17 -O2 -Wall -Wextra)
+SLOG_READER_KEEP_DAYS=30
 VM_SLOG_DIR=/data/qnx-mac/slog
 ONESHOT_SLOG_READER=/system/qnx-mac/.qnx-mac-slog
 
@@ -1219,33 +1221,47 @@ slog_reader_key() {
   } | shasum -a 256 | cut -c1-16
 }
 
-# Removes the readers in $QNX_MAC_HOME/tools built for other keys than <key>, as the persistent VM's
-# install removes its other versions. Only qnx-mac-slog-<16 hexadecimal digits>: not a build under
-# way (<name>.<pid>). Usage: slog_reader_prune <key>
-slog_reader_prune() {
-  local old
-  for old in "$QNX_MAC_HOME/tools"/qnx-mac-slog-*; do
-    [[ "${old##*/}" =~ ^qnx-mac-slog-[0-9a-f]{16}$ && "${old##*/}" != "qnx-mac-slog-$1" ]] || continue
-    rm -f "$old"
-  done
+# Marks the build for <key> as used now (its modification time), if there is one, and removes the
+# builds in $QNX_MAC_HOME/tools that have gone unused for SLOG_READER_KEEP_DAYS: only
+# qnx-mac-slog-<16 hexadecimal digits> (not a build under way, <name>.<pid>), never <key>'s. Both
+# happen under an flock on tools/.qnx-mac-slog.lock, so that a build another run has just marked
+# can't be taken for an unused one: once marked, a build is safe for SLOG_READER_KEEP_DAYS, and the
+# run that marked it copies it to QNX long before then. Exits 0 when <key>'s build is there.
+# Usage: slog_reader_use <key>
+slog_reader_use() {
+  perl -MFcntl=:flock -e '
+    my ($dir, $key, $days) = @ARGV;
+    open(my $lock, ">>", "$dir/.qnx-mac-slog.lock") or die "qnx-mac: can'"'"'t write $dir/.qnx-mac-slog.lock: $!\n";
+    flock($lock, LOCK_EX) or die "qnx-mac: can'"'"'t lock $dir/.qnx-mac-slog.lock: $!\n";
+    my $mine = "$dir/qnx-mac-slog-$key";
+    my $there = -f $mine && -x _;
+    utime(undef, undef, $mine) if $there;
+    opendir(my $d, $dir) or die "qnx-mac: can'"'"'t list $dir: $!\n";
+    for my $name (readdir $d) {
+      next unless $name =~ /\Aqnx-mac-slog-[0-9a-f]{16}\z/ && $name ne "qnx-mac-slog-$key";
+      my @stat = lstat "$dir/$name" or next;
+      unlink "$dir/$name" if $stat[9] < time - $days * 86400;
+    }
+    exit($there ? 0 : 1)' "$QNX_MAC_HOME/tools" "$1" "$SLOG_READER_KEEP_DAYS"
 }
 
-# Builds the reader if it isn't built yet. Sets SLOG_READER (its path on the Mac) and SLOG_READER_KEY,
-# or SLOG_READER_ERROR to why it couldn't be built, and returns 1 then.
+# Builds the reader if it isn't built yet, and marks it used (slog_reader_use). Sets SLOG_READER (its
+# path on the Mac) and SLOG_READER_KEY, or SLOG_READER_ERROR to why it couldn't be built, and returns
+# 1 then.
 slog_reader() {
   SLOG_READER="" SLOG_READER_KEY="" SLOG_READER_ERROR=""
   local key out said
   key="$(slog_reader_key)"
   out="$QNX_MAC_HOME/tools/qnx-mac-slog-$key"
-  if [[ ! -x "$out" ]]; then
-    mkdir -p "$QNX_MAC_HOME/tools"
+  mkdir -p "$QNX_MAC_HOME/tools"
+  if ! slog_reader_use "$key"; then
     if ! said="$("$root/bin/qnx-clang" "${SLOG_READER_FLAGS[@]}" "$SLOG_READER_SOURCE" -lslog2parse -o "$out.$$" 2>&1)"; then
       rm -f "$out.$$"
       SLOG_READER_ERROR="couldn't build qnx-mac's reader of the system log ($SLOG_READER_SOURCE) with qnx-clang: ${said##*$'\n'}"
       return 1
     fi
+    # Just written, so new: no other run prunes it.
     mv -f "$out.$$" "$out"
-    slog_reader_prune "$key"
   fi
   SLOG_READER="$out" SLOG_READER_KEY="$key"
 }

@@ -148,8 +148,13 @@ Only the source is in the repository. `bin/qnx-mac` builds it with `qnx-clang -s
 where `<key>` is a checksum of what decides the binary: the source, those flags, the compiler driver
 (`qnx-clang`), Clang's and lld's versions, and the SDP's version (`target/qnx/etc/qversion`),
 `slog2_parse.h` and `libslog2parse.so`; so a changed source, a new LLVM or another SDP builds it
-again, and the builds for other keys in `tools/` are removed, as the VM's install removes its other
-versions. It is deployed the way UBSan's runtime is:
+again. Worktrees and checkouts that share one `QNX_MAC_HOME` can each need their own build at once,
+so a build is removed only once it has gone unused for 30 days: each use marks it (its modification
+time), and then the other `qnx-mac-slog-<16 hex digits>` builds whose mark is older than that are
+removed, never the one about to be used, nor a build under way (`<name>.<pid>`). Marking and removing
+happen under one flock (`tools/.qnx-mac-slog.lock`), so a build that a run has just marked can't be
+removed before the run copies it to QNX [tested: `tests/run-host.sh`, through `slog_reader`]. It is
+deployed the way UBSan's runtime is:
 
 - **The persistent VM**: once, into `/data/qnx-mac/slog/<key>/`, with a `.complete` mark, through a
   directory of the installing call's own that is then moved into place, other keys' directories
