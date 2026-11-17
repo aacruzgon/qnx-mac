@@ -41,18 +41,10 @@ vm_quiet() { "$qnx_mac" vm shell -- /bin/sh -c "$1" 2>/dev/null; }
 # The SDP's GDB crashes now and then with an internal error in a session that steps through threads
 # (README, "When GDB crashes"; tests/debug-stress.sh measures how often). qnx-mac can't fix that, so a
 # session whose GDB reported one in its MI stream runs once more, and counts as a GDB flake, not a pass.
+# Only that internal error: a crash as GDB ends the session is never retried (tests/debug-flake.py).
 flakes=0
-gdb_crash() {  # Usage: gdb_crash <debug-protocol.py result>: the internal error or fatal signal GDB reported, if any
-  python3 -c '
-import json, re, sys
-try:
-    r = json.load(open(sys.argv[1]))
-except (OSError, ValueError):
-    sys.exit()
-for line in r.get("gdb_crash") or []:
-    if not line.startswith("stderr: ") and re.search(r"internal-error|Fatal signal", line):
-        print(line[:200])
-        break' "$1"
+gdb_crash() {  # Usage: gdb_crash <debug-protocol.py result>: GDB's internal error, if the session is a flake
+  python3 "$root/tests/debug-flake.py" "$1"
 }
 # Runs an editor's session; after a GDB crash, once more. Leaves its status in $protocol_status.
 # Usage: protocol <name> <result file> <command...>

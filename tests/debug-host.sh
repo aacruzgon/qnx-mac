@@ -1455,6 +1455,32 @@ check "a crash's look-alikes: nothing for GDB" "5-thread-info" "$(cat "$tmp/gdb-
 ending "$at_break" '' $'&"Recursive internal problem.\\n"\n'
 check "a crash's look-alikes: no internal error before GDB's line" "" "$(cat "$tmp/gdb-in")"
 
+# ------------------------------------------------------------------------- debug-tests.sh's flake retry
+# debug-tests.sh runs a session once more only after GDB's internal error as threads step, which qnx-mac
+# can't fix (README, "When GDB crashes"), never after a crash as GDB ended the session, which qnx-mac's
+# own interrupt caused before: that one must fail the test. GDB writes "Fatal signal" for both.
+flake() {  # Usage: flake <crash line...>: what debug-flake.py says of a result with those lines
+  python3 -c 'import json, sys; json.dump({"gdb_crash": sys.argv[2:]}, open(sys.argv[1], "w"))' "$tmp/flake.json" "$@"
+  python3 "$root/tests/debug-flake.py" "$tmp/flake.json"
+}
+fatal='&"Fatal signal: "'
+terminate="stderr: terminate called after throwing an instance of 'gdb_exception_quit'"
+last_words='&"A fatal error internal to GDB has been detected, further\ndebugging is not possible.  GDB will now terminate.\n\n"'
+step_over='&"/builds/workspace/tools_gdb_be-800/code/gdb/infrun.c:6265: internal-error: finish_step_over: Assertion `ecs->event_thread->control.trap_expected'"'"' failed.\nA problem internal to GDB has been detected,\nfurther debugging may prove unreliable."'
+resume='&"/builds/workspace/tools_gdb_be-800/code/gdb/infrun.c:2547: internal-error: resume_1: Assertion `pc_in_thread_step_range (pc, tp)'"'"' failed.\nA problem internal to GDB has been detected,\nfurther debugging may prove unreliable."'
+# Five crashes at the end of a session, as GDB and qnx-mac report them: none is retried.
+check "flake: a crash at the session's end, as GDB 127 on PID 1 left it" "" "$(flake "$terminate" "$fatal" "$last_words")"
+check "flake: a crash at the session's end, with qnx-mac's report" "" \
+  "$(flake "$terminate" "$fatal" "$last_words" "stderr: qnx-mac: GDB crashed (signal 6, SIGABRT): a fault in the SDP's GDB" "stderr: qnx-mac:   $fatal")"
+check "flake: a fatal signal alone" "" "$(flake "$fatal" '&"Aborted"' "$last_words")"
+check "flake: a fatal signal, GDB's last words only" "" "$(flake "$last_words")"
+check "flake: an internal error, then a crash at the session's end" "" "$(flake "$step_over" "$fatal" "$terminate")"
+# GDB's internal error as threads step: retried.
+check "flake: finish_step_over is retried" "${step_over:0:200}" "$(flake "$step_over" "$fatal" "$last_words")"
+check "flake: resume_1 is retried" "${resume:0:200}" "$(flake "$resume" "$fatal")"
+check "flake: another internal error is not" "" "$(flake '&"/x/gdb/regcache.c:1: internal-error: other: Assertion failed."' "$fatal")"
+check "flake: one in qnx-mac's report alone is not" "" "$(flake "stderr: qnx-mac:   $step_over")"
+
 # ------------------------------------------------------------------------------------- the editor wrapper
 wrapper="$root/bin/qnx-gdb"
 mkdir -p "$tmp/wrap/bin"
