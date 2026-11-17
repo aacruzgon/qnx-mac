@@ -225,7 +225,14 @@ sub handle_line {
     my $at = index($line, "$token ended ");
     if ($at >= 0) {
         my $before = substr($line, 0, $at);
-        program_line('stdout', $before) if $before ne '';
+        # Standard output with no newline yet: with --json, the marked lines of the program's last
+        # standard error can still follow (the filter writes them after this marker), so the text
+        # goes into the result as the program wrote it, with no newline added, as before "err".
+        if ($spool) {
+            $spool->add('stdout', $before) if $before ne '';
+        } else {
+            program_line('stdout', $before) if $before ne '';
+        }
         ($ended_status) = substr($line, $at + length("$token ended ")) =~ /(\d+)/;
         $ended_status = 255 if !defined $ended_status || $ended_status > 255;
         $ended_at = time;

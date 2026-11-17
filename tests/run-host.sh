@@ -98,12 +98,17 @@ echo $$ > "$FAKE_DIR/qemu-pid"
 printf '%s\n' "$@" > "$FAKE_DIR/qemu-args"
 [[ "$FAKE_QEMU" == die ]] && exit 1
 trap 'trap - TERM; kill -TERM $$' TERM
-if [[ "$FAKE_QEMU" == exit:* || "$FAKE_QEMU" == unterminated || "$FAKE_QEMU" == script ]]; then
+if [[ "$FAKE_QEMU" == exit:* || "$FAKE_QEMU" == unterminated* || "$FAKE_QEMU" == script ]]; then
   for arg in "$@"; do [[ "$arg" == file:* ]] && console="${arg#file:}"; done
   token="$(sed -n 's/^echo "\(qnx-mac-[0-9a-f]*\) start"$/\1/p' \
     "$QNX_MAC_HOME/vm/image/local/snippets/post_start.custom")"
   if [[ "$FAKE_QEMU" == unterminated ]]; then
     printf 'booting\r\n%s start\r\nabc%s err E\r\ndef%s exit 0\r\n' "$token" "$token" "$token" > "$console"
+  elif [[ "$FAKE_QEMU" == unterminated-ended ]]; then
+    # What QNX's console showed for a program that printed "no newline at end" last, then a line on
+    # standard error, and exited 3: the script's "ended" came before the filter's marked line.
+    printf 'booting\r\n%s start\r\nout line 1\r\nno newline at end%s ended 3\r\n%s err err line 1\r\n%s exit 3\r\n' \
+      "$token" "$token" "$token" "$token" > "$console"
   elif [[ "$FAKE_QEMU" == script ]]; then
     sed -e "s#'/system/qnx-mac/prog'#'$FAKE_DIR/fake-prog'#" -e "s#/tmp/.qnx-mac-#$FAKE_DIR/oneshot-#g" \
       -e "s#/data/var/dumper#$FAKE_DIR/dumper#g" -e "s#/system/bin/env #/usr/bin/env #g" -e "s#/dev/shmem/#$FAKE_DIR/shmem/#g" \
@@ -614,6 +619,15 @@ FAKE_QEMU=unterminated run --json "$tmp/prog"
 check "unterminated output: stdout" abcdef "$(json_field stdout)"
 check "unterminated output: stderr" E "$(json_field stderr)"
 check "unterminated output: output in order" "$(printf 'abcE\ndef')" "$(json_field output)"
+# The same when the script's "ended" comes before the program's last standard error, which the
+# filter marks after it: output is what the program wrote, as in a persistent VM, with no newline added.
+FAKE_QEMU=unterminated-ended run --json "$tmp/prog"
+check "unterminated before ended: status" 3 "$status"
+check "unterminated before ended: stdout" "$(printf 'out line 1\nno newline at end')" "$(json_field stdout)"
+check "unterminated before ended: stderr" "err line 1" "$(json_field stderr)"
+check "unterminated before ended: output in order" "$(printf 'out line 1\nno newline at enderr line 1')" "$(json_field output)"
+FAKE_QEMU=unterminated-ended run "$tmp/prog"
+check "unterminated before ended, text: stdout gets its line end" "$(printf 'out line 1\nno newline at end\n.')" "$(cat "$tmp/out"; echo .)"
 
 # run --log in a one-shot run: the run's script (here on the Mac) lists the buffer sets before the
 # program, captures the new ones' entries after it, and sends them over the console like a core.
