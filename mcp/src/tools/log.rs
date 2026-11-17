@@ -64,8 +64,9 @@ impl Severity {
 #[serde(deny_unknown_fields)]
 pub struct LogParams {
     /// Only these programs' entries: a running process with this name, or a buffer set named after
-    /// the program (as `syslog()` and most code name theirs, with `-` as `_`), which is all an exited
-    /// program leaves. Letters, digits and `. _ + -`, at most 64 bytes, at most 16 names.
+    /// the program (as `syslog()` and most code name theirs), which is all an exited program leaves:
+    /// as given or as slogger2 stores it, with `-` and `+` as `_` and a first character that isn't a
+    /// letter or `_` as `_` (`9prog` logs to `_prog`). Letters, digits and `. _ + -`, at most 64 bytes, at most 16 names.
     #[serde(default)]
     pub program: Vec<String>,
     /// Only these buffer sets' entries, by exact name (`io_sock`, `devb_virtio`, or what a program

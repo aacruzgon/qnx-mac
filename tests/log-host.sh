@@ -293,6 +293,23 @@ check "--program: a running process, by its name" "2 devb-virtio" "$(query "$out
 FAKE_NAMES='2850833=log-probe' log --json --lines all --program log-probe
 check "--program: a running process whose buffer set has another name" "15 log-probe logprobe,log_probe" \
   "$(query "$out" 'my %s; $s{$_->{buffer_set}}++ for @e; scalar(@e) . " $e[0]{process} " . join(",", sort { $b cmp $a } keys %s)')"
+# An exited program is matched by its set's name as slogger2 stores it (docs/design/log.md): a first
+# byte that isn't a letter or _ becomes _, and so do space and # & * + , - / ? @ | anywhere; cut to 63
+# bytes. Not by another rewriting: v1.2-x's set is v1.2_x, not v1_2_x.
+long="$(printf 'p%.0s' $(seq 1 64))"
+{
+  packet 1794774477001 5001 1 0 5 0 _prog.5001 slog '' '9prog: one'
+  packet 1794774477002 5002 1 0 5 0 prog.5002 slog '' 'prog: not 9prog'
+  packet 1794774477003 5003 1 0 5 0 v1.2_x.5003 slog '' 'v1.2-x: two'
+  packet 1794774477004 5004 1 0 5 0 v1_2_x.5004 slog '' 'v1_2_x: not v1.2-x'
+  packet 1794774477005 5005 1 0 5 0 _x_y.5005 slog '' '-x+y: three'
+  packet 1794774477006 5006 1 0 5 0 "${long:0:63}.5006" slog '' 'long: four'
+} > "$tmp/renamed.txt"
+for program in 9prog v1.2-x -x+y "$long"; do
+  FAKE_FIXTURE="$tmp/renamed.txt" log --json --lines all --program "$program"
+  check "--program ${program:0:8}: the set slogger2 named after it, only" "1 $program" \
+    "$(query "$out" 'scalar(@e) . " " . ($e[0]{message} =~ s/:.*//r =~ s/^long$/'"$long"'/r)')"
+done
 log --json --lines all --program io-sock --severity info --pid 143372
 check "filters together" "3" "$(query "$out" 'scalar(@e)')"
 log --json --program nosuch

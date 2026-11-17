@@ -122,8 +122,9 @@ Usage:
                                    RAM: an exited process's entries go once 16 more processes that
                                    logged have exited
       --program <name>             Only this program's entries: a running process with this name,
-                                   or a buffer set named after it (as syslog() and most libraries
-                                   name theirs, with - as _). Repeatable
+                                   or a buffer set named after it, as given or as slogger2 stores
+                                   it (syslog()'s: - and + as _, and a first character that isn't
+                                   a letter or _ as _, so 9prog's is _prog). Repeatable
       --buffer-set <name>          Only entries of buffer sets with this name (repeatable)
       --pid <pid>                  Only this process's entries (repeatable)
       --severity <level>           Only entries this severe or more: critical, error, warning,

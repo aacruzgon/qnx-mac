@@ -309,6 +309,13 @@ check "log --program: syslog()'s line, in the set named after the exited program
   "$(log_query 'my ($x) = grep { $_->{message} =~ /\Q'"$tag"'\E syslog/ } @e; "$x->{buffer_set} $x->{buffer} $x->{severity}"')"
 # shellcheck disable=SC2016
 check "log --severity error: nothing less severe" "" "$(log_query 'join ",", grep { $_->{severity_level} > 2 } map { $_ } @e')"
+# A program whose name starts with a digit: slogger2 makes its set's first byte _, and its - _.
+cp "$log_probe" "$out/9log-probe"
+"$qnx_mac" run --no-core "$out/9log-probe" "$tag" >/dev/null 2>&1
+"$qnx_mac" log --json --lines all --program 9log-probe --severity error >"$log_json"
+# shellcheck disable=SC2016
+check "log --program 9log-probe: syslog()'s line, in the set slogger2 named _log_probe" "_log_probe slog" \
+  "$(log_query 'my ($x) = grep { $_->{message} =~ /\Q'"$tag"'\E syslog/ } @e; "$x->{buffer_set} $x->{buffer}"')"
 "$qnx_mac" log --json --buffer-set logprobe_child --lines 1 >"$log_json"
 # shellcheck disable=SC2016
 check "log: the child's entry, its own set" "child $tag" "$(log_query '$e[0]{message} =~ s/: pid \d+//r')"

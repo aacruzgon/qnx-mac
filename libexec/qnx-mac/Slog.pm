@@ -90,14 +90,21 @@ sub Slog::parse_text {
 
 package Slog;
 
-# The buffer set name slogger2 gives a program's syslog() lines, and that libraries usually choose:
-# the program's name with characters other than letters, digits and _ as _.
-sub set_name_for { (my $name = $_[0]) =~ s/[^A-Za-z0-9_]/_/g; return $name }
+# The name slogger2 stores for a buffer set registered as <name>, such as the one it gives a
+# program's syslog() lines, named after the program (docs/design/log.md): a first byte that isn't a
+# letter or _ becomes _, and so do space and # & * + , - / ? @ | anywhere; the name is cut to 63 bytes.
+# So 9prog's set is _prog, and v1.2-x's v1.2_x.
+sub set_name_for {
+    my ($name) = @_;
+    $name =~ s/\A[^A-Za-z_]/_/;
+    $name =~ tr{ #&*+,\-/?@|}{_};
+    return substr($name, 0, 63);
+}
 
 # A filter from the options: { level => max severity number, pids => [..], programs => [..],
 # buffer_sets => [..] }. Each list, when given, must match; entries match any item of a list.
 # A program matches the process's name, when it is known (a running process), or a buffer set named
-# after it.
+# after it, as given or as slogger2 stores that name (set_name_for).
 sub matches {
     my ($filter, $entry) = @_;
     return 0 if defined $filter->{level} && $entry->{level} > $filter->{level};

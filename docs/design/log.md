@@ -220,8 +220,11 @@ qnx-mac log [--program <name>]... [--buffer-set <name>]... [--pid <pid>]... [--s
 - One SSH call runs the reader, with `-b` for `--buffer-set`; the Mac parses and filters. [tested:
   0.7 s for 1,100 entries; 2.3 s the first time, which builds and installs the reader.]
 - **Filters** (each one given must match; within one, any item): `--program` matches a running
-  process's name, or a buffer set named after the program (as is, or with characters other than
-  letters, digits and `_` as `_`, which is what `syslog()` gives); `--buffer-set` the set's name;
+  process's name, or a buffer set named after the program, as is or as slogger2 stores that name
+  (the rules above: a first byte that isn't a letter or `_` as `_`, space and `# & * + , - / ? @ |`
+  as `_`, cut to 63 bytes), which is what `syslog()` gives: `9prog` writes to `_prog`, `v1.2-x` to
+  `v1.2_x` [tested: `tests/log-host.sh`; `tests/vm-tests.sh` with `9log-probe`, whose syslog() line
+  is in `_log_probe`; before, `--program 9prog` and `--program v1.2-x` found nothing]; `--buffer-set` the set's name;
   `--pid` the process; `--severity` keeps that level and more severe. Names are letters, digits and
   `. _ + -`, at most 64.
 - `--lines`: the last n matching entries, 100 by default (10 with `--follow`), or `all`.

@@ -1025,7 +1025,7 @@ starts a line of its own and only a message continues on further lines.
 
 | Option | What it does |
 | --- | --- |
-| `--program <name>` | A running process with this name, or a buffer set named after the program, as `syslog()` and most code name theirs (`log-probe` writes to `log_probe`): an exited program leaves only that. Repeatable. |
+| `--program <name>` | A running process with this name, or a buffer set named after the program, as `syslog()` and most code name theirs: an exited program leaves only that. The set's name is matched as given and as slogger2 stores it, with `-` and `+` as `_` and a first character that isn't a letter or `_` as `_` (`log-probe` writes to `log_probe`, `9prog` to `_prog`). Repeatable. |
 | `--buffer-set <name>` | Buffer sets with this name: `io_sock`, `devb_virtio`, or what a program gave `slog2_register()`. Repeatable. |
 | `--pid <pid>` | That process. Repeatable. |
 | `--severity <level>` | That severity and more severe: `critical`, `error`, `warning`, `notice`, `info`, `debug1`, `debug2` (or 0 to 7). |
