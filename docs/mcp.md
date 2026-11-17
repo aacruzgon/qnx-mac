@@ -1247,7 +1247,10 @@ first breakpoint, and is `running` (interruptible) meanwhile.
   `reason` is `stopped`, `idle_timeout`, `vm_stopped`, `server_shutdown`, `start_failed`,
   `start_timed_out`, `setup_failed` (GDB refused the `$_shell` guard or a setting: `gdb_message`
   says what), `gdb_exited`, `gdb_stopped_answering`, `protocol_error` or `vm_gone` (the
-  persistent VM's QEMU crashed or was killed, and GDB lost the program).
+  persistent VM's QEMU crashed or was killed, and GDB lost the program). `exit_status` is
+  qnx-mac's: GDB's own, 128 + the signal's number when GDB crashed (134 for `SIGABRT`, 139 for
+  `SIGSEGV`; the reason is `gdb_exited`, and `stderr_tail` holds `qnx-mac: GDB crashed` and GDB's last
+  lines; README, "When GDB crashes"), or 126 when the session couldn't start.
 - `note` says what went wrong with the call when the state doesn't: today only an interrupt
   whose program didn't stop within `wait_seconds`, a failed operation that points to
   `qnx_debug_stop` (GDB on QNX has been seen to answer an interrupt and never report a stop).
@@ -1338,7 +1341,7 @@ session ended: ..." rather than "unknown session".
 | --- | --- |
 | The program exits | `state: exited`, `stop.reason: exited-normally` or `exited` with `exit_code`; resuming is refused ("start a new session") |
 | The program is killed by a signal | `stop.reason: signal-received`, `signal` set; inspection works |
-| GDB or qnx-mac dies | `state: ended`, `ended.exit_status`, the last lines of standard error; in-flight and queued calls get the same as a refusal |
+| GDB or qnx-mac dies | `state: ended`, `ended.exit_status` (134 or 139 when GDB crashed), the last lines of standard error; in-flight and queued calls get the same as a refusal |
 | GDB stops answering | the session is stopped (above), the call says so |
 | `qnx_vm_stop` | it stops the sessions first: `ended.reason: vm_stopped` |
 | QEMU crashes or is killed | the session ends with `ended.reason: vm_gone`, and calls waiting on it are refused saying the VM went away. The server learns it from GDB (`Remote connection closed` for a running program, `putpkt: write failed` as the next command's error for a stopped one, as on real QNX) or, within 2 seconds, from the QEMU pid in the VM's state file, which each session checks. The stop skips `-exec-interrupt` and `-target-detach`: GDB can't reach the program any more, and on QNX an interrupt then crashed GDB. `-gdb-exit` and, if qnx-mac doesn't exit, `SIGTERM` (its trap needed 1 s on QNX) and `SIGKILL` end it within the stop budget; the session stops counting toward `--max-sessions` |
