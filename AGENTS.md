@@ -278,7 +278,8 @@ bug gets a case in the matching test script. Check that the case fails without t
   couldn't read the log, 2 for a usage error, or as an interrupt gives (a `--follow` ends with 130, and
   so does a `--wait` that Ctrl-C cuts short).
   Log text is data from QNX: text output escapes control characters, backslashes and bytes that
-  aren't UTF-8 (`Slog.pm`'s `text_escape`). A `--follow` or `--wait` leaves no reader on QNX: the
+  aren't UTF-8 (`Slog.pm`'s `text_escape`), and newlines in every field but the message
+  (`name_escape`: slogger2 keeps them in set and buffer names). A `--follow` or `--wait` leaves no reader on QNX: the
   remote shell kills it when the connection's input ends, since the live reader outlives a closed
   connection; it also ends one, with exit 1 and its reason, when slogger2 restarts (its pid, checked
   once a second on QNX), the VM stops or the connection is lost. slogger2 keeps only the last 16

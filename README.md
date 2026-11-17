@@ -1020,6 +1020,8 @@ entry of another process, as it can in `slog2info`'s text, and a message's empty
 newline are kept. The log is data from QNX: control characters come out as
 `\x1b`, `\t`, `\r` and the like, bytes that aren't UTF-8 as `\xNN`, and a backslash as `\\`, so
 nothing in it can drive your terminal, and a message that holds the text `\x1b` reads as `\\x1b`.
+A newline in a buffer set's or a buffer's name (slogger2 keeps them) comes out as `\n`, so each entry
+starts a line of its own and only a message continues on further lines.
 
 | Option | What it does |
 | --- | --- |

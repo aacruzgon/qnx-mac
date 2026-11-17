@@ -436,6 +436,14 @@ check "run --log: daemons it started, named while they run" "log-probe:logprobe_
 check "run --log: sets whose names no shell can split or cut, each one" \
   'names\nforged/main namesbuf/main\nforged names\rcr/main names\ttab/main names./main names..2/main names..1x/main' \
   "$(log_query 'join " ", map { "$_->{buffer_set}/$_->{buffer}" =~ s/\n/\\n/gr =~ s/\r/\\r/gr =~ s/\t/\\t/gr } grep { index($_->{message}, "V'"$$"'n names") == 0 } @e')"
+# In text, a newline in a set's or a buffer's name is escaped like any control character: each
+# entry is one line, and no name starts a line of its own.
+# shellcheck disable=SC2016
+names_pid="$(log_query '$e[0]{pid}')"
+"$qnx_mac" log --pid "$names_pid" --lines all >"$out/vm-tests-log.txt" 2>/dev/null
+check "log, text: names with a newline, escaped, one line per entry" "7 7 1 1" \
+  "$(wc -l < "$out/vm-tests-log.txt" | tr -d ' ') $(grep -c '^[0-9]\{4\}-[0-9][0-9]-[0-9][0-9] ' "$out/vm-tests-log.txt") \
+$(grep -c -F ' names\nforged/main ERROR code 30: ' "$out/vm-tests-log.txt") $(grep -c -F ' namesbuf/main\nforged ERROR' "$out/vm-tests-log.txt")"
 # 6,000 entries of 200 bytes, about 2.8 MB of the reader's text: all of them come back over SSH,
 # within its 16 MB (a one-shot run's 1 MB would cut them: tests/target-tests.sh).
 "$qnx_mac" run --json --no-core --log "$log_probe" --flood 6000 "V$$h" >"$log_json"

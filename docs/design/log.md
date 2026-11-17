@@ -196,7 +196,10 @@ qnx-mac log [--program <name>]... [--buffer-set <name>]... [--pid <pid>]... [--s
   `\xNN`, C1 controls and the characters that reorder text (U+200E, U+200F, U+202A to U+202E, U+2066
   to U+2069) and U+2028, U+2029 `\u{NNNN}`, a byte that isn't UTF-8 `\xNN`, and a backslash `\\`,
   so that the text `\x1b` in a message reads `\\x1b`, not like an escaped ESC [tested: the probe's
-  ESC comes out as `\x1b`].
+  ESC comes out as `\x1b`]. A newline in a name (the process's, the set's, the buffer's) becomes
+  `\n`: slogger2 keeps newlines in set and buffer names, which reached the text raw and could start a
+  line that read as another entry [tested: `log-probe --names`, seven entries on seven lines; before,
+  a name's newline started a line of its own].
 - **`--follow`**: prints the last `--lines`, then new entries until Ctrl-C. The remote command prints
   the log once, then runs the reader live (`-w`), whose reprint of the old entries is skipped on the
   Mac by each packet's time stamp in nanoseconds, sequence number and bytes, so that nothing is lost

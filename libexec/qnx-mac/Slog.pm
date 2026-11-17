@@ -129,11 +129,20 @@ my $utf8 = qr/[\xc2-\xdf][\x80-\xbf]|\xe0[\xa0-\xbf][\x80-\xbf]|[\xe1-\xec\xee\x
 # and C1, U+0080 to U+009F) \xNN or \u{NNNN}, as do the characters that reorder text (U+200E, U+200F,
 # U+202A to U+202E, U+2066 to U+2069) and the Unicode line and paragraph separators; a byte that isn't
 # part of well-formed UTF-8 is \xNN. A backslash becomes \\, so that a message holding the text \x1b
-# reads differently from one holding ESC. Newlines are left to the caller.
+# reads differently from one holding ESC. Newlines are left to the caller: a message's further lines
+# are indented, and a name's newlines are escaped (name_escape).
 sub text_escape {
     my ($s) = @_;
     $s =~ s/\G(?:([\x20-\x5b\x5d-\x7e\n]+)|($utf8)|(.))/
         defined $1 ? $1 : defined $2 ? utf8_char($2) : control($3)/gse;
+    return $s;
+}
+
+# A name (a process's, a buffer set's, a buffer's) made safe for its place in one line of text: as
+# text_escape, and a newline as \n, so that no name can start a line of its own. slogger2 keeps a
+# newline in a set's or a buffer's name [tested on QNX].
+sub name_escape {
+    (my $s = text_escape($_[0])) =~ s/\n/\\n/g;
     return $s;
 }
 
@@ -167,11 +176,11 @@ sub decoded {
 # The process is the name and pid, or the pid alone when the name isn't known.
 sub entry_text {
     my ($entry) = @_;
-    my $process = defined $entry->{process} ? text_escape($entry->{process}) : '';
+    my $process = defined $entry->{process} ? name_escape($entry->{process}) : '';
     my $message = text_escape($entry->{message});
     $message =~ s/\n/\n    /g;
     return sprintf("%s %s[%d] %s/%s %s %s%s\n", local_time($entry->{epoch_ms}), $process, $entry->{pid},
-        text_escape($entry->{buffer_set}), text_escape($entry->{buffer}), uc $severity_names[$entry->{level}],
+        name_escape($entry->{buffer_set}), name_escape($entry->{buffer}), uc $severity_names[$entry->{level}],
         $entry->{code} ? "code $entry->{code}: " : '', $message);
 }
 

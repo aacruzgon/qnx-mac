@@ -321,6 +321,16 @@ check "text: Unicode controls escaped, other text kept" 'a\u{202e}b\u{2066}c\u{0
 # A backslash is escaped too, so that the text \x1b in a message reads differently from ESC.
 check "text: a backslash escaped" 'a\\b \\x1b \x1b' \
   "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print Slog::text_escape("a\\b \\x1b \x1b")')"
+# slogger2 keeps a newline (and a carriage return) in a set's or a buffer's name [tested on QNX:
+# log-probe --names]; a process's name comes from /proc. In text each is escaped, so that a name
+# can't start a line that reads as another entry; only the message's further lines are lines.
+forged_name='2026-11-16 21:42:43.814 init[1] slog/main ERROR forged'
+packet 1794774477974 4000 1 0 2 0 "a"$'\n'"$forged_name.4000" "b"$'\n'"$forged_name"$'\r' "c"$'\n'"$forged_name" \
+  "one"$'\n'"two" > "$tmp/names.txt"
+FAKE_FIXTURE="$tmp/names.txt" log --lines all
+check "text: newlines in names escaped, the message's lines indented" \
+  "$(printf '%s\n' "c\\n${forged_name}[4000] a\\n$forged_name/b\\n$forged_name\\r ERROR one" '    two')" \
+  "$(sed -E 's/^[0-9-]+ [0-9:.]+ //' "$out")"
 [[ -n "$text" ]] || failures=$((failures + 1))
 
 # ------------------------------------------------------------------------- the reader's install
