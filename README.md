@@ -527,20 +527,24 @@ The SDP's GDB (14.2) crashes now and then in a program with several threads; the
 which qnx-mac can't change. While one thread steps (`next`) and another reaches a breakpoint, GDB can
 fail one of its own checks, `internal-error: finish_step_over: Assertion
 'ecs->event_thread->control.trap_expected' failed` (or `resume_1: Assertion ...`), and then end with
-`Fatal signal: Segmentation fault`. In testing (`tests/debug-stress.sh`: sessions that stop at a
-breakpoint in a worker thread of `tests/debug/threads.cpp` and step once, two at a time on a busy Mac)
-it happened in 4 of 200 sessions, and each `resume_1` failure also crashed
-or hung the session running beside it. No GDB setting avoids it on this target: GDB's `qnx` target
-refuses `set scheduler-locking step` and non-stop mode, and doesn't use displaced stepping.
+`Fatal signal: Aborted` (or `Segmentation fault`). In testing (`tests/debug-stress.sh`: sessions that
+stop at a breakpoint in a worker thread of `tests/debug/threads.cpp` and step once, two at a time on
+a busy Mac) it happened in 4 of 200 sessions, and each `resume_1` failure also crashed or hung the
+session running beside it. A conditional breakpoint on a function that two threads call in a loop
+(`break tick if id == 99`, which `tests/debug-tests.sh` uses) sets it off within seconds every
+time, since GDB steps each thread over the breakpoint to test the condition. No GDB setting avoids
+it on this target: GDB's `qnx` target refuses `set scheduler-locking step` and non-stop mode, and
+doesn't use displaced stepping.
 
-When GDB crashes, `qnx-mac debug` ends the session as usual, leaving nothing behind, exits with 128 +
-the signal's number (134 for `SIGABRT`, 139 for `SIGSEGV`), as a shell reports a process that a signal
+When GDB crashes, `qnx-mac debug` ends the session, leaving nothing behind, exits with 128 + the
+signal's number (134 for `SIGABRT`, 139 for `SIGSEGV`), as a shell reports a process that a signal
 ended, and says so on standard error, with the last lines GDB wrote when it spoke MI:
 
 ```text
-qnx-mac: GDB crashed (signal 11, SIGSEGV): a fault in the SDP's GDB, not in the program or qnx-mac. The session has ended; start it again.
+qnx-mac: GDB crashed (signal 6, SIGABRT): a fault in the SDP's GDB, not in the program or qnx-mac. The session has ended; start it again.
 qnx-mac: the last of what GDB wrote:
-qnx-mac:   &".../gdb/infrun.c:6265: internal-error: finish_step_over: Assertion `ecs->event_thread->control.trap_expected' failed.\n"
+qnx-mac:   &".../gdb/infrun.c:6265: internal-error: finish_step_over: Assertion `ecs->event_thread->control.trap_expected' failed.\nA problem internal to GDB has been detected,\nfurther debugging may prove unreliable."
+qnx-mac:   &"Fatal signal: "
 ```
 
 With `--interpreter mi2`, the editor's debug console also gets the first of those lines and GDB's
@@ -549,6 +553,13 @@ message, which GDB writes as log records (`&`), which VS Code drops. VS Code the
 unexpectedly with exit code 139". A crash during a command typed in VS Code's Debug Console (`-exec
 ...`) shows only that: the C/C++ extension takes what GDB writes until the command's reply as that
 command's output, and no reply comes.
+
+GDB has also been seen to stay after such a crash until it read another line, back in its loop; an
+editor with nothing to send would then wait until you press Stop. With `--interpreter mi2`, qnx-mac
+watches GDB's output for its fatal error, sends GDB a harmless command of its own, and if GDB is
+still there 3 seconds later, ends its input, so that the session ends by itself with the crash's
+status. In a terminal, or with `--interpreter dap`, GDB's message is shown, and the next line you
+type, or ending the session, ends it.
 
 Start the session again. GDB runs under the container's init, not as its first process: a first
 process that crashes ends with 127, which looked like a missing command, or doesn't end at all.

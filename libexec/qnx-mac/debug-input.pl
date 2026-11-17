@@ -17,6 +17,10 @@
 # by its ^running. With DAP, whose replies aren't followed here, and without the reply side, every
 # request to end is signalled.
 #
+# A crash of GDB (MI only): after a fatal signal, or an internal error it quits for, GDB may stay until
+# it reads another line. Seen in its replies, GDB gets a harmless command of qnx-mac's own, and if it is
+# still there FATAL_GRACE seconds later, the end of its input; it then ends with the crash's signal.
+#
 # Replies (MI only): GDB reports a program it stopped for a SIGINT with signal-name="0", because of
 # how pdebug reports it. VS Code's debugger treats only SIGINT or SIGTRAP as the pause it asked for, and
 # anything else as the program receiving a signal: it would show an exception, and a breakpoint added
@@ -75,8 +79,10 @@ $| = 1;
 # Tokens of qnx-mac's own commands to GDB: digits, as MI tokens are, that an editor won't use.
 my $own = '4242424242';
 # Seconds a request to end the session waits for the stop of an interrupt on its way, before GDB is
-# signalled for it anyway.
+# signalled for it anyway; and seconds a GDB that reported a fatal error has to go before its input is
+# closed.
 use constant INTERRUPT_GRACE => 5;
+use constant FATAL_GRACE => 3;
 # The commands that the recovery below repeats: a step goes on from where it was.
 my $step_command = qr/-exec-(?:next|step|next-instruction|step-instruction|finish|until)\b/;
 
@@ -132,6 +138,8 @@ if ($resumed_write) {
 # GDB may be gone by the time an interrupt or a request is written: that is no error here.
 $SIG{PIPE} = 'IGNORE';
 $SIG{USR1} = sub { interrupt() };
+# From the reply side, when GDB crashed and stayed: GDB's input ends, which makes it go.
+$SIG{USR2} = sub { exit 0 };
 
 sub interrupt {
     syswrite($asked_write, 'i') if $asked_write;
@@ -169,6 +177,10 @@ sub replies {
         fcntl($pipe, F_SETFL, $flags | O_NONBLOCK);
     }
     my ($asked, $buffer) = (0, '');
+    # The request side, which this process was forked from; GDB's fatal error, if it reported one, when,
+    # and whether its input has been closed for it; and an internal error GDB reported, if any.
+    my $request_side = getppid();
+    my ($fatal_at, $fatal_closed, $internal_error);
     # Whether GDB's program is running, as GDB reports it; a request to end the session; whether GDB has
     # been signalled for it since the program last stopped; GDB's ^exit. And GDB's last output, for
     # qnx-mac to show if GDB crashes.
@@ -185,7 +197,7 @@ sub replies {
         }
     };
     my $end_if_running = sub {
-        return unless $exiting && $gdb_running && !$exit_signalled && !$exited;
+        return unless $exiting && $gdb_running && !$exit_signalled && !$exited && !defined $fatal_at;
         # An interrupt that the request side asked for (-exec-interrupt, or Ctrl-C to qnx-mac) and that no
         # stop has answered yet is on its way: GDB stops the program for it and then reads the request.
         # A second SIGINT would reach GDB as it ends the session, and crash it. Should that stop never
@@ -230,6 +242,7 @@ sub replies {
         my @deadlines;
         push @deadlines, $interrupt_pending_since + INTERRUPT_GRACE
             if defined $interrupt_pending_since && $exiting && $gdb_running && !$exit_signalled;
+        push @deadlines, $fatal_at + FATAL_GRACE if defined $fatal_at && !$fatal_closed;
         my $timeout;
         if (@deadlines) {
             my ($first) = sort { $a <=> $b } @deadlines;
@@ -245,6 +258,11 @@ sub replies {
             last;
         }
         if ($ready == 0) {
+            if (defined $fatal_at && !$fatal_closed && time >= $fatal_at + FATAL_GRACE) {
+                # GDB is still there: its input's end makes it go.
+                $fatal_closed = 1;
+                kill 'USR2', $request_side if getppid() == $request_side;
+            }
             $end_if_running->();
             next;
         }
@@ -282,6 +300,12 @@ sub replies {
                 $interrupt_pending_since = undef;
             } elsif ($line =~ /\A\d*\^exit\b/) {
                 $exited = 1;
+            }
+            if (!defined $fatal_at && fatal_line($line, \$internal_error)) {
+                # GDB has crashed, but may stay until it reads its next line (README, "When GDB
+                # crashes"): a harmless command of qnx-mac's own now, and the end of its input later.
+                $fatal_at = time;
+                syswrite($inject_write, "${own}5-list-features\n");
             }
         }
         $buffer .= $chunk;
@@ -367,6 +391,22 @@ sub replies {
     }
     syswrite($editor, $buffer) if $buffer ne '';
     write_tail($tail);
+}
+
+# Whether a line of GDB's MI output says that GDB has crashed: its message on a fatal signal, or an
+# internal error after which it quits. Only GDB's own log records (&) count, in the exact form GDB
+# writes them: the program's output reaches the editor as target records (@), and GDB's echo of a
+# command an editor typed ends with an escaped newline and escapes a backslash in it.
+sub fatal_line {
+    my ($line, $internal_error) = @_;
+    return 0 unless $line =~ /\A&"/;
+    return 1 if $line eq qq{&"Fatal signal: "\n};
+    return 1 if index($line, '&"A fatal error internal to GDB has been detected, further\ndebugging is not possible.  GDB will now terminate.') == 0;
+    if ($line =~ /: internal-error: .*\\nA problem internal to GDB has been detected,\\nfurther debugging may prove unreliable\./) {
+        $$internal_error = 1;
+        return 0;
+    }
+    return $$internal_error && ($line eq qq{&"Recursive internal problem.\\n"\n} || $line =~ /Quit this debugging session\? \(y or n\) \[answered Y;/) ? 1 : 0;
 }
 
 # What qnx-mac shows of GDB's last output if GDB crashed, written whole (by a rename) to

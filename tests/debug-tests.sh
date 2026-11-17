@@ -104,7 +104,8 @@ nothing_left() {  # Usage: nothing_left <name>
 rm -rf "$out"
 space="$out/debug sources"
 mkdir -p "$space"
-cp "$root/tests/debug/threads.cpp" "$root/tests/debug/shared-lib.c" "$root/tests/debug/shared-main.c" "$root/tests/debug/env.c" "$root/tests/debug/together.c" "$space/"
+cp "$root/tests/debug/threads.cpp" "$root/tests/debug/shared-lib.c" "$root/tests/debug/shared-main.c" "$root/tests/debug/env.c" "$root/tests/debug/together.c" \
+  "$root/tests/debug/race.c" "$space/"
 # Built in their own directory, so that DWARF records the path with the space in it.
 (
   cd "$space" || exit 1
@@ -113,6 +114,7 @@ cp "$root/tests/debug/threads.cpp" "$root/tests/debug/shared-lib.c" "$root/tests
   "$root/bin/qnx-clang" -g -O0 shared-main.c libtwice.so.1 -o shared || exit 1
   "$root/bin/qnx-clang" -g -O0 env.c -o env || exit 1
   "$root/bin/qnx-clang" -g -O0 together.c -o together || exit 1
+  "$root/bin/qnx-clang" -g -O0 race.c -o race || exit 1
 ) || exit 1
 threads="$space/threads"
 compute_line=22
@@ -222,6 +224,31 @@ contains "GDB crashed, MI: with GDB's last lines" "qnx-mac: the last of what GDB
 check "GDB crashed, MI: standard output is the protocol alone" "" \
   "$(grep -vE '^[0-9]*[*=+~@&^]|^\(gdb\) ?$' "$out/gdb-crash-mi.out" || true)"
 nothing_left "GDB crashed, MI"
+# GDB's own internal error, set off at will (tests/debug-crash.py): the editor sends nothing after
+# -exec-run and keeps its side open, so a GDB that stays after crashing would wait for ever. The
+# session ends by itself, with the crash's status, says so on standard error and in the editor's
+# console, and leaves nothing behind. GDB hardly ever goes a minute without the crash; if it does,
+# the session is run again, at most three times.
+crash_json() {  # Usage: crash_json <field>: a field of debug-crash.py's result
+  python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); v = r.get(sys.argv[2]); print(json.dumps(v) if isinstance(v, (list, dict)) else v)' "$out/gdb-internal.json" "$1" 2>/dev/null
+}
+for attempt in 1 2 3; do
+  perl -e 'alarm 300; exec @ARGV' python3 "$root/tests/debug-crash.py" "$qnx_mac" "$space/race" 60 >"$out/gdb-internal.json" 2>&1
+  [[ "$(crash_json crashed)" == True ]] && break
+  echo "GDB's internal error: no crash in a minute (attempt $attempt of 3)"
+  nothing_left "GDB's internal error, no crash"
+done
+check "GDB's internal error: GDB crashed" True "$(crash_json crashed)"
+check "GDB's internal error: the session ended by itself, with 128 + the signal" yes \
+  "$(status="$(crash_json status)"; [[ "$status" == 134 || "$status" == 139 ]] && echo yes || echo "no: status $status")"
+check "GDB's internal error: soon after the crash" yes \
+  "$(python3 -c 'import sys; s = sys.argv[1]; print("yes" if s not in ("", "None") and float(s) <= 20 else "no: " + s)' "$(crash_json seconds)")"
+check "GDB's internal error: says so" "qnx-mac: GDB crashed (signal" \
+  "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["stderr"][0][:28])' "$out/gdb-internal.json" 2>/dev/null)"
+contains "GDB's internal error: and in the editor's console" '~\"qnx-mac: GDB crashed (signal' "$out/gdb-internal.json"
+contains "GDB's internal error: with GDB's words there" "~\\\"qnx-mac: GDB's message: internal-error: " "$out/gdb-internal.json"
+check "GDB's internal error: standard output is the protocol alone" "[]" "$(crash_json stray)"
+nothing_left "GDB's internal error"
 
 # ---------------------------------------------------------------- shared library installed with --file
 cat > "$out/shared.gdb" <<'GDB'
