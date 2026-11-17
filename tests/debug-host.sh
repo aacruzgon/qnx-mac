@@ -842,14 +842,28 @@ while [[ $# -gt 0 && "$1" != -x ]]; do shift; done
 cp "$2" "$FAKE_DIR/gdb-session"
 echo "FROM_SDP=${FROM_SDP:-}"
 # FAKE_GDB_END: how GDB ends. abort: as GDB's crash handler does, by raising SIGABRT; exit:<n>; wait-int:
-# until a SIGINT comes, which GDB handles, then exit 0.
+# until a SIGINT comes, which GDB handles, then a second more for any other (each one is a line in
+# gdb-int), then exit 0. In Perl, whose handler runs for each signal: bash ran its trap once for two
+# SIGINTs that came close together.
 case "${FAKE_GDB_END:-}" in
   abort) kill -ABRT $$ ;;
   exit:*) exit "${FAKE_GDB_END#exit:}" ;;
   wait-int)
-    trap 'echo got-int > "$FAKE_DIR/gdb-int"; exit 0' INT
-    echo $$ > "$FAKE_DIR/gdb-pid"
-    while :; do sleep 0.1; done ;;
+    exec perl -e '
+      my $got = 0;
+      $SIG{INT} = sub {
+        open(my $f, ">>", "$ENV{FAKE_DIR}/gdb-int") or die;
+        print $f "got-int\n";
+        close $f;
+        $got++;
+      };
+      open(my $p, ">", "$ENV{FAKE_DIR}/gdb-pid") or die;
+      print $p "$$\n";
+      close $p;
+      select(undef, undef, undef, 0.1) until $got;
+      my $end = time + 1;
+      select(undef, undef, undef, 0.1) while time < $end;
+      exit 0;' ;;
 esac
 FAKE
 chmod +x "$tmp/bin/timeout" "$tmp/bin/ntoaarch64-gdb"
@@ -916,7 +930,7 @@ for _ in $(seq 1 50); do [[ -s "$tmp/gdb-int" ]] && break; sleep 0.1; done
 [[ -s "$tmp/gdb-int" ]] || kill -KILL -- "-$group" 2>/dev/null
 wait "$group"
 check "a SIGINT to the group: gdb-run.pl stays and passes GDB's status on" 0 "$?"
-check "a SIGINT to the group: GDB gets it" got-int "$(cat "$tmp/gdb-int" 2>/dev/null)"
+check "a SIGINT to the group: GDB gets it, once (gdb-run.pl passes nothing on under an init)" got-int "$(cat "$tmp/gdb-int" 2>/dev/null)"
 
 # ------------------------------------------------------------------------ the hint at GDB's prompt
 # gdb-hint.py runs in GDB's Python; here a fake gdb module stands in for GDB. Each step of a scenario
@@ -1292,9 +1306,11 @@ check "MI: and the stop after it says SIGINT" "$stop_int" "$(cat "$tmp/out")"
 
 # Ending the session: GDB is signalled only while its program runs, as its replies say, never when it
 # will read the request anyway. A SIGINT that lands as GDB detaches at -gdb-exit crashes it (README).
-# Usage: ending <GDB's lines> <requests> <GDB's lines after them>; the requests' end comes before
-# the end of GDB's output. Leaves the number of signals in $ending_signals, GDB's input in $tmp/gdb-in,
-# the editor's side in $tmp/out, and GDB's last lines in $tmp/tail.
+# Usage: ending <GDB's lines> <requests> <GDB's lines after them> [<seconds before the requests end>];
+# the requests' end comes before the end of GDB's output. Leaves the number of signals in
+# $ending_signals, and of those before the requests' end-of-file, which is a request to end of its own
+# and would hide a signal that came late or not at all, in $ending_before_eof; GDB's input in $tmp/gdb-in, the editor's side in $tmp/out, and
+# GDB's last lines in $tmp/tail.
 ending() {
   pump_reset
   rm -f "$tmp/req" "$tmp/gdb-out" "$tmp/tail" && mkfifo "$tmp/req" "$tmp/gdb-out"
@@ -1306,7 +1322,8 @@ ending() {
   printf '%s' "$2" >&5
   sleep 0.5
   printf '%s' "$3" >&6
-  sleep 0.3
+  sleep "${4:-0.3}"
+  ending_before_eof="$(cat "$tmp/docker-signals" 2>/dev/null | grep -c '^signal INT c12')"
   exec 5>&-
   sleep 0.5
   exec 6>&-
@@ -1321,16 +1338,19 @@ check "ending, the program stopped: -gdb-exit passes" "5-gdb-exit" "$(cat "$tmp/
 check "ending: GDB's last lines are kept for a crash" "$(printf '%s\n' '*stopped,reason="breakpoint-hit",bkptno="1",thread-id="2",stopped-threads="all"' '(gdb) ' 5^exit '=thread-group-exited,id="i1"')" \
   "$(cat "$tmp/tail")"
 ending $'1^running\n*running,thread-id="all"\n(gdb) \n' $'5-gdb-exit\n' "$stop0"$'\n'"$gone"
-check "ending, the program running: one signal" 1 "$ending_signals"
+check "ending, the program running: one signal, at the request" "1 1" "$ending_before_eof $ending_signals"
 check "ending, the program running: the stop says SIGINT" "$stop_int" "$(grep -F '*stopped' "$tmp/out")"
 ending "$at_break" $'3-exec-continue\n5-gdb-exit\n' $'3^running\n*running,thread-id="all"\n'
-check "ending just after a resume: the signal waits for its ^running" 1 "$ending_signals"
+check "ending just after a resume: the signal waits for its ^running, and comes with it" "1 1" "$ending_before_eof $ending_signals"
 ending "$at_break" '' ''
 check "end-of-file, the program stopped: no signal" 0 "$ending_signals"
 ending $'*running,thread-id="all"\n' '' ''
 check "end-of-file, the program running: one signal" 1 "$ending_signals"
 ending $'*running,thread-id="all"\n' $'5-gdb-exit\n' $'*running,thread-id="all"\n'
-check "ending: one signal until the program stops again" 1 "$ending_signals"
+check "ending: one signal until the program stops again" "1 1" "$ending_before_eof $ending_signals"
+# A stop resets that: a program resumed after it (by a command already queued, say) gets its own.
+ending $'*running,thread-id="all"\n' $'5-gdb-exit\n' "$stop0"$'\n*running,thread-id="all"\n'
+check "ending: the program resumed after the stop: a signal again" "2 2" "$ending_before_eof $ending_signals"
 ending $'*running,thread-id="all"\n'"$stop0"$'\n5^exit\n' '' $'*running,thread-id="all"\n'
 check "ending: never after GDB's ^exit" 0 "$ending_signals"
 # GDB writes its crash message in pieces: the lines kept for qnx-mac's message are read whole, GDB's
