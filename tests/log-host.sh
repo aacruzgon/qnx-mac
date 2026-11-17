@@ -689,6 +689,33 @@ check "capture: the program's entries, not an older set's of the same name" "16 
   "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'local $/; open(my $f, "<", shift) or die; my $l = Slog::run_log(<$f>, "T", 2850833, "log-probe");
     print scalar(@{$l->{entries}}), " ", $l->{error} // "null"' "$tmp/run.slog")"
 check "capture: its working files removed" "run.slog" "$(cd "$tmp" && ls run.slog*)"
+# A capture cut short (the run's script killed while the reader runs) is never left under the
+# capture's own name, which the persistent VM's helper takes for a whole capture: it is in .part,
+# which the helper throws away before it makes the capture itself (vm-run.pl's fetch_log).
+printf '#!/bin/bash\necho $$ > "%s/slow-reader.pid"\nsleep 30\n' "$tmp" > "$tmp/slow-reader"
+chmod +x "$tmp/slow-reader"
+rm -f "$tmp/shmem/slogger2/"*.2850833* "$tmp/shmem/slogger2/"*.2854939 "$tmp/slow-reader.pid"
+capture_parts="$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print join("\n#AFTER\n", Slog::run_capture_script("T", $ARGV[0], $ARGV[1]))' \
+  "$tmp/cut.slog" "$tmp/reader")"
+capture_before="${capture_parts%%$'\n'#AFTER$'\n'*}"
+capture_after="${capture_parts#*$'\n'#AFTER$'\n'}"
+capture_before="${capture_before//\/dev\/shmem/$tmp/shmem}"
+capture_before="${capture_before//\/proc/$tmp/proc}"
+capture_after="${capture_after//\/dev\/shmem/$tmp/shmem}"
+/bin/bash -c "$capture_before"
+touch "$tmp/shmem/slogger2/logprobe.2850833" "$tmp/shmem/slogger2/logprobe_child.2854939" "$tmp/shmem/slogger2/log_probe.2850833"
+/bin/bash -c "${capture_after//$tmp\/reader/$tmp/slow-reader}" &
+cut_script=$!
+wait_for "$tmp/slow-reader.pid" .
+kill -KILL "$cut_script"
+wait "$cut_script" 2>/dev/null
+kill "$(cat "$tmp/slow-reader.pid")"
+check "capture cut short: only in .part" "cut.slog.before cut.slog.entries cut.slog.err cut.slog.part cut.slog.pids" \
+  "$(cd "$tmp" && echo cut.slog*)"
+/bin/bash -c "[ -f '$tmp/cut.slog' ] || { rm -f '$tmp/cut.slog.part'; $capture_after }"
+check "capture cut short: made again, whole" "16 null" \
+  "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'local $/; open(my $f, "<", shift) or die; my $l = Slog::run_log(<$f>, "T", 2850833, "log-probe");
+    print scalar(@{$l->{entries}}), " ", $l->{error} // "null"' "$tmp/cut.slog")"
 # The same with a limit of 2,000 bytes, which the probe's sets pass: cut there, at a whole entry.
 rm -f "$tmp/shmem/slogger2/"*.2850833* "$tmp/shmem/slogger2/"*.2854939
 capture_parts="$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print join("\n#AFTER\n", Slog::run_capture_script("T", $ARGV[0], $ARGV[1], 2000))' \
