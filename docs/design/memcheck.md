@@ -364,7 +364,8 @@ in `core show --json` as `ubsan_check` on the faulting thread (`"Array index out
 - `--print-compile-flags` is unchanged (the flags are the user's, not the driver's).
 - `qnx-mac run`, seeing `libubsan.so.1` in the program's `NEEDED`, copies it and `libstdc++.so.6` from
   the target files with the program, as `--file` does. In the persistent VM it keeps them in
-  `/data/qnx-mac/lib`, keyed by checksum, so the 18.6 MB isn't copied on every run.
+  `/data/qnx-mac/lib`, keyed by checksum, so the 18.6 MB isn't copied on every run; a version is
+  removed once it has gone unused for 30 days, as the log's reader is (docs/design/log.md).
 - The CMake toolchain file and `qnx-mac cargo` need nothing: the flags pass through.
 
 ### `qnx-mac cargo`

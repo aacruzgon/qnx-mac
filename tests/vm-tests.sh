@@ -358,6 +358,28 @@ check "forged: slog2info -n agrees, line for line (8 or more)" same \
 check "log: no match is an empty list" "0 0 null" "$(log_query 'scalar(@e) . " $j->{matched} " . ($j->{error} // "null")')"
 check "log: nothing left running on QNX" "" "$(reader_left)"
 
+# The reader's versions in the VM (VmKit.pm), with QNX's own shell and tools: another checkout's,
+# sharing the VM, stays through an install; one unused for 30 days goes, and a directory that isn't a
+# version stays; each read marks the reader as used.
+reader_key="$(/bin/bash -c 'source "$1" && slog_reader_key' _ "$qnx_mac")"
+# shellcheck disable=SC2016  # QNX's shell expands them
+"$qnx_mac" vm shell -- /bin/sh -c 'cd /data/qnx-mac/slog && rm -rf "$1" && mkdir -p fedcba9876543210 0123456789abcde0 notakey &&
+  touch fedcba9876543210/.complete 0123456789abcde0/.complete &&
+  touch -d "$(date -d @$(( $(date +%s) - 31 * 86400 )) +%Y-%m-%dT%H:%M:%S)" 0123456789abcde0/.complete notakey' sh "$reader_key"
+"$qnx_mac" log --json -n 1 >"$log_json" 2>"$out/vm-tests.err"
+check "log, the reader installed: read" 0 "$?"
+check "log, the reader installed: another checkout's version kept, one unused for 31 days gone, no lock left" \
+  "$(printf '%s\n' "$reader_key" fedcba9876543210 notakey | LC_ALL=C sort)" \
+  "$("$qnx_mac" vm shell -- /proc/boot/ls -A /data/qnx-mac/slog 2>&1 |
+    grep -x -e "$reader_key" -e fedcba9876543210 -e 0123456789abcde0 -e notakey -e '.qnx-mac-lock' | LC_ALL=C sort)"
+# shellcheck disable=SC2016  # QNX's shell expands them
+"$qnx_mac" vm shell -- /bin/sh -c 'touch -d 2020-01-01T00:00:00 "/data/qnx-mac/slog/$1/.complete"' sh "$reader_key"
+"$qnx_mac" log --json -n 1 >"$log_json" 2>"$out/vm-tests.err"
+# shellcheck disable=SC2016  # QNX's shell expands them
+check "log: a read marks the reader as used" "0 marked" "$? $("$qnx_mac" vm shell -- /bin/sh -c \
+  '[ -f "$1" ] && [ -z "$(find "$1" -mtime +60s)" ] && echo marked || ls -l "$1"' sh "/data/qnx-mac/slog/$reader_key/.complete" 2>&1)"
+"$qnx_mac" vm shell -- /bin/sh -c 'rm -rf /data/qnx-mac/slog/fedcba9876543210 /data/qnx-mac/slog/notakey'
+
 # --follow: started, an entry written by a run, then Ctrl-C: 130, and no slog2info left on QNX.
 tag="V$$b"
 "$qnx_mac" log --follow --buffer-set logprobe -n 1 >"$out/vm-tests-follow.txt" 2>"$out/vm-tests-follow.err" &

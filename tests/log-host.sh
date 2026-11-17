@@ -66,7 +66,7 @@ packet() {
 # names of processes it would find running; with -w it then prints each line added to $FAKE_DIR/live
 # until killed, writing its pid to $FAKE_DIR/reader-w.pid. -l lists $FAKE_DIR/shmem/slogger2, each
 # name in hexadecimal. FAKE_READER=fail fails as the reader does, with its reason on standard error.
-mkdir -p "$tmp/bin" "$tmp/data/slog/KEY" "$tmp/data/slog/OLDKEY"
+mkdir -p "$tmp/bin" "$tmp/data/slog/KEY"
 cat > "$tmp/bin/ssh" <<'EOF'
 #!/usr/bin/perl
 # The remote command runs in a child, whose standard input and output this relays as ssh would:
@@ -357,14 +357,24 @@ check "text: newlines in names escaped, the message's lines indented" \
 
 # ------------------------------------------------------------------------- the reader's install
 
+# Other versions (another checkout's, sharing the VM) stay until they have gone unused for 30 days:
+# the modification time of their .complete, which each use sets (VmKit.pm).
 : > "$tmp/ssh-log"
 rm -rf "$tmp/data/slog/KEY"
-mkdir -p "$tmp/data/slog/OLDKEY"
+mkdir -p "$tmp/data/slog/0123456789abcdef" "$tmp/data/slog/0123456789abcde0"
+touch -t "$(date -v-29d +%Y%m%d%H%M.%S)" "$tmp/data/slog/0123456789abcdef/.complete"
+touch -t "$(date -v-31d +%Y%m%d%H%M.%S)" "$tmp/data/slog/0123456789abcde0/.complete"
 log --json -n 1
 check "not in the VM yet: installed, then read" "0 1 32" "$status $(query "$out" 'scalar(@e) . " $j->{matched}"')"
-check "installed: the reader, complete, other versions removed" "KEY KEY/.complete KEY/qnx-mac-slog" \
+check "installed: the reader, complete, a version used 29 days ago kept, one 31 days ago removed, no lock left" \
+  "0123456789abcdef 0123456789abcdef/.complete KEY KEY/.complete KEY/qnx-mac-slog" \
   "$(cd "$tmp/data/slog" && find . -mindepth 1 | sed 's|^\./||' | sort | paste -sd' ' -)"
 check "installed: three calls to QNX (read, install, read)" 3 "$(wc -l < "$tmp/ssh-log" | tr -d ' ')"
+touch -t "$(date -v-40d +%Y%m%d%H%M.%S)" "$tmp/data/slog/KEY/.complete"
+log --json -n 1
+check "a read marks the reader as used" "0 yes" \
+  "$status $([[ -z "$(find "$tmp/data/slog/KEY/.complete" -mtime +60s)" ]] && echo yes || echo no)"
+rm -rf "$tmp/data/slog/0123456789abcdef"
 rm -rf "$tmp/data/slog/KEY"
 log -n 1
 check "install, text: says so once" "qnx-mac: installing qnx-mac's reader of the system log in the VM, once" "$(head -1 "$err")"

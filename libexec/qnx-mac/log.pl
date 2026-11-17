@@ -29,6 +29,7 @@ use POSIX ();
 use Time::HiRes qw(time sleep);
 use RunResult qw(json_string);
 use Slog ();
+use VmKit ();
 
 my $vm_state = $ENV{QNX_MAC_LOG_VM} // 'stopped';
 my $ssh_port = $ENV{QNX_MAC_LOG_SSH_PORT} // '';
@@ -139,7 +140,9 @@ fail("qnx-mac's reader of the system log isn't set up (QNX_MAC_LOG_READER_DIR)")
 my $remote = join(' ',
     # The shell's own messages (a job killed) stay off standard error, which is the reader's.
     ($live ? 'exec 4<&0 </dev/null 3>&2 2>/dev/null;' : 'exec </dev/null 3>&2 2>/dev/null;'),
-    qq{r='$reader'; [ -f '$reader_dir/.complete' ] && [ -x "\$r" ] || { echo '$token missing'; exit 0; };},
+    # Marks the reader as used, and removes the versions that have gone unused for 30 days (VmKit.pm).
+    VmKit::use_script(dir => $reader_dir, token => $token),
+    qq{r='$reader'; [ \$qnx_mac_kit = 0 ] && [ -x "\$r" ] || { echo '$token missing'; exit 0; };},
     qq{echo '$token dump'; "\$r"$sets 2>&3; e=\$?;},
     ($live
         ? (qq{echo "$token live \$e"; [ \$e = 0 ] || exit 0;},
@@ -195,18 +198,16 @@ sub start_ssh {
 
 # Installs qnx-mac's reader (QNX_MAC_LOG_READER, built by bin/qnx-mac) in the VM's <reader dir>, the
 # first time the VM needs it: as vm-run.pl installs UBSan's runtime, in a directory of this call's
-# first, then moved into place, other versions' directories removed. Exits with an error if it
-# couldn't.
+# first, then moved into place, and marked as used, with the versions that have gone unused for 30
+# days removed (VmKit.pm). Exits with an error if it couldn't.
 sub install_reader {
     my $local = $ENV{QNX_MAC_LOG_READER} // '';
     fail("qnx-mac's reader of the system log isn't in the VM, and wasn't built on the Mac") unless $local ne '' && -f $local;
     print STDERR "qnx-mac: installing qnx-mac's reader of the system log in the VM, once\n" unless $json;
-    (my $parent = $reader_dir) =~ s{/[^/]+\z}{};
     my $tmp = "$reader_dir.$token";
     my ($out, $err, $in, $child) = start_ssh(join(' ',
         qq{t='$tmp'; mkdir -p "\$t" && cat > "\$t/qnx-mac-slog" && chmod 755 "\$t/qnx-mac-slog" && touch "\$t/.complete" || { rm -rf "\$t"; exit 1; };},
-        qq{if [ -f '$reader_dir/.complete' ]; then rm -rf "\$t"; else rm -rf '$reader_dir'; mv "\$t" '$reader_dir' || { rm -rf "\$t"; exit 1; }; fi;},
-        qq{for o in '$parent'/*; do case "\$o" in ('$reader_dir' | *.qnx-mac-*) ;; (*) rm -rf "\$o" ;; esac; done}), $local);
+        VmKit::use_script(dir => $reader_dir, token => $token, install => $tmp), 'exit $qnx_mac_kit'), $local);
     close $in;
     my $text = '';
     my $select = IO::Select->new($out, $err);

@@ -1734,12 +1734,17 @@ check "persistent --log, the reader fails on QNX: the program's status, the reas
   "0 qnx-mac's reader of the system log failed: can't read the system log: No such file or directory" "$status $(log_field '$l->{error}')"
 log_reset
 rm -rf "$tmp/data/qnx-mac/slog"
+# Another checkout's reader, installed in the same VM: it stays (VmKit.pm).
+mkdir -p "$tmp/data/qnx-mac/slog/fedcba9876543210"
+touch "$tmp/data/qnx-mac/slog/fedcba9876543210/.complete"
 : > "$tmp/ssh-log"
 FAKE_PROG=slog run --json --log "$tmp/prog"
 # shellcheck disable=SC2016
 check "persistent --log: the reader installed in the VM once, then used" "0 2 1" \
   "$status $(log_field '$l->{matched}') $(grep -c "^scp .*qnx-mac-slog-$reader_key .*/data/qnx-mac/slog/$reader_key\.qnx-mac-" "$tmp/ssh-log")"
 check "persistent --log: the reader's directory" "$(printf '%s\n' .complete qnx-mac-slog)" "$(ls -A "$tmp/data/qnx-mac/slog/$reader_key")"
+check "persistent --log: another checkout's reader stays, no lock left" "$(printf '%s\n' "$reader_key" fedcba9876543210 | sort)" \
+  "$(ls -A "$tmp/data/qnx-mac/slog")"
 # The reader can't be built (no target files): the run goes on, and its log says why.
 mv "$home/tools" "$home/tools.kept"
 log_reset
@@ -1792,23 +1797,60 @@ check "persistent --memcheck, the copy fails: said, the program's status" "0 yes
 check "persistent --memcheck, the copy fails: the events are gone from QNX" "" "$(memcheck_left)"
 
 # UBSan's runtime: installed once in the VM's /data/qnx-mac/lib/<checksum>, from the target files, put
-# on the library path; another version's directory goes.
-mkdir -p "$tmp/sysroot/target/qnx/aarch64le/lib" "$tmp/data/qnx-mac/lib/0123456789abcdef"
+# on the library path. Other versions stay until they have gone unused for 30 days (the modification
+# time of their .complete, or of the directory without one), since checkouts that share the VM may
+# each use theirs: only <16 hex digits> directories go, never an install under way.
+# Usage: aged <days> <path>...: sets their modification time to <days> ago.
+aged() {
+  local days="$1"
+  shift
+  touch -t "$(date -v-"${days}"d +%Y%m%d%H%M.%S)" "$@"
+}
+lib="$tmp/data/qnx-mac/lib"
+rm -rf "$lib"
+mkdir -p "$tmp/sysroot/target/qnx/aarch64le/lib" "$lib/0123456789abcdef" "$lib/0123456789abcde0" "$lib/0123456789abcde1" \
+  "$lib/notakey" "$lib/0123456789abcde2.qnx-mac-123"
+touch "$lib/0123456789abcdef/.complete" "$lib/0123456789abcde0/.complete"
+aged 29 "$lib/0123456789abcdef/.complete"
+aged 31 "$lib/0123456789abcde0/.complete" "$lib/0123456789abcde1"
+aged 40 "$lib/notakey" "$lib/0123456789abcde2.qnx-mac-123"
 echo ubsan > "$tmp/sysroot/target/qnx/aarch64le/lib/libubsan.so.1"
 echo stdcxx > "$tmp/sysroot/target/qnx/aarch64le/lib/libstdc++.so.6"
 : > "$tmp/ssh-log"
 FAKE_PROG=libpath run --json "$tmp/ub/prog"
-libs_dir="$(cd "$tmp/data/qnx-mac/lib" 2>/dev/null && for d in *; do [[ ! -d "$d" ]] || printf '%s ' "$d"; done | sed 's/ $//')"
+libs_dir="$(cd "$lib" 2>/dev/null && for d in *; do [[ ! -d "$d" || "$d" == 0123456789abcde* || "$d" == notakey ]] || printf '%s ' "$d"; done | sed 's/ $//')"
 check "persistent, a UBSan program: runs" 0 "$status"
-check "persistent, a UBSan program: one directory, named by checksum, the old one gone" yes "$([[ "$libs_dir" =~ ^[0-9a-f]{16}$ && "$libs_dir" != 0123456789abcdef ]] && echo yes || echo "no: $libs_dir")"
+check "persistent, a UBSan program: one directory, named by checksum" yes "$([[ "$libs_dir" =~ ^[0-9a-f]{16}$ ]] && echo yes || echo "no: $libs_dir")"
+check "persistent, a UBSan program: versions unused for 30 days gone, the rest kept, no lock left" \
+  "$(printf '%s\n' "$libs_dir" 0123456789abcde2.qnx-mac-123 0123456789abcdef notakey | LC_ALL=C sort)" "$(cd "$lib" && find . -mindepth 1 -maxdepth 1 | sed 's|^\./||' | LC_ALL=C sort)"
 check "persistent, a UBSan program: the libraries, complete" "ubsan stdcxx yes" \
   "$(cat "$tmp/data/qnx-mac/lib/$libs_dir/libubsan.so.1" "$tmp/data/qnx-mac/lib/$libs_dir/libstdc++.so.6" 2>/dev/null | tr '\n' ' ')$([[ -f "$tmp/data/qnx-mac/lib/$libs_dir/.complete" ]] && echo yes)"
 deployed="$(json_field stdout | sed -n 1p)"
 check "persistent, a UBSan program: on the library path, after the program's directory" "$deployed:/data/qnx-mac/lib/$libs_dir:" \
   "$(json_field stdout | sed -n 2p | sed "s#$tmp/data#/data#" | cut -d: -f1,2):"
 check "persistent, a UBSan program: copied once" 1 "$(grep -c '^scp .*libubsan.so.1' "$tmp/ssh-log")"
+# Each use marks it: a run of its own after 40 days keeps it, and starts its 30 days again.
+aged 40 "$lib/$libs_dir/.complete"
 FAKE_PROG=libpath run --json "$tmp/ub/prog"
 check "persistent, a UBSan program again: not copied again" "0 1" "$status $(grep -c '^scp .*libubsan.so.1' "$tmp/ssh-log")"
+check "persistent, a UBSan program again: its version marked as used" yes \
+  "$([[ -f "$lib/$libs_dir/.complete" && -z "$(find "$lib/$libs_dir/.complete" -mtime +60s)" ]] && echo yes || echo no)"
+# The lock: one that another call holds is waited for, then the unused versions go; one left behind
+# (older than 10 seconds) is taken over.
+mkdir -p "$lib/0123456789abcde3" "$lib/.qnx-mac-lock"
+aged 31 "$lib/0123456789abcde3"
+(sleep 1.5; rmdir "$lib/.qnx-mac-lock") &
+started=$SECONDS
+FAKE_PROG=libpath run --json "$tmp/ub/prog"
+wait
+check "persistent, the kits' lock held by another call: waited for" "0 gone yes" \
+  "$status $([[ -e "$lib/0123456789abcde3" ]] && echo there || echo gone) $([[ $((SECONDS - started)) -ge 1 ]] && echo yes || echo no)"
+mkdir -p "$lib/0123456789abcde3" "$lib/.qnx-mac-lock"
+aged 31 "$lib/0123456789abcde3"
+touch -t "$(date -v-20S +%Y%m%d%H%M.%S)" "$lib/.qnx-mac-lock"
+FAKE_PROG=libpath run --json "$tmp/ub/prog"
+check "persistent, the kits' lock left behind: taken over, then released" "0 gone gone" \
+  "$status $([[ -e "$lib/0123456789abcde3" ]] && echo there || echo gone) $([[ -e "$lib/.qnx-mac-lock" ]] && echo there || echo gone)"
 FAKE_PROG=libpath run --json "$tmp/prog"
 check "persistent, a program without UBSan: not on its path" 0 "$(json_field stdout | grep -c 'qnx-mac/lib')"
 rm "$tmp/sysroot/target/qnx/aarch64le/lib/libstdc++.so.6"

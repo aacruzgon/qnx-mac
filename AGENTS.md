@@ -41,6 +41,7 @@ runs QNX.
 | `libexec/qnx-mac/Memcheck.pm` | `run --memcheck` for both back ends: reading librcheck's events (QNX's heap checker), symbolising their stacks with `llvm-symbolizer`, the `memcheck` JSON and text, the filter the run's script applies to the events on QNX, the exact-line filter for librcheck's lines on stderr, and UBSan's report lines (`ubsan`) |
 | `share/qnx-mac/qnx/qnx-mac-slog.c` | qnx-mac's reader of QNX's system log, built with `qnx-clang` on first use (`slog_reader` in `bin/qnx-mac`) and run on QNX: each packet of the log on one line, with QNX's `libslog2parse`, the fields a program chooses in hexadecimal, so that no message can pass for another entry |
 | `libexec/qnx-mac/Slog.pm` | QNX's system log for `qnx-mac log` and `run --log`: parsing what `qnx-mac-slog` prints, the filters, the text with control characters escaped, the JSON, and the capture of a run's entries (the reader's listing of the buffer sets before it, then the packets of the sets that weren't there) that both `run` back ends put in the run's script |
+| `libexec/qnx-mac/VmKit.pm` | What the persistent VM keeps on its disk (UBSan's runtime, the log's reader), one directory per version: the QNX shell text that installs one, marks it used and removes the versions unused for 30 days, under a `mkdir` lock; shared by `vm-run.pl` and `log.pl` |
 | `libexec/qnx-mac/log.pl` | `qnx-mac log`: one SSH call to the persistent VM (`qnx-mac-slog`, installed there the first time), and for `--follow` and `--wait` `qnx-mac-slog -w`, which the remote shell kills when the connection's input ends; old entries that `-w` prints again are skipped |
 | `libexec/qnx-mac/memcheck.pl` | Prints `Memcheck.pm`'s result for an events file, for `tests/memcheck.sh` |
 | `tests/log-host.sh`, `tests/log/`, `tests/log-probe.c`, `tests/log-compare.pl`, `tests/log-shim.c` | `qnx-mac log` with fake ssh and `qnx-mac-slog` on what the reader printed in the VM of QNX's services and `log-probe.c`, which writes slog2 entries at every severity, on several lines, with control characters, through `syslog()` and from a child, with `--daemon` children that leave its process group, `--flood` more than a one-shot run brings back, `--children` short-lived processes, `--names` buffer sets whose names hold newlines, tabs and dots, and `--forge` messages that try to pass for other processes' entries; `vm-tests.sh` and `target-tests.sh` run it on QNX, `log-compare.pl` checks the entries against `slog2info -n` there, and `log-shim.c`, preloaded into the reader there, stands in for libslog2parse with packets and failures that slogger2 can't be made to give |
@@ -255,7 +256,8 @@ bug gets a case in the matching test script. Check that the case fails without t
   (addresses, sizes): it is removed from QNX however the run ends and never kept on the Mac. The
   stderr filter removes only the exact lines librcheck's settings produce. UBSan's runtime
   (`libubsan.so.1`, `libstdc++.so.6`) is installed from the target files when the program needs it,
-  in the persistent VM once, under `/data/qnx-mac/lib/<checksum>`; it never goes into the repository.
+  in the persistent VM once, under `/data/qnx-mac/lib/<checksum>` (`VmKit.pm`: a version is removed
+  only once it has gone unused for 30 days, as the reader's are); it never goes into the repository.
   The parser's fixtures hold only librcheck's event text recorded from `tests/memerr.c`: addresses,
   sizes and QNX library paths.
 - `qnx-clang` takes UBSan's checks and refuses the sanitizers QNX has no runtime for, each with its
@@ -273,7 +275,7 @@ bug gets a case in the matching test script. Check that the case fails without t
   `$QNX_MAC_HOME/tools/qnx-mac-slog-<key>` (a checksum of what decides its binary; a build unused
   for 30 days is removed, never sooner, since checkouts sharing a home may each need theirs),
   installs it once in the persistent VM's `/data/qnx-mac/slog/<key>` (as UBSan's runtime is
-  installed), and puts it in a one-shot image as `/system/qnx-mac/.qnx-mac-slog`. A reader that is missing or fails is an error
+  installed, and kept on the same rule, there under a `mkdir` lock: `VmKit.pm`), and puts it in a one-shot image as `/system/qnx-mac/.qnx-mac-slog`. A reader that is missing or fails is an error
   (`log.error` for `run --log`), never a fallback to `slog2info`. The reader only reads, and so
   does qnx-mac (no `slog2info -c` or `-V`); `log` exits 0 (no match is an empty list), 1 when it
   couldn't read the log, 2 for a usage error, or as an interrupt gives (a `--follow` ends with 130, and

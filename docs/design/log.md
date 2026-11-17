@@ -171,8 +171,17 @@ removed before the run copies it to QNX [tested: `tests/run-host.sh`, through `s
 deployed the way UBSan's runtime is:
 
 - **The persistent VM**: once, into `/data/qnx-mac/slog/<key>/`, with a `.complete` mark, through a
-  directory of the installing call's own that is then moved into place, other keys' directories
-  removed. `qnx-mac log` tries it, and installs it only when the VM says it's missing (one SSH call
+  directory of the installing call's own that is then moved into place. Checkouts that share a
+  `QNX_MAC_HOME` share its VM, so the rule is the Mac's: each use marks the reader (the modification
+  time of `.complete`), and the other `<16 hex digits>` directories beside it whose mark is older
+  than 30 days are removed, never the one being used or installed, nor an install under way
+  (`<key>.<token>`). QNX's shell has no flock, so marking and removing happen under a directory made
+  with `mkdir` (`.qnx-mac-lock`), held for a few file operations; one older than 10 seconds was left
+  by a call killed while holding it, and is removed. `libexec/qnx-mac/VmKit.pm` writes this shell
+  text, for UBSan's runtime too [tested: `tests/run-host.sh` and `tests/log-host.sh` with fakes,
+  `tests/vm-tests.sh` on QNX; before, two checkouts' `qnx-mac log` in turn, A B A B, installed four
+  times, each removing the other's, and a `run --log` lost its reader to the other checkout's
+  install while its program ran]. `qnx-mac log` tries it, and installs it only when the VM says it's missing (one SSH call
   more, the first time; the remote command checks for it in the same call that reads the log);
   `run --log` installs it before the program starts, as `vm-run.pl` does UBSan's runtime.
 - **A one-shot boot**: in the image, as `/system/qnx-mac/.qnx-mac-slog` (a name no `--file` can
@@ -446,7 +455,7 @@ Decided in the audit's fix round, beyond what the owner specified:
     `run`, with the entries that came so far.
 13. **Where the reader lives**: `$QNX_MAC_HOME/tools/qnx-mac-slog-<key>` on the Mac,
     `/data/qnx-mac/slog/<key>/` in the persistent VM (beside UBSan's `/data/qnx-mac/lib`, each
-    directory pruning only its own old versions), `/system/qnx-mac/.qnx-mac-slog` in a one-shot
+    directory removing only its own versions unused for 30 days), `/system/qnx-mac/.qnx-mac-slog` in a one-shot
     image. `log` installs it the first time a VM needs it, without an extra SSH call when it is
     there.
 

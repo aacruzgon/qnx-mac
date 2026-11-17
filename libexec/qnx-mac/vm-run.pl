@@ -52,6 +52,7 @@ use RunResult qw(json_string signal_name);
 use CoreStore ();
 use Memcheck ();
 use Slog ();
+use VmKit ();
 
 my ($mode, $json, $timeout, $start, $qemu_pid, $run_dir, $remote_dir, $token, $remote_command, $port, @ssh_options) = @ARGV;
 my $stage = "$run_dir/files";
@@ -187,8 +188,9 @@ sub is_transient {
 # Installs what the run needs on QNX and QNX's image hasn't, unless an earlier run did: the runtime
 # libraries the program needs (QNX_MAC_RUN_LIBS) in QNX_MAC_RUN_LIBS_DIR, and for --log qnx-mac's
 # reader of the system log (QNX_MAC_RUN_SLOG_READER) in QNX_MAC_RUN_SLOG_DIR. Each goes in a directory
-# of this run's first, then moved into place, so that runs at once never see half of it; other
-# versions' directories are removed. Returns 1 if they are there.
+# of this run's first, then moved into place, so that runs at once never see half of it; each use
+# marks it, and versions that have gone unused for 30 days are removed (VmKit.pm). Returns 1 if they
+# are there.
 sub install_runtime {
     my @libs = grep { $_ ne '' } split /\n/, $ENV{QNX_MAC_RUN_LIBS} // '';
     return 0 unless install_kit($ENV{QNX_MAC_RUN_LIBS_DIR} // '', "UBSan's runtime", @libs);
@@ -216,19 +218,17 @@ sub install_kit {
     }
     $rename //= '';
     my $err = '';
-    my $code = run_until($deadline, \$err, 1, ssh_argv("[ -f '$dir/.complete' ]"));
+    my $code = run_until($deadline, \$err, 1, ssh_argv(VmKit::use_script(dir => $dir, token => $token) . ' exit $qnx_mac_kit'));
     return 1 if defined $code && $code == 0;
     if (defined $code && $code == 1) {
         my $names = join(' and ', map { /=([^=\/]+)\z/ ? $1 : s{.*/}{}r } @given);
         print STDERR "qnx-mac: installing $what ($names) in the VM, once\n" unless $json;
-        my $parent = File::Basename::dirname($dir);
         $code = run_until($deadline, \$err, 1, ssh_argv("mkdir -p '$tmp'"));
         $code = run_until($deadline, \$err, 1, 'scp', '-O', '-q', '-P', $port, @ssh_options, @files, "$host:$tmp/")
             if defined $code && $code == 0;
         $code = run_until($deadline, \$err, 1, ssh_argv(join(' ',
             qq{${rename}chmod 755 '$tmp'/* && touch '$tmp/.complete' || exit 1;},
-            qq{if [ -d '$dir' ]; then rm -rf '$tmp'; else mv '$tmp' '$dir' || exit 1; fi;},
-            qq{for o in '$parent'/*; do case "\$o" in ('$dir' | *.qnx-mac-*) ;; (*) rm -rf "\$o" ;; esac; done})))
+            VmKit::use_script(dir => $dir, token => $token, install => $tmp), 'exit $qnx_mac_kit')))
             if defined $code && $code == 0;
         return 1 if defined $code && $code == 0;
         run_until(time + 10, undef, 0, ssh_argv("rm -rf '$tmp'"));

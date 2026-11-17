@@ -851,7 +851,7 @@ the checks that haven't been tried with QNX's `libubsan` are refused. Two modes:
   image has neither that library nor the `libstdc++.so.6` it needs, so `qnx-mac run` installs both from
   the target files when the program needs them: in a one-shot image with the program, and in the
   persistent VM once, in `/data/qnx-mac/lib`, so that the 18 MB of `libstdc++.so.6` isn't copied on
-  every run. `run --json`'s `ubsan` lists the reports (at most 100 of `{file, line, column,
+  every run (a version that no run has used for 30 days is removed then). `run --json`'s `ubsan` lists the reports (at most 100 of `{file, line, column,
   message}`, or null), read only from a program or `--file` library that needs `libubsan.so.1`, so
   that another program's `runtime error:` lines aren't taken for UBSan's. With `--memcheck` too,
   what librcheck reports inside `libubsan` is left out ([above](#a-crash-under---memcheck)).

@@ -1200,7 +1200,8 @@ LOG_SSH_MAX=16777216
 # and library that it is built against, and names its directory in the persistent VM,
 # $VM_SLOG_DIR/<key>, where it is installed once (log.pl, vm-run.pl). A one-shot run's image gets it
 # as /system/qnx-mac/.qnx-mac-slog. Checkouts that share a QNX_MAC_HOME may need different builds at
-# once, so a build is kept until it has gone unused for SLOG_READER_KEEP_DAYS.
+# once, so a build is kept until it has gone unused for SLOG_READER_KEEP_DAYS, and so is its
+# directory in the VM (VmKit.pm).
 SLOG_READER_SOURCE="$root/share/qnx-mac/qnx/qnx-mac-slog.c"
 SLOG_READER_FLAGS=(-std=gnu17 -O2 -Wall -Wextra)
 SLOG_READER_KEEP_DAYS=30
@@ -1636,7 +1637,8 @@ VM_STATE="$VM_P/state"
 VM_KEY="$VM_P/id_ed25519"
 VM_KNOWN_HOSTS="$VM_P/known_hosts"
 VM_USER=root
-# Where the persistent VM keeps runtime libraries that QNX's image doesn't have (UBSan's), on its disk.
+# Where the persistent VM keeps runtime libraries that QNX's image doesn't have (UBSan's), on its disk:
+# one directory per version, kept until it has gone unused for 30 days (VmKit.pm).
 VM_RUNTIME_DIR=/data/qnx-mac/lib
 
 # Prints one value from the state file, or nothing. Usage: state_get <key>
