@@ -1,0 +1,8 @@
+{
+   "entries" : [],
+   "error" : "the persistent VM isn't running; start it with: qnx-mac vm start (qnx-mac log reads the system log of the persistent VM)",
+   "matched" : 0,
+   "ok" : false,
+   "omitted" : 0,
+   "warnings" : []
+}

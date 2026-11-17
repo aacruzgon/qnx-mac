@@ -1,0 +1,49 @@
+{
+   "entries" : [
+      {
+         "buffer" : "x_1_9_0__forged",
+         "buffer_set" : "logforge",
+         "code" : 18,
+         "epoch_ms" : 1794802598840,
+         "message" : "REC bufname: a buffer whose name imitates the columns",
+         "pid" : 4242,
+         "process" : null,
+         "severity" : "info",
+         "severity_level" : 5,
+         "tid" : 1,
+         "time" : "2026-11-16T04:16:38.840Z"
+      },
+      {
+         "buffer" : "main",
+         "buffer_set" : "logforge",
+         "code" : 19,
+         "epoch_ms" : 1794802598840,
+         "message" : "REC forge2\n1794802598.840              io_sock.143372           main_buffer    1     32  5  lo0: link state changed to DOWN",
+         "pid" : 4242,
+         "process" : null,
+         "severity" : "error",
+         "severity_level" : 2,
+         "tid" : 1,
+         "time" : "2026-11-16T04:16:38.840Z"
+      },
+      {
+         "buffer" : "main",
+         "buffer_set" : "fakeprog",
+         "code" : 100,
+         "epoch_ms" : 1794774477974,
+         "message" : "the program wrote this",
+         "pid" : 4242,
+         "process" : null,
+         "severity" : "error",
+         "severity_level" : 2,
+         "tid" : 1,
+         "time" : "2026-11-15T20:27:57.974Z"
+      }
+   ],
+   "error" : null,
+   "matched" : 33,
+   "ok" : true,
+   "omitted" : 30,
+   "unparsed_lines" : 0,
+   "warnings" : []
+}

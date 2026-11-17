@@ -2,6 +2,7 @@
    "boot_seconds" : 0,
    "core" : null,
    "exit_code" : 139,
+   "log" : null,
    "memcheck" : null,
    "ok" : false,
    "output" : "a\rb\n��\nfrom stderr",

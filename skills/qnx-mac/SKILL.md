@@ -1,6 +1,6 @@
 ---
 name: qnx-mac
-description: Build C, C++ and Rust programs for QNX 8.0 (aarch64le) natively on an Apple Silicon Mac and run them on QNX in QEMU with the qnx-mac CLI, reading JSON results. Use when asked to write, port, compile, link, test or debug a QNX program on a Mac; when a project uses qnx-clang, qnx-clang++, qnx-ar, `qnx-mac run` or `qnx-mac cargo` (Rust's aarch64-unknown-qnx); or when checking that code works on QNX (message passing, pulses, resource managers, threads, POSIX on QNX Neutrino); or when a QNX program must read a serial board plugged into the Mac, or a recording of one (`qnx-mac vm serial`); or when starting a new QNX project from a template (`qnx-mac new`: resource manager, message passing, pulse timer, serial sensor, C, C++); or when tracing why threads block, at which priority, with QNX kernel event traces (`qnx-mac trace`); or when a QNX program's HTTP or WebSocket server must be reached from the Mac (`qnx-mac vm forward`). Not for installing the QNX SDP, which the person does themselves.
+description: Build C, C++ and Rust programs for QNX 8.0 (aarch64le) natively on an Apple Silicon Mac and run them on QNX in QEMU with the qnx-mac CLI, reading JSON results. Use when asked to write, port, compile, link, test or debug a QNX program on a Mac; when a project uses qnx-clang, qnx-clang++, qnx-ar, `qnx-mac run` or `qnx-mac cargo` (Rust's aarch64-unknown-qnx); or when checking that code works on QNX (message passing, pulses, resource managers, threads, POSIX on QNX Neutrino); or when a QNX program must read a serial board plugged into the Mac, or a recording of one (`qnx-mac vm serial`); or when starting a new QNX project from a template (`qnx-mac new`: resource manager, message passing, pulse timer, serial sensor, C, C++); or when tracing why threads block, at which priority, with QNX kernel event traces (`qnx-mac trace`); or when a QNX program's HTTP or WebSocket server must be reached from the Mac (`qnx-mac vm forward`); or when a driver, resource manager or program reports through QNX's system log, slog2 (`qnx-mac log`, `run --log`). Not for installing the QNX SDP, which the person does themselves.
 license: Apache-2.0
 compatibility: macOS on Apple Silicon with qnx-mac set up (QNX SDP 8.0 installed under the person's license), Homebrew LLVM and lld, QEMU and a Docker-compatible container runtime.
 ---
@@ -191,7 +191,7 @@ first for `test`: without it each test binary boots QNX. The program is an ordin
 
 ```sh
 qnx-mac run --json [--file <file>]... [--env <NAME>=<value>]... [--timeout <seconds>] [--max-output <bytes>] [--no-core]
-  [--memcheck[=report|leaks|abort]] [--memcheck-stacks] [--memcheck-status <n>] <program> [args...]
+  [--memcheck[=report|leaks|abort]] [--memcheck-stacks] [--memcheck-status <n>] [--log] <program> [args...]
 qnx-mac vm start|stop|status [--json]   # optional: a VM that stays running makes runs fast
 qnx-mac vm shell [-- <command> [args...]]
 ```
@@ -212,12 +212,13 @@ same status as `exit_code`, so `$?` works in scripts too.
 | `core` | The crash's core file, kept on the Mac with the binary that crashed: `id` (for `qnx-mac core show <id>`), `path`, `bytes`, `pid`, `build_id`; or `skipped`, why it wasn't kept, with `id` null. Null when there was no core. See "Crashes" below |
 | `vm` | Where it ran: `"persistent"` (deployed into a running VM from `qnx-mac vm start`) or `"one-shot"` (booted for this run) |
 | `boot_seconds`, `run_seconds` | Time to boot QNX (0 in a persistent VM) and time the program ran; null if it didn't get that far |
-| `output` | The program's stdout and stderr, interleaved, as it wrote them (a one-shot run removes only the `\r` QNX's console adds before each `\n`) |
+| `output` | The program's stdout and stderr, interleaved, as it wrote them (a one-shot run removes only the `\r` QNX's console adds before each `\n`). They come back on two channels, so the order of writes to both within a few milliseconds is best effort |
 | `stdout`, `stderr` | The two streams separately; invalid UTF-8 becomes U+FFFD |
 | `deploy_seconds` | Persistent VM only: time to copy the program in |
 | `error` | Only on 124, 125, 126 or an interrupt: what went wrong |
 | `console_tail` | Only when QNX didn't finish booting: its last console lines, to see how far it got |
 | `memcheck` | With `--memcheck`: QNX's librcheck's `errors` (a crash's `signal` first) and `leaks` (each with a `stack` of `function`, `file`, `line`), `error_count`, `leak_count`, `leaked_bytes`, `complete` and `incomplete_reason`, `signal`, `internal_error_count` (librcheck's own, left out), `truncated`, `warning`, `error`; null without it. See "Memory errors" below |
+| `log` | With `--log`: what the program and its children wrote to QNX's system log during the run, `entries` (`time`, `pid`, `process`, `buffer_set`, `severity`, `code`, `message`), `matched`, `omitted`, `size_omitted` (entries past what a run brings back: 1 MB of them in a one-shot run, 16 MB in the persistent VM), `error` (why the log is missing, such as a capture that ran out of its 30 seconds, `QNX_MAC_LOG_CAPTURE_SECONDS`, which comes after the program's status and never counts against `--timeout` or `run_seconds`); null without it. See "The system log" below |
 | `ubsan` | UBSan's runtime reports, for a program (or `--file` library) that needs `libubsan.so.1`, built with `-fsanitize=undefined`: `file`, `line`, `column`, `message`; null when there were none |
 | `output_omitted_bytes`, `stdout_omitted_bytes`, `stderr_omitted_bytes` | Only with `--max-output <bytes>` (at least 256): the bytes left out of each field. A longer field keeps its first quarter and last three quarters, with a line `[… <n> bytes left out by qnx-mac run --max-output …]` where the rest was, in at most that many bytes. Use it for a program that may print a lot |
 
@@ -265,9 +266,9 @@ How a run works, and what it means for testing:
   `--env LD_LIBRARY_PATH=<dirs>` goes after the program's own directory. `qnx-mac debug` takes
   `--env` too, except with `--attach` or `--core`.
 - Output is collected until the program exits. Output from a background process it started is
-  lost after that, so wait for children before returning. In a persistent VM, children still
-  running in the program's process group are then killed; a daemon that called `setsid` escapes
-  and runs until `qnx-mac vm stop`.
+  lost after that, so wait for children before returning. Children still running in the program's
+  process group are then killed, in a one-shot run as in a persistent VM; a daemon that called
+  `setsid` escapes, and in a persistent VM runs until `qnx-mac vm stop`.
 - QEMU emulates the CPU, so time measured inside QNX doesn't reflect real hardware. Don't treat
   timings as benchmarks.
 - If the tool you run commands with has a timeout, make it longer than `--timeout` (default 300
@@ -338,6 +339,13 @@ runtime error: ...` on stderr, the program goes on, and `run --json`'s `ubsan` l
 installs the runtime it needs on QNX itself. With `-fsanitize-trap=all` too, the first bug stops the
 program with `SIGTRAP` (exit 133) and `qnx-mac core show --json` gives the check as `ubsan_check` on
 the thread that crashed. AddressSanitizer isn't available for QNX with Clang; don't try to build it.
+
+### The system log: what drivers, services and slog2f() said
+
+A resource manager that won't register, a driver that rejects a device, `syslog()` and `slog2f()`
+report in QNX's system log, not on stderr. `qnx-mac run --json --log` returns a run's own entries;
+`qnx-mac log --json [--program <name>] [--buffer-set <name>] [--pid <n>] [--severity error] [-n <n>]
+[--wait <s>]` reads the persistent VM's (exit 1: couldn't read it; 130 if interrupted; no match is an empty `entries`).
 
 ### Traces: why a thread waited, and at which priority
 
@@ -483,6 +491,7 @@ each, with `server_omitted` saying what was left out; the counts are of all) and
 `qnx_trace` is `qnx-mac trace` (a job like a run, persistent VM only), and `qnx_trace_query` reads the
 trace file it wrote: the slices of one thread (`pid`, `tid`), a time window or some `kinds` (`state`,
 `cpu`, `ipc`, `user`, `interrupt`, `kernel`), at most 500.
+`qnx_log` is `qnx-mac log` (read-only, `wait_seconds` instead of a follow); `qnx_run`'s `log` is `--log`.
 `qnx_vm_forward_add`, `qnx_vm_forward_list` and `qnx_vm_forward_remove` are `qnx-mac vm forward`,
 always on the Mac's `127.0.0.1`; they are listed by default.
 `qnx_project_templates` and `qnx_project_new` are `qnx-mac new --list` and `qnx-mac new` (into a

@@ -12,6 +12,7 @@ pub mod core;
 pub mod debug;
 pub mod forward;
 pub mod jobs;
+pub mod log;
 pub mod project;
 pub mod run;
 pub mod serial;

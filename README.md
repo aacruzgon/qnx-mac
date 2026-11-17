@@ -74,7 +74,7 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac doctor [--json]` | Checks the host, LLVM, the container runtime, the installed SDP, your license, the target files and QEMU, and says how to fix anything missing. |
 | `qnx-mac setup` | Builds the tools image, installs SDP 8.0 into the `qnx-mac-sdp` volume, and copies the target files to `~/.qnx-mac/qnx800`. Run again to recopy. `--installer <file>` picks the installer, `--package <id>[,<id>...]` adds SDP packages, `--sync-only` only recopies. |
 | `qnx-mac build [--json] <args>` | Compiles and links with `qnx-clang`, or `qnx-clang++` when there is a C++ source file or `-x c++`, then reports the binary's architecture, size and libraries. `--json` gives a machine-readable result, with the compiler's output, for scripts and coding agents. To link C++ object files with no C++ source on the command line, run `qnx-clang++` directly. |
-| `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--env <NAME>=<value>` sets an environment variable for the program (see [The program's environment](#the-programs-environment)), `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, `--no-core` keeps no core file of a crash (see [Crashes and core files](#crashes-and-core-files)), `--memcheck[=report\|leaks\|abort]` runs it with QNX's heap checker and reports overruns, bad frees and leaks with their source lines, with `--memcheck-stacks` and `--memcheck-status <n>` (see [Finding memory errors](#finding-memory-errors)), and `--json` prints one result object for scripts and coding agents. With `--json`, `--max-output <bytes>` (at least 256) keeps at most that many bytes of each of `output`, `stdout` and `stderr`: the first quarter and the last three quarters, with a line where the rest was left out, and `output_omitted_bytes`, `stdout_omitted_bytes` and `stderr_omitted_bytes` say how much. |
+| `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--env <NAME>=<value>` sets an environment variable for the program (see [The program's environment](#the-programs-environment)), `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, `--no-core` keeps no core file of a crash (see [Crashes and core files](#crashes-and-core-files)), `--memcheck[=report\|leaks\|abort]` runs it with QNX's heap checker and reports overruns, bad frees and leaks with their source lines, with `--memcheck-stacks` and `--memcheck-status <n>` (see [Finding memory errors](#finding-memory-errors)), `--log` adds what the program and its children wrote to QNX's system log (see [The system log](#the-system-log)), and `--json` prints one result object for scripts and coding agents. With `--json`, `--max-output <bytes>` (at least 256) keeps at most that many bytes of each of `output`, `stdout` and `stderr`: the first quarter and the last three quarters, with a line where the rest was left out, and `output_omitted_bytes`, `stdout_omitted_bytes` and `stderr_omitted_bytes` say how much. |
 | `qnx-mac vm start\|stop\|status\|shell` | Runs a persistent QNX VM, so that `qnx-mac run` deploys into it in under a second instead of booting. See [The persistent VM](#the-persistent-vm). |
 | `qnx-mac vm forward add\|list\|rm` | Opens a port on the Mac's `127.0.0.1` that leads to a TCP port on QNX in the persistent VM, so that a browser or `curl` on the Mac reaches a QNX program's HTTP or WebSocket server; kept across `vm stop` and `vm start` until removed. See [Reaching a QNX program from the Mac](#reaching-a-qnx-program-from-the-mac). |
 | `qnx-mac vm serial list\|attach\|detach\|reset\|replay\|step` | Bridges a serial device plugged into the Mac (`/dev/cu.*`) to a serial port in the persistent VM (`/dev/ser2` to `/dev/ser8`), records its traffic, reboots an ESP32-style board, and plays recordings back into a port, in real time, faster or a step at a time. See [Serial devices](#serial-devices). |
@@ -82,6 +82,7 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac debug [options] <program> [args...]` | Debugs a program running on QNX in the persistent VM with the SDP's GDB, stopped at `main`; `--file` and `--env` as for `run`; also `--attach <pid>`, `--core <file>` (refusing a program whose build ID isn't the one that crashed, unless `--force`) and `--interpreter mi2\|dap` for editors. Exits with GDB's status, or 126 if the session couldn't start, which includes arguments GDB can't pass as given. See [Debugging](#debugging). |
 | `qnx-mac core list\|show\|debug\|pull\|rm\|export` | The core files that crashes left, kept on the Mac with the binary that crashed: where every thread was, GDB at the crash, and the store's upkeep. See [Crashes and core files](#crashes-and-core-files). |
 | `qnx-mac trace [options] <program> [args...]` | Runs the program in the persistent VM while QNX records kernel events, and writes a trace for [ui.perfetto.dev](https://ui.perfetto.dev): thread states and priorities, messages, pulses, interrupts, kernel calls and the program's own events. `--seconds <s>` alone traces the whole system; `--json` adds a summary for coding agents. See [Tracing](#tracing). |
+| `qnx-mac log [options]` | Shows QNX's system log (slog2) from the persistent VM: what drivers, resource managers, system services and programs that call `slog2f()` or `syslog()` wrote, filtered by `--program`, `--buffer-set`, `--pid` and `--severity`, the last `--lines` (default 100), with control characters escaped. `--follow` prints new entries until Ctrl-C, `--wait <s>` waits a bounded time for them, and `--json` prints one result. See [The system log](#the-system-log). |
 | `qnx-mac cargo [options] <cargo command> [args...]` | Runs cargo for Rust's `aarch64-unknown-qnx`: std built from the toolchain's `rust-src`, linked by `qnx-clang`, C code from the `cc` crate compiled by `qnx-clang`, and `cargo run`, `test` and `bench` running each program on QNX with `qnx-mac run`. `--json` prints one result, `--timeout`, `--env`, `--file` and the `--memcheck` options go to `qnx-mac run`, `--print-config` prints the same settings for plain cargo, and `--help` prints this command's usage. See [Rust](#rust). |
 | `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces an existing `.clangd`, `--headers c\|c++` says how to read `.h` files, `--print` prints the configuration and writes nothing, `--vscode` also writes VS Code's settings for it (see [VS Code](#vs-code)), and `--zed` writes a Zed debug configuration (see [Debugging](#debugging)). |
 | `qnx-mac new [options] <template> <name> [<dir>]` | Writes a QNX project from a template into `<dir>` (default `./<name>`): CMake with a `qnx` preset, clangd's and VS Code's files, a README, and tests that `ctest` runs on QNX. `--list` lists the templates; `--json` prints one result. See [Starting a project](#starting-a-project). |
@@ -850,7 +851,7 @@ the checks that haven't been tried with QNX's `libubsan` are refused. Two modes:
   image has neither that library nor the `libstdc++.so.6` it needs, so `qnx-mac run` installs both from
   the target files when the program needs them: in a one-shot image with the program, and in the
   persistent VM once, in `/data/qnx-mac/lib`, so that the 18 MB of `libstdc++.so.6` isn't copied on
-  every run. `run --json`'s `ubsan` lists the reports (at most 100 of `{file, line, column,
+  every run (a version that no run has used for 30 days is removed then). `run --json`'s `ubsan` lists the reports (at most 100 of `{file, line, column,
   message}`, or null), read only from a program or `--file` library that needs `libubsan.so.1`, so
   that another program's `runtime error:` lines aren't taken for UBSan's. With `--memcheck` too,
   what librcheck reports inside `libubsan` is left out ([above](#a-crash-under---memcheck)).
@@ -994,6 +995,90 @@ for the file's header before it starts the program, so its first events are in t
 into the Chrome Trace Event Format and writes the summary. qnx-mac never reads the `.kev` format
 itself.
 
+## The system log
+
+Drivers, resource managers and system services on QNX (`io-sock`, `devb-virtio`, `devc-*`,
+`random`), and programs that call `slog2f()` or `syslog()`, report through **slog2**, QNX's system
+log, not on a program's standard error. A resource manager that fails to register, or a driver that
+rejects a device, says why only there. `qnx-mac log` reads it from the persistent VM, over the VM's
+SSH, with a small reader of qnx-mac's own built on QNX's `libslog2parse` (`qnx-mac-slog`: qnx-mac
+builds it with `qnx-clang` the first time, and installs it in the VM once):
+
+```text
+$ qnx-mac vm start
+$ qnx-mac log --severity warning --lines 3
+2026-11-15 15:13:58.321 devc-pty[135178] devc_pty/slog WARNING io-char: Invalid option
+2026-11-15 15:34:29.592 log-probe[4251665] logprobe/main ERROR code 101: R1 error: level 2
+2026-11-15 15:34:29.597 [4255771] logprobe_child/main ERROR code 7: child R1: pid 4255771
+```
+
+Each line is the time on the Mac's clock, the process (its name while it runs, else only its pid),
+the buffer set and buffer it wrote to, the severity, the code the program gave (when not 0), and the
+message, whose further lines are indented. Each entry is one packet of the log as slogger2 keeps
+it, with its process id and names: a program can't write a message whose second line passes for an
+entry of another process, as it can in `slog2info`'s text, and a message's empty lines and final
+newline are kept. The log is data from QNX: control characters come out as
+`\x1b`, `\t`, `\r` and the like, bytes that aren't UTF-8 as `\xNN`, and a backslash as `\\`, so
+nothing in it can drive your terminal, and a message that holds the text `\x1b` reads as `\\x1b`.
+A newline in a buffer set's or a buffer's name (slogger2 keeps them) comes out as `\n`, so each entry
+starts a line of its own and only a message continues on further lines.
+
+| Option | What it does |
+| --- | --- |
+| `--program <name>` | A running process with this name, or a buffer set named after the program, as `syslog()` and most code name theirs: an exited program leaves only that. The set's name is matched as given and as slogger2 stores it, with `-` and `+` as `_` and a first character that isn't a letter or `_` as `_` (`log-probe` writes to `log_probe`, `9prog` to `_prog`). Repeatable. |
+| `--buffer-set <name>` | Buffer sets with this name: `io_sock`, `devb_virtio`, or what a program gave `slog2_register()`. Repeatable. |
+| `--pid <pid>` | That process. Repeatable. |
+| `--severity <level>` | That severity and more severe: `critical`, `error`, `warning`, `notice`, `info`, `debug1`, `debug2` (or 0 to 7). |
+| `-n`, `--lines <n>\|all` | The last n matching entries (default 100, 10 with `--follow`). |
+| `-f`, `--follow` | Then print new entries as they come, until Ctrl-C (exit 130); nothing is left running on QNX. If the VM stops, the connection is lost, or slogger2 restarts (which wipes the log), it says which and exits 1. |
+| `--wait <s>` | Then wait up to s seconds for new entries, ending half a second after the first ones come: for a script that starts a server and waits for its line. Ctrl-C (or SIGTERM, SIGHUP) ends it with 130 (143, 129) and what came so far; with `--json`, `ok` false and `error` `interrupted`. |
+| `--json` | One result: `entries` (`time` in UTC, `epoch_ms`, `pid`, `tid`, `process`, `buffer_set`, `buffer`, `severity`, `severity_level`, `code`, `message`), `matched`, `omitted`, `warnings`, `error`; with `--wait`, `new_entries`; with `--follow`, one entry per line. `--max-output <bytes>` keeps the newest entries whose messages fit. |
+
+`qnx-mac log` exits 0 when it read the log, matching entries or not, 1 when it couldn't (no VM, SSH,
+the reader failing or impossible to build or install), 2 for a usage error, and 130, 143 or 129 when
+SIGINT, SIGTERM or SIGHUP ended it (the way a `--follow` ends; a `--wait` cut short too); each error
+says what to do.
+
+**A run's own entries.** `qnx-mac run --log` adds, after the exit status (and as `--json`'s `log`),
+what the program and its children wrote to the system log during the run, in a persistent VM or a
+one-shot boot:
+
+```text
+$ qnx-mac run --log ./resmgr
+resmgr: can't attach /dev/sample
+qnx-mac: exit status 1 after 0.3s
+qnx-mac: 1 system log entry from the program and its children (slog2):
+2026-11-15 15:40:02.118 resmgr[602117] resmgr/slog ERROR <11>Nov 15 20:40:02 resmgr: resmgr_attach: Permission denied
+```
+
+The run's script notes slogger2's buffer sets and the running processes before the program starts,
+and reads the new sets once it ends, before its process group is killed, so the entries are those
+of the program and of every process that started during the run: its children, whether they have
+exited, still run in its process group, or became daemons (`setsid()`, `procmgr_daemon()`), named
+while they run. A process that was already running, such as `io-sock`, isn't counted, even with a
+new buffer set. In a persistent VM where other runs start programs at the same time, one of theirs
+that logged meanwhile counts too: QNX keeps no record of an exited process's parent. A one-shot run
+and a persistent VM give the same entries.
+
+A run brings back at most 1 MB of the reader's text over the console in a one-shot run (about 2,000
+entries of 200 bytes), and 16 MB over SSH in the persistent VM. Beyond that, the first entries
+within the limit come back whole, and a line (`--json`: the log's `size_omitted`) says how many more
+were left out.
+
+The program's status, `--timeout` and `run_seconds` end when the program does: the capture comes
+after, with a time of its own, 30 seconds on QNX (`QNX_MAC_LOG_CAPTURE_SECONDS`, a whole number of
+seconds from 1 to 3600, gives it longer or shorter; any other value falls back to 30, with a warning
+on standard error). A capture that runs out of time leaves the run without its log, says why in
+`log.error` (and on standard error), and never changes the exit status.
+
+**How long QNX keeps it.** slog2 lives in RAM. A running process's buffers are rings that keep its
+latest entries; an exited process's stay until 16 more buffer sets of exited processes have come
+after them (most processes have one set), then go.
+`run --log` reads them before that, in the run's own connection. qnx-mac's own SSH connections no
+longer count toward the 16: the persistent VM's `sshd` writes its log to `/dev/null` (each connection
+used to leave four buffer sets), so its logins aren't in the system log. The design, with what
+`slog2info` and `libslog2parse` do on QNX 8.0, is in [docs/design/log.md](docs/design/log.md).
+
 ## Coding agents
 
 `doctor`, `build` and `run` take `--json` and print one result object, so a coding agent can build
@@ -1031,7 +1116,10 @@ with `core_id`; see [Crashes and core files](#crashes-and-core-files)), and kern
 `qnx_trace_query`, which reads a thread's or a time window's slices from it (see
 [Tracing](#tracing)), and port forwards with `qnx_vm_forward_add`, `qnx_vm_forward_list` and
 `qnx_vm_forward_remove`, always on the Mac's `127.0.0.1` (see
-[Reaching a QNX program from the Mac](#reaching-a-qnx-program-from-the-mac)). `qnx_run` and
+[Reaching a QNX program from the Mac](#reaching-a-qnx-program-from-the-mac)), and QNX's system log
+with `qnx_log`, read-only, which waits for new entries with `wait_seconds` but has no follow mode,
+while `qnx_run`'s `log` returns a run's own entries, at most the 50 newest (see
+[The system log](#the-system-log)). `qnx_run` and
 `qnx_cargo_test` take `memcheck` (`report`, `leaks` or `abort`), `memcheck_stacks` and `memcheck_status`, and
 return `memcheck` and `ubsan` (see [Finding memory errors](#finding-memory-errors)); the server lists
 at most 16 of `memcheck`'s errors and leaks, 8 frames each, and says what it left out. Two more are
@@ -1117,8 +1205,14 @@ network gives the Mac, refuses every connection (it would lead to the Mac's own 
 forward in the persistent VM ([below](#reaching-a-qnx-program-from-the-mac)). It and its `--file` files are
 in `/system/qnx-mac`, which is on `LD_LIBRARY_PATH` so that QNX's loader finds libraries installed
 with it;
-their names can only use letters, digits and `. _ + -`. qnx-mac stops reading the output when the
-program exits, so output from a background process it started is lost after that. One virtual
+their names can only use letters, digits and `. _ + -`. The program runs in a process group of its
+own, as in the persistent VM: once it exits, whatever it started that is still in that group is
+killed, so output from a background process it started is lost after that. A program that stops
+itself (`raise(SIGSTOP)`) ends the run as it does in the persistent VM: QNX's shell takes the stop
+for its end, the run reports exit status 0 at once, and the stopped program is killed with its
+group (before, a one-shot run waited for the timeout, 124). Its group isn't the console's
+foreground group, but the console isn't a controlling terminal either way, so terminal calls on it
+fail with `ENOTTY` and never stop the program with `SIGTTOU`. One virtual
 machine runs at a time, and Ctrl-C stops it, also while the image is being built. The image and
 console log are in `~/.qnx-mac/vm`.
 
@@ -1139,6 +1233,25 @@ qnx-mac vm stop                        # clean shutdown; leaves no QEMU behind
 `vm stop` during runs or `qnx-mac debug` sessions says how many it ends (`active_sessions` with
 `--json`); a run it ends exits 125. `vm start` removes the directories that runs and sessions which
 ended with an earlier VM left in its `/tmp`.
+
+**When SSH refuses connections.** The VM's `sshd` writes its own log to `/dev/null`, so that its
+connections don't push programs' entries out of [the system log](#the-system-log). qnx-mac prints
+`ssh`'s last line when a connection fails. For the whole client side, run `ssh -v` with the VM's
+key and port (`qnx-mac vm status --json` gives `ssh_port`, `ssh_key` and `known_hosts`):
+
+```sh
+ssh -v -F /dev/null -p <ssh_port> -i <ssh_key> -o IdentitiesOnly=yes \
+  -o UserKnownHostsFile=<known_hosts> root@127.0.0.1 true
+```
+
+For the server's reasons (`MaxStartups`, a refused key or user), while one connection still works,
+start `sshd` again with its own log in a file: the connections it already serves stay up, and the
+next `vm stop` and `vm start` bring back the image's `sshd`.
+
+```sh
+qnx-mac vm shell -- /bin/sh -c 'a="$(pidin -p sshd -F "%A" | tail -1)"; slay -s TERM sshd; ${a%-E /dev/null*} -E /tmp/sshd.log'
+qnx-mac vm shell -- cat /tmp/sshd.log   # after the connection that failed: "Invalid user ...", and the like
+```
 
 `qnx-mac run` keeps its options and exit statuses, and its JSON adds a `vm` field: `"persistent"`
 when the VM was running and healthy, `"one-shot"` when it booted as usual. In the persistent VM each

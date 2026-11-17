@@ -37,6 +37,11 @@
 #   FAKE_DEBUG_INTERRUPT=ignore  -exec-interrupt is answered but the program never stops, as GDB on
 #                                QNX has been seen to do
 #   FAKE_RECORD_SECONDS=<s>      serial record takes this long, or until SIGTERM
+#   FAKE_LOG=many                log gives 100 entries of 3,000-byte messages, and run --log 120
+#                                entries; FAKE_LOG=controls 100 and 50 entries of 500 control
+#                                characters each; otherwise log gives the golden log-entries
+#                                (log-wait with --wait, log-refused without a VM) and run --log
+#                                run-persistent-log's
 # vm serial, serial and new print the golden files tests/golden/serial-*.json and new-*.json (FAKE_GOLDEN:
 # their directory), and core list, show and rm the golden files core-*.json: core show nosuch gives
 # core-refused.
@@ -317,7 +322,7 @@ if ($command eq 'build') {
 }
 
 if ($command eq 'run') {
-    my ($max, @files, $memcheck, $memcheck_status);
+    my ($max, @files, $memcheck, $memcheck_status, $log);
     while (@ARGV && $ARGV[0] =~ /^--/) {
         my $option = shift(@ARGV);
         if ($option eq '--max-output') { $max = shift(@ARGV) }
@@ -326,6 +331,7 @@ if ($command eq 'run') {
         elsif ($option eq '--env') { shift(@ARGV) }
         elsif ($option =~ /\A--memcheck(?:=(report|leaks|abort))?\z/) { $memcheck = $1 // 'report' }
         elsif ($option eq '--memcheck-status') { $memcheck_status = shift(@ARGV) }
+        elsif ($option eq '--log') { $log = 1 }
     }
     my ($program, @args) = @ARGV;
     my $vm = vm_running() ? 'persistent' : 'one-shot';
@@ -361,8 +367,38 @@ if ($command eq 'run') {
     }
     $result{output} = $result{stdout};
     memcheck_result(\%result, $memcheck, $memcheck_status) if defined $memcheck;
+    $result{log} = undef;
+    if ($log) {
+        $result{log} = golden_value('run-persistent-log')->{log};
+        if (($ENV{FAKE_LOG} // '') eq 'many') {
+            my $entry = $result{log}{entries}[0];
+            $result{log}{entries} = [map { { %$entry, code => $_ } } 1 .. 120];
+            $result{log}{matched} = 120;
+        } elsif (($ENV{FAKE_LOG} // '') eq 'controls') {
+            my $entry = $result{log}{entries}[0];
+            $result{log}{entries} = [map { { %$entry, code => $_, message => "\x01" x 500 } } 1 .. 50];
+            $result{log}{matched} = 50;
+        }
+    }
     print $json->encode(\%result), "\n";
     exit $result{exit_code};
+}
+
+# log: the goldens log-*.json, or with FAKE_LOG=many 100 entries whose messages are 3,000 bytes, with
+# FAKE_LOG=controls 500 control characters.
+if ($command eq 'log') {
+    golden('log-refused') unless vm_running();
+    if (($ENV{FAKE_LOG} // '') =~ /\A(many|controls)\z/) {
+        my $value = golden_value('log-entries');
+        my $entry = $value->{entries}[0];
+        my $controls = $ENV{FAKE_LOG} eq 'controls';
+        $value->{entries} = [map { { %$entry, code => $_, message => $controls ? "\x01" x 500 : "m$_ " . ('x' x 3000) } } 1 .. 100];
+        $value->{matched} = 300;
+        $value->{omitted} = 200;
+        print $json->encode($value), "\n";
+        exit 0;
+    }
+    golden(grep({ $_ eq '--wait' } @ARGV) ? 'log-wait' : 'log-entries');
 }
 
 if ($command eq 'trace') {

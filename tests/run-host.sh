@@ -98,28 +98,41 @@ echo $$ > "$FAKE_DIR/qemu-pid"
 printf '%s\n' "$@" > "$FAKE_DIR/qemu-args"
 [[ "$FAKE_QEMU" == die ]] && exit 1
 trap 'trap - TERM; kill -TERM $$' TERM
-if [[ "$FAKE_QEMU" == exit:* || "$FAKE_QEMU" == unterminated || "$FAKE_QEMU" == script ]]; then
+if [[ "$FAKE_QEMU" == exit:* || "$FAKE_QEMU" == unterminated* || "$FAKE_QEMU" == script ]]; then
   for arg in "$@"; do [[ "$arg" == file:* ]] && console="${arg#file:}"; done
   token="$(sed -n 's/^echo "\(qnx-mac-[0-9a-f]*\) start"$/\1/p' \
     "$QNX_MAC_HOME/vm/image/local/snippets/post_start.custom")"
   if [[ "$FAKE_QEMU" == unterminated ]]; then
     printf 'booting\r\n%s start\r\nabc%s err E\r\ndef%s exit 0\r\n' "$token" "$token" "$token" > "$console"
+  elif [[ "$FAKE_QEMU" == unterminated-ended ]]; then
+    # What QNX's console showed for a program that printed "no newline at end" last, then a line on
+    # standard error, and exited 3: the script's "ended" came before the filter's marked line.
+    printf 'booting\r\n%s start\r\nout line 1\r\nno newline at end%s ended 3\r\n%s err err line 1\r\n%s exit 3\r\n' \
+      "$token" "$token" "$token" "$token" > "$console"
   elif [[ "$FAKE_QEMU" == script ]]; then
     sed -e "s#'/system/qnx-mac/prog'#'$FAKE_DIR/fake-prog'#" -e "s#/tmp/.qnx-mac-#$FAKE_DIR/oneshot-#g" \
-      -e "s#/data/var/dumper#$FAKE_DIR/dumper#g" -e "s#/system/bin/env #/usr/bin/env #g" \
+      -e "s#/data/var/dumper#$FAKE_DIR/dumper#g" -e "s#/system/bin/env #/usr/bin/env #g" -e "s#/dev/shmem/#$FAKE_DIR/shmem/#g" \
+      -e "s#/system/qnx-mac/.qnx-mac-slog#$QNX_MAC_HOME/vm/payload/.qnx-mac-slog#g" \
       "$QNX_MAC_HOME/vm/payload/.qnx-mac-run" > "$FAKE_DIR/oneshot-run"
-    { printf 'booting\r\n%s start\r\n' "$token"; /bin/sh "$FAKE_DIR/oneshot-run" 2>&1; printf '%s exit %s\n' "$token" "$?"; } |
-      sed 's/$/\r/' > "$FAKE_DIR/oneshot-console"
-    # FAKE_CONSOLE_NOISE: other lines reach the console during the core's transfer, as from a child
-    # of the program still writing, or the kernel.
-    if [[ -n "${FAKE_CONSOLE_NOISE:-}" ]]; then
-      perl -pi -e 'if (/^:/ && $n++ % 3 == 1) { $_ .= "noise $n\r\nhello\r\nAAAA\r\n" }' "$FAKE_DIR/oneshot-console"
+    # Without the variations below, the console is written as the script runs, as QEMU writes it
+    # (a copy in $FAKE_DIR/oneshot-console).
+    if [[ -z "${FAKE_CONSOLE_NOISE:-}${FAKE_CONSOLE_CUT:-}" ]]; then
+      { printf 'booting\r\n%s start\r\n' "$token"; /bin/sh "$FAKE_DIR/oneshot-run" 2>&1; printf '%s exit %s\n' "$token" "$?"; } |
+        perl -pe 'BEGIN { $| = 1 } s/$/\r/' | tee "$FAKE_DIR/oneshot-console" > "$console"
+    else
+      { printf 'booting\r\n%s start\r\n' "$token"; /bin/sh "$FAKE_DIR/oneshot-run" 2>&1; printf '%s exit %s\n' "$token" "$?"; } |
+        sed 's/$/\r/' > "$FAKE_DIR/oneshot-console"
+      # FAKE_CONSOLE_NOISE: other lines reach the console during the core's transfer, as from a child
+      # of the program still writing, or the kernel.
+      if [[ -n "${FAKE_CONSOLE_NOISE:-}" ]]; then
+        perl -pi -e 'if (/^:/ && $n++ % 3 == 1) { $_ .= "noise $n\r\nhello\r\nAAAA\r\n" }' "$FAKE_DIR/oneshot-console"
+      fi
+      if [[ -n "${FAKE_CONSOLE_CUT:-}" ]]; then
+        head -c "$FAKE_CONSOLE_CUT" "$FAKE_DIR/oneshot-console" > "$console"
+        exit 1
+      fi
+      cp "$FAKE_DIR/oneshot-console" "$console"
     fi
-    if [[ -n "${FAKE_CONSOLE_CUT:-}" ]]; then
-      head -c "$FAKE_CONSOLE_CUT" "$FAKE_DIR/oneshot-console" > "$console"
-      exit 1
-    fi
-    cp "$FAKE_DIR/oneshot-console" "$console"
   else
     printf 'booting\r\n%s start\r\na\rb\r\n\xff\xfe\r\nc\r\r\n%s err from stderr\r\n%s exit %s\r\n' \
       "$token" "$token" "$token" "${FAKE_QEMU#exit:}" > "$console"
@@ -255,6 +268,27 @@ case "${FAKE_PROG:-exit:0}" in
   sleep) echo "$$" > "$FAKE_DIR/fake-prog-pid"; echo waiting; sleep 120 ;;
   nap) echo "$$" > "$FAKE_DIR/fake-prog-pid"; sleep 1 ;;
   cwd) pwd ;;
+  # As a program that writes to QNX's system log (run --log): its buffer set's file in
+  # /dev/shmem/slogger2 and its entry in what the fake slog2info prints, then a child's, which exits
+  # first; slogsleep then waits to be killed by the timeout.
+  slog | slogsleep) d="$FAKE_DIR/shmem/slogger2"
+    touch "$d/fakeprog.$$"
+    slog-packet 1794774477974 $$ 1 100 2 "fakeprog.$$" "the program wrote this" >> "$FAKE_DIR/slog-lines"
+    bash -c 'touch "$1/fakechild.$$"; slog-packet 1794774477975 $$ 1 7 3 "fakechild.$$" "and its child this" >> "$2"' \
+      _ "$d" "$FAKE_DIR/slog-lines"
+    echo "logged"
+    [[ "${FAKE_PROG}" != slogsleep ]] || { echo "$$" > "$FAKE_DIR/fake-prog-pid"; sleep 120; } ;;
+  # A program that writes more to the system log than a one-shot run brings back: 5,000 entries of
+  # 200 bytes, which the reader prints as about 2.3 MB.
+  slogflood) touch "$FAKE_DIR/shmem/slogger2/fakeprog.$$"
+    perl -e 'for my $i (1 .. 5000) { printf "1794774477%03d000000 0 %d 1 %d 1 5 0 %s 6d61696e - %s\n", $i % 1000, $ARGV[0], $i,
+      unpack("H*", "fakeprog.$ARGV[0]"), unpack("H*", sprintf("flood %06d %s\0", $i, "f" x 186)) }' "$$" >> "$FAKE_DIR/slog-lines"
+    echo flooded ;;
+  # A program that vm stop's guest shutdown ends: the VM's state already says stopping (its state
+  # file, FAKE_STATE), and it exits as SIGTERM leaves it.
+  vmstopping) perl -pi -e 's/^state=running$/state=stopping/' "$FAKE_STATE"; echo "$$" > "$FAKE_DIR/fake-prog-pid"; exit 143 ;;
+  # A program that leaves a child running when it exits, still in its process group.
+  bgchild) sleep 30 & echo "$!" > "$FAKE_DIR/bgchild-pid"; echo started ;;
   libpath) printf '%s\n%s\n' "$PWD" "$LD_LIBRARY_PATH" ;;
   env) env ;;
   vars) printf '[%s]\n' "${E1-unset}" "${E2-unset}" "${E3-unset}" "${E4-unset}" "$LD_LIBRARY_PATH" ;;
@@ -369,9 +403,77 @@ export FAKE_TRACE_FIXTURE="$root/tests/trace/traceprinter.txt"
 cat > "$tmp/bin/base64" <<'EOF'
 #!/bin/sh
 if [ "${FAKE_BASE64_DROP:-}" = 1 ]; then /usr/bin/base64 -b 76 "$@" | sed '$d'; exit; fi
+# FAKE_BASE64_EXTRA=1: four bytes more after the data, as a stray line on the console could add;
+# gunzip takes the data before them as whole, so only its length tells.
+if [ "${FAKE_BASE64_EXTRA:-}" = 1 ]; then { cat "$@"; printf ABCD; } | /usr/bin/base64 -b 76; exit; fi
 exec /usr/bin/base64 -b 76 "$@"
 EOF
-chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog" "$tmp/bin/base64"
+# qnx-mac's reader of the system log, for run --log: prints $FAKE_DIR/slog-lines, only the buffer
+# sets of -b, and with -N <listing> only the files in $FAKE_DIR/shmem/slogger2 that aren't in the
+# listing (-P: nor of the processes in a file of pids; -e: no packets of types 2 and 3), naming the processes in $FAKE_DIR/pidin-alive; -l lists $FAKE_DIR/shmem/slogger2, each
+# name in hexadecimal; FAKE_READER=fail fails as the reader does when it reads, and slow:<s> takes s
+# seconds first, its pid in $FAKE_DIR/reader-pid. bin/qnx-mac finds
+# it built already (slog_reader), so that no target files are needed. slog-packet <ms> <pid> <tid>
+# <code> <severity> <file> <message> prints a packet as the reader does. pidin -F '%a %P %n' lists
+# the processes in $FAKE_DIR/pidin-alive, -F '%a %e' the Mac's with their parents; other uses find
+# nothing.
+cat > "$tmp/fake-reader" <<'EOF'
+#!/usr/bin/perl
+my (%sets, $listing, %before, %running, $entries_only);
+my $shmem = "$ENV{FAKE_DIR}/shmem/slogger2";
+while (@ARGV) {
+    my $a = shift @ARGV;
+    if ($a eq '-b') { $sets{$_} = 1 for split /,/, shift @ARGV }
+    $entries_only = 1 if $a eq '-e';
+    if ($a eq '-P') {
+        open(my $l, '<', shift @ARGV) or die "qnx-mac-slog: can't read the pids\n";
+        while (<$l>) { chomp; $running{$_} = 1 if /\A\d+\z/ }
+    }
+    if ($a eq '-N') {
+        $listing = shift @ARGV;
+        open(my $l, '<', $listing) or die "qnx-mac-slog: can't read $listing\n";
+        while (<$l>) { chomp; $before{ pack('H*', $_) } = 1 }
+    }
+    if ($a eq '-l') {
+        opendir(my $d, $shmem) or exit 1;
+        print unpack('H*', $_), "\n" for grep { $_ ne '.' && $_ ne '..' } readdir $d;
+        exit 0;
+    }
+}
+if (($ENV{FAKE_READER} // '') eq 'fail') { print STDERR "qnx-mac-slog: can't read the system log: No such file or directory\n"; exit 1 }
+if (($ENV{FAKE_READER} // '') =~ /\Aslow:(\d+)\z/) {
+    if (open(my $p, '>', "$ENV{FAKE_DIR}/reader-pid")) { print $p "$$\n"; close $p }
+    sleep $1;
+}
+my %names;
+if (open(my $p, '<', "$ENV{FAKE_DIR}/pidin-alive")) { while (<$p>) { $names{$1} = $2 if m{^\s*(\d+)\s+\d+\s+(?:\S*/)?(\S+)} } }
+open(my $f, '<', "$ENV{FAKE_DIR}/slog-lines") or exit 0;
+while (<$f>) {
+    my @f = split / /;
+    my $file = pack('H*', $f[8]);
+    (my $set = $file) =~ s/\.$f[2]\z//;
+    next if (%sets && !$sets{$set}) || (defined $listing && ($before{$file} || !-e "$shmem/$file"));
+    next if $running{ $f[2] } || ($entries_only && $f[7] >= 2);
+    $f[10] = unpack('H*', $names{ $f[2] }) if $names{ $f[2] };
+    print join(' ', @f);
+}
+EOF
+cat > "$tmp/bin/slog-packet" <<'EOF'
+#!/usr/bin/perl
+my ($ms, $pid, $tid, $code, $sev, $file, $message) = @ARGV;
+printf "%s000000 0 %d %d 0 %d %d 0 %s 6d61696e - %s\n", $ms, $pid, $tid, $code, $sev, unpack('H*', $file), unpack('H*', "$message\0");
+EOF
+cat > "$tmp/bin/pidin" <<'EOF'
+#!/bin/sh
+case "$*" in
+  *%P*) echo '     pid  group name'; cat "$FAKE_DIR/pidin-alive" 2>/dev/null ;;
+  # Each process and its parent: the Mac's.
+  *"%a %e"*) echo '     pid   ppid'; ps -A -o pid=,ppid= ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog" "$tmp/bin/base64" \
+  "$tmp/fake-reader" "$tmp/bin/slog-packet" "$tmp/bin/pidin"
 # Runs a command with its standard output a pipe whose reader has gone, as when a client that ran
 # qnx-mac exits. Usage: $tmp/closed-stdout <command> [args...]
 cat > "$tmp/closed-stdout" <<'EOF'
@@ -383,7 +485,54 @@ mkdir -p "$tmp/remote"
 export PATH="$tmp/bin:$PATH" FAKE_DIR="$tmp" FAKE_QEMU=die FAKE_TEST_PID=$$
 
 home="$tmp/home"
+# The key as the runs compute it, with their QNX_MAC_HOME (whose qnx800 has no target files).
+reader_key="$(QNX_MAC_HOME="$home" /bin/bash -c 'source "$1" && slog_reader_key' _ "$root/bin/qnx-mac")"
+# The key covers what decides the reader's binary: the SDP's library, the compiler driver, Clang.
+key_with() {  # Usage: key_with <sysroot> <llvm>
+  QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$1" QNX_MAC_LLVM="$2" /bin/bash -c 'source "$1" && slog_reader_key' _ "$root/bin/qnx-mac"
+}
+mkdir -p "$tmp/keys/a/target/qnx/aarch64le/lib" "$tmp/keys/b/target/qnx/aarch64le/lib" "$tmp/keys/llvm/bin"
+echo one > "$tmp/keys/a/target/qnx/aarch64le/lib/libslog2parse.so"
+echo two > "$tmp/keys/b/target/qnx/aarch64le/lib/libslog2parse.so"
+printf '#!/bin/sh\necho "clang version 99.0.0"\n' > "$tmp/keys/llvm/bin/clang"
+chmod +x "$tmp/keys/llvm/bin/clang"
+check "the reader's key: another SDP library, another key; the same, the same" "yes yes" \
+  "$([[ "$(key_with "$tmp/keys/a" /nonexistent)" != "$(key_with "$tmp/keys/b" /nonexistent)" ]] && echo yes || echo no) \
+$([[ "$(key_with "$tmp/keys/a" /nonexistent)" == "$(key_with "$tmp/keys/a" /nonexistent)" ]] && echo yes || echo no)"
+check "the reader's key: another Clang, another key" yes \
+  "$([[ "$(key_with "$tmp/keys/a" "$tmp/keys/llvm")" != "$(key_with "$tmp/keys/a" /nonexistent)" ]] && echo yes || echo no)"
+# slog_reader marks the build it uses, and removes the builds unused for 30 days: not newer ones,
+# which another checkout sharing the QNX_MAC_HOME may use, nor its own however old, nor one being
+# built (<name>.<pid>) or another file. Its own build is there, so nothing is built.
+keys_tools="$tmp/keys/home/tools"
+mkdir -p "$keys_tools"
+keys_key="$(QNX_MAC_HOME="$tmp/keys/home" /bin/bash -c 'source "$1" && slog_reader_key' _ "$root/bin/qnx-mac")"
+printf '#!/bin/sh\n' > "$keys_tools/qnx-mac-slog-$keys_key"
+chmod +x "$keys_tools/qnx-mac-slog-$keys_key"
+touch "$keys_tools/qnx-mac-slog-0123456789abcdef" "$keys_tools/qnx-mac-slog-fedcba9876543210" \
+  "$keys_tools/qnx-mac-slog-0123456789abcdef.4242" "$keys_tools/other" "$keys_tools/qnx-mac-slog-00000000000000001"
+ln -s "$keys_tools/other" "$keys_tools/qnx-mac-slog-1111111111111111"
+touch -t "$(date -v-29d +%Y%m%d%H%M)" "$keys_tools/qnx-mac-slog-fedcba9876543210"
+touch -t "$(date -v-31d +%Y%m%d%H%M)" "$keys_tools/qnx-mac-slog-0123456789abcdef" "$keys_tools/qnx-mac-slog-0123456789abcdef.4242" \
+  "$keys_tools/other" "$keys_tools/qnx-mac-slog-00000000000000001"
+touch -h -t "$(date -v-31d +%Y%m%d%H%M)" "$keys_tools/qnx-mac-slog-1111111111111111"
+touch -t "$(date -v-40d +%Y%m%d%H%M)" "$keys_tools/qnx-mac-slog-$keys_key"
+check "the reader: slog_reader uses its build, older than 30 days, without building it" "$keys_tools/qnx-mac-slog-$keys_key" \
+  "$(QNX_MAC_HOME="$tmp/keys/home" /bin/bash -c 'source "$1" && slog_reader && echo "$SLOG_READER"' _ "$root/bin/qnx-mac" 2>&1)"
+check "the reader: builds unused for 30 days removed, the rest kept" \
+  "$(printf '%s\n' other qnx-mac-slog-0123456789abcdef.4242 qnx-mac-slog-00000000000000001 "qnx-mac-slog-$keys_key" \
+    qnx-mac-slog-fedcba9876543210 | sort | tr '\n' ' ')" "$(cd "$keys_tools" && printf "%s\n" * | sort | tr "\n" " ")"
+check "the reader: a removed link's target kept" yes "$([[ -f "$keys_tools/other" ]] && echo yes || echo no)"
+check "the reader: its build marked as used now" yes \
+  "$(perl -e 'print +(time - (stat $ARGV[0])[9] < 60) ? "yes" : "no"' "$keys_tools/qnx-mac-slog-$keys_key")"
+# The reader as bin/qnx-mac would have built it, in each QNX_MAC_HOME the test uses.
+seed_reader() {
+  [[ -f "$home/tools/qnx-mac-slog-$reader_key" || -e "$home/tools.kept" ]] && return
+  mkdir -p "$home/tools"
+  cp "$tmp/fake-reader" "$home/tools/qnx-mac-slog-$reader_key"
+}
 run() {
+  seed_reader
   rm -f "$tmp/qemu-pid" "$tmp/docker-args"
   QNX_MAC_HOME="$home" "$root/bin/qnx-mac" run "$@" >"$tmp/out" 2>"$tmp/err"
   status=$?
@@ -487,6 +636,135 @@ FAKE_QEMU=unterminated run --json "$tmp/prog"
 check "unterminated output: stdout" abcdef "$(json_field stdout)"
 check "unterminated output: stderr" E "$(json_field stderr)"
 check "unterminated output: output in order" "$(printf 'abcE\ndef')" "$(json_field output)"
+# The same when the script's "ended" comes before the program's last standard error, which the
+# filter marks after it: output is what the program wrote, as in a persistent VM, with no newline added.
+FAKE_QEMU=unterminated-ended run --json "$tmp/prog"
+check "unterminated before ended: status" 3 "$status"
+check "unterminated before ended: stdout" "$(printf 'out line 1\nno newline at end')" "$(json_field stdout)"
+check "unterminated before ended: stderr" "err line 1" "$(json_field stderr)"
+check "unterminated before ended: output in order" "$(printf 'out line 1\nno newline at enderr line 1')" "$(json_field output)"
+FAKE_QEMU=unterminated-ended run "$tmp/prog"
+check "unterminated before ended, text: stdout gets its line end" "$(printf 'out line 1\nno newline at end\n.')" "$(cat "$tmp/out"; echo .)"
+
+# run --log in a one-shot run: the run's script (here on the Mac) lists the buffer sets before the
+# program, captures the new ones' entries after it, and sends them over the console like a core.
+# A set that was there before isn't the program's.
+log_reset() {
+  rm -rf "$tmp/shmem/slogger2" "$tmp/slog-lines" "$tmp/pidin-alive"
+  mkdir -p "$tmp/shmem/slogger2"
+  touch "$tmp/shmem/slogger2/console.16387"
+  slog-packet 1794774400000 16387 1 0 5 console.16387 "before the run" > "$tmp/slog-lines"
+}
+log_field() {  # Usage: log_field <Perl expression with $l, the result's log>
+  perl -MJSON::PP -e 'local $/; my $j = JSON::PP->new->utf8->decode(<STDIN>); our $l = $j->{log};
+    my @r = eval $ARGV[0]; die $@ if $@; print join(",", map { defined $_ ? $_ : "null" } @r)' "$1" < "$tmp/out"
+}
+log_reset
+FAKE_QEMU=script FAKE_PROG=slog run --json --log "$tmp/prog"
+# shellcheck disable=SC2016  # Perl expressions
+check "one-shot --log: the program's and its child's entries, not the system's" \
+  "0 prog:the program wrote this,null:and its child this" \
+  "$status $(log_field 'map { ($_->{process} // "null") . ":$_->{message}" } @{$l->{entries}}')"
+# shellcheck disable=SC2016
+check "one-shot --log: the fields" "2 0 null fakeprog error 100" \
+  "$(log_field '"$l->{matched} $l->{omitted} " . ($l->{error} // "null") . " $l->{entries}[0]{buffer_set} $l->{entries}[0]{severity} $l->{entries}[0]{code}"')"
+check "one-shot --log: the output is the program's" logged "$(json_field stdout)"
+check "one-shot --log: the capture's files are gone" "" "$(cd "$tmp" && ls oneshot-slog* 2>/dev/null)"
+log_reset
+FAKE_QEMU=script FAKE_PROG=slog run --log "$tmp/prog"
+check "one-shot --log, text: the entries after the status" \
+  "qnx-mac: 2 system log entries from the program and its children (slog2):" "$(grep '^qnx-mac: 2 system' "$tmp/err")"
+check "one-shot --log, text: an entry's line" "prog[ ERROR code 100: the program wrote this" \
+  "$(grep 'the program wrote this' "$tmp/err" | sed -E 's/^[0-9-]+ [0-9:.]+ //; s/[0-9]+\] fakeprog\/main\*? / /')"
+log_reset
+FAKE_QEMU=script FAKE_PROG=slog run --json "$tmp/prog"
+check "one-shot without --log: log null" null "$(json_field log)"
+check "one-shot without --log: no capture in the script" 0 "$(grep -c slogger2 "$tmp/oneshot-run")"
+log_reset
+FAKE_QEMU=script FAKE_PROG=slog FAKE_BASE64_DROP=1 run --json --log "$tmp/prog"
+# shellcheck disable=SC2016
+check "one-shot --log, damaged on the console: the error, the program's status" \
+  "0 the system log's entries arrived damaged over the console" "$status $(log_field '$l->{error}')"
+rm -rf "$tmp/shmem/slogger2" "$tmp/slog-lines"
+# More than the 1 MB of the reader's text that a one-shot run brings back: the complete entries
+# within it, the rest counted, and no error.
+log_reset
+FAKE_QEMU=script FAKE_PROG=slogflood run --json --log "$tmp/prog"
+# shellcheck disable=SC2016
+check "one-shot --log, over 1 MB: whole entries kept, the rest counted" "0 yes null flood 000001" \
+  "$status $(log_field '($l->{matched} > 1000 && $l->{matched} < 5000 && $l->{matched} + $l->{size_omitted} == 5000 ? "yes" : "no: $l->{matched} $l->{size_omitted}") . " " . ($l->{error} // "null") . " " . substr($l->{entries}[0]{message}, 0, 12)')"
+# shellcheck disable=SC2016
+check "one-shot --log, over 1 MB: the last entry is whole" yes "$(log_field '$l->{entries}[-1]{message} =~ /\Aflood \d{6} f{186}\z/ ? "yes" : "no"')"
+check "one-shot --log: the script cuts the reader's text at 1 MB" 1 \
+  "$(grep -c "head -c 1048576 '/tmp/.qnx-mac-slog.entries'" "$home/vm/payload/.qnx-mac-run")"
+log_reset
+FAKE_QEMU=script FAKE_PROG=slogflood run --log "$tmp/prog"
+check "one-shot --log, over 1 MB, text: says how many were left out" 1 \
+  "$(grep -c "^qnx-mac: --log: the system log's entries passed what a run brings back (1 MB): [0-9]* more entries were left out$" "$tmp/err")"
+log_reset
+FAKE_QEMU=script FAKE_PROG=slog FAKE_BASE64_EXTRA=1 run --json --log "$tmp/prog"
+# shellcheck disable=SC2016
+check "one-shot --log, more bytes than its gzipped length: damaged, not taken" \
+  "0 0 the system log's entries arrived damaged over the console" "$status $(log_field '"$l->{matched} $l->{error}"')"
+# The capture comes after the program's status: it counts neither against --timeout nor in
+# run_seconds. A reader that takes 4 seconds, with a timeout of 3.
+log_reset
+FAKE_QEMU=script FAKE_READER=slow:4 FAKE_PROG=slog run --json --log --timeout 3 "$tmp/prog"
+# shellcheck disable=SC2016
+check "one-shot --log: a capture longer than the time left: the program's status, its entries, the run's time" \
+  "0 2 null yes" "$status $(log_field '"$l->{matched} " . ($l->{error} // "null")') $(json_field run_seconds | perl -ne 'print $_ < 2 ? "yes" : "no: $_"')"
+# A capture that runs out of its own time (QNX_MAC_LOG_CAPTURE_SECONDS): the reader is killed, the
+# log says why it's missing, and the status is the program's.
+log_reset
+started=$SECONDS
+QNX_MAC_LOG_CAPTURE_SECONDS=1 FAKE_QEMU=script FAKE_READER=slow:30 FAKE_PROG=slog run --json --log "$tmp/prog"
+# shellcheck disable=SC2016
+check "one-shot --log: a capture out of its time: the program's status, why, the reader stopped, soon" \
+  "0 qnx-mac's reader of the system log didn't finish within 1s, so the run's log is missing (QNX_MAC_LOG_CAPTURE_SECONDS gives it longer) gone yes" \
+  "$status $(log_field '$l->{error}') $(kill -0 "$(cat "$tmp/reader-pid" 2>/dev/null)" 2>/dev/null && echo running || echo gone) \
+$([[ $((SECONDS - started)) -lt 15 ]] && echo yes || echo "no: $((SECONDS - started))s")"
+# shellcheck disable=SC2016  # the script's own text
+check "one-shot --log: the capture script has the time it was given" 1 "$(grep -c '\[ \$i -lt 10 \]' "$home/vm/payload/.qnx-mac-run")"
+# A value that isn't a whole number from 1 to 3600 gives 30, with one warning on standard error.
+capture_seconds() {  # Usage: capture_seconds <value>: prints the seconds, then what went to stderr
+  QNX_MAC_LOG_CAPTURE_SECONDS="$1" /bin/bash -c 'source "$1" && log_capture_seconds' _ "$root/bin/qnx-mac" 2>"$tmp/seconds.err"
+  printf ' %s' "$(cat "$tmp/seconds.err")"
+}
+for seconds in 1 45 3600; do
+  check "QNX_MAC_LOG_CAPTURE_SECONDS=$seconds: taken, no warning" "$seconds " "$(capture_seconds "$seconds")"
+done
+for seconds in 0 -5 3601 99999 abc 1.5 " 10" 010 $'1\n2'; do
+  check "QNX_MAC_LOG_CAPTURE_SECONDS=[$seconds]: 30, and a warning" \
+    "30 qnx-mac: warning: QNX_MAC_LOG_CAPTURE_SECONDS must be a whole number of seconds from 1 to 3600, not '${seconds//$'\n'/?}'; the capture has 30" \
+    "$(capture_seconds "$seconds")"
+done
+log_reset
+QNX_MAC_LOG_CAPTURE_SECONDS=abc FAKE_QEMU=script FAKE_PROG=slog run --json --log "$tmp/prog"
+# shellcheck disable=SC2016  # the script's own text
+check "QNX_MAC_LOG_CAPTURE_SECONDS=abc: the run's JSON valid, one warning on stderr, a capture of 30 s" "0 valid 1 1" \
+  "$status $(valid_json "$tmp/out") $(grep -c 'warning: QNX_MAC_LOG_CAPTURE_SECONDS' "$tmp/err") $(grep -c '\[ \$i -lt 300 \]' "$home/vm/payload/.qnx-mac-run")"
+# --max-output applies to the log too: the newest entries whose messages fit, the rest counted.
+log_reset
+FAKE_QEMU=script FAKE_PROG=slogflood run --json --log --max-output 4096 "$tmp/prog"
+# shellcheck disable=SC2016
+check "one-shot --log --max-output: the newest entries that fit, the rest in omitted" "20 yes" \
+  "$(log_field 'my $n = 0; $n += length $_->{message} for @{$l->{entries}};
+    scalar(@{$l->{entries}}) . " " . ($n <= 4096 && $l->{omitted} == $l->{matched} - 20 ? "yes" : "no: $n $l->{omitted} $l->{matched}")')"
+# The program runs in a process group of its own, killed once it has ended (after --log's capture),
+# as in the persistent VM: a child it left running is gone, in both forms of the script.
+for form in --json ""; do
+  rm -f "$tmp/bgchild-pid"
+  log_reset
+  # shellcheck disable=SC2086  # an empty form is no argument
+  FAKE_QEMU=script FAKE_PROG=bgchild run $form --log "$tmp/prog"
+  child="$(cat "$tmp/bgchild-pid" 2>/dev/null)"
+  check "one-shot${form:+ $form}: the program's child is stopped with its process group" "0 gone" \
+    "$status $([[ -n "$child" ]] && ! kill -0 "$child" 2>/dev/null && echo gone || echo "running ($child)")"
+  [[ -z "$child" ]] || kill "$child" 2>/dev/null
+  check "one-shot${form:+ $form}: the capture is made before the group is killed" yes \
+    "$(perl -0ne 'print m{wait \$p\n(?:[^\n]*\n){1,3}[^\n]*ended[^\n]*\n[^\n]*qnx-mac-slog\x27 -e -N [^\n]*\nkill -KILL -- -\$p} ? "yes" : "no"' "$home/vm/payload/.qnx-mac-run")"
+done
+rm -rf "$tmp/shmem/slogger2" "$tmp/slog-lines"
 
 # A crash in a one-shot run: the run script (run here on the Mac) finds dumper's core of the program by
 # its process id and sends it over the console; the watcher decodes it into the core store, with a
@@ -611,7 +889,7 @@ snippets="$home/vm/image/local/snippets"
 check "the program goes in /system/qnx-mac" 1 "$(grep -c "^\[perms=755\] qnx-mac/prog=/tmp/qnx-mac-vm/payload/prog$" "$snippets/system_files.custom")"
 check "no arguments in the preprocessed snippet" "" "$(grep -e BIN_PATH -e define "$snippets/post_start.custom")"
 check "arguments reach the command line verbatim" "$(printf '[%s]\n' /system/qnx-mac/prog "${args[@]}")" \
-  "$(sed -n '/^exec <\/dev\/null/,/^)$/p' "$home/vm/payload/.qnx-mac-run" | sed -e '1d' -e '$d' -e "s|^exec /bin/sh -c '[^']*' sh |printf '[%s]\\\\n' |" | /bin/sh)"
+  "$(sed -n '/^exec <\/dev\/null/,/^) &$/p' "$home/vm/payload/.qnx-mac-run" | sed -e '1d' -e '$d' -e "s|^exec /bin/sh -c '[^']*' sh |printf '[%s]\\\\n' |" | /bin/sh)"
 # A library installed with --file is next to the program, where QNX's loader doesn't look.
 check "the install directory goes on the library path" /system/qnx-mac:/other \
   "$(LD_LIBRARY_PATH=/other /bin/sh -c "$(sed -n '2,3p' "$home/vm/payload/.qnx-mac-run"); printf %s \"\$LD_LIBRARY_PATH\"")"
@@ -743,7 +1021,7 @@ FAKE_QEMU=script FAKE_PROG=rcheck:errors run --json --memcheck "$tmp/prog"
 check "one-shot --memcheck: the program's status" "0 true" "$status $(json_field ok)"
 check "one-shot --memcheck: librcheck's variables" "$oneshot_env" "$(rcheck_env)"
 check "one-shot --memcheck: the variables are set as the program starts, not for the shell" "0 1" \
-  "$(grep -c 'export.*LD_PRELOAD' "$home/vm/payload/.qnx-mac-run") $(grep -c "^( ( exec /bin/sh -c '.*' sh /system/bin/env 'LD_PRELOAD=librcheck.so' 'MALLOC_FILE=/tmp/.qnx-mac-memcheck.events' " "$home/vm/payload/.qnx-mac-run")"
+  "$(grep -c 'export.*LD_PRELOAD' "$home/vm/payload/.qnx-mac-run") $(grep -c "^( exec /bin/sh -c '.*' sh /system/bin/env 'LD_PRELOAD=librcheck.so' 'MALLOC_FILE=/tmp/.qnx-mac-memcheck.events' " "$home/vm/payload/.qnx-mac-run")"
 # shellcheck disable=SC2016  # a Perl expression
 check "one-shot --memcheck: the findings" "1 1 100 memset main report" \
   "$(mc '"$m->{error_count} $m->{leak_count} $m->{leaked_bytes} $m->{errors}[0]{function} $m->{errors}[0]{stack}[0]{function} $m->{mode}"')"
@@ -1073,7 +1351,7 @@ check "one-shot, SIGTERM during the image build: the build is stopped" "" "$(pgr
 
 # ------------------------------------------------------------------------------------- persistent VM
 vm="$home/vm/persistent"
-qemu() { QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot" "$root/bin/qnx-mac" "$@"; }
+qemu() { seed_reader; QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot" "$root/bin/qnx-mac" "$@"; }
 vm_cmd() { qemu vm "$@" >"$tmp/out" 2>"$tmp/err"; status=$?; }
 vm_field() { json_field "$1"; }
 vm_stop_all() { qemu vm stop >/dev/null 2>&1; rm -rf "$home"; }
@@ -1146,6 +1424,9 @@ for option in AuthenticationMethods=publickey PasswordAuthentication=no KbdInter
   AllowUsers=root AllowTcpForwarding=local AllowAgentForwarding=no; do
   check "sshd: $option" yes "$([[ "$sshd_line" == *"-o $option "* ]] && echo yes || echo no)"
 done
+# sshd's own log goes to /dev/null: in slog2, each connection left four buffer sets on slogger2's queue
+# of 16 for exited processes, pushing a finished program's entries out (docs/design/log.md).
+check "sshd: its log isn't the system log's" yes "$([[ "$sshd_line" == *" -E /dev/null "* ]] && echo yes || echo no)"
 
 # vm start again does nothing, and vm status tells the truth.
 : > "$tmp/docker-args"
@@ -1375,6 +1656,104 @@ FAKE_PROG=rcheck:killed run --json --memcheck --timeout 2 "$tmp/prog"
 check "persistent --memcheck, a timeout: 124, the error found before it" "124 1 0 false" \
   "$status $(mc '"$m->{error_count} $m->{leak_count}"') $(mc '$m->{complete}')"
 check "persistent --memcheck, a timeout: nothing left on QNX" "" "$(memcheck_left)"
+
+# run --log in the persistent VM: the capture is made by the run's own script, before the program's
+# process group is killed, and copied back; a process still running elsewhere isn't the program's.
+log_reset
+printf '%8d %6d %s\n' 4003 4003 system/bin/unrelated > "$tmp/pidin-alive"
+touch "$tmp/shmem/slogger2/unrelated.4003"
+FAKE_PROG=slog run --json --log "$tmp/prog"
+# shellcheck disable=SC2016
+check "persistent --log: the program's and its child's entries" "0 persistent prog:the program wrote this,null:and its child this" \
+  "$status $(json_field vm) $(log_field 'map { ($_->{process} // "null") . ":$_->{message}" } @{$l->{entries}}')"
+# shellcheck disable=SC2016  # the remote command's own text
+check "persistent --log: captured in the run's own connection" 1 "$(grep -c "ssh .*qnx-mac-slog' -l .*wait \$p; s=\$?; .*qnx-mac-slog' -e -N " "$tmp/ssh-log")"
+check "persistent --log: the capture's files are gone from QNX" "" "$(cd "$tmp/remote" && ls -d -- *.slog* 2>/dev/null)"
+# shellcheck disable=SC2016  # the remote command's own text
+check "persistent --log: the reader's text cut at 16 MB, and 1 MB more copied at most" "1 1" \
+  "$(grep 'wait \$p; s=\$?' "$tmp/ssh-log" | grep -c "head -c 16777216 '/tmp/qnx-mac-[0-9a-f]*\.slog\.entries'") $(grep -c "head -c 17825792 '/tmp/qnx-mac-[0-9a-f]*\.slog'; s=" "$tmp/ssh-log")"
+log_reset
+FAKE_PROG=slog run --json --log --max-output 256 "$tmp/prog"
+# shellcheck disable=SC2016
+check "persistent --log --max-output: the newest entries that fit" "2 0" "$(log_field '"$l->{matched} $l->{omitted}"')"
+log_reset
+FAKE_PROG=slog run --log "$tmp/prog"
+check "persistent --log, text" "qnx-mac: 2 system log entries from the program and its children (slog2):" \
+  "$(grep '^qnx-mac: 2 system' "$tmp/err")"
+log_reset
+: > "$tmp/ssh-log"
+FAKE_PROG=slog run --json "$tmp/prog"
+check "persistent without --log: log null, nothing captured" "null 0" "$(json_field log) $(grep -c slogger2 "$tmp/ssh-log")"
+# A timeout: the program is killed by qnx-mac, and the capture is made then.
+log_reset
+FAKE_PROG=slogsleep run --json --log --timeout 3 "$tmp/prog"
+# shellcheck disable=SC2016
+check "persistent --log, a timeout: 124, the entries written before it" "124 2" "$status $(log_field '$l->{matched}')"
+check "persistent --log, a timeout: nothing left on QNX" "" "$(memcheck_left)"
+# The capture comes after the program's status: it counts neither against --timeout nor in
+# run_seconds. A reader that takes 4 seconds, with a timeout of 3.
+log_reset
+FAKE_READER=slow:4 FAKE_PROG=slog run --json --log --timeout 3 "$tmp/prog"
+# shellcheck disable=SC2016
+check "persistent --log: a capture longer than the time left: the program's status, its entries, the run's time" \
+  "0 2 null yes" "$status $(log_field '"$l->{matched} " . ($l->{error} // "null")') $(json_field run_seconds | perl -ne 'print $_ < 2 ? "yes" : "no: $_"')"
+check "persistent --log: nothing left on QNX after it" "" "$(memcheck_left)"
+# A capture that runs out of its own time: the reader is killed, the log says why it's missing, and the
+# status is the program's.
+log_reset
+QNX_MAC_LOG_CAPTURE_SECONDS=1 FAKE_READER=slow:30 FAKE_PROG=slog run --json --log "$tmp/prog"
+# shellcheck disable=SC2016
+check "persistent --log: a capture out of its time: the program's status, why, the reader stopped" \
+  "0 qnx-mac's reader of the system log didn't finish within 1s, so the run's log is missing (QNX_MAC_LOG_CAPTURE_SECONDS gives it longer) gone" \
+  "$status $(log_field '$l->{error}') $(kill -0 "$(cat "$tmp/reader-pid" 2>/dev/null)" 2>/dev/null && echo running || echo gone)"
+check "persistent --log: a capture out of its time: nothing left on QNX" "" "$(memcheck_left)"
+# What follows the program (here a capture that takes 30 s) passes the helper's backstop
+# (QNX_MAC_TEST_AFTER_SECONDS, a test's stand-in for its 30 s and the capture's time): the remote
+# command is stopped, the status is the program's, and librcheck's events, complete since the
+# program ended, are still read, then removed.
+log_reset
+started=$SECONDS
+QNX_MAC_TEST_AFTER_SECONDS=2 FAKE_READER=slow:30 FAKE_PROG=rcheck:errors run --json --memcheck --log "$tmp/prog"
+# shellcheck disable=SC2016  # Perl expressions
+check "persistent backstop: the program's status, librcheck's findings, why the log is missing, soon" \
+  "0 1 1 null the system log's capture didn't finish within 2s of the program's end yes" \
+  "$status $(mc '"$m->{error_count} $m->{leak_count} " . ($m->{error} // "null")') $(log_field '$l->{error}') \
+$([[ $((SECONDS - started)) -lt 15 ]] && echo yes || echo "no: $((SECONDS - started))s")"
+check "persistent backstop: nothing left on QNX, the events included" "" "$(memcheck_left)"
+check "persistent backstop: the reader stopped" gone \
+  "$(kill -0 "$(cat "$tmp/reader-pid" 2>/dev/null)" 2>/dev/null && echo running || echo gone)"
+log_reset
+QNX_MAC_LOG_CAPTURE_SECONDS=0 FAKE_PROG=slog run --json --log "$tmp/prog"
+# shellcheck disable=SC2016
+check "persistent --log, QNX_MAC_LOG_CAPTURE_SECONDS=0: the run's JSON valid, one warning on stderr, its entries" "0 valid 1 2" \
+  "$status $(valid_json "$tmp/out") $(grep -c 'warning: QNX_MAC_LOG_CAPTURE_SECONDS' "$tmp/err") $(log_field '$l->{matched}')"
+log_reset
+FAKE_READER=fail FAKE_PROG=slog run --json --log "$tmp/prog"
+# shellcheck disable=SC2016
+check "persistent --log, the reader fails on QNX: the program's status, the reason" \
+  "0 qnx-mac's reader of the system log failed: can't read the system log: No such file or directory" "$status $(log_field '$l->{error}')"
+log_reset
+rm -rf "$tmp/data/qnx-mac/slog"
+# Another checkout's reader, installed in the same VM: it stays (VmKit.pm).
+mkdir -p "$tmp/data/qnx-mac/slog/fedcba9876543210"
+touch "$tmp/data/qnx-mac/slog/fedcba9876543210/.complete"
+: > "$tmp/ssh-log"
+FAKE_PROG=slog run --json --log "$tmp/prog"
+# shellcheck disable=SC2016
+check "persistent --log: the reader installed in the VM once, then used" "0 2 1" \
+  "$status $(log_field '$l->{matched}') $(grep -c "^scp .*qnx-mac-slog-$reader_key .*/data/qnx-mac/slog/$reader_key\.qnx-mac-" "$tmp/ssh-log")"
+check "persistent --log: the reader's directory" "$(printf '%s\n' .complete qnx-mac-slog)" "$(ls -A "$tmp/data/qnx-mac/slog/$reader_key")"
+check "persistent --log: another checkout's reader stays, no lock left" "$(printf '%s\n' "$reader_key" fedcba9876543210 | sort)" \
+  "$(ls -A "$tmp/data/qnx-mac/slog")"
+# The reader can't be built (no target files): the run goes on, and its log says why.
+mv "$home/tools" "$home/tools.kept"
+log_reset
+FAKE_PROG=slog run --json --log "$tmp/prog"
+# shellcheck disable=SC2016
+check "persistent --log, the reader can't be built: the program's status, why" "0 logged couldn't build qnx-mac's reader of the system log" \
+  "$status $(json_field stdout) $(log_field '$l->{error} =~ s/ \(.*//r')"
+mv "$home/tools.kept" "$home/tools"
+rm -rf "$tmp/shmem/slogger2" "$tmp/slog-lines" "$tmp/pidin-alive"
 FAKE_PROG=rcheck:killed run --memcheck --timeout 2 "$tmp/prog"
 check "persistent plain --memcheck, a timeout: the error, and that leaks weren't looked for" "1 1" \
   "$(grep -c '^qnx-mac: memcheck found 1 error$' "$tmp/err") $(grep -c "^qnx-mac: the program didn't exit normally, so librcheck didn't look for leaks$" "$tmp/err")"
@@ -1418,23 +1797,60 @@ check "persistent --memcheck, the copy fails: said, the program's status" "0 yes
 check "persistent --memcheck, the copy fails: the events are gone from QNX" "" "$(memcheck_left)"
 
 # UBSan's runtime: installed once in the VM's /data/qnx-mac/lib/<checksum>, from the target files, put
-# on the library path; another version's directory goes.
-mkdir -p "$tmp/sysroot/target/qnx/aarch64le/lib" "$tmp/data/qnx-mac/lib/0123456789abcdef"
+# on the library path. Other versions stay until they have gone unused for 30 days (the modification
+# time of their .complete, or of the directory without one), since checkouts that share the VM may
+# each use theirs: only <16 hex digits> directories go, never an install under way.
+# Usage: aged <days> <path>...: sets their modification time to <days> ago.
+aged() {
+  local days="$1"
+  shift
+  touch -t "$(date -v-"${days}"d +%Y%m%d%H%M.%S)" "$@"
+}
+lib="$tmp/data/qnx-mac/lib"
+rm -rf "$lib"
+mkdir -p "$tmp/sysroot/target/qnx/aarch64le/lib" "$lib/0123456789abcdef" "$lib/0123456789abcde0" "$lib/0123456789abcde1" \
+  "$lib/notakey" "$lib/0123456789abcde2.qnx-mac-123"
+touch "$lib/0123456789abcdef/.complete" "$lib/0123456789abcde0/.complete"
+aged 29 "$lib/0123456789abcdef/.complete"
+aged 31 "$lib/0123456789abcde0/.complete" "$lib/0123456789abcde1"
+aged 40 "$lib/notakey" "$lib/0123456789abcde2.qnx-mac-123"
 echo ubsan > "$tmp/sysroot/target/qnx/aarch64le/lib/libubsan.so.1"
 echo stdcxx > "$tmp/sysroot/target/qnx/aarch64le/lib/libstdc++.so.6"
 : > "$tmp/ssh-log"
 FAKE_PROG=libpath run --json "$tmp/ub/prog"
-libs_dir="$(cd "$tmp/data/qnx-mac/lib" 2>/dev/null && for d in *; do [[ ! -d "$d" ]] || printf '%s ' "$d"; done | sed 's/ $//')"
+libs_dir="$(cd "$lib" 2>/dev/null && for d in *; do [[ ! -d "$d" || "$d" == 0123456789abcde* || "$d" == notakey ]] || printf '%s ' "$d"; done | sed 's/ $//')"
 check "persistent, a UBSan program: runs" 0 "$status"
-check "persistent, a UBSan program: one directory, named by checksum, the old one gone" yes "$([[ "$libs_dir" =~ ^[0-9a-f]{16}$ && "$libs_dir" != 0123456789abcdef ]] && echo yes || echo "no: $libs_dir")"
+check "persistent, a UBSan program: one directory, named by checksum" yes "$([[ "$libs_dir" =~ ^[0-9a-f]{16}$ ]] && echo yes || echo "no: $libs_dir")"
+check "persistent, a UBSan program: versions unused for 30 days gone, the rest kept, no lock left" \
+  "$(printf '%s\n' "$libs_dir" 0123456789abcde2.qnx-mac-123 0123456789abcdef notakey | LC_ALL=C sort)" "$(cd "$lib" && find . -mindepth 1 -maxdepth 1 | sed 's|^\./||' | LC_ALL=C sort)"
 check "persistent, a UBSan program: the libraries, complete" "ubsan stdcxx yes" \
   "$(cat "$tmp/data/qnx-mac/lib/$libs_dir/libubsan.so.1" "$tmp/data/qnx-mac/lib/$libs_dir/libstdc++.so.6" 2>/dev/null | tr '\n' ' ')$([[ -f "$tmp/data/qnx-mac/lib/$libs_dir/.complete" ]] && echo yes)"
 deployed="$(json_field stdout | sed -n 1p)"
 check "persistent, a UBSan program: on the library path, after the program's directory" "$deployed:/data/qnx-mac/lib/$libs_dir:" \
   "$(json_field stdout | sed -n 2p | sed "s#$tmp/data#/data#" | cut -d: -f1,2):"
 check "persistent, a UBSan program: copied once" 1 "$(grep -c '^scp .*libubsan.so.1' "$tmp/ssh-log")"
+# Each use marks it: a run of its own after 40 days keeps it, and starts its 30 days again.
+aged 40 "$lib/$libs_dir/.complete"
 FAKE_PROG=libpath run --json "$tmp/ub/prog"
 check "persistent, a UBSan program again: not copied again" "0 1" "$status $(grep -c '^scp .*libubsan.so.1' "$tmp/ssh-log")"
+check "persistent, a UBSan program again: its version marked as used" yes \
+  "$([[ -f "$lib/$libs_dir/.complete" && -z "$(find "$lib/$libs_dir/.complete" -mtime +60s)" ]] && echo yes || echo no)"
+# The lock: one that another call holds is waited for, then the unused versions go; one left behind
+# (older than 10 seconds) is taken over.
+mkdir -p "$lib/0123456789abcde3" "$lib/.qnx-mac-lock"
+aged 31 "$lib/0123456789abcde3"
+(sleep 1.5; rmdir "$lib/.qnx-mac-lock") &
+started=$SECONDS
+FAKE_PROG=libpath run --json "$tmp/ub/prog"
+wait
+check "persistent, the kits' lock held by another call: waited for" "0 gone yes" \
+  "$status $([[ -e "$lib/0123456789abcde3" ]] && echo there || echo gone) $([[ $((SECONDS - started)) -ge 1 ]] && echo yes || echo no)"
+mkdir -p "$lib/0123456789abcde3" "$lib/.qnx-mac-lock"
+aged 31 "$lib/0123456789abcde3"
+touch -t "$(date -v-20S +%Y%m%d%H%M.%S)" "$lib/.qnx-mac-lock"
+FAKE_PROG=libpath run --json "$tmp/ub/prog"
+check "persistent, the kits' lock left behind: taken over, then released" "0 gone gone" \
+  "$status $([[ -e "$lib/0123456789abcde3" ]] && echo there || echo gone) $([[ -e "$lib/.qnx-mac-lock" ]] && echo there || echo gone)"
 FAKE_PROG=libpath run --json "$tmp/prog"
 check "persistent, a program without UBSan: not on its path" 0 "$(json_field stdout | grep -c 'qnx-mac/lib')"
 rm "$tmp/sysroot/target/qnx/aarch64le/lib/libstdc++.so.6"
@@ -1522,6 +1938,29 @@ for case in "INT group 130 interrupted" "TERM process 143 interrupted_by_SIGTERM
   check "SIG$signal during a run: the output so far" waiting "$(json_field stdout)"
   check "SIG$signal during a run: nothing left" "" "$(leftovers)"
 done
+# With --log, the capture's files on QNX (the lists the run's script made before the program) go
+# too.
+log_reset
+interrupt INT group --json --log
+# shellcheck disable=SC2016
+check "SIGINT during a run --log: 130, the log says why it's missing" "130 the run ended before the system log was read" \
+  "$status $(log_field '$l->{error}')"
+check "SIGINT during a run --log: nothing left, the capture's files neither" "" "$(leftovers)"
+# SIGTERM once the program has ended, during the capture: the reader, which runs in a process group
+# of its own, is stopped too, and nothing is left.
+log_reset
+rm -f "$tmp/reader-pid"
+perl -e 'setpgrp(0, 0); exec @ARGV' /bin/bash -c 'QNX_MAC_HOME="$1" FAKE_PROG=slog FAKE_READER=slow:30 exec "${@:2}"' _ "$home" \
+  "$root/bin/qnx-mac" run --json --log "$tmp/prog" >"$tmp/out" 2>"$tmp/err" &
+runner=$!
+for _ in $(seq 1 100); do [[ -s "$tmp/reader-pid" ]] && break; sleep 0.1; done
+kill -TERM "$runner"
+wait "$runner" 2>/dev/null
+status=$?
+sleep 0.5
+check "SIGTERM during run --log's capture: 143, the reader stopped, nothing left" "143 gone " \
+  "$status $(kill -0 "$(cat "$tmp/reader-pid" 2>/dev/null)" 2>/dev/null && echo running || echo gone) $(leftovers)"
+rm -rf "$tmp/shmem/slogger2" "$tmp/slog-lines"
 INTERRUPT_STDOUT=closed interrupt TERM process --json
 check "stdout closed, SIGTERM during a run: 143" 143 "$status"
 check "stdout closed, SIGTERM during a run: nothing left" "" "$(leftovers)"
@@ -1770,6 +2209,14 @@ rm -f "$tmp/fake-prog-pid"
 FAKE_TRACELOGGER=stuck FAKE_PROG="sleep" trace --json --timeout 3 "$tmp/prog"
 check "a timeout with tracelogger not answering: 124" 124 "$status"
 check "a timeout with tracelogger not answering: nothing left" "" "$(trace_left)"
+# tracelogger not answering once the program has ended: its stop has the helper's backstop
+# (QNX_MAC_TEST_AFTER_SECONDS for its 30 s), not the rest of --timeout; then it is sent SIGINT once
+# more, killed after 10 s, and the trace is made from what it wrote. The status is the program's.
+started=$SECONDS
+QNX_MAC_TEST_AFTER_SECONDS=1 FAKE_TRACELOGGER=stuck FAKE_PROG=exit:3 trace --json --timeout 300 "$tmp/prog"
+check "tracelogger not answering after the program: the program's status, a trace, within the backstop" "3 valid yes" \
+  "$status $(valid_json "$tmp/traces/prog-trace.json") $([[ $((SECONDS - started)) -lt 25 ]] && echo yes || echo "no: $((SECONDS - started))s")"
+check "tracelogger not answering after the program: nothing left" "" "$(trace_left)"
 
 # Ctrl-C while traceprinter decodes: its container is killed too, not only the docker client.
 rm -rf "$tmp/containers"
@@ -1821,6 +2268,66 @@ for how in stop kill; do
   vm_cmd stop
   FAKE_QEMU=hang vm_cmd start
 done
+
+# The VM going away once the program's status has come, during run --log's capture (a reader that
+# takes 10 seconds): a program that ended while vm stop was under way was ended by it, 125; one that
+# ended by itself keeps its status, and the log says why it's missing.
+for how in stopping ended; do
+  log_reset
+  rm -f "$tmp/fake-prog-pid" "$tmp/reader-pid"
+  sed -n 's/^pid=//p' "$vm/state" > "$tmp/qemu-pid"
+  prog=slog
+  [[ "$how" == ended ]] || prog=vmstopping
+  QNX_MAC_HOME="$home" FAKE_STATE="$vm/state" FAKE_PROG=$prog FAKE_READER=slow:10 "$root/bin/qnx-mac" run --json --log "$tmp/prog" \
+    >"$tmp/out" 2>"$tmp/err" &
+  runner=$!
+  for _ in $(seq 1 100); do [[ -s "$tmp/reader-pid" ]] && break; sleep 0.1; done
+  kill -9 "$(cat "$tmp/qemu-pid")"
+  wait "$runner"
+  status=$?
+  if [[ "$how" == stopping ]]; then
+    check "the VM going away during the capture, the program ended by vm stop: 125" "125 the persistent VM was stopped (qnx-mac vm stop) before the program finished" \
+      "$status $(json_field error)"
+  else
+    # shellcheck disable=SC2016  # a Perl expression
+    check "the VM going away during the capture, the program ended by itself: its status, why the log is missing" \
+      "0 the connection to the VM was lost before the system log's capture finished" "$status $(log_field '$l->{error}')"
+  fi
+  vm_cmd stop
+  FAKE_QEMU=hang vm_cmd start
+done
+# The connection lost during the capture, with the VM still there (the fake ssh killed with its
+# remote session, whose processes hold the connection's pipes, as sshd ends a session whose
+# connection dropped): the program's status stands, and librcheck's events, complete since the
+# program ended, are still read.
+log_reset
+rm -f "$tmp/fake-prog-pid" "$tmp/reader-pid"
+QNX_MAC_HOME="$home" FAKE_PROG=rcheck:errors FAKE_READER=slow:10 "$root/bin/qnx-mac" run --json --memcheck --log "$tmp/prog" \
+  >"$tmp/out" 2>"$tmp/err" &
+runner=$!
+for _ in $(seq 1 100); do [[ -s "$tmp/reader-pid" ]] && break; sleep 0.1; done
+# The run's own connection: the fake ssh (perl -MPOSIX) that the reader descends from.
+lost_ssh="" p="$(cat "$tmp/reader-pid" 2>/dev/null)"
+while [[ "$p" =~ ^[0-9]+$ && "$p" -gt 1 ]]; do
+  p="$(ps -o ppid= -p "$p" | tr -d ' ')"
+  [[ "$(ps -o command= -p "$p" 2>/dev/null)" == *-MPOSIX* ]] && { lost_ssh="$p"; break; }
+done
+check "the connection lost during the capture: the run's connection found" yes "$([[ -n "$lost_ssh" ]] && echo yes || echo no)"
+if [[ -n "$lost_ssh" ]]; then
+  lost=("$lost_ssh")
+  for ((i = 0; i < ${#lost[@]}; i++)); do
+    while read -r child parent; do [[ "$parent" == "${lost[i]}" ]] && lost+=("$child"); done < <(ps -axo pid=,ppid=)
+  done
+  kill -9 "${lost[@]}" 2>/dev/null
+fi
+wait "$runner"
+status=$?
+# shellcheck disable=SC2016  # Perl expressions
+check "the connection lost during the capture: the program's status, librcheck's findings, why the log is missing" \
+  "0 1 1 null the connection to the VM was lost before the system log's capture finished" \
+  "$status $(mc '"$m->{error_count} $m->{leak_count} " . ($m->{error} // "null")') $(log_field '$l->{error}')"
+check "the connection lost during the capture: nothing left on QNX, the events included" "" "$(memcheck_left)"
+rm -rf "$tmp/shmem/slogger2" "$tmp/slog-lines"
 
 # vm shell: runs one command, keeps its arguments and status; a dead VM is reported.
 rm -f "$tmp/ssh-log"

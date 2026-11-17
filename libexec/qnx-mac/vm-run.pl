@@ -21,9 +21,21 @@
 # QNX_MAC_MEMCHECK_QNX_FILE, is copied back after the program, without its per-call events and at most
 # QNX_MAC_MEMCHECK_MAX bytes of it, and removed from QNX; librcheck's own lines are taken out of the
 # program's standard error, and --memcheck-status's status replaces a 0 when there are findings.
+# With --log (QNX_MAC_RUN_LOG=1), the remote command lists QNX's slog2 buffer sets before the program
+# and, once it has ended, captures in QNX_MAC_RUN_LOG_FILE what it and its children wrote to the
+# system log (Slog.pm's run_capture_script, QNX_MAC_RUN_LOG_AFTER); that file is copied back and
+# removed, and becomes the result's log. After a timeout the capture is made then.
+# The remote command says "<token> ended <status> <pid>" as soon as the program has ended: that is
+# the program's status, and where the timeout and run_seconds stop. What follows (the capture, which
+# has QNX_MAC_RUN_LOG_SECONDS on QNX, the group's kill, tracelogger's stop) must end with "<token>
+# exit" within that and 30 seconds more; if it doesn't, the remote command is stopped, the status
+# stays the program's, the log says why it is missing, and librcheck's events, complete since the
+# program ended, are still read.
 # UBSan's runtime reports on standard error become the result's ubsan. QNX_MAC_RUN_LIBS (paths, one
 # per line) are runtime libraries that the program needs and QNX's image hasn't, installed once in
-# the VM's QNX_MAC_RUN_LIBS_DIR, which the remote command puts on the library path.
+# the VM's QNX_MAC_RUN_LIBS_DIR, which the remote command puts on the library path; for --log,
+# QNX_MAC_RUN_SLOG_READER is qnx-mac's reader of the system log, installed once in
+# QNX_MAC_RUN_SLOG_DIR.
 # Exit status: the program's, or 124 (timeout: the program is killed, the VM stays up), 125 (QEMU
 # stopped), 126 (qnx-mac couldn't run the program), or 130, 143 or 129 (interrupted by SIGINT,
 # SIGTERM or SIGHUP: the program is killed), or 141 (standard output closed, its reader gone: the
@@ -39,6 +51,8 @@ use Time::HiRes qw(time sleep);
 use RunResult qw(json_string signal_name);
 use CoreStore ();
 use Memcheck ();
+use Slog ();
+use VmKit ();
 
 my ($mode, $json, $timeout, $start, $qemu_pid, $run_dir, $remote_dir, $token, $remote_command, $port, @ssh_options) = @ARGV;
 my $stage = "$run_dir/files";
@@ -70,6 +84,23 @@ sub stopping { return defined $interrupted || orphaned() }
 my ($status, $failure, $signal, $program_started, $program_ended, $program_pid, $core, $memcheck);
 my $ubsan = Memcheck::Ubsan->new;
 my $memcheck_file = Memcheck::enabled() ? $ENV{QNX_MAC_MEMCHECK_QNX_FILE} // '' : '';
+# run --log: the capture's file on QNX, and the result.
+my $log_file = ($ENV{QNX_MAC_RUN_LOG} // '') eq '1' ? $ENV{QNX_MAC_RUN_LOG_FILE} // '' : '';
+my $log_files = join(' ', Slog::run_capture_files($log_file));
+# The most bytes of entries the capture holds; with its lists, 1 MB more is copied at most.
+my $log_max = ($ENV{QNX_MAC_RUN_LOG_MAX} // '') =~ /\A[1-9][0-9]{0,11}\z/ ? $ENV{QNX_MAC_RUN_LOG_MAX} : 16777216;
+my ($log, $log_install_error);
+# How long the capture may take on QNX, and whether the remote command's end ("exit") came.
+my $log_seconds = ($ENV{QNX_MAC_RUN_LOG_SECONDS} // '') =~ /\A[1-9][0-9]{0,3}\z/ ? $ENV{QNX_MAC_RUN_LOG_SECONDS} : 30;
+my $after_seconds = ($log_file ne '' ? $log_seconds : 0) + 30;
+# For tests only: QNX_MAC_TEST_AFTER_SECONDS replaces that time (0: at once), so that a test can
+# reach it.
+$after_seconds = $ENV{QNX_MAC_TEST_AFTER_SECONDS} if ($ENV{QNX_MAC_TEST_AFTER_SECONDS} // '') =~ /\A[0-9]{1,4}\z/;
+# Whether the remote command said the program ended, and then that it was done ("exit"); whether the
+# VM was going away when the program ended (vm stop's guest shutdown ends it with SIGTERM).
+my ($ended, $exited, $after_cut, $ended_by_stop);
+# A run whose log can't be captured (qnx-mac's reader couldn't be built) says why.
+$log = { entries => [], error => $ENV{QNX_MAC_RUN_LOG_ERROR} } if ($ENV{QNX_MAC_RUN_LOG} // '') eq '1' && ($ENV{QNX_MAC_RUN_LOG_ERROR} // '') ne '';
 
 # Traces (qnx-mac trace). The remote command starts tracelogger, which writes QNX_MAC_TRACE_KEV in
 # QNX's /dev/shmem (RAM), before the program, and writes its own process id to
@@ -154,36 +185,58 @@ sub is_transient {
     return $_[0] =~ /kex_exchange_identification|Connection reset|Connection closed|Connection timed out|lost connection|Broken pipe/i;
 }
 
-# Installs the runtime libraries the program needs (QNX_MAC_RUN_LIBS) in QNX_MAC_RUN_LIBS_DIR, unless
-# an earlier run did: in a directory of this run's first, then moved into place, so that runs at once
-# never see half of it. Other versions' directories are removed. Returns 1 if they are there.
+# Installs what the run needs on QNX and QNX's image hasn't, unless an earlier run did: the runtime
+# libraries the program needs (QNX_MAC_RUN_LIBS) in QNX_MAC_RUN_LIBS_DIR, and for --log qnx-mac's
+# reader of the system log (QNX_MAC_RUN_SLOG_READER) in QNX_MAC_RUN_SLOG_DIR. Each goes in a directory
+# of this run's first, then moved into place, so that runs at once never see half of it; each use
+# marks it, and versions that have gone unused for 30 days are removed (VmKit.pm). Returns 1 if they
+# are there.
 sub install_runtime {
-    my $dir = $ENV{QNX_MAC_RUN_LIBS_DIR} // '';
-    return 1 if $dir eq '';
     my @libs = grep { $_ ne '' } split /\n/, $ENV{QNX_MAC_RUN_LIBS} // '';
+    return 0 unless install_kit($ENV{QNX_MAC_RUN_LIBS_DIR} // '', "UBSan's runtime", @libs);
+    # The run goes on without the reader: its log says why it's missing.
+    my $reader = $ENV{QNX_MAC_RUN_SLOG_READER} // '';
+    return 1 if $reader eq '' || install_kit($ENV{QNX_MAC_RUN_SLOG_DIR} // '', "qnx-mac's reader of the system log",
+        "$reader=qnx-mac-slog");
+    return 0 if stopping() || $status == 124;
+    $log_install_error = $failure;
+    ($failure, $status) = (undef, undef);
+    return 1;
+}
+
+# Installs <files> in <dir> on QNX, saying what they are, as install_runtime says. A file given as
+# <path>=<name> is installed as <name>. Returns 1 if they are there.
+sub install_kit {
+    my ($dir, $what, @given) = @_;
+    return 1 if $dir eq '';
+    my $tmp = "$dir.$token";
+    my (@files, $rename);
+    for (@given) {
+        my ($file, $name) = /\A(.*?)(?:=([^=\/]+))?\z/s;
+        push @files, $file;
+        $rename .= "mv -f '$tmp/" . File::Basename::basename($file) . "' '$tmp/$name' && " if defined $name;
+    }
+    $rename //= '';
     my $err = '';
-    my $code = run_until($deadline, \$err, 1, ssh_argv("[ -f '$dir/.complete' ]"));
+    my $code = run_until($deadline, \$err, 1, ssh_argv(VmKit::use_script(dir => $dir, token => $token) . ' exit $qnx_mac_kit'));
     return 1 if defined $code && $code == 0;
     if (defined $code && $code == 1) {
-        my $names = join(' and ', map { s{.*/}{}r } @libs);
-        print STDERR "qnx-mac: installing UBSan's runtime ($names) in the VM, once\n" unless $json;
-        my $tmp = "$dir.$token";
-        my $parent = File::Basename::dirname($dir);
+        my $names = join(' and ', map { /=([^=\/]+)\z/ ? $1 : s{.*/}{}r } @given);
+        print STDERR "qnx-mac: installing $what ($names) in the VM, once\n" unless $json;
         $code = run_until($deadline, \$err, 1, ssh_argv("mkdir -p '$tmp'"));
-        $code = run_until($deadline, \$err, 1, 'scp', '-O', '-q', '-P', $port, @ssh_options, @libs, "$host:$tmp/")
+        $code = run_until($deadline, \$err, 1, 'scp', '-O', '-q', '-P', $port, @ssh_options, @files, "$host:$tmp/")
             if defined $code && $code == 0;
         $code = run_until($deadline, \$err, 1, ssh_argv(join(' ',
-            qq{chmod 755 '$tmp'/* && touch '$tmp/.complete' || exit 1;},
-            qq{if [ -d '$dir' ]; then rm -rf '$tmp'; else mv '$tmp' '$dir' || exit 1; fi;},
-            qq{for o in '$parent'/*; do case "\$o" in ('$dir' | *.qnx-mac-*) ;; (*) rm -rf "\$o" ;; esac; done})))
+            qq{${rename}chmod 755 '$tmp'/* && touch '$tmp/.complete' || exit 1;},
+            VmKit::use_script(dir => $dir, token => $token, install => $tmp), 'exit $qnx_mac_kit')))
             if defined $code && $code == 0;
         return 1 if defined $code && $code == 0;
         run_until(time + 10, undef, 0, ssh_argv("rm -rf '$tmp'"));
     }
     if (stopping()) { interrupted_failure(); return 0 }
     $err =~ s/\s+\z//;
-    $failure = !defined $code ? "couldn't install UBSan's runtime in the VM within ${timeout}s"
-        : "couldn't install UBSan's runtime in the VM" . ($err ne '' ? ": $err" : '');
+    $failure = !defined $code ? "couldn't install $what in the VM within ${timeout}s"
+        : "couldn't install $what in the VM" . ($err ne '' ? ": $err" : '');
     $status = defined $code ? 126 : 124;
     return 0;
 }
@@ -226,11 +279,13 @@ sub deploy {
 # yet written its process id, the program is found as the shell's child.
 # Sets $program_pid if it wasn't known. A trace's tracelogger: when the trace is discarded (an
 # interrupt, a lost connection), it is killed before anything else, so that nothing waits on it. When
-# the trace is kept (a timeout), it is sent SIGINT, which makes it write what it holds, so that the
-# trace ends with the program as it was; then the program is killed, and only then is tracelogger
-# waited for, up to 10 seconds. The ssh command has longer than that, so that it can't be cut short
-# with the program still running. librcheck's events (--memcheck) are kept for fetch_memcheck after a
-# timeout, and removed otherwise.
+# the trace is kept (a timeout, or what follows the program cut short: tracelogger's stop then had
+# the 30 seconds after the program's end, ten times what a full 384 MB ring took to write on QNX),
+# it is sent SIGINT, which makes it write what it holds, so that the trace ends with the program as
+# it was; then the program is killed, and only then is tracelogger waited for, up to 10 seconds.
+# The ssh command has longer than that, so that it can't be cut short with the program still
+# running. librcheck's events (--memcheck) are kept for fetch_memcheck after a timeout, or once the
+# program has ended (what came after it was cut short), and removed otherwise.
 sub stop_remote_program {
     my ($keep_trace, $keep_events) = @_;
     my $logger = q{t=$(cat "$d/.qnx-mac-tracelogger" 2>/dev/null);};
@@ -250,6 +305,9 @@ sub stop_remote_program {
         q{s=$(cat "$d/.qnx-mac-shell" 2>/dev/null);},
         q{if [ -n "$s" ]; then},
         q{kill -STOP "$s" 2>/dev/null;},
+        # What the shell had started besides the program and tracelogger, each in a process group of
+        # its own (set -m): run --log's reader, say, which would go on writing its file.
+        q{for c in $(pidin -F '%a %e' 2>/dev/null | awk -v s="$s" '$2 == s { print $1 }'); do [ "$c" = "${t:-}" ] || kill -KILL "$c" 2>/dev/null; done;},
         q{p=$(cat "$d/.qnx-mac-pid" 2>/dev/null);},
         q{[ -n "$p" ] || p=$(pidin -F '%a %e' 2>/dev/null | awk -v s="$s" '$2 == s { print $1; exit }');},
         q{if [ -n "$p" ]; then echo "qnx-mac-pid $p" >&2; kill -KILL -- "-$p" 2>/dev/null; kill -KILL "$p" 2>/dev/null; fi;},
@@ -327,14 +385,23 @@ sub on_stderr_line {
         $line = substr($line, 0, $at_trace);
         return if $line eq '';
     }
-    my $at = index($line, "$token exit ");
-    if ($at >= 0) {
-        my ($code, $pid) = substr($line, $at + length("$token exit ")) =~ /(\d+)(?: (\d+))?/;
-        $status = defined $code ? ($code > 255 ? 255 : $code + 0) : 255;
-        $program_pid = $pid;
-        my $before = substr($line, 0, $at);
-        $line = $before;
+    for my $what ('ended', 'exit') {
+        my $at = index($line, "$token $what ");
+        next if $at < 0;
+        my ($code, $pid) = substr($line, $at + length("$token $what ")) =~ /(\d+)(?: (\d+))?/;
+        # The program's end: its status, and the end of its run time. The command's end: the rest
+        # is done (its status is the same, for an older command that says only this).
+        if (!defined $status) {
+            $status = defined $code ? ($code > 255 ? 255 : $code + 0) : 255;
+            $program_pid = $pid;
+            $program_ended = time;
+            $ended_by_stop = vm_stop_requested() || !kill(0, $qemu_pid) if $what eq 'ended';
+        }
+        $ended = 1;
+        $exited = 1 if $what eq 'exit';
+        $line = substr($line, 0, $at);
         return if $line eq '';
+        last;
     }
     emit_stderr($line);
 }
@@ -350,7 +417,7 @@ sub emit_stderr {
 
 sub on_stderr {
     $stderr_line .= $_[0];
-    while (!defined $status && $stderr_line =~ s/^([^\n]*\n)//) {
+    while (!$exited && $stderr_line =~ s/^([^\n]*\n)//) {
         on_stderr_line($1);
     }
 }
@@ -385,16 +452,24 @@ sub launch {
     my $select = IO::Select->new($out_r, $err_r);
     my $drain_until;
     while ($select->count) {
-        # The status comes on standard error, maybe before the end of standard output: read that,
-        # for a moment, up to the end.
-        if (defined $status) {
+        # The status comes on standard error, maybe before the end of standard output: once the
+        # command has ended, read that, for a moment, up to the end.
+        if ($exited) {
             $drain_until //= time + 1;
             last if time >= $drain_until || !grep { $_ == $out_r } $select->handles;
         }
         my $now = time;
-        if (stopping() && !defined $status) {
+        if (stopping() && !$exited) {
             stop_remote_program();
             interrupted_failure();
+            last;
+        }
+        # The program has ended, but what comes after it (run --log's capture) hasn't within its
+        # time: stopped, and the program's status stands. librcheck's events are complete once the
+        # program has ended, so they are kept for fetch_memcheck.
+        if ($ended && !$exited && $now >= $program_ended + $after_seconds) {
+            stop_remote_program($mode eq 'trace', 1);
+            $after_cut = 1;
             last;
         }
         if ($now >= $deadline && !defined $status) {
@@ -440,6 +515,23 @@ sub launch {
             $failure = 'lost the connection to the VM' . ($last ne '' ? ": $last" : '');
             $status = 126;
         }
+    } elsif ($ended && !$exited && !$after_cut) {
+        # The connection ended after the program's end, before the command's. A program that ended
+        # while the VM was already going away was ended by that (vm stop's guest shutdown sends
+        # SIGTERM): 125, as when its status doesn't come at all. Otherwise its status stands, and
+        # what the command still had to do is stopped.
+        if ($stderr_line ne '') { on_stderr_line($stderr_line); $stderr_line = '' }
+        if (stopping()) {
+            stop_remote_program();
+            interrupted_failure();
+        } elsif ($ended_by_stop && vm_going(3)) {
+            $failure = vm_stop_requested() ? "the persistent VM was stopped (qnx-mac vm stop) before the program finished"
+                                           : "QEMU stopped before the program finished";
+            $status = 125;
+        } elsif (!vm_going(3)) {
+            stop_remote_program($mode eq 'trace', 1);
+        }
+        $after_cut = 'lost';
     }
 }
 
@@ -525,6 +617,37 @@ sub fetch_memcheck {
     unlink $local;
     chomp $bytes if defined $bytes;
     $memcheck = Memcheck::result(text => $text, bytes => defined $bytes && $bytes =~ /\A[0-9]+\z/ ? $bytes : length $text);
+}
+
+# After the program, with --log: copies the capture of its system log entries from QNX, making it
+# first if the run's script didn't (a timeout killed the program; a capture it had begun, in
+# <file>.part, is thrown away), removes it there, and reads it. The capture has its own time on QNX,
+# the copy 60 seconds more. Sets $log.
+sub fetch_log {
+    my $local = "$run_dir/log.capture";
+    my $err = '';
+    my $after = $ENV{QNX_MAC_RUN_LOG_AFTER} // '';
+    my $limit = $log_seconds + 60;
+    my $code = do {
+        local $stdout_to = $local;
+        run_until(time + $limit, \$err, 1, ssh_argv(join(' ', "[ -f '$log_file' ] || { rm -f '$log_file.part'; $after };",
+            "head -c " . ($log_max + 1048576) . " '$log_file'; s=\$?; rm -f $log_files; exit \$s")));
+    };
+    if (!defined $code || $code != 0) {
+        unlink $local;
+        run_until(time + 10, undef, 0, ssh_argv("rm -f $log_files"));
+        if (stopping()) { interrupted_failure(); return }
+        $err =~ s/\s+\z//;
+        $log = { entries => [], error => !defined $code ? "couldn't copy the system log's entries from the VM within ${limit}s"
+            : "couldn't copy the system log's entries from the VM" . ($err ne '' ? ": $err" : '') };
+        return;
+    }
+    open(my $f, '<:raw', $local) or die "qnx-mac: can't read $local: $!\n";
+    my $text = do { local $/; <$f> } // '';
+    close $f;
+    unlink $local;
+    $log = Slog::run_log($text, $token, $program_pid, $ENV{QNX_MAC_RUN_LOG_NAME}, $log_max);
+    $log = { entries => [], error => $log_install_error } if defined $log_install_error;
 }
 
 # The trace's local files, next to the output: the raw .kev that --kev keeps, or that a failed decode
@@ -634,14 +757,24 @@ sub make_trace {
 if ($mode eq 'stop') {
     kill_container() if $trace_kev ne '';
     stop_remote_program();
+    run_until(time + 10, undef, 0, ssh_argv("rm -f $log_files")) if $log_file ne '';
     exit 0;
 }
 $spool = RunResult::Spool->new($run_dir, RunResult::max_output()) if $json;
 if (deploy()) {
     run_program();
-    $program_ended = time;
+    $program_ended //= time;
     fetch_core() if !defined $failure && CoreStore::dumper_status($status);
     fetch_memcheck() if $memcheck_file ne '' && !stopping() && (!defined $failure || $status == 124);
+    if ($log_file ne '' && $after_cut && !defined $failure) {
+        # The capture didn't finish: stopped on QNX, its files removed; the program's status stands.
+        $log //= { entries => [], error => $after_cut eq 'lost'
+            ? "the connection to the VM was lost before the system log's capture finished"
+            : "the system log's capture didn't finish within ${after_seconds}s of the program's end" };
+        run_until(time + 10, undef, 0, ssh_argv("rm -f $log_files"));
+    } elsif ($log_file ne '' && !stopping() && (!defined $failure || $status == 124)) {
+        fetch_log();
+    }
     # A trace is made after the program's end, and after a timeout, which stopped tracelogger first.
     if ($mode eq 'trace' && !stopping() && (!defined $failure || $status == 124)) {
         make_trace();
@@ -659,7 +792,8 @@ if (deploy()) {
 # The remote command removed the directory itself when the program finished. On a failure before the
 # program's status came back, remove whatever is left, if the VM is still there.
 run_until(time + 10, undef, 0, ssh_argv("rm -rf '$remote_dir'" . ($trace_kev ne '' ? "; rm -f '$trace_kev'" : '')
-    . ($memcheck_file ne '' ? "; rm -f '$memcheck_file' '$memcheck_file.k'" : '')))
+    . ($memcheck_file ne '' ? "; rm -f '$memcheck_file' '$memcheck_file.k'" : '')
+    . ($log_file ne '' ? "; rm -f $log_files" : '')))
     if defined $failure && $status != 125;
 # Whoever started this is gone, and so is the place a result would go.
 if (orphaned()) {
@@ -700,6 +834,8 @@ sub trace_text {
     return $text;
 }
 
+# --log: a run that ended before the log was read says so.
+$log //= { entries => [], error => 'the run ended before the system log was read' } if $log_file ne '';
 # --memcheck: a run that found nothing to report, because it ended first, still says why.
 $memcheck //= Memcheck::result(text => undef, why => "the run ended before librcheck's events were read")
     if $memcheck_file ne '';
@@ -734,6 +870,7 @@ if ($json) {
     print ',"core":' . CoreStore::run_core_json($core);
     print ',"memcheck":' . Memcheck::to_json($memcheck);
     print ',"ubsan":' . $ubsan->to_json;
+    print ',"log":' . Slog::run_log_json($log, RunResult::max_output());
     print ',"trace":' . trace_json() if $mode eq 'trace';
     print ',"error":' . json_string($failure) if defined $failure;
     print "}\n";
@@ -741,6 +878,7 @@ if ($json) {
     print STDERR "qnx-mac: $failure\n";
     print STDERR CoreStore::run_report_text($core);
     print STDERR Memcheck::report_text($memcheck, $core), $ubsan->report_text;
+    print STDERR Slog::run_log_text($log);
     print STDERR trace_text() if defined $trace_summary;
 } else {
     if (!$trace_system) {
@@ -750,6 +888,7 @@ if ($json) {
     print STDERR CoreStore::run_report_text($core);
     print STDERR Memcheck::report_text($memcheck, $core), $ubsan->report_text;
     print STDERR "qnx-mac: exiting with $status (--memcheck-status), for memcheck's findings\n" if $memcheck && $memcheck->{status_applied};
+    print STDERR Slog::run_log_text($log);
     print STDERR trace_text() if defined $trace_summary;
 }
 # A result its reader didn't take (gone before it was printed) is 141, as SIGPIPE gives, unless

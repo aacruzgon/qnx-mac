@@ -1,0 +1,37 @@
+{
+   "boot_seconds" : 0,
+   "core" : null,
+   "deploy_seconds" : 0.25,
+   "exit_code" : 0,
+   "log" : {
+      "entries" : [
+         {
+            "buffer" : "main",
+            "buffer_set" : "fakeprog",
+            "code" : 100,
+            "epoch_ms" : 1794774477974,
+            "message" : "the program wrote this",
+            "pid" : 4242,
+            "process" : "prog",
+            "severity" : "error",
+            "severity_level" : 2,
+            "tid" : 1,
+            "time" : "2026-11-15T20:27:57.974Z"
+         }
+      ],
+      "error" : null,
+      "matched" : 1,
+      "omitted" : 0,
+      "size_omitted" : 0
+   },
+   "memcheck" : null,
+   "ok" : true,
+   "output" : "logged",
+   "run_seconds" : 0.5,
+   "signal" : null,
+   "signal_source" : null,
+   "stderr" : "",
+   "stdout" : "logged",
+   "ubsan" : null,
+   "vm" : "persistent"
+}

@@ -16,8 +16,10 @@
 #   base64, each line of it starting with ":", or says why not ("<token> core-skipped <pid> <bytes>
 #   <reason>"); the core goes into the core store (CoreStore.pm; QNX_MAC_RUN_CORE_STORE,
 #   QNX_MAC_CORE_RUN and QNX_MAC_CORE_COPIES come from qnx-mac run). Any other line meanwhile is
-#   still program output. Once the program has ended, its timeout no longer counts: the transfer has
-#   120 seconds of its own, so that a program that crashes just before its timeout still gets its core.
+#   still program output. The script says "ended" as soon as the program has, before --log's
+#   capture: from then on its timeout no longer counts, nor does its run time: the transfer has 120
+#   seconds of its own (and the capture's time with --log), so that a program that crashes just
+#   before its timeout still gets its core.
 #   A core is kept only if it is an ELF core file of at most the size announced; the program can
 #   print the markers too (it can read the run's script), so they are checked, not trusted. The core's
 #   lines are then taken out of the log, which only its owner can read.
@@ -27,6 +29,9 @@
 #   oneshot_script); librcheck's own lines are taken out of the program's output, and
 #   --memcheck-status's status replaces a 0 when there are findings. UBSan's runtime reports become
 #   the result's ubsan.
+#   With --log (QNX_MAC_RUN_LOG=1), what the program and its children wrote to QNX's system log comes
+#   after librcheck's events, the same way, between "<token> log <program's pid> <bytes> <gzipped
+#   bytes>" and "<token> log-end" (or "<token> log-failed"), and becomes the result's log (Slog.pm).
 # Exit status: the program's, or 124 on timeout, or 125 if QEMU stopped before the program finished,
 # or 130, 143 or 129 if interrupted by SIGINT, SIGTERM or SIGHUP (qnx-mac then stops QEMU), or 141
 # if standard output was closed (its reader gone: the run stops at the first write that fails, or
@@ -41,6 +46,7 @@ use lib File::Basename::dirname(__FILE__);
 use RunResult qw(json_string signal_name);
 use CoreStore ();
 use Memcheck ();
+use Slog ();
 use File::Temp ();
 use MIME::Base64 ();
 use IO::Uncompress::Gunzip ();
@@ -76,7 +82,19 @@ my ($ended_status, $ended_at, $receiving, $core);
 my $memcheck_on = Memcheck::enabled();
 my ($events, $memcheck, $memcheck_why);
 my $ubsan = Memcheck::Ubsan->new;
-my $transfer_seconds = 120;
+# --log: the capture being received ({ pid, bytes, gzipped, base64 }), and the result.
+my $log_on = ($ENV{QNX_MAC_RUN_LOG} // '') eq '1';
+# The most bytes of entries the capture holds; the run's script sends 256 KB more at most, for its
+# lists of files and processes.
+my $log_max = ($ENV{QNX_MAC_RUN_LOG_MAX} // '') =~ /\A[1-9][0-9]{0,11}\z/ ? $ENV{QNX_MAC_RUN_LOG_MAX} : 1048576;
+my $log_text_max = $log_max + 262144;
+my ($log_capture, $run_log);
+# A run whose log can't be captured (qnx-mac's reader couldn't be built) says why.
+$run_log = { entries => [], error => $ENV{QNX_MAC_RUN_LOG_ERROR} } if $log_on && ($ENV{QNX_MAC_RUN_LOG_ERROR} // '') ne '';
+# After the program's end: 120 seconds for what the script sends then, and with --log the time its
+# capture may take on QNX (QNX_MAC_RUN_LOG_SECONDS), none of which counts against the timeout.
+my $log_seconds = ($ENV{QNX_MAC_RUN_LOG_SECONDS} // '') =~ /\A[1-9][0-9]{0,3}\z/ ? $ENV{QNX_MAC_RUN_LOG_SECONDS} : 30;
+my $transfer_seconds = 120 + ($log_on ? $log_seconds : 0);
 my @recent;
 # The program's lines, each followed by \n in its files; the last \n is left out of the result.
 my $spool;
@@ -133,6 +151,37 @@ sub handle_line {
             return;
         }
     }
+    if ($log_capture) {
+        if ($line =~ m{\A:([A-Za-z0-9+/=]*)\r*\z}) {
+            $log_capture->{base64} .= $1 unless $log_capture->{discard};
+            if (length($log_capture->{base64}) > 2 * $log_capture->{gzipped} + 1024) {
+                $log_capture->{discard} = 1;
+                $log_capture->{base64} = '';
+                $run_log = { entries => [], error => "the system log's entries arrived damaged over the console" };
+            }
+            return;
+        }
+        if (index($line, "$token log-end") >= 0) {
+            log_received();
+            return;
+        }
+    }
+    if ($log_on && !$log_capture && !$events && !$receiving && defined $ended_at && !defined $run_log) {
+        if ((my $c = index($line, "$token log ")) >= 0) {
+            my ($pid, $bytes, $gzipped) = substr($line, $c + length("$token log ")) =~ /\A(\d{1,10})\s+(\d{1,12})\s+(\d{1,12})\s*\z/;
+            if (defined $gzipped && $gzipped <= 2 * $log_text_max + 65536) {
+                $log_capture = { pid => $pid, bytes => $bytes, gzipped => $gzipped, base64 => '' };
+            } else {
+                $log_capture = { discard => 1, gzipped => 0, base64 => '' };
+                $run_log = { entries => [], error => "the system log's entries were larger than the console may bring" };
+            }
+            return;
+        }
+        if (index($line, "$token log-failed") >= 0) {
+            $run_log = { entries => [], error => "QNX couldn't compress the system log's entries for the console" };
+            return;
+        }
+    }
     if ($memcheck_on && !$events && !$receiving && defined $ended_at && !defined $memcheck && !defined $memcheck_why) {
         if ((my $c = index($line, "$token memcheck ")) >= 0) {
             my ($bytes, $gzipped) = substr($line, $c + length("$token memcheck ")) =~ /\A(\d{1,12})\s+(\d{1,12})\s*\z/;
@@ -176,7 +225,14 @@ sub handle_line {
     my $at = index($line, "$token ended ");
     if ($at >= 0) {
         my $before = substr($line, 0, $at);
-        program_line('stdout', $before) if $before ne '';
+        # Standard output with no newline yet: with --json, the marked lines of the program's last
+        # standard error can still follow (the filter writes them after this marker), so the text
+        # goes into the result as the program wrote it, with no newline added, as before "err".
+        if ($spool) {
+            $spool->add('stdout', $before) if $before ne '';
+        } else {
+            program_line('stdout', $before) if $before ne '';
+        }
         ($ended_status) = substr($line, $at + length("$token ended ")) =~ /(\d+)/;
         $ended_status = 255 if !defined $ended_status || $ended_status > 255;
         $ended_at = time;
@@ -238,6 +294,28 @@ sub events_received {
         return;
     }
     $memcheck = Memcheck::result(text => $text, bytes => $e->{bytes});
+}
+
+# --log: the capture has arrived; it is checked as librcheck's events are, then read.
+sub log_received {
+    my $c = $log_capture;
+    $log_capture = undef;
+    return if $c->{discard};
+    my $gzipped = MIME::Base64::decode_base64($c->{base64});
+    my $text = '';
+    my $z = length $gzipped == $c->{gzipped} ? IO::Uncompress::Gunzip->new(\$gzipped) : undef;
+    if ($z) {
+        my $chunk;
+        while ((my $n = $z->read($chunk, 65536)) > 0) {
+            $text .= $chunk;
+            last if length $text > $log_text_max;
+        }
+    }
+    if (!$z || $z->error || length $text > $log_text_max) {
+        $run_log = { entries => [], error => "the system log's entries arrived damaged over the console" };
+        return;
+    }
+    $run_log = Slog::run_log($text, $token, $c->{pid} || undef, $ENV{QNX_MAC_RUN_LOG_NAME}, $log_max);
 }
 
 # Why the run's script didn't send a core it found.
@@ -443,6 +521,11 @@ if ($memcheck_on && !defined $memcheck) {
         : "the program didn't finish, and a one-shot run's events come only after it has";
     $memcheck = Memcheck::result(text => undef, why => $memcheck_why);
 }
+if ($log_on && !defined $run_log) {
+    $run_log = { entries => [], error => $log_capture ? "the system log's entries didn't finish arriving over the console"
+        : defined $ended_at ? "the system log's entries didn't arrive over the console"
+        : "the program didn't finish, and a one-shot run's log entries come only after it has" };
+}
 strip_core_from_log();
 # A signal librcheck caught ended the program with SIGABRT: the status is the program's own signal's.
 my $qnx_signal;
@@ -475,6 +558,7 @@ if ($json) {
     print ',"core":' . CoreStore::run_core_json($core);
     print ',"memcheck":' . Memcheck::to_json($memcheck);
     print ',"ubsan":' . $ubsan->to_json;
+    print ',"log":' . Slog::run_log_json($run_log, RunResult::max_output());
     if (defined $failure) {
         print ',"error":' . json_string($failure);
         print ',"console_tail":' . json_string(join("\n", @recent)) unless defined $booted_at;
@@ -486,13 +570,14 @@ if ($json) {
         print STDERR "qnx-mac: last console lines:\n";
         print STDERR "  $_\n" for @recent;
     }
-    print STDERR Memcheck::report_text($memcheck, $core), $ubsan->report_text if defined $booted_at;
+    print STDERR Memcheck::report_text($memcheck, $core), $ubsan->report_text, Slog::run_log_text($run_log) if defined $booted_at;
 } else {
     printf STDERR "qnx-mac: exit status %d%s after %.1fs\n", $program_status,
         Memcheck::signal_text($signal, $core, $qnx_signal), ($ended_at // $end) - $booted_at;
     print STDERR CoreStore::run_report_text($core);
     print STDERR Memcheck::report_text($memcheck, $core), $ubsan->report_text;
     print STDERR "qnx-mac: exiting with $status (--memcheck-status), for memcheck's findings\n" if $memcheck && $memcheck->{status_applied};
+    print STDERR Slog::run_log_text($run_log);
 }
 # A result its reader didn't take (gone before it was printed) is 141, as SIGPIPE gives, unless
 # the run was interrupted first.

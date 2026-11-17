@@ -1,7 +1,8 @@
 #!/bin/bash
 # Build the tests/gonogo programs natively with qnx-mac, run each on QNX 8.0 in QEMU with `qnx-mac
-# run`, check that a program has sockets, run the CMake and Rust projects and the qnx-mac new
-# templates on QNX (tests/cmake.sh, tests/cargo.sh and tests/new.sh with --target), and exit 0 only if
+# run`, check that a program has sockets and that run --log brings back its system log entries, run the
+# CMake and Rust projects and the qnx-mac new templates on QNX (tests/cmake.sh, tests/cargo.sh and
+# tests/new.sh with --target), and exit 0 only if
 # every check passes. Passes with or
 # without a persistent VM (`qnx-mac vm start`), which makes it much faster.
 set -euo pipefail
@@ -71,6 +72,42 @@ fi
 # qnx-mac run --memcheck (QNX's librcheck) and UBSan on QNX: tests/memerr.c and tests/ubcheck.c.
 if ! /bin/bash "$root/tests/memcheck.sh" --target; then
   failed+=("memcheck")
+fi
+
+# qnx-mac run --log: what tests/log-probe.c and its child wrote to QNX's system log, in whichever
+# kind of run this is (tests/vm-tests.sh checks qnx-mac log itself in the persistent VM).
+"$root/bin/qnx-mac" build -std=gnu17 -O2 -Wall -Wextra "$root/tests/log-probe.c" -lslog2 -o "$out/log-probe" >/dev/null
+log_tag="T$$"
+# With --daemon, two more children leave the program's process group (setsid(), procmgr_daemon())
+# and still run at its end: they count too, named, in both kinds of run.
+"$root/bin/qnx-mac" run --json --no-core --log "$out/log-probe" --daemon "$log_tag" >"$out/log-probe.json" || true
+# shellcheck disable=SC2016  # a Perl expression
+log_result="$(perl -MJSON::PP -e 'local $/; my $j = JSON::PP->new->utf8->decode(<STDIN>); my $l = $j->{log} or exit;
+  my @mine = grep { index($_->{message}, $ARGV[0]) >= 0 } @{$l->{entries}};
+  my @child = grep { $_->{buffer_set} eq "logprobe_child" } @mine;
+  my @daemons = grep { $_->{buffer_set} =~ /\Alogprobe_(pm)?daemon\z/ && ($_->{process} // "") eq "log-probe" } @mine;
+  print "$j->{exit_code} ", scalar(@mine), " ", scalar(@child), " ", scalar(@daemons), " ", $l->{error} // "null"' "$log_tag" < "$out/log-probe.json" 2>&1)"
+if [[ "$log_result" == "0 17 1 2 null" ]]; then
+  echo "target-tests: ok run --log ($(perl -MJSON::PP -e 'local $/; print JSON::PP->new->decode(<STDIN>)->{vm}' < "$out/log-probe.json"))"
+else
+  echo "target-tests: FAIL run --log: expected [0 17 1 2 null], got [$log_result]"
+  failed+=("run-log")
+fi
+# More than run --log brings back (1 MB of the reader's text in a one-shot run, 16 MB in the persistent
+# VM): log-probe --flood writes 6,000 entries of 200 bytes, about 2.8 MB of it. Whole entries come
+# back, the rest is counted, and nothing is an error.
+"$root/bin/qnx-mac" run --json --no-core --log "$out/log-probe" --flood 6000 "$log_tag" >"$out/log-flood.json" || true
+# shellcheck disable=SC2016  # a Perl expression
+flood_result="$(perl -MJSON::PP -e 'local $/; my $j = JSON::PP->new->utf8->decode(<STDIN>); my $l = $j->{log} or exit;
+  my @mine = grep { $_->{buffer_set} eq "logflood" } @{$l->{entries}};
+  my $whole = !grep { $_->{message} !~ /\A\Q$ARGV[0]\E flood \d{6} f{180}\z/ } @mine;
+  my $cut = $j->{vm} eq "one-shot" ? ($l->{size_omitted} > 0 ? "limit-kept" : "not-cut") : ($l->{size_omitted} == 0 ? "limit-kept" : "cut-in-the-VM");
+  print "$j->{exit_code} ", scalar(@mine) + $l->{size_omitted}, " ", ($whole ? "whole" : "broken"), " $cut ", $l->{error} // "null"' "$log_tag" < "$out/log-flood.json" 2>&1)"
+if [[ "$flood_result" == "0 6000 whole limit-kept null" ]]; then
+  echo "target-tests: ok run --log over its limit ($(perl -MJSON::PP -e 'local $/; my $j = JSON::PP->new->decode(<STDIN>); print "$j->{vm}: $j->{log}{matched} kept, $j->{log}{size_omitted} left out"' < "$out/log-flood.json"))"
+else
+  echo "target-tests: FAIL run --log over its limit: expected [0 6000 whole limit-kept null], got [$flood_result]"
+  failed+=("run-log-flood")
 fi
 
 # Rust: the project in tests/rust, built with qnx-mac cargo and run and tested on QNX. Skipped without

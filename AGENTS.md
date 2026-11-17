@@ -39,7 +39,12 @@ runs QNX.
 | `libexec/qnx-mac/trace-json.pl` | `qnx-mac trace`'s converter: reads what `traceprinter` prints and writes the Chrome Trace Event Format (JSON) for ui.perfetto.dev, and the summary for `--json`; `tests/trace/traceprinter.txt` is its hand-written fixture |
 | `libexec/qnx-mac/RunResult.pm` | Code shared by the two `run` back ends: JSON escaping, signal names, and the files that hold a program's output until the result is printed |
 | `libexec/qnx-mac/Memcheck.pm` | `run --memcheck` for both back ends: reading librcheck's events (QNX's heap checker), symbolising their stacks with `llvm-symbolizer`, the `memcheck` JSON and text, the filter the run's script applies to the events on QNX, the exact-line filter for librcheck's lines on stderr, and UBSan's report lines (`ubsan`) |
+| `share/qnx-mac/qnx/qnx-mac-slog.c` | qnx-mac's reader of QNX's system log, built with `qnx-clang` on first use (`slog_reader` in `bin/qnx-mac`) and run on QNX: each packet of the log on one line, with QNX's `libslog2parse`, the fields a program chooses in hexadecimal, so that no message can pass for another entry |
+| `libexec/qnx-mac/Slog.pm` | QNX's system log for `qnx-mac log` and `run --log`: parsing what `qnx-mac-slog` prints, the filters, the text with control characters escaped, the JSON, and the capture of a run's entries (the reader's listing of the buffer sets before it, then the packets of the sets that weren't there) that both `run` back ends put in the run's script |
+| `libexec/qnx-mac/VmKit.pm` | What the persistent VM keeps on its disk (UBSan's runtime, the log's reader), one directory per version: the QNX shell text that installs one, marks it used and removes the versions unused for 30 days, under a `mkdir` lock; shared by `vm-run.pl` and `log.pl` |
+| `libexec/qnx-mac/log.pl` | `qnx-mac log`: one SSH call to the persistent VM (`qnx-mac-slog`, installed there the first time), and for `--follow` and `--wait` `qnx-mac-slog -w`, which the remote shell kills when the connection's input ends; old entries that `-w` prints again are skipped |
 | `libexec/qnx-mac/memcheck.pl` | Prints `Memcheck.pm`'s result for an events file, for `tests/memcheck.sh` |
+| `tests/log-host.sh`, `tests/log/`, `tests/log-probe.c`, `tests/log-compare.pl`, `tests/log-shim.c` | `qnx-mac log` with fake ssh and `qnx-mac-slog` on what the reader printed in the VM of QNX's services and `log-probe.c`, which writes slog2 entries at every severity, on several lines, with control characters, through `syslog()` and from a child, with `--daemon` children that leave its process group, `--flood` more than a one-shot run brings back, `--children` short-lived processes, `--names` buffer sets whose names hold newlines, tabs and dots, and `--forge` messages that try to pass for other processes' entries; `vm-tests.sh` and `target-tests.sh` run it on QNX, `log-compare.pl` checks the entries against `slog2info -n` there, and `log-shim.c`, preloaded into the reader there, stands in for libslog2parse with packets and failures that slogger2 can't be made to give |
 | `tests/mcp-golden.sh`, `tests/mcp-cli.sh` | Write `mcp/tests/golden/` from the real `bin/qnx-mac` with fakes; test `qnx-mac mcp` with a fake cargo |
 | `tests/` | Test scripts, the programs that run on QNX (`gonogo.c`, `gonogo.cpp`, `gonogo-shared.*`, `gonogo-atomic.c`, `sockets.c`, `vm-probe.c`, `trace-probe.c`, `forward-probe.c`, `memerr.c` and `ubcheck.c`, one memory bug or undefined behaviour per mode, `debug/`), `memcheck/`, librcheck's events recorded from `memerr.c`, with the program's addresses as placeholders `tests/memcheck.sh` fills in, `fake-docker`, `vscode-dap.pl`, the Debug Adapter Protocol client with which `vscode-core.sh` drives VS Code's C/C++ extension, and `debug-late-trap.py`, which `debug-tests.sh` runs for a breakpoint two threads reach at once |
 | `tests/editor/` | Programs that `tests/editor.sh` checks with clangd: a pulse, a resource manager, ABI checks |
@@ -96,6 +101,8 @@ perl -Ilibexec/qnx-mac -c libexec/qnx-mac/core-store.pl
 perl -c libexec/qnx-mac/new-project.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/serial-bridge.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/vm-forward.pl
+perl -Ilibexec/qnx-mac -c libexec/qnx-mac/log.pl
+perl -c tests/log-compare.pl
 perl -c tests/fake-serial-qemu
 perl -c tests/fake-serial-device
 perl -c mcp/tests/fake-qnx-mac
@@ -104,6 +111,7 @@ perl -c tests/vscode-dap.pl
 /bin/bash tests/driver-args.sh   # driver argument handling; needs LLVM and the target files
 /bin/bash tests/cli.sh           # setup, build, container with a fake docker
 /bin/bash tests/trace-json.sh    # qnx-mac trace's converter on a hand-written traceprinter fixture
+/bin/bash tests/log-host.sh      # qnx-mac log with fake ssh and qnx-mac-slog on recorded output; ten seconds
 /bin/bash tests/memcheck.sh      # run --memcheck's reading of librcheck's events, recorded; needs LLVM and the target files
 /bin/bash tests/run-host.sh      # qnx-mac run and vm with fake docker, QEMU, ssh and scp
 /bin/bash tests/editor.sh        # qnx-mac editor: clangd --check finds no errors; needs the target files
@@ -122,8 +130,8 @@ drivers, `qnx-mac run`, the container or the image:
 
 ```sh
 /bin/bash tests/abi-check.sh     # every ABI macro matches qcc's, for C and C++
-/bin/bash tests/target-tests.sh  # the gonogo programs, sockets, --memcheck and UBSan (tests/memcheck.sh --target) pass on QNX in QEMU, with or without a persistent VM
-/bin/bash tests/vm-tests.sh      # the persistent VM on real QNX: deploys, timeouts, vm shell, serial ports; a few minutes
+/bin/bash tests/target-tests.sh  # the gonogo programs, sockets, run --log, --memcheck and UBSan (tests/memcheck.sh --target) pass on QNX in QEMU, with or without a persistent VM
+/bin/bash tests/vm-tests.sh      # the persistent VM on real QNX: deploys, timeouts, vm shell, qnx-mac log, serial ports; a few minutes
 /bin/bash tests/trace-tests.sh   # qnx-mac trace on real QNX, in a VM of its own: threads, priorities, --max-mb, --ring, --seconds; a few minutes
 /bin/bash tests/debug-tests.sh   # qnx-mac debug on real QNX: GDB, attach, core, MI and DAP, cleanup; a few minutes
 /bin/bash tests/vscode-core.sh   # VS Code's core and debug configurations through the C/C++ extension's adapter; skipped without it
@@ -248,7 +256,8 @@ bug gets a case in the matching test script. Check that the case fails without t
   (addresses, sizes): it is removed from QNX however the run ends and never kept on the Mac. The
   stderr filter removes only the exact lines librcheck's settings produce. UBSan's runtime
   (`libubsan.so.1`, `libstdc++.so.6`) is installed from the target files when the program needs it,
-  in the persistent VM once, under `/data/qnx-mac/lib/<checksum>`; it never goes into the repository.
+  in the persistent VM once, under `/data/qnx-mac/lib/<checksum>` (`VmKit.pm`: a version is removed
+  only once it has gone unused for 30 days, as the reader's are); it never goes into the repository.
   The parser's fixtures hold only librcheck's event text recorded from `tests/memerr.c`: addresses,
   sizes and QNX library paths.
 - `qnx-clang` takes UBSan's checks and refuses the sanitizers QNX has no runtime for, each with its
@@ -259,6 +268,35 @@ bug gets a case in the matching test script. Check that the case fails without t
   or 126 when it refused before cargo ran. It never installs a toolchain or component, and sets
   `RUSTUP_AUTO_INSTALL=0` so that rustup doesn't either. Its `--json` result is an interface like
   `run --json`'s, built in `libexec/qnx-mac/cargo-summary.pl`.
+- `qnx-mac log` and `run --log` read the system log with qnx-mac's own reader,
+  `share/qnx-mac/qnx/qnx-mac-slog.c`, never by parsing `slog2info`'s text, whose multi-line messages
+  let a program forge other processes' entries: one packet is one entry, its pid and names come from
+  the packet. Only its source is in the repository; `bin/qnx-mac` builds it with `qnx-clang` into
+  `$QNX_MAC_HOME/tools/qnx-mac-slog-<key>` (a checksum of what decides its binary; a build unused
+  for 30 days is removed, never sooner, since checkouts sharing a home may each need theirs),
+  installs it once in the persistent VM's `/data/qnx-mac/slog/<key>` (as UBSan's runtime is
+  installed, and kept on the same rule, there under a `mkdir` lock: `VmKit.pm`), and puts it in a one-shot image as `/system/qnx-mac/.qnx-mac-slog`. A reader that is missing or fails is an error
+  (`log.error` for `run --log`), never a fallback to `slog2info`. The reader only reads, and so
+  does qnx-mac (no `slog2info -c` or `-V`); `log` exits 0 (no match is an empty list), 1 when it
+  couldn't read the log, 2 for a usage error, or as an interrupt gives (a `--follow` ends with 130, and
+  so does a `--wait` that Ctrl-C cuts short).
+  Log text is data from QNX: text output escapes control characters, backslashes and bytes that
+  aren't UTF-8 (`Slog.pm`'s `text_escape`), and newlines in every field but the message
+  (`name_escape`: slogger2 keeps them in set and buffer names). A `--follow` or `--wait` leaves no reader on QNX: the
+  remote shell kills it when the connection's input ends, since the live reader outlives a closed
+  connection; it also ends one, with exit 1 and its reason, when slogger2 restarts (its pid, checked
+  once a second on QNX), the VM stops or the connection is lost. slogger2 keeps only the last 16
+  exited processes' buffer sets, so `run --log` captures in the run's own script, after the script has
+  said the program's status (`<token> ended`: the capture counts neither against `--timeout` nor in
+  `run_seconds`, and has its own time on QNX, `QNX_MAC_LOG_CAPTURE_SECONDS`, 30 by default, whose end
+  goes to `log.error`, never the exit status), before the program's process group is killed (both
+  back ends run the program in a group of its own, `set -m`), and keeps the new sets of every process that wasn't running when the run started (`ls
+  /proc` before the program), daemons included; the capture holds at most 1 MB of the reader's text
+  in a one-shot run and 16 MB in the persistent VM, the whole entries within it, the rest counted in
+  `size_omitted`. The persistent image's `sshd` logs to `/dev/null` (`-E`), not to slog2, where each
+  connection left four sets; README says how to see its reasons when it refuses connections. `log --json`, `run --json`'s `log` and the MCP's
+  `qnx_log` are interfaces like the rest; the test fixtures hold only what QNX's own services and
+  `tests/log-probe.c` wrote, as the reader printed it.
 - `qnx-mac trace` runs in the persistent VM only and exits as `run` does; whatever could keep the
   trace from being made (no VM, no container runtime, `$QNX_MAC_HOME/vm/trace.lock` taken, a
   `tracelogger` already running) gives 126 before the program starts. Its `.kev` file lives in QNX's
