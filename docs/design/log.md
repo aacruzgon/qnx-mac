@@ -145,8 +145,11 @@ reads 1,100 entries in 0.04 s, as `slog2info` does.]
 
 Only the source is in the repository. `bin/qnx-mac` builds it with `qnx-clang -std=gnu17 -O2 -Wall
 -Wextra ... -lslog2parse` the first time it is needed, into `$QNX_MAC_HOME/tools/qnx-mac-slog-<key>`,
-where `<key>` is a checksum of the source and those flags, so a changed source is built again. It is
-deployed the way UBSan's runtime is:
+where `<key>` is a checksum of what decides the binary: the source, those flags, the compiler driver
+(`qnx-clang`), Clang's and lld's versions, and the SDP's version (`target/qnx/etc/qversion`),
+`slog2_parse.h` and `libslog2parse.so`; so a changed source, a new LLVM or another SDP builds it
+again, and the builds for other keys in `tools/` are removed, as the VM's install removes its other
+versions. It is deployed the way UBSan's runtime is:
 
 - **The persistent VM**: once, into `/data/qnx-mac/slog/<key>/`, with a `.complete` mark, through a
   directory of the installing call's own that is then moved into place, other keys' directories

@@ -1193,18 +1193,41 @@ LOG_SSH_MAX=16777216
 
 # qnx-mac's reader of QNX's system log, which prints each packet of the log on a line of its own
 # (share/qnx-mac/qnx/qnx-mac-slog.c; slog2info's text can't tell a message's further lines from
-# entries). It is built with qnx-clang the first time it is needed, and again when its source or how
-# it is built changes, into $QNX_MAC_HOME/tools/qnx-mac-slog-<key>: <key> is a checksum of both, and
-# names its directory in the persistent VM, $VM_SLOG_DIR/<key>, where it is installed once (log.pl,
+# entries). It is built with qnx-clang the first time it is needed, and again when anything that
+# decides the binary changes, into $QNX_MAC_HOME/tools/qnx-mac-slog-<key>, other versions there
+# removed: <key> is a checksum of its source, its flags, the compiler driver, Clang's and lld's
+# versions, and the SDP's version, header and library that it is built against, and names its
+# directory in the persistent VM, $VM_SLOG_DIR/<key>, where it is installed once (log.pl,
 # vm-run.pl). A one-shot run's image gets it as /system/qnx-mac/.qnx-mac-slog.
 SLOG_READER_SOURCE="$root/share/qnx-mac/qnx/qnx-mac-slog.c"
 SLOG_READER_FLAGS=(-std=gnu17 -O2 -Wall -Wextra)
 VM_SLOG_DIR=/data/qnx-mac/slog
 ONESHOT_SLOG_READER=/system/qnx-mac/.qnx-mac-slog
 
-# Prints the reader's key: a checksum of its source and of how it is built.
+# Prints the reader's key: a checksum of what decides its binary. A file that's missing counts as
+# empty; a tool that's missing, as no version.
 slog_reader_key() {
-  { cat "$SLOG_READER_SOURCE" && echo "${SLOG_READER_FLAGS[*]} -lslog2parse"; } | shasum -a 256 | cut -c1-16
+  local clang_version="" lld_version="" target="$QNX_MAC_SYSROOT/target/qnx"
+  clang_version="$("$QNX_MAC_LLVM/bin/clang" --version 2>/dev/null)" || true
+  lld_version="$("$QNX_MAC_LLD/bin/ld.lld" --version 2>/dev/null)" || true
+  {
+    cat "$SLOG_READER_SOURCE"
+    echo "${SLOG_READER_FLAGS[*]} -lslog2parse"
+    cat "$root/libexec/qnx-mac/qnx-clang"
+    printf '%s\n' "${clang_version%%$'\n'*}" "${lld_version%%$'\n'*}"
+    cat "$target/etc/qversion" "$target/usr/include/slog2_parse.h" "$target/aarch64le/lib/libslog2parse.so" 2>/dev/null || true
+  } | shasum -a 256 | cut -c1-16
+}
+
+# Removes the readers in $QNX_MAC_HOME/tools built for other keys than <key>, as the persistent VM's
+# install removes its other versions. Only qnx-mac-slog-<16 hexadecimal digits>: not a build under
+# way (<name>.<pid>). Usage: slog_reader_prune <key>
+slog_reader_prune() {
+  local old
+  for old in "$QNX_MAC_HOME/tools"/qnx-mac-slog-*; do
+    [[ "${old##*/}" =~ ^qnx-mac-slog-[0-9a-f]{16}$ && "${old##*/}" != "qnx-mac-slog-$1" ]] || continue
+    rm -f "$old"
+  done
 }
 
 # Builds the reader if it isn't built yet. Sets SLOG_READER (its path on the Mac) and SLOG_READER_KEY,
@@ -1222,6 +1245,7 @@ slog_reader() {
       return 1
     fi
     mv -f "$out.$$" "$out"
+    slog_reader_prune "$key"
   fi
   SLOG_READER="$out" SLOG_READER_KEY="$key"
 }

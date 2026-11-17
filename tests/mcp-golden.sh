@@ -399,7 +399,8 @@ echo stdcxx > "$tmp/sysroot/target/qnx/aarch64le/lib/libstdc++.so.6"
 export PATH="$tmp/bin:$PATH" FAKE_DIR="$tmp" FAKE_QEMU=die FAKE_TEST_PID=$$
 home="$tmp/home"
 mkdir -p "$home/tools"
-cp "$tmp/fake-reader" "$home/tools/qnx-mac-slog-$(/bin/bash -c 'source "$1" && slog_reader_key' _ "$qnx_mac")"
+# The key as the runs below compute it, with their QNX_MAC_HOME and QNX_MAC_SYSROOT.
+cp "$tmp/fake-reader" "$home/tools/qnx-mac-slog-$(QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot" /bin/bash -c 'source "$1" && slog_reader_key' _ "$qnx_mac")"
 qm() { QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$tmp/sysroot" "$qnx_mac" "$@" > "$tmp/out" 2>/dev/null; }
 
 # interrupted <signal> <name> <file|pgrep:<pattern>> <qnx-mac arguments...>: runs qnx-mac in the

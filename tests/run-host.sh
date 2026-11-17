@@ -480,7 +480,29 @@ mkdir -p "$tmp/remote"
 export PATH="$tmp/bin:$PATH" FAKE_DIR="$tmp" FAKE_QEMU=die FAKE_TEST_PID=$$
 
 home="$tmp/home"
-reader_key="$(/bin/bash -c 'source "$1" && slog_reader_key' _ "$root/bin/qnx-mac")"
+# The key as the runs compute it, with their QNX_MAC_HOME (whose qnx800 has no target files).
+reader_key="$(QNX_MAC_HOME="$home" /bin/bash -c 'source "$1" && slog_reader_key' _ "$root/bin/qnx-mac")"
+# The key covers what decides the reader's binary: the SDP's library, the compiler driver, Clang.
+key_with() {  # Usage: key_with <sysroot> <llvm>
+  QNX_MAC_HOME="$home" QNX_MAC_SYSROOT="$1" QNX_MAC_LLVM="$2" /bin/bash -c 'source "$1" && slog_reader_key' _ "$root/bin/qnx-mac"
+}
+mkdir -p "$tmp/keys/a/target/qnx/aarch64le/lib" "$tmp/keys/b/target/qnx/aarch64le/lib" "$tmp/keys/llvm/bin"
+echo one > "$tmp/keys/a/target/qnx/aarch64le/lib/libslog2parse.so"
+echo two > "$tmp/keys/b/target/qnx/aarch64le/lib/libslog2parse.so"
+printf '#!/bin/sh\necho "clang version 99.0.0"\n' > "$tmp/keys/llvm/bin/clang"
+chmod +x "$tmp/keys/llvm/bin/clang"
+check "the reader's key: another SDP library, another key; the same, the same" "yes yes" \
+  "$([[ "$(key_with "$tmp/keys/a" /nonexistent)" != "$(key_with "$tmp/keys/b" /nonexistent)" ]] && echo yes || echo no) \
+$([[ "$(key_with "$tmp/keys/a" /nonexistent)" == "$(key_with "$tmp/keys/a" /nonexistent)" ]] && echo yes || echo no)"
+check "the reader's key: another Clang, another key" yes \
+  "$([[ "$(key_with "$tmp/keys/a" "$tmp/keys/llvm")" != "$(key_with "$tmp/keys/a" /nonexistent)" ]] && echo yes || echo no)"
+# Readers built for other keys are removed from the Mac, not one being built.
+mkdir -p "$tmp/keys/home/tools"
+touch "$tmp/keys/home/tools/qnx-mac-slog-0123456789abcdef" "$tmp/keys/home/tools/qnx-mac-slog-fedcba9876543210" \
+  "$tmp/keys/home/tools/qnx-mac-slog-0123456789abcdef.4242" "$tmp/keys/home/tools/other"
+QNX_MAC_HOME="$tmp/keys/home" /bin/bash -c 'source "$1" && slog_reader_prune fedcba9876543210' _ "$root/bin/qnx-mac"
+check "the reader: older builds on the Mac removed" "other qnx-mac-slog-0123456789abcdef.4242 qnx-mac-slog-fedcba9876543210" \
+  "$(cd "$tmp/keys/home/tools" && echo *)"
 # The reader as bin/qnx-mac would have built it, in each QNX_MAC_HOME the test uses.
 seed_reader() {
   [[ -f "$home/tools/qnx-mac-slog-$reader_key" || -e "$home/tools.kept" ]] && return
