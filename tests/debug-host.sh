@@ -735,7 +735,9 @@ vm_start
 session_status() {  # Starts a session in the background that waits forever; leaves its pid in $session.
   reset_logs
   # A background process ignores SIGINT unless it is put back, as a foreground one in a terminal gets.
-  FAKE_GDB=hang perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' "$root/bin/qnx-mac" debug "$@" </dev/null >"$tmp/out" 2>"$tmp/err" &
+  # SIGHUP and SIGTERM too, in case this test was started with them ignored (nohup, some runners): bash
+  # can't trap a signal ignored when it started, and the session would never end.
+  FAKE_GDB=hang perl -e '$SIG{$_} = "DEFAULT" for qw(INT HUP TERM); exec @ARGV' "$root/bin/qnx-mac" debug "$@" </dev/null >"$tmp/out" 2>"$tmp/err" &
   session=$!
   # Long enough for a Mac busy with other work, such as another copy of this test.
   for _ in $(seq 1 600); do
@@ -744,12 +746,28 @@ session_status() {  # Starts a session in the background that waits forever; lea
   done
   sleep 0.2
 }
+# Waits for the session, at most 60 seconds, and then kills it: a session that didn't end fails the
+# test rather than hang it. Leaves its exit status in $session_exit.
+wait_session() {  # Usage: wait_session <name>
+  local i
+  for ((i = 0; i < 600; i++)); do
+    kill -0 "$session" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "$session" 2>/dev/null; then
+    echo "FAIL: $1: the session didn't end within 60 seconds"
+    failures=$((failures + 1))
+    kill -KILL "$session" 2>/dev/null
+  fi
+  wait "$session"
+  session_exit=$?
+}
 for sig in TERM:143 HUP:129 INT:130; do
   name="${sig%:*}" expected="${sig#*:}"
   session_status "$program"
   kill "-$name" "$session"
-  wait "$session"
-  check "SIG$name: exit status" "$expected" "$?"
+  wait_session "SIG$name"
+  check "SIG$name: exit status" "$expected" "$session_exit"
   check "SIG$name: the container is killed" 1 "$(find "$tmp" -maxdepth 1 -name 'killed-*' | wc -l | tr -d ' ')"
   contains "SIG$name: QNX cleans up" "rm -rf '/tmp/qnx-mac-" "$tmp/hold-ended"
   session_was_torn_down "SIG$name"
@@ -765,8 +783,8 @@ sleep 0.4
 check "--interpreter: SIGINT is passed to GDB" $((before + 1)) "$(grep -c '^signal INT qnx-mac-debug' "$tmp/docker-signals")"
 check "--interpreter: the session goes on" running "$(kill -0 "$session" 2>/dev/null && echo running || echo stopped)"
 kill -TERM "$session"
-wait "$session"
-check "--interpreter: SIGTERM still ends it" 143 "$?"
+wait_session "--interpreter SIGTERM"
+check "--interpreter: SIGTERM still ends it" 143 "$session_exit"
 session_was_torn_down "--interpreter SIGTERM"
 
 # Killed outright: the watchdog stops the Mac side, and QNX is told by the pipe.
