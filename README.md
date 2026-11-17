@@ -1072,7 +1072,8 @@ on standard error). A capture that runs out of time leaves the run without its l
 `log.error` (and on standard error), and never changes the exit status.
 
 **How long QNX keeps it.** slog2 lives in RAM. A running process's buffers are rings that keep its
-latest entries; an exited process's stay until 16 more processes that logged have exited, then go.
+latest entries; an exited process's stay until 16 more buffer sets of exited processes have come
+after them (most processes have one set), then go.
 `run --log` reads them before that, in the run's own connection. qnx-mac's own SSH connections no
 longer count toward the 16: the persistent VM's `sshd` writes its log to `/dev/null` (each connection
 used to leave four buffer sets), so its logins aren't in the system log. The design, with what

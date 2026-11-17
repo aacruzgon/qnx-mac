@@ -44,10 +44,24 @@ or a driver that rejects a device, says why only there.
 **slogger2** keeps the log in shared memory [docs]. Each process that logs registers a *buffer set*
 (up to four buffers) and gets a file `/dev/shmem/slogger2/<set name>.<pid>`; a second set of the same
 process is `<set name>.<pid>..<n>`, `<n>` counting from 0 [tested: `ls /dev/shmem/slogger2`]. A set's
-name may hold any byte but NUL, and slogger2 rewrites only spaces, commas and slashes as `_`: a
-newline, a carriage return or a tab stays, a name may end in a dot (`tr.` gives the file
-`tr..<pid>`) or hold `..2` or `..1x`, and an empty name is refused [tested: `slog2_register` in the
-VM]. A buffer's name keeps commas too, and may be empty. The image starts it as
+name may hold any byte but NUL, and slogger2 rewrites a few as `_` in the file's name [tested: every
+byte from 1 to 255 registered with `slog2_register` in the VM, at a name's start and in its middle]:
+
+- **The first byte** stays only if it is a letter or `_`: anything else, a digit, `$`, `-`, `.`, a
+  control character or a byte that isn't ASCII included, becomes `_` (`-dash` gives `_dash`, `.`
+  gives `_`, `..` gives `_.`, `$(touch /tmp/pwned)` gives `_(touch__tmp_pwned)`).
+- **Every other byte** stays, except space, `#`, `&`, `*`, `+`, `,`, `-`, `/`, `?`, `@` and `|`,
+  which become `_` (`gl*ob?[x]` gives `gl_ob_[x]`). A newline, a carriage return, a tab, `$`, a
+  backslash, quotes, backticks and bytes that aren't UTF-8 stay, a name may end in a dot (`tr.`
+  gives the file `tr..<pid>`) or hold `..2` or `..1x`.
+- **The name is cut to 63 bytes** (a 70-byte name gives a 63-byte one before `.<pid>`), and an empty
+  name is refused.
+
+A process may hold more than 16 sets while it runs [tested: 24, of different names and of one name,
+all in `/dev/shmem/slogger2`]; once it exits, its sets go on the queue of exited processes' sets
+below, which holds 16, so that at most 16 of them stay: the first 16 it registered [tested: of 24
+sets of one name, `<name>.<pid>` and `..0` to `..14` stayed, and `..15` to `..22` were gone]. A
+buffer's name keeps commas, and may be empty. The image starts it as
 `slogger2 -U 21:21` [tested: `pidin -p slogger2 arg`]. A program's `syslog()` lines land in a set
 named after the program with `-` as `_` (`log-probe` gives `log_probe`), in a buffer called `slog`,
 with syslog's own `<11>Nov 15 20:24:39 log-probe:` prefix in the message [tested]. Severities are 0
