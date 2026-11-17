@@ -40,6 +40,7 @@
  *       (other lines, such as the rest of what `ls /proc` lists, are ignored)
  *   -e  entries only: leave out the packets of types 2 and 3
  *   -l  list the buffer set files in /dev/shmem/slogger2, one per line, each name in hexadecimal
+ * Each option may be given once.
  * run --log runs -l before the program starts, and -N, -P and -e once it has ended: the packets of
  * the buffer sets that appeared meanwhile, of processes that weren't running when it started, and
  * nothing else, so that what it may bring back is used by those alone. Files are compared by their
@@ -277,20 +278,24 @@ static int packet(slog2_packet_info_t *info, void *data, void *param) {
 }
 
 int main(int argc, char **argv) {
-  char *sets = NULL;
+  char *sets = NULL, *listing = NULL, *pids = NULL;
   int option, list = 0;
+  /* An option given twice is a usage error: the files are read once all the options are known, so
+   * that a second -N or -P can't add to, or overrun, what the first one read. */
   while ((option = getopt(argc, argv, "wb:N:P:el")) != -1) {
     switch (option) {
-      case 'w': live = 1; break;
-      case 'b': sets = optarg; break;
-      case 'N': read_before(optarg); break;
-      case 'P': read_running(optarg); break;
-      case 'e': entries_only = 1; break;
-      case 'l': list = 1; break;
+      case 'w': if (live) usage(); live = 1; break;
+      case 'b': if (sets) usage(); sets = optarg; break;
+      case 'N': if (listing) usage(); listing = optarg; break;
+      case 'P': if (pids) usage(); pids = optarg; break;
+      case 'e': if (entries_only) usage(); entries_only = 1; break;
+      case 'l': if (list) usage(); list = 1; break;
       default: usage();
     }
   }
-  if (optind != argc || (list && (live || sets || have_before || running || entries_only))) usage();
+  if (optind != argc || (list && (live || sets || listing || pids || entries_only))) usage();
+  if (listing) read_before(listing);
+  if (pids) read_running(pids);
   static char buffer[65536];
   setvbuf(stdout, buffer, _IOFBF, sizeof buffer);
   if (list) return list_files();

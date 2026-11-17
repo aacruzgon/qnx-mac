@@ -492,6 +492,13 @@ check "the reader, unfiltered: the shim's five packets" \
 check "the reader: -e -N -P leave out what they name, and keep the empty set name" \
   "0 2147483641:0:- 2147483644:1:7368696d2e34" "$? $(awk '{ printf " %s:%s:%s", $3, $8, $9 }' "$out/vm-tests-reader.raw" | cut -c2-)"
 check "the reader: each line whole" 2 "$(grep -c -E '^[0-9]+( [0-9]+){7}( (-|([0-9a-f]{2})+)){4}$' "$out/vm-tests-reader.raw")"
+# An option given twice is a usage error (a second -P overran the first one's list).
+for twice in "-N shim.before -N shim.before" "-P shim.pids -P shim.pids" "-e -e"; do
+  # shellcheck disable=SC2086  # the options, split
+  "$qnx_mac" run "${shim_run[@]}" $twice >/dev/null 2>"$out/vm-tests-log.err"
+  check "the reader: $twice is a usage error" "2 usage: qnx-mac-slog [-w] [-b <set>[,<set>...]] [-N <listing>] [-P <pids>] [-e]" \
+    "$? $(head -1 "$out/vm-tests-log.err")"
+done
 # The same filters on the real log: a listing (-l) and the processes, then a run of the probe, whose
 # entries alone the reader prints, whatever older runs left in the log.
 "$qnx_mac" run --no-core "$reader" -l >"$out/vm-tests-reader.before" 2>"$out/vm-tests-log.err"
