@@ -353,6 +353,30 @@ Usage:
       --session-idle-timeout <t>   As for serve, written into the entry
       --print                      Print what would be written, and write nothing
       --force                      Replace a qnx-mac entry that something else wrote
+  qnx-mac skill install [options]  Install qnx-mac's Agent Skill for coding agents, as a link to this
+                                   checkout's skills/qnx-mac, so that it follows the checkout. With no
+                                   target given, the Claude Code and Codex links. Makes the skills
+                                   folder if missing; never replaces a directory or file there, nor a
+                                   link to another skill without --force. Running it again changes
+                                   nothing. Exits 0, 1 when a target was refused or failed (the
+                                   others are still done), 2 for a usage error
+      --claude                     Link ~/.claude/skills/qnx-mac, for Claude Code
+      --codex, --agents            Link ~/.agents/skills/qnx-mac, for Codex and other tools that
+                                   read the Agent Skills user folder
+      --zip <file>                 Write the skill as a zip to upload in Claude Desktop or claude.ai
+                                   (Customize, Skills): a copy, which doesn't update itself. A
+                                   directory gets qnx-mac.zip; an earlier zip of the skill is
+                                   replaced, another file only with --force
+      --force                      Replace a link to another skill or checkout (or a dangling one),
+                                   or an existing file at --zip's path
+      --json                       Print one JSON result: ok, command, skill, and per target its
+                                   path, ok, state, changed, link_target, previous, error and note
+                                   (the zip's: replaced, bytes and files)
+  qnx-mac skill uninstall [--claude] [--codex | --agents] [--json]
+                                   Remove the links (both by default), only where they lead to this
+                                   checkout's skill; anything else there is left alone
+  qnx-mac skill status [--json]    Show what is at each link's path: linked (this checkout), absent,
+                                   other (a link elsewhere), broken or not_a_link
   qnx-mac container <command> [args...]
                                    Run an SDP host tool (qcc, mkifs, mkqnximage) in the container,
                                    in the current directory
@@ -4475,6 +4499,22 @@ new_command() {
   QNX_MAC_SYSROOT="$QNX_MAC_SYSROOT" exec perl "$root/libexec/qnx-mac/new-project.pl" "$root" "$@"
 }
 
+# ---------------------------------------------------------------------------------------------- skill
+
+# qnx-mac skill: links skills/qnx-mac into the user's skills folders for Claude Code and Codex, or
+# zips it for Claude Desktop; the Perl helper does the work (docs/design/skill-install.md).
+skill_command() {
+  if [[ $# -eq 0 ]]; then
+    usage | sed -n '/^  qnx-mac skill install/,/^  qnx-mac container/p' | sed '$d' >&2
+    exit 2
+  fi
+  if [[ "$1" == -h || "$1" == --help ]]; then
+    usage | sed -n '/^  qnx-mac skill install/,/^  qnx-mac container/p' | sed '$d'
+    return 0
+  fi
+  exec perl "$root/libexec/qnx-mac/skill-install.pl" "$root" "$@"
+}
+
 # ------------------------------------------------------------------------------------------- commands
 
 # Sourced by a test that calls the internal functions directly: don't run a command.
@@ -4495,6 +4535,7 @@ case "${1:-help}" in
   editor) shift; editor "$@" ;;
   mcp) shift; mcp_command "$@" ;;
   new) shift; new_command "$@" ;;
+  skill) shift; skill_command "$@" ;;
   container)
     shift
     [[ $# -gt 0 ]] || die "usage: qnx-mac container <command> [args...]"

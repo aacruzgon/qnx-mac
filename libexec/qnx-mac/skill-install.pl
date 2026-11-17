@@ -1,0 +1,387 @@
+#!/usr/bin/perl
+# qnx-mac skill: installs the Agent Skill in skills/qnx-mac for coding agents outside this checkout.
+# bin/qnx-mac runs it with the checkout's root first, then the command and its options:
+#
+#   skill-install.pl <qnx-mac root> install [--claude] [--codex | --agents] [--zip <file>] [--force] [--json]
+#   skill-install.pl <qnx-mac root> uninstall [--claude] [--codex | --agents] [--json]
+#   skill-install.pl <qnx-mac root> status [--json]
+#
+# The links are the install: ~/.claude/skills/qnx-mac for Claude Code and ~/.agents/skills/qnx-mac for
+# Codex and the other tools that read the Agent Skills user folder, each a symbolic link to this
+# checkout's skills/qnx-mac, so that the skill follows the checkout. A link is made only where nothing
+# is; one that leads elsewhere is replaced only with --force; a directory or file of that name is never
+# touched; uninstall removes only a link that leads to this checkout's skill. The zip, for Claude
+# Desktop and claude.ai, is a copy with the skill's folder at its top. See docs/design/skill-install.md.
+#
+# Exit status: 0; 1 when a target was refused or failed (the others are still done); 2 for a usage
+# error. Only modules that come with macOS's Perl.
+use strict;
+use warnings;
+use Cwd qw(abs_path getcwd);
+use Errno qw(ENOENT ENOTDIR EEXIST);
+use File::Basename qw(dirname basename);
+use File::Compare ();
+use File::Path ();
+use JSON::PP ();
+
+my $root = shift @ARGV;
+my $command = shift @ARGV // '';
+
+my $USAGE = <<'EOF';
+usage: qnx-mac skill install [--claude] [--codex | --agents] [--zip <file>] [--force] [--json]
+       qnx-mac skill uninstall [--claude] [--codex | --agents] [--json]
+       qnx-mac skill status [--json]
+EOF
+
+my $json_out = JSON::PP->new->utf8->canonical;
+my ($json, $force, $zip) = (0, 0, undef);
+my %wanted;
+
+# One JSON object with its keys in the order given. Usage: obj(key => value, ...)
+sub obj {
+    my @pairs = @_;
+    my @parts;
+    while (my ($key, $value) = splice(@pairs, 0, 2)) {
+        my $encoded = ref $value eq 'SCALAR' ? $$value : JSON::PP->new->utf8->allow_nonref->canonical->encode($value);
+        push @parts, JSON::PP->new->allow_nonref->encode($key) . ': ' . $encoded;
+    }
+    return '{' . join(', ', @parts) . '}';
+}
+
+# Stops before any target is touched: {"ok": false, "error": ...} or a message on standard error.
+# Usage: fail(<message>, [<status>]): 1 by default, 2 for a usage error.
+sub fail {
+    my ($message, $status) = @_;
+    chomp $message;
+    if ($json) {
+        print obj(ok => JSON::PP::false, command => $command, error => $message), "\n";
+    } else {
+        print STDERR "qnx-mac: $message\n";
+    }
+    exit($status // 1);
+}
+sub usage_error { fail($_[0] . ($json || $_[1] ? '' : "\n$USAGE"), 2) }
+
+if ($command eq '-h' || $command eq '--help' || $command eq 'help' || $command eq '') {
+    print $USAGE;
+    exit($command eq '' ? 2 : 0);
+}
+$json = 1 if grep { $_ eq '--json' } @ARGV;
+usage_error("unknown skill command: $command") unless $command =~ /\A(?:install|uninstall|status)\z/;
+
+while (@ARGV) {
+    my $a = shift @ARGV;
+    if ($a eq '--json') { $json = 1 }
+    elsif ($a eq '--claude') { $wanted{claude} = 1 }
+    elsif ($a eq '--codex' || $a eq '--agents') { $wanted{agents} = 1 }
+    elsif ($a eq '--force') { $force = 1 }
+    elsif ($a eq '--zip' || $a =~ /\A--zip=/) {
+        my $v = $a eq '--zip' ? shift @ARGV : substr($a, 6);
+        usage_error('--zip needs the file to write, such as ~/Downloads/qnx-mac.zip') unless defined $v && length $v;
+        usage_error('--zip takes one file') if defined $zip;
+        $zip = $v;
+    }
+    elsif ($a eq '-h' || $a eq '--help') { print $USAGE; exit 0 }
+    elsif ($a =~ /\A-/) { usage_error("unknown option for skill $command: $a") }
+    else { usage_error("skill $command takes no arguments, only options: $a") }
+}
+usage_error("--zip is for skill install only: the zip is a copy you upload, which qnx-mac can't remove", 1)
+    if defined $zip && $command ne 'install';
+usage_error('--force is for skill install only: uninstall never removes what it didn\'t link', 1)
+    if $force && $command ne 'install';
+usage_error('skill status reports on every target: it takes only --json', 1) if $command eq 'status' && %wanted;
+
+# The skill: this checkout's skills/qnx-mac, by its real path, which is what the links name.
+my $skill = abs_path("$root/skills/qnx-mac");
+fail("this qnx-mac has no skill at $root/skills/qnx-mac/SKILL.md") unless defined $skill && -f "$skill/SKILL.md";
+
+my $home = $ENV{HOME} // '';
+fail('HOME isn\'t set to an absolute path, so there is no skills folder to link into') unless $home =~ m{\A/} && -d $home;
+$home =~ s{(?<=.)/+\z}{};
+
+my %LINKS = (
+    claude => { path => "$home/.claude/skills/qnx-mac", name => 'Claude Code' },
+    agents => { path => "$home/.agents/skills/qnx-mac", name => 'Codex and Agent Skills tools' },
+);
+# No target named: both links. With only --zip, only the zip.
+my @links = grep { $wanted{$_} } qw(claude agents);
+@links = qw(claude agents) if !@links && !defined $zip;
+
+# A path for messages: the home directory as ~.
+sub tilde { my $p = shift; $p =~ s{\A\Q$home\E(?=/|\z)}{~}; return $p }
+
+# What is at a link's path: absent, linked (leads to this checkout's skill), broken (a link to
+# nothing), other (a link to something else), not_a_link (a directory or file), with the link's text
+# and where it leads. Usage: inspect(<path>) -> {state, link_target, resolved}
+sub inspect {
+    my $path = shift;
+    my @st = lstat $path;
+    return { state => 'absent' } if !@st && ($! == ENOENT || $! == ENOTDIR);
+    return { state => 'error', error => "couldn't look at " . tilde($path) . ": $!" } unless @st;
+    my $resolved = abs_path($path);
+    if (-l _) {
+        my $target = readlink $path;
+        return { state => 'linked', link_target => $target, resolved => $resolved }
+            if defined $resolved && $resolved eq $skill;
+        return { state => 'broken', link_target => $target } unless defined $resolved && -e $resolved;
+        return { state => 'other', link_target => $target, resolved => $resolved };
+    }
+    # This checkout's skill folder itself, reached through a linked folder above it (a skills folder
+    # that is a link to the checkout's skills/, say): installed, but not by a link of its own.
+    return { state => 'linked', via_parent => 1, resolved => $resolved }
+        if defined $resolved && $resolved eq $skill;
+    return { state => 'not_a_link', kind => -d _ ? 'directory' : 'file' };
+}
+
+# Why a link's path can't be used, for install. Usage: refusal(<inspect result>, <path>)
+sub refusal {
+    my ($info, $path) = @_;
+    my $where = tilde($path);
+    if ($info->{state} eq 'not_a_link') {
+        return "$where is a $info->{kind}, not a link: another skill named qnx-mac, or a copy of this one. "
+            . 'qnx-mac never replaces it, even with --force; move it away yourself (to the Trash, say) and run this again';
+    }
+    if ($info->{state} eq 'broken') {
+        return "$where is a link to $info->{link_target}, which doesn't exist any more (a checkout that moved?); "
+            . 'pass --force to point it at this checkout';
+    }
+    return "$where is a link to $info->{link_target}, not to this checkout's skill ($skill): another qnx-mac "
+        . 'checkout, or another skill named qnx-mac; pass --force to point it at this checkout instead';
+}
+
+# Points <path> at the skill: a new link next to it, renamed over it, so that the path is never
+# missing and the old link (never what it led to) is what goes. Returns an error or undef.
+sub replace_link {
+    my $path = shift;
+    my $temporary = dirname($path) . '/.qnx-mac-skill-link-' . $$;
+    unlink $temporary;
+    symlink($skill, $temporary) or return "couldn't make a link next to " . tilde($path) . ": $!";
+    unless (rename($temporary, $path)) {
+        my $error = $!;
+        unlink $temporary;
+        return "couldn't replace " . tilde($path) . ": $error";
+    }
+    return undef;
+}
+
+# install, uninstall or status for one link. Returns the target's result.
+sub do_link {
+    my $key = shift;
+    my $path = $LINKS{$key}{path};
+    my $info = inspect($path);
+    my %r = (target => $key, path => $path, ok => JSON::PP::true, changed => JSON::PP::false,
+             state => $info->{state}, link_target => $info->{link_target}, previous => undef, error => undef, note => undef);
+    if ($info->{state} eq 'error') {
+        @r{qw(ok state error)} = (JSON::PP::false, 'unknown', $info->{error});
+        return \%r;
+    }
+    $r{note} = 'this checkout\'s skill folder itself, reached through a link above it' if $info->{via_parent};
+
+    if ($command eq 'status') {
+        $r{note} //= 'a link to another skill named qnx-mac or another checkout' if $info->{state} eq 'other';
+        $r{note} //= 'a link to a path that doesn\'t exist any more' if $info->{state} eq 'broken';
+        return \%r;
+    }
+
+    if ($command eq 'uninstall') {
+        if ($info->{state} eq 'linked' && $info->{via_parent}) {
+            @r{qw(ok error)} = (JSON::PP::false, tilde($path) . ' isn\'t a link of its own but this checkout\'s skill folder, '
+                . 'reached through a link above it; remove that link yourself');
+        } elsif ($info->{state} eq 'linked') {
+            if (unlink $path) {
+                @r{qw(state changed previous link_target)} = ('absent', JSON::PP::true, $info->{link_target}, undef);
+            } else {
+                @r{qw(ok error)} = (JSON::PP::false, "couldn't remove " . tilde($path) . ": $!");
+            }
+        } elsif ($info->{state} ne 'absent') {
+            $r{note} = 'left alone: ' . ($info->{state} eq 'not_a_link' ? "a $info->{kind}, not a link"
+                : "a link to $info->{link_target}, not to this checkout");
+        }
+        return \%r;
+    }
+
+    # install
+    return \%r if $info->{state} eq 'linked';
+    if ($info->{state} eq 'absent') {
+        my $dir = dirname($path);
+        unless (-d $dir) {
+            my $error;
+            File::Path::make_path($dir, { error => \$error });
+            unless (-d $dir) {
+                my ($detail) = map { values %$_ } @{$error // []};
+                @r{qw(ok error)} = (JSON::PP::false, "couldn't create " . tilde($dir) . ': ' . ($detail // 'not a directory'));
+                return \%r;
+            }
+            $r{note} = 'created ' . tilde($dir);
+        }
+        if (symlink($skill, $path)) {
+            @r{qw(state changed link_target)} = ('linked', JSON::PP::true, $skill);
+            return \%r;
+        }
+        my $error = $!;
+        # Another install made it meanwhile: fine if it leads here.
+        my $again = inspect($path);
+        if ($error == EEXIST && $again->{state} eq 'linked') {
+            $r{link_target} = $again->{link_target};
+            @r{qw(state)} = ('linked');
+            return \%r;
+        }
+        @r{qw(ok error)} = (JSON::PP::false, "couldn't link " . tilde($path) . ": $error");
+        return \%r;
+    }
+    if (($info->{state} eq 'other' || $info->{state} eq 'broken') && $force) {
+        my $error = replace_link($path);
+        if (defined $error) {
+            @r{qw(ok error)} = (JSON::PP::false, $error);
+        } else {
+            @r{qw(state changed previous link_target)} = ('linked', JSON::PP::true, $info->{link_target}, $skill);
+        }
+        return \%r;
+    }
+    @r{qw(ok error)} = (JSON::PP::false, refusal($info, $path));
+    return \%r;
+}
+
+# The entries of a zip file, or undef if it isn't one.
+sub zip_entries {
+    my $file = shift;
+    my $pid = open(my $pipe, '-|');
+    return undef unless defined $pid;
+    if (!$pid) {
+        open(STDERR, '>', '/dev/null');
+        exec('/usr/bin/unzip', '-Z1', $file) or exit 127;
+    }
+    my @entries = map { chomp; $_ } <$pipe>;
+    close $pipe;
+    return $? == 0 ? \@entries : undef;
+}
+
+# A zip that holds a qnx-mac skill, as this command writes: every entry in qnx-mac/, with its SKILL.md.
+sub skill_zip {
+    my $entries = zip_entries(shift);
+    return $entries && @$entries && !grep({ !m{\Aqnx-mac/} } @$entries) && grep({ $_ eq 'qnx-mac/SKILL.md' } @$entries);
+}
+
+my $zip_temporary;
+$SIG{INT} = sub { unlink $zip_temporary if defined $zip_temporary; exit 130 };
+$SIG{TERM} = sub { unlink $zip_temporary if defined $zip_temporary; exit 143 };
+$SIG{HUP} = sub { unlink $zip_temporary if defined $zip_temporary; exit 129 };
+
+# Writes the zip: the skill's folder, named qnx-mac, at the top, as Claude's upload asks.
+sub do_zip {
+    my %r = (target => 'zip', path => undef, ok => JSON::PP::false, changed => JSON::PP::false, state => 'absent',
+             replaced => JSON::PP::false, bytes => undef, files => undef, error => undef,
+             note => 'a copy of the skill as it is now: it doesn\'t update itself. Upload it in Claude (Customize, Skills, '
+                 . '+, Create skill, Upload a skill), and write and upload it again after updating qnx-mac');
+    my $path = $zip;
+    $path =~ s{\A~(?=/|\z)}{$home};
+    $path = getcwd() . "/$path" unless $path =~ m{\A/};
+    $path .= 'qnx-mac.zip' if $path =~ m{/\z};
+    $path .= '/qnx-mac.zip' if -d $path;
+    my $dir = dirname($path);
+    $r{path} = $path;
+    unless (-d $dir) {
+        $r{error} = 'there is no folder ' . tilde($dir) . ' to write the zip in';
+        return \%r;
+    }
+    $path = abs_path($dir) . '/' . basename($path);
+    $r{path} = $path;
+    my $existing = -e $path || -l $path;
+    if ($existing && -d $path) {
+        $r{error} = tilde($path) . ' is a directory';
+        return \%r;
+    }
+    if ($existing && !$force && !(-f $path && !-l $path && skill_zip($path))) {
+        $r{error} = tilde($path) . ' exists and isn\'t a zip of the qnx-mac skill; qnx-mac doesn\'t overwrite it '
+            . 'unless you pass --force (or give another file)';
+        $r{state} = 'other';
+        return \%r;
+    }
+    unless (-x '/usr/bin/zip') {
+        $r{error} = 'writing the zip needs /usr/bin/zip, which macOS provides';
+        return \%r;
+    }
+    if (basename($skill) ne 'qnx-mac') {
+        $r{error} = "the skill's folder is named " . basename($skill) . ', and Claude wants it named after the skill, qnx-mac';
+        return \%r;
+    }
+    $zip_temporary = "$dir/.qnx-mac-skill-$$.zip";
+    unlink $zip_temporary;
+    # zip runs in the folder above the skill, so that each entry starts with qnx-mac/; -X leaves out
+    # macOS's extended attributes, and hidden files (.DS_Store) stay out.
+    my $parent = dirname($skill);
+    my $pid = fork;
+    if (defined $pid && !$pid) {
+        chdir $parent or exit 126;
+        open(STDOUT, '>', '/dev/null');
+        exec('/usr/bin/zip', '-q', '-r', '-X', $zip_temporary, basename($skill), '-x', '*/.*') or exit 127;
+    }
+    waitpid($pid, 0) if defined $pid;
+    if (!defined $pid || $? != 0) {
+        unlink $zip_temporary;
+        $zip_temporary = undef;
+        $r{error} = 'zip couldn\'t write the skill\'s zip in ' . tilde($dir) . ' (exit status ' . (($? >> 8) || $?) . ')';
+        return \%r;
+    }
+    my $entries = zip_entries($zip_temporary) // [];
+    $r{files} = scalar grep { !m{/\z} } @$entries;
+    if ($existing && -f $path && File::Compare::compare($zip_temporary, $path) == 0) {
+        unlink $zip_temporary;
+    } elsif (!rename($zip_temporary, $path)) {
+        $r{error} = "couldn't write " . tilde($path) . ": $!";
+        unlink $zip_temporary;
+        $zip_temporary = undef;
+        return \%r;
+    } else {
+        $r{changed} = JSON::PP::true;
+        $r{replaced} = $existing ? JSON::PP::true : JSON::PP::false;
+    }
+    $zip_temporary = undef;
+    $r{bytes} = -s $path;
+    @r{qw(ok state)} = (JSON::PP::true, 'written');
+    return \%r;
+}
+
+my @results = map { do_link($_) } @links;
+push @results, do_zip() if defined $zip;
+my $ok = !grep { !$_->{ok} } @results;
+
+if ($json) {
+    my @targets = map {
+        my $t = $_;
+        my @keys = $t->{target} eq 'zip'
+            ? qw(target path ok state changed replaced bytes files error note)
+            : qw(target path ok state changed link_target previous error note);
+        obj(map { ($_ => $t->{$_}) } @keys);
+    } @results;
+    print obj(ok => $ok ? JSON::PP::true : JSON::PP::false, command => $command, skill => $skill,
+              targets => \('[' . join(', ', @targets) . ']')), "\n";
+} else {
+    for my $t (@results) {
+        my $name = $t->{target} eq 'zip' ? 'Claude Desktop and claude.ai' : $LINKS{$t->{target}}{name};
+        my $where = tilde($t->{path});
+        if (!$t->{ok}) {
+            print STDERR "qnx-mac: $name: $t->{error}\n";
+            next;
+        }
+        my $line;
+        if ($t->{target} eq 'zip') {
+            $line = ($t->{changed} ? ($t->{replaced} ? 'replaced' : 'wrote') : 'unchanged') . " $where ($t->{files} files, $t->{bytes} bytes); $t->{note}";
+        } elsif ($command eq 'status') {
+            my %says = (linked => 'installed', absent => 'not installed', broken => 'a broken link',
+                        other => 'another skill', not_a_link => 'not a link');
+            $line = "$says{$t->{state}}: $where" . (defined $t->{link_target} ? " -> $t->{link_target}" : '');
+        } elsif ($command eq 'uninstall') {
+            $line = $t->{changed} ? "removed $where" : $t->{state} eq 'absent' ? "not installed at $where" : "$where $t->{note}";
+        } else {
+            $line = ($t->{changed} ? (defined $t->{previous} ? 'relinked' : 'linked') : 'already linked') . " $where -> $skill";
+            $line .= " (it led to $t->{previous})" if defined $t->{previous};
+        }
+        $line .= "; $t->{note}" if defined $t->{note} && $t->{target} ne 'zip' && $command ne 'uninstall';
+        print "$name: $line\n";
+    }
+    if ($command eq 'install' && $ok && grep { $_->{target} ne 'zip' && $_->{changed} } @results) {
+        print "Agents see the skill in their next session.\n";
+    }
+}
+exit($ok ? 0 : 1);

@@ -19,7 +19,8 @@ qnx-mac is. The examples below write `qnx-mac`; use the full path if it isn't on
 
 If you have no shell on the Mac but tools named `qnx_run`, `qnx_build` and so on (Claude Desktop or
 claude.ai with qnx-mac's MCP server, where this skill was uploaded as a zip), use those tools, as
-[references/mcp.md](references/mcp.md) says.
+[references/mcp.md](references/mcp.md) says. The person installs this skill with
+`qnx-mac skill install` (links for Claude Code and Codex) or `qnx-mac skill install --zip <file>`.
 
 ## 2. Check the setup
 

@@ -224,3 +224,12 @@ Memory checks ([memcheck.md](memcheck.md#decisions-for-the-owner)):
   `hostfwd`, and `ssh -L` carries them.
 - librcheck on stack and global bugs, threads and C++; UBSan with C++ and through Rust's `cc` crate;
   GCC-built ASan beyond the overflow and the use after free.
+
+## The Agent Skill
+
+Implemented on 2026-11-17: the skill split into a short `SKILL.md` and one reference per feature,
+and `qnx-mac skill install` to link it for Claude Code and Codex or zip it for Claude Desktop.
+
+| Document | Feature | Size |
+| --- | --- | --- |
+| [skill-install.md](skill-install.md) | `skills/qnx-mac/references/`, and `qnx-mac skill install\|uninstall\|status`: links in `~/.claude/skills` and `~/.agents/skills` (where Codex reads user skills) to this checkout, never replacing another skill; a zip with the skill's folder at its top for Claude's upload | small |
