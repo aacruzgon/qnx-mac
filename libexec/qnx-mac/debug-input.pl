@@ -131,6 +131,8 @@ sub replies {
         fcntl($pipe, F_SETFL, $flags | O_NONBLOCK);
     }
     my ($asked, $buffer) = (0, '');
+    # GDB's last output, for qnx-mac to show if GDB crashes.
+    my $tail = '';
     # The commands that resumed the program, by token, as the request side saw them; what is running
     # now; the thread of the last stop; and the recovery under way, if any.
     my (%resumed, $resumed_buffer, $running, $running_command, $last_thread, $recovering, $recoveries);
@@ -162,6 +164,8 @@ sub replies {
             last;
         }
         last if $n == 0;
+        $tail .= $chunk;
+        substr($tail, 0, length($tail) - 16384, '') if length($tail) > 16384;
         if ($mode ne 'mi2') {
             syswrite($editor, $chunk) // exit 0;
             next;
@@ -243,9 +247,34 @@ sub replies {
             $out .= $buffer;
             $buffer = '';
         }
-        syswrite($editor, $out) // exit 0 if $out ne '';
+        if ($out ne '' && !defined syswrite($editor, $out)) {
+            write_tail($tail);
+            exit 0;
+        }
     }
     syswrite($editor, $buffer) if $buffer ne '';
+    write_tail($tail);
+}
+
+# What qnx-mac shows of GDB's last output if GDB crashed, written whole (by a rename) to
+# $QNX_MAC_DEBUG_TAIL: GDB's own lines about a crash (an internal error, a fatal signal, an exception)
+# first, as GDB's further lines are the same advice every time, then its last 6 lines, each line cut to
+# 300 characters. GDB writes its crash message in pieces, so this is read from the whole of its last
+# 16 KB rather than line by line.
+sub write_tail {
+    my ($tail) = @_;
+    my $file = $ENV{QNX_MAC_DEBUG_TAIL} or return;
+    my @lines = grep { /\S/ } split /\r?\n/, $tail;
+    my @crash = grep { /internal-error|Fatal signal|terminate called/ } @lines;
+    splice(@crash, 4) if @crash > 4;
+    my @last = @lines > 6 ? @lines[-6 .. -1] : @lines;
+    my %shown;
+    open(my $out, '>', "$file.new") or return;
+    for my $line (@crash, @last) {
+        next if $shown{$line}++;
+        print $out substr($line, 0, 300), "\n";
+    }
+    close($out) and rename("$file.new", $file);
 }
 
 # The second step of the recovery, given GDB's -thread-info reply: resumes the program from a thread

@@ -25,8 +25,9 @@ runs QNX.
 | `container/` | The tools image (`Dockerfile`), the SDP install (`install-sdp.sh`) and the target-file copy (`sync-target.sh`) |
 | `libexec/qnx-mac/vm-run.pl` | Deploys into the persistent VM over SSH during `qnx-mac run` and prints the result |
 | `libexec/qnx-mac/debug-sources.pl` | Chooses what to mount in the GDB container for a program's sources: whole directories only in the project, never a dot-directory, `~/Library` or the home directory |
-| `libexec/qnx-mac/debug-input.pl` | Passes an editor's requests to GDB, interrupting it when it can't read them because the program is running, and GDB's replies back, with a pause reported as SIGINT, a thread group's repeated start dropped, and the program resumed after a lost thread or a late breakpoint trap |
+| `libexec/qnx-mac/debug-input.pl` | Passes an editor's requests to GDB, interrupting it when it can't read them because the program is running, and GDB's replies back, keeping GDB's last lines for a crash's message, with a pause reported as SIGINT, a thread group's repeated start dropped, and the program resumed after a lost thread or a late breakpoint trap |
 | `container/gdb-session.sh` | Runs GDB in the container for `qnx-mac debug`, after finding the host name that reaches the Mac |
+| `container/gdb-run.pl` | Runs GDB as its child under the container's init (never as PID 1, where a crash ends with 127 or hangs), and records the signal that ended it, for `qnx-mac debug`'s crash message |
 | `container/gdb-hint.py` | GDB's Python at GDB's own prompt: after the program was resumed and GDB gave the prompt back with no stop, a `qnx-mac:` line on which thread to select when a thread ended; after a late breakpoint trap, a line that says to continue |
 | `libexec/qnx-mac/cargo-runner` | The runner `qnx-mac cargo` gives cargo: runs each program with `qnx-mac run`, one boot at a time without a persistent VM, and records results for `--json` |
 | `libexec/qnx-mac/cargo-summary.pl` | Builds `qnx-mac cargo --json`'s result from cargo's messages and the runner's results |
@@ -193,9 +194,11 @@ bug gets a case in the matching test script. Check that the case fails without t
   owner is gone is stale. `vm_start_program` in `bin/qnx-mac` starts a program in the VM, for a
   later `qnx-mac debug`. Sourcing `bin/qnx-mac` defines its functions without running a command, which
   the tests use.
-- `qnx-mac debug` exits with GDB's status, or 126 if the session couldn't start. It must leave nothing
-  behind however it ends: the program and `pdebug` on QNX, the container and its ssh, while the
-  VM stays up. Under `--interpreter`, standard output belongs to the protocol: no progress on it.
+- `qnx-mac debug` exits with GDB's status, or 126 if the session couldn't start. A crash of GDB, which
+  `container/gdb-run.pl` records, gives 128 + the signal's number (134, 139) and a `qnx-mac: GDB crashed`
+  message on standard error: GDB runs under `docker run --init` with `TINI_KILL_PROCESS_GROUP=1`, never
+  as the container's PID 1. It must leave nothing behind however it ends: the program and `pdebug` on
+  QNX, the container and its ssh, while the VM stays up. Under `--interpreter`, standard output belongs to the protocol: no progress on it.
   `pdebug` gives the first client root on QNX, so its port is never opened on the Mac: GDB reaches it
   with `target qnx | ssh -W` from its own container, with the VM's key mounted read-only.
 - The MCP server's tool names, parameters and output fields are an interface, like `--json`: add

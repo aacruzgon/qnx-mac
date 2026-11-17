@@ -93,6 +93,8 @@ printf '__asm__(".pushsection .debug_gdb_scripts, \\"MS\\",@progbits,1\\n.byte 1
 #   output     print one protocol line to stdout, one to stderr, exit 0
 #   stdin      wait for end-of-file on stdin, exit 0
 #   hang       wait until docker kill is called for the container
+#   crash:<n>  crash as GDB does with signal n: an internal error on stdout, a fatal signal on stderr,
+#              "signal <n>" in QNX_MAC_DEBUG_STATUS_FILE (as gdb-run.pl writes it), exit 128 + n
 cat > "$tmp/bin/docker" <<'FAKE'
 #!/bin/bash
 echo "docker $*" >> "$FAKE_DIR/docker-calls"
@@ -127,10 +129,11 @@ if [[ "$*" == *"coreinfo -l"* ]]; then
   exit 0
 fi
 printf '%s\n' "$@" > "$FAKE_DIR/docker-run"
-name="" session=""
+name="" session="" status_file=""
 args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
   [[ "${args[$i]}" == --name ]] && name="${args[$((i + 1))]}"
+  [[ "${args[$i]}" == QNX_MAC_DEBUG_STATUS_FILE=* ]] && status_file="${args[$i]#*=}"
   [[ "${args[$i]}" == /opt/qnx-mac/gdb-session.sh ]] && session="${args[$((i + 1))]}"
 done
 [[ -z "$session" ]] || cp "$session" "$FAKE_DIR/session.gdb"
@@ -139,6 +142,11 @@ case "${FAKE_GDB:-exit:0}" in
   exit:*) exit "${FAKE_GDB#exit:}" ;;
   output) echo '=gdb-protocol-line'; echo 'a line on stderr' >&2; exit 0 ;;
   stdin) cat >/dev/null; exit 0 ;;
+  crash:*)
+    echo '&"../../gdb/infrun.c:6265: internal-error: finish_step_over: Assertion failed.\n"'
+    echo 'Fatal signal: Aborted' >&2
+    [[ -z "$status_file" ]] || echo "signal ${FAKE_GDB#crash:}" > "$status_file"
+    exit $((128 + ${FAKE_GDB#crash:})) ;;
   hang)
     trap '' TERM HUP
     while [[ ! -e "$FAKE_DIR/killed-$name" ]]; do sleep 0.1; done
@@ -320,6 +328,14 @@ check "a session: 0" 0 "$status"
 FAKE_GDB=exit:5 debug "$program" one "two words"
 check "the exit status is GDB's" 5 "$status"
 run_args="$tmp/docker-run"
+# GDB isn't the container's first process, whose crash would end with 127 or not at all: an init is,
+# and sends the container's signals to GDB's process group. GDB's own core isn't kept.
+contains "GDB runs under an init" "--init" "$run_args"
+contains "the init sends each signal to GDB's process group" "TINI_KILL_PROCESS_GROUP=1" "$run_args"
+contains "no core file of GDB itself" "core=0" "$run_args"
+contains "gdb-run.pl's status file is in a directory of the session's" "QNX_MAC_DEBUG_STATUS_FILE=$home/vm/persistent/debug." "$run_args"
+check "that directory is the one mount GDB may write to" "/gdb" \
+  "$(grep '^type=bind' "$run_args" | grep -v ',readonly$' | sed -n 's/.*\(\/gdb\)",.*/\1/p')"
 lacks "not a terminal: no docker -t" "-t" <(grep -x -- '-t' "$run_args")
 contains "the container's name" "--name" "$run_args"
 contains "never looks for the image online" "--pull" "$run_args"
@@ -356,6 +372,24 @@ contains "cleanup stops the program by its directory" "'$remote_dir'/*" "$tmp/ho
 contains "cleanup removes the directory" "rm -rf '$remote_dir'" "$tmp/hold-ended"
 check "cleanup happens once, in the shell on QNX" "" "$(grep -v 'read -r x' "$tmp/ssh-log" | grep -F "rm -rf '$remote_dir'" || true)"
 session_was_torn_down "a session"
+
+# A crash of GDB, which gdb-run.pl records in the session's status file: 128 + the signal, and a message
+# that says so, with GDB's last lines in MI. An exit status above 128 without the record is GDB's own.
+FAKE_GDB=crash:6 debug "$program"
+check "GDB crashed: 128 + its signal" 134 "$status"
+contains "GDB crashed: says so" "qnx-mac: GDB crashed (signal 6, SIGABRT): a fault in the SDP's GDB" "$tmp/err"
+lacks "GDB crashed, not MI: no lines from the protocol" "the last of what GDB wrote" "$tmp/err"
+session_was_torn_down "GDB crashed"
+FAKE_GDB=crash:11 debug --interpreter mi2 "$program"
+check "GDB crashed, MI: 128 + its signal" 139 "$status"
+contains "GDB crashed, MI: says so" "qnx-mac: GDB crashed (signal 11, SIGSEGV)" "$tmp/err"
+contains "GDB crashed, MI: GDB's last lines" 'qnx-mac:   &"../../gdb/infrun.c:6265: internal-error: finish_step_over' "$tmp/err"
+check "GDB crashed, MI: standard output is the protocol alone" \
+  '&"../../gdb/infrun.c:6265: internal-error: finish_step_over: Assertion failed.\n"' "$(cat "$tmp/out")"
+session_was_torn_down "GDB crashed, MI"
+FAKE_GDB=exit:134 debug --interpreter mi2 "$program"
+check "GDB's own exit status 134: passed on" 134 "$status"
+lacks "GDB's own exit status 134: not a crash" "crashed" "$tmp/err"
 
 # --env: the variables go to pdebug, whose environment the program inherits, quoted for QNX's shell, and
 # LD_LIBRARY_PATH's value after the session's directory.
@@ -802,10 +836,21 @@ FAKE
 cat > "$tmp/bin/ntoaarch64-gdb" <<'FAKE'
 #!/bin/bash
 printf '%s\n' "$@" > "$FAKE_DIR/gdb-args"
+ps -o command= -p "$PPID" > "$FAKE_DIR/gdb-parent"
 # The session file GDB is given first, as gdb-session.sh rewrote it.
 while [[ $# -gt 0 && "$1" != -x ]]; do shift; done
 cp "$2" "$FAKE_DIR/gdb-session"
 echo "FROM_SDP=${FROM_SDP:-}"
+# FAKE_GDB_END: how GDB ends. abort: as GDB's crash handler does, by raising SIGABRT; exit:<n>; wait-int:
+# until a SIGINT comes, which GDB handles, then exit 0.
+case "${FAKE_GDB_END:-}" in
+  abort) kill -ABRT $$ ;;
+  exit:*) exit "${FAKE_GDB_END#exit:}" ;;
+  wait-int)
+    trap 'echo got-int > "$FAKE_DIR/gdb-int"; exit 0' INT
+    echo $$ > "$FAKE_DIR/gdb-pid"
+    while :; do sleep 0.1; done ;;
+esac
 FAKE
 chmod +x "$tmp/bin/timeout" "$tmp/bin/ntoaarch64-gdb"
 mkdir -p "$tmp/s"
@@ -844,6 +889,34 @@ check "no host reachable: nothing on stdout" "" "$(cat "$tmp/out")"
 container_script none QNX_MAC_DEBUG_GUEST_PORT=
 check "a core file: no connection, so no host is needed" "FROM_SDP=1" "$(cat "$tmp/out")"
 check "a core file: the session file as it is" "target qnx @TARGET@" "$(cat "$tmp/gdb-session")"
+# GDB runs as gdb-run.pl's child, never exec'd as the container's first process: a crash is 128 + its
+# signal and is recorded in the status file; an exit is GDB's status, recorded nowhere.
+container_script host.docker.internal
+contains "GDB is gdb-run.pl's child" "gdb-run.pl" "$tmp/gdb-parent"
+rm -f "$tmp/gdb-status"
+container_script host.docker.internal FAKE_GDB_END=abort QNX_MAC_DEBUG_STATUS_FILE="$tmp/gdb-status"
+check "GDB ended by SIGABRT: 134" 134 "$?"
+check "GDB ended by SIGABRT: recorded" "signal 6" "$(cat "$tmp/gdb-status" 2>/dev/null)"
+rm -f "$tmp/gdb-status"
+container_script host.docker.internal FAKE_GDB_END=exit:134 QNX_MAC_DEBUG_STATUS_FILE="$tmp/gdb-status"
+check "GDB's own exit status 134: passed on" 134 "$?"
+check "GDB's own exit status 134: nothing recorded" no "$([[ -e "$tmp/gdb-status" ]] && echo yes || echo no)"
+container_script host.docker.internal FAKE_GDB_END=exit:3
+check "GDB's own exit status, no status file given" 3 "$?"
+# A SIGINT for the session, sent to the process group as the container's init sends it, reaches GDB,
+# which handles it; gdb-run.pl waits on and passes GDB's status through.
+rm -f "$tmp/gdb-int" "$tmp/gdb-pid"
+env HOME="$gdb_home" FAKE_GDB_END=wait-int QNX_MAC_DEBUG_GUEST_PORT= \
+  perl -e 'setpgrp(0, 0); exec @ARGV' /bin/bash "$session_script" "$tmp/s/s.gdb" >/dev/null 2>&1 &
+group=$!
+for _ in $(seq 1 100); do [[ -s "$tmp/gdb-pid" ]] && break; sleep 0.05; done
+kill -INT -- "-$group"
+# GDB that never gets it would wait for ever: five seconds, then the group is killed.
+for _ in $(seq 1 50); do [[ -s "$tmp/gdb-int" ]] && break; sleep 0.1; done
+[[ -s "$tmp/gdb-int" ]] || kill -KILL -- "-$group" 2>/dev/null
+wait "$group"
+check "a SIGINT to the group: gdb-run.pl stays and passes GDB's status on" 0 "$?"
+check "a SIGINT to the group: GDB gets it" got-int "$(cat "$tmp/gdb-int" 2>/dev/null)"
 
 # ------------------------------------------------------------------------ the hint at GDB's prompt
 # gdb-hint.py runs in GDB's Python; here a fake gdb module stands in for GDB. Each step of a scenario
@@ -1215,6 +1288,7 @@ exec 5>&- 6>&-
 wait "$pump"
 check "MI: SIGUSR1 signals GDB" 2 "$(grep -c '^signal INT c8' "$tmp/docker-signals")"
 check "MI: and the stop after it says SIGINT" "$stop_int" "$(cat "$tmp/out")"
+
 
 # ------------------------------------------------------------------------------------- the editor wrapper
 wrapper="$root/bin/qnx-gdb"

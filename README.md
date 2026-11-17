@@ -79,7 +79,7 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac vm forward add\|list\|rm` | Opens a port on the Mac's `127.0.0.1` that leads to a TCP port on QNX in the persistent VM, so that a browser or `curl` on the Mac reaches a QNX program's HTTP or WebSocket server; kept across `vm stop` and `vm start` until removed. See [Reaching a QNX program from the Mac](#reaching-a-qnx-program-from-the-mac). |
 | `qnx-mac vm serial list\|attach\|detach\|reset\|replay\|step` | Bridges a serial device plugged into the Mac (`/dev/cu.*`) to a serial port in the persistent VM (`/dev/ser2` to `/dev/ser8`), records its traffic, reboots an ESP32-style board, and plays recordings back into a port, in real time, faster or a step at a time. See [Serial devices](#serial-devices). |
 | `qnx-mac serial record\|info` | Records what serial devices send, without the VM, as pcapng, and says what a recording holds. See [Recording and replay](#recording-and-replay). |
-| `qnx-mac debug [options] <program> [args...]` | Debugs a program running on QNX in the persistent VM with the SDP's GDB, stopped at `main`; `--file` and `--env` as for `run`; also `--attach <pid>`, `--core <file>` (refusing a program whose build ID isn't the one that crashed, unless `--force`) and `--interpreter mi2\|dap` for editors. Exits with GDB's status, or 126 if the session couldn't start, which includes arguments GDB can't pass as given. See [Debugging](#debugging). |
+| `qnx-mac debug [options] <program> [args...]` | Debugs a program running on QNX in the persistent VM with the SDP's GDB, stopped at `main`; `--file` and `--env` as for `run`; also `--attach <pid>`, `--core <file>` (refusing a program whose build ID isn't the one that crashed, unless `--force`) and `--interpreter mi2\|dap` for editors. Exits with GDB's status, 128 + the signal's number if GDB crashed ([When GDB crashes](#when-gdb-crashes)), or 126 if the session couldn't start, which includes arguments GDB can't pass as given. See [Debugging](#debugging). |
 | `qnx-mac core list\|show\|debug\|pull\|rm\|export` | The core files that crashes left, kept on the Mac with the binary that crashed: where every thread was, GDB at the crash, and the store's upkeep. See [Crashes and core files](#crashes-and-core-files). |
 | `qnx-mac trace [options] <program> [args...]` | Runs the program in the persistent VM while QNX records kernel events, and writes a trace for [ui.perfetto.dev](https://ui.perfetto.dev): thread states and priorities, messages, pulses, interrupts, kernel calls and the program's own events. `--seconds <s>` alone traces the whole system; `--json` adds a summary for coding agents. See [Tracing](#tracing). |
 | `qnx-mac log [options]` | Shows QNX's system log (slog2) from the persistent VM: what drivers, resource managers, system services and programs that call `slog2f()` or `syslog()` wrote, filtered by `--program`, `--buffer-set`, `--pid` and `--severity`, the last `--lines` (default 100), with control characters escaped. `--follow` prints new entries until Ctrl-C, `--wait <s>` waits a bounded time for them, and `--json` prints one result. See [The system log](#the-system-log). |
@@ -426,7 +426,8 @@ terminal closes or qnx-mac is killed outright; the VM stays up. If qnx-mac's who
 killed at once, QNX is still cleaned up, and the next session removes what is left on the Mac. A
 session cut short by `qnx-mac vm stop` or a QEMU crash leaves its directory in `/tmp` on QNX, which
 is on the VM's persistent disk, until the next `qnx-mac vm start`. `qnx-mac debug` exits with GDB's
-status, or 126 if it couldn't start the session.
+status, 128 + the signal's number if GDB crashed ([below](#when-gdb-crashes)), or 126 if it couldn't
+start the session.
 
 From a script, feed GDB its commands on standard input. While the program runs, GDB reads no input,
 the end of input included, as plain GDB does; a program that never reaches a breakpoint keeps the
@@ -519,6 +520,32 @@ together, in about half.
 The same race can end a step early, and that is GDB's normal behaviour on every target: while one
 thread steps (`next`, `finish`), the others run, and if one of them reaches a breakpoint first, the
 step ends with a stop at that breakpoint, in that thread.
+
+#### When GDB crashes
+
+The SDP's GDB (14.2) crashes now and then in a program with several threads; the fault is in GDB,
+which qnx-mac can't change. While one thread steps (`next`) and another reaches a breakpoint, GDB can
+fail one of its own checks, `internal-error: finish_step_over: Assertion
+'ecs->event_thread->control.trap_expected' failed` (or `resume_1: Assertion ...`), and then end with
+`Fatal signal: Segmentation fault`. GDB writes the message to its output, which with
+`--interpreter mi2` an editor shows in its debug console. In testing (`tests/debug-stress.sh`:
+sessions that stop at a breakpoint in a worker thread of `tests/debug/threads.cpp` and step once, two
+at a time on a busy Mac) it happened in 4 of 200 sessions, and each `resume_1` failure also crashed
+or hung the session running beside it. No GDB setting avoids it on this target: GDB's `qnx` target
+refuses `set scheduler-locking step` and non-stop mode, and doesn't use displaced stepping.
+
+When GDB crashes, `qnx-mac debug` ends the session as usual, leaving nothing behind, exits with 128 +
+the signal's number (134 for `SIGABRT`, 139 for `SIGSEGV`), as a shell reports a process that a signal
+ended, and says so on standard error, with the last lines GDB wrote when it spoke MI:
+
+```text
+qnx-mac: GDB crashed (signal 11, SIGSEGV): a fault in the SDP's GDB, not in the program or qnx-mac. The session has ended; start it again.
+qnx-mac: the last of what GDB wrote:
+qnx-mac:   &".../gdb/infrun.c:6265: internal-error: finish_step_over: Assertion `ecs->event_thread->control.trap_expected' failed.\n"
+```
+
+Start the session again. GDB runs under the container's init, not as its first process: a first
+process that crashes ends with 127, which looked like a missing command, or doesn't end at all.
 
 ### Debugging from an editor
 

@@ -172,6 +172,25 @@ nothing_left "--env"
 check "qnx-mac debug exits with GDB's status" 7 "$?"
 nothing_left "status"
 
+# A crash of GDB, raised here from GDB's own shell (whose parent is GDB). GDB isn't the container's
+# first process, so the crash ends it with 128 + the signal, as a shell reports it (not 127, which
+# PID 1 gets from abort(), or never, after a SIGSEGV it raises itself), and qnx-mac says so.
+# shellcheck disable=SC2016  # expanded by GDB's shell
+"$qnx_mac" debug "$threads" <<<'shell kill -ABRT $PPID' >"$out/gdb-crash.out" 2>"$out/gdb-crash.err"
+check "GDB crashed: 128 + SIGABRT" 134 "$?"
+contains "GDB crashed: says so" "qnx-mac: GDB crashed (signal 6, SIGABRT)" "$out/gdb-crash.err"
+nothing_left "GDB crashed"
+# With MI: a SIGSEGV, with GDB's last lines. The time limit is for a GDB that is the first process.
+# shellcheck disable=SC2016  # expanded by GDB's shell
+printf '%s\n' '-interpreter-exec console "shell kill -SEGV $PPID"' |
+  perl -e 'alarm 120; exec @ARGV' "$qnx_mac" debug --interpreter mi2 "$threads" >"$out/gdb-crash-mi.out" 2>"$out/gdb-crash-mi.err"
+check "GDB crashed, MI: 128 + SIGSEGV" 139 "$?"
+contains "GDB crashed, MI: says so" "qnx-mac: GDB crashed (signal 11, SIGSEGV)" "$out/gdb-crash-mi.err"
+contains "GDB crashed, MI: with GDB's last lines" "qnx-mac: the last of what GDB wrote:" "$out/gdb-crash-mi.err"
+check "GDB crashed, MI: standard output is the protocol alone" "" \
+  "$(grep -vE '^[0-9]*[*=+~@&^]|^\(gdb\) ?$' "$out/gdb-crash-mi.out" || true)"
+nothing_left "GDB crashed, MI"
+
 # ---------------------------------------------------------------- shared library installed with --file
 cat > "$out/shared.gdb" <<'GDB'
 break libtwice
