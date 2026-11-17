@@ -121,12 +121,18 @@ static int listed(const char *file) {
 
 static int packet(slog2_packet_info_t *info, void *data, void *param) {
   (void)param;
+  /* What this does here (a process's name looked up in /proc, where an exited process has none)
+   * leaves errno as the library had it, so that a failure of the library's is told with its own. */
+  int saved = errno;
   char file[sizeof info->file_name + 1], buffer[sizeof info->buffer_name + 1];
   memcpy(file, info->file_name, sizeof info->file_name);
   file[sizeof info->file_name] = '\0';
   memcpy(buffer, info->buffer_name, sizeof info->buffer_name);
   buffer[sizeof info->buffer_name] = '\0';
-  if (files && !listed(file)) return 0;
+  if (files && !listed(file)) {
+    errno = saved;
+    return 0;
+  }
   char *at = line + sprintf(line, "%llu %u %u %u %u %u %u %d ", (unsigned long long)info->timestamp,
                             (unsigned)info->flags, (unsigned)info->owner_pid, (unsigned)info->thread_id,
                             (unsigned)info->sequence_number, (unsigned)info->code, (unsigned)info->severity,
@@ -143,7 +149,9 @@ static int packet(slog2_packet_info_t *info, void *data, void *param) {
   fwrite(line, 1, (size_t)(at - line), stdout);
   if (live) fflush(stdout);
   /* Standard output gone: stop. */
-  return ferror(stdout) ? 1 : 0;
+  int gone = ferror(stdout);
+  errno = saved;
+  return gone ? 1 : 0;
 }
 
 int main(int argc, char **argv) {

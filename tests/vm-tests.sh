@@ -453,6 +453,16 @@ check "run --log, interrupted: 143, the log says why it's missing" "143 the run 
 check "run --log, interrupted: nothing left in QNX's /tmp" "" \
   "$(listing="$("$qnx_mac" vm shell -- /proc/boot/ls -a /tmp 2>&1)"; grep -e qnx-mac- <<< "$listing" || true)"
 
+# qnx-mac's reader itself, run as a program, with a stand-in for libslog2parse's slog2_parse_all
+# preloaded (tests/log-shim.c), for what slogger2 can't be made to do.
+# shellcheck disable=SC2016  # expanded by the inner shell
+reader="$(/bin/bash -c 'source "$1" && slog_reader && echo "$SLOG_READER"' _ "$qnx_mac")"
+"$root/bin/qnx-clang" -std=gnu17 -O2 -Wall -Wextra -shared -fPIC "$root/tests/log-shim.c" -o "$out/log-shim.so" || exit 1
+"$qnx_mac" run --no-core --env LOG_SHIM=fail --env LD_PRELOAD=./log-shim.so --file "$out/log-shim.so" "$reader" \
+  >/dev/null 2>"$out/vm-tests-log.err"
+check "the reader: the library's failure, not the name lookup's ENOENT" \
+  "1 qnx-mac-slog: can't read the system log: slog2_parse_all failed" "$? $(head -1 "$out/vm-tests-log.err")"
+
 # slogger2 restarting under a follow (stopped, then started again as the image starts it): the follow
 # ends with 1 and says so, and leaves nothing on QNX. The new slogger2 has the log from then on.
 slogger2_args="$("$qnx_mac" vm shell -- /bin/sh -c "pidin -p slogger2 -F '%A'" 2>/dev/null | tail -1 | sed 's/ *$//')"

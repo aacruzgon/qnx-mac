@@ -125,7 +125,7 @@ packet, and its message exactly as stored, newlines, empty lines and a final new
 `<process>` is the base name of `/proc/<pid>/exefile` when the process runs as the packet is read
 (cached by pid; in live mode for a second), so that no name lookups go over SSH. `-b` passes a list
 of set names to the library, `-F` keeps only the packets of the given set files, `-w` is the live
-mode. It exits 1 with the reason on standard error when the library fails. [tested: on the whole VM
+mode. It exits 1 with the reason on standard error when the library fails: the library's own `errno`, which the lookups in `/proc` leave as it was (an exited process's name, not found, would otherwise blame the failure on `ENOENT`) [tested: with `tests/log-shim.c`, a stand-in for the library preloaded into the reader]. [tested: on the whole VM
 log, `tests/log-compare.pl` finds its entries identical, line for line, to `slog2info -n`'s; it
 reads 1,100 entries in 0.04 s, as `slog2info` does.]
 
