@@ -477,6 +477,36 @@ reader="$(/bin/bash -c 'source "$1" && slog_reader && echo "$SLOG_READER"' _ "$q
   >/dev/null 2>"$out/vm-tests-log.err"
 check "the reader: the library's failure, not the name lookup's ENOENT" \
   "1 qnx-mac-slog: can't read the system log: slog2_parse_all failed" "$? $(head -1 "$out/vm-tests-log.err")"
+# The reader's own filters, whose raw lines are checked here: run --log's Perl filters the same way,
+# and would hide a reader that didn't. Of the shim's five packets, -N leaves out the set listed before
+# (an empty name isn't one of them), -P the process running before, -e the packet that isn't an entry.
+printf '%s\n' 7368696d2e31 zz 7368696d2e3 > "$out/shim.before"
+printf '%s\n' 2147483643 self > "$out/shim.pids"
+shim_run=(--no-core --env LOG_SHIM=filters --env LD_PRELOAD=./log-shim.so --file "$out/log-shim.so"
+  --file "$out/shim.before" --file "$out/shim.pids" "$reader")
+"$qnx_mac" run "${shim_run[@]}" >"$out/vm-tests-reader.raw" 2>"$out/vm-tests-log.err"
+check "the reader, unfiltered: the shim's five packets" \
+  "0 2147483641:0:- 2147483642:0:7368696d2e31 2147483643:0:7368696d2e33 2147483645:2:7368696d2e35 2147483644:1:7368696d2e34" \
+  "$? $(awk '{ printf " %s:%s:%s", $3, $8, $9 }' "$out/vm-tests-reader.raw" | cut -c2-)"
+"$qnx_mac" run "${shim_run[@]}" -e -N shim.before -P shim.pids >"$out/vm-tests-reader.raw" 2>"$out/vm-tests-log.err"
+check "the reader: -e -N -P leave out what they name, and keep the empty set name" \
+  "0 2147483641:0:- 2147483644:1:7368696d2e34" "$? $(awk '{ printf " %s:%s:%s", $3, $8, $9 }' "$out/vm-tests-reader.raw" | cut -c2-)"
+check "the reader: each line whole" 2 "$(grep -c -E '^[0-9]+( [0-9]+){7}( (-|([0-9a-f]{2})+)){4}$' "$out/vm-tests-reader.raw")"
+# The same filters on the real log: a listing (-l) and the processes, then a run of the probe, whose
+# entries alone the reader prints, whatever older runs left in the log.
+"$qnx_mac" run --no-core "$reader" -l >"$out/vm-tests-reader.before" 2>"$out/vm-tests-log.err"
+"$qnx_mac" vm shell -- /proc/boot/ls /proc >"$out/vm-tests-reader.pids" 2>&1
+"$qnx_mac" run --json --no-core --log "$log_probe" --no-child "V$$n" >"$log_json" 2>/dev/null
+# shellcheck disable=SC2016
+filter_probe="$(log_query '$e[0]{pid} . " " . scalar(@e)')"
+"$qnx_mac" run --no-core --file "$out/vm-tests-reader.before" --file "$out/vm-tests-reader.pids" "$reader" \
+  -e -N vm-tests-reader.before -P vm-tests-reader.pids >"$out/vm-tests-reader.raw" 2>"$out/vm-tests-log.err"
+check "the reader, real log: -e -N -P give the probe's entries alone" "0 $filter_probe 0" \
+  "$? $(perl -e 'my ($n, $other, $pid) = (0, 0); while (<STDIN>) { chomp; my @f = split / /, $_, -1;
+    if (@f == 12 && $f[7] < 2) { $pid //= $f[2]; $f[2] == $pid ? $n++ : $other++ } else { $other++ } }
+    print +($pid // "none"), " $n $other"' < "$out/vm-tests-reader.raw")"
+check "the reader, real log: an older run's sets were in the listing" yes \
+  "$([[ "$(wc -l < "$out/vm-tests-reader.before")" -gt 10 ]] && echo yes || echo no)"
 
 # slogger2 restarting under a follow (stopped, then started again as the image starts it): the follow
 # ends with 1 and says so, and leaves nothing on QNX. The new slogger2 has the log from then on.

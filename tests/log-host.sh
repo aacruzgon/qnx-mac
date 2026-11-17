@@ -52,6 +52,7 @@ query() {
 # A packet as the reader prints it, from its fields: the time in ms, then pid, tid, code, severity,
 # type, file, buffer, process ("" when unknown) and message (a text message gets its NUL byte).
 # Usage: packet <ms> <pid> <tid> <code> <severity> <type> <file> <buffer> <process> <message>
+hex_name() { perl -e 'print unpack("H*", $ARGV[0])' "$1"; }
 packet() {
   perl -e 'my ($ms, $pid, $tid, $code, $sev, $type, @s) = @ARGV; $s[3] .= "\0" if $type == 0;
     printf "%s000000 0 %d %d 0 %d %d %d %s\n", $ms, $pid, $tid, $code, $sev, $type, join(" ", map { $_ eq "" ? "-" : unpack("H*", $_) } @s)' "$@"
@@ -612,19 +613,23 @@ follower=""
 # ---------------------------------------------------------------------------------------- run --log
 
 # A capture as run --log's script writes it: the program (4000), a child that exited (4001), a child
-# still in the program's group (4002), a daemon it started, in a session of its own (4003), a set
-# that was there before (4004), and a process that was running before the run with a new set (4005).
+# still in the program's group (4002), a daemon it started, in a session of its own (4003), sets
+# that were there before, of processes that have exited since (4004, and 4006, whose name holds a
+# newline), and a process that was running before the run with a new set (4005). The listing holds
+# the names in hexadecimal, as the reader's -l writes them, and the reader's lines hold the sets
+# listed before as a reader that didn't filter would: run --log's own filter leaves them out.
 {
   packet 1794774477974 4000 1 100 2 0 prog.4000 main '' 'the program'
   packet 1794774477975 4001 1 7 3 0 prog_child.4001 main '' 'an exited child'
   packet 1794774477976 4002 1 0 5 0 grandchild.4002 main grandchild 'in the group'
   packet 1794774477977 4003 1 0 5 0 daemon.4003 main daemon 'a daemon'
-  packet 1794774477978 4004 1 0 5 0 other.4004 main other 'from before'
+  packet 1794774477978 4004 1 0 5 0 other.4004 main '' 'from before'
+  packet 1794774477978 4006 1 0 5 0 $'old\nset.4006' main '' 'from before too'
   packet 1794774477979 4005 1 0 5 0 iosock.4005..0 main io-sock 'running before the run'
 } > "$tmp/capture-entries"
 {
-  printf '%s\n' 'T before' console.16387 other.4004 'T pids' 1 16387 4004 4005 self 'T after' console.16387 other.4004 \
-    prog.4000 prog_child.4001 grandchild.4002 daemon.4003 iosock.4005..0
+  printf '%s\n' 'T before' "$(hex_name console.16387)" "$(hex_name other.4004)" "$(hex_name $'old\nset.4006')" \
+    'T pids' 1 16387 4005 self 'T after' console.16387 other.4004 prog.4000 prog_child.4001 grandchild.4002 daemon.4003 iosock.4005..0
   echo "T entries $(wc -l < "$tmp/capture-entries" | tr -d ' ') $(wc -c < "$tmp/capture-entries" | tr -d ' ')"
   cat "$tmp/capture-entries"
   printf '\n%s\n' 'T stderr' 'T end 0'

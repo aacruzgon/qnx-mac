@@ -5,8 +5,12 @@
  * LOG_SHIM=fail   one packet of a process that doesn't exist, whose name the reader looks for in
  *                 /proc (and fails to find, which sets errno), then a failure that leaves errno as
  *                 it was: the reader must not blame the library's failure on the lookup's ENOENT.
- * LOG_SHIM=empty  a packet with an empty file name, then one of the file "shim.1": -N must compare
- *                 the empty name like any other.
+ * LOG_SHIM=filters
+ *                 five packets, of processes that don't exist, for the reader's -N, -P and -e: an
+ *                 entry of a set with an empty file name (pid 2147483641; -N must compare the empty
+ *                 name like any other), one of "shim.1" (2147483642), one of "shim.3" (2147483643),
+ *                 a type 2 packet of "shim.5" (2147483645) and a binary entry of "shim.4"
+ *                 (2147483644).
  * Built with qnx-clang -shared. */
 #include <errno.h>
 #include <slog2_parse.h>
@@ -29,11 +33,21 @@ int slog2_parse_all(_Uint32t flags, char *directory, char *match_list, slog2_pac
   memset(info->buffer_name, 0, sizeof info->buffer_name);
   strcpy(info->buffer_name, "main");
   memset(info->file_name, 0, sizeof info->file_name);
-  if (mode && strcmp(mode, "empty") == 0) {
-    info->owner_pid = 1;
-    if (callback(info, text, param) != 0) return -1;
-    strcpy(info->file_name, "shim.1");
-    return callback(info, text, param) != 0 ? -1 : 0;
+  if (mode && strcmp(mode, "filters") == 0) {
+    static const struct {
+      const char *file;
+      _Uint32t pid;
+      int type;
+    } packets[] = {{"", 2147483641, 0}, {"shim.1", 2147483642, 0}, {"shim.3", 2147483643, 0},
+                   {"shim.5", 2147483645, 2}, {"shim.4", 2147483644, 1}};
+    for (size_t i = 0; i < sizeof packets / sizeof packets[0]; i++) {
+      memset(info->file_name, 0, sizeof info->file_name);
+      strcpy(info->file_name, packets[i].file);
+      info->owner_pid = packets[i].pid;
+      info->data_type = packets[i].type;
+      if (callback(info, text, param) != 0) return -1;
+    }
+    return 0;
   }
   /* A process id that no process has. */
   info->owner_pid = 2147483646;
