@@ -31,16 +31,20 @@
  * qnx-clang and copies it into QNX: into the persistent VM once, and into a one-shot run's image. See
  * docs/design/log.md.
  *
- * Usage: qnx-mac-slog [-w] [-b <set>[,<set>...]] [-N <listing>]
+ * Usage: qnx-mac-slog [-w] [-b <set>[,<set>...]] [-N <listing>] [-P <pids>] [-e]
  *        qnx-mac-slog -l
  *   -w  live: the whole log, then each packet as it is written, until killed
  *   -b  only the buffer sets with these names
  *   -N  only the packets of buffer set files that aren't in <listing>, a file that -l wrote earlier
+ *   -P  leave out the packets of the processes in <pids>, a file with a process id on each line
+ *       (other lines, such as the rest of what `ls /proc` lists, are ignored)
+ *   -e  entries only: leave out the packets of types 2 and 3
  *   -l  list the buffer set files in /dev/shmem/slogger2, one per line, each name in hexadecimal
- * run --log runs -l before the program starts, and -N once it has ended: the packets of the buffer
- * sets that appeared meanwhile. Files are compared by their whole names, whatever bytes those hold:
- * slogger2 keeps a newline or a tab in a set's name, and a name may end in a dot or hold "..2", so
- * no shell could split the listing or cut the names exactly.
+ * run --log runs -l before the program starts, and -N, -P and -e once it has ended: the packets of
+ * the buffer sets that appeared meanwhile, of processes that weren't running when it started, and
+ * nothing else, so that what it may bring back is used by those alone. Files are compared by their
+ * whole names, whatever bytes those hold: slogger2 keeps a newline or a tab in a set's name, and a
+ * name may end in a dot or hold "..2", so no shell could split the listing or cut the names exactly.
  * Exit status: 0, 1 when the log couldn't be read (the reason on standard error), 2 for a usage
  * error. */
 #include <dirent.h>
@@ -55,10 +59,10 @@
 
 #define SLOG2_DIR "/dev/shmem/slogger2"
 
-static int live;
+static int live, entries_only;
 
 static void usage(void) {
-  fputs("usage: qnx-mac-slog [-w] [-b <set>[,<set>...]] [-N <listing>]\n"
+  fputs("usage: qnx-mac-slog [-w] [-b <set>[,<set>...]] [-N <listing>] [-P <pids>] [-e]\n"
         "       qnx-mac-slog -l\n",
         stderr);
   exit(2);
@@ -143,9 +147,11 @@ static void read_lines(const char *path, struct list *list) {
 }
 
 /* -N: the files listed before, their names decoded from hexadecimal; a line that isn't a name in
- * hexadecimal is ignored. */
+ * hexadecimal is ignored. -P: the processes running before. */
 static struct list before;
 static int have_before;
+static unsigned *running;
+static size_t running_count;
 
 static void read_before(const char *path) {
   struct list lines = {0};
@@ -167,9 +173,32 @@ static void read_before(const char *path) {
   have_before = 1;
 }
 
+static void read_running(const char *path) {
+  struct list lines = {0};
+  read_lines(path, &lines);
+  running = calloc(lines.count + 1, sizeof *running);
+  if (!running) {
+    fputs("qnx-mac-slog: out of memory\n", stderr);
+    exit(1);
+  }
+  for (size_t i = 0; i < lines.count; i++) {
+    const char *text = lines.items[i];
+    if (*text == '\0' || strspn(text, "0123456789") != strlen(text) || strlen(text) > 10) continue;
+    unsigned long pid = strtoul(text, NULL, 10);
+    if (pid > 0 && pid <= 0xffffffffUL) running[running_count++] = (unsigned)pid;
+  }
+}
+
 static int listed_before(const char *file) {
   for (size_t i = 0; i < before.count; i++) {
     if (strcmp(before.items[i], file) == 0) return 1;
+  }
+  return 0;
+}
+
+static int was_running(unsigned pid) {
+  for (size_t i = 0; i < running_count; i++) {
+    if (running[i] == pid) return 1;
   }
   return 0;
 }
@@ -222,7 +251,7 @@ static int packet(slog2_packet_info_t *info, void *data, void *param) {
   file[sizeof info->file_name] = '\0';
   memcpy(buffer, info->buffer_name, sizeof info->buffer_name);
   buffer[sizeof info->buffer_name] = '\0';
-  if (have_before && listed_before(file)) {
+  if ((entries_only && info->data_type >= 2) || (have_before && listed_before(file)) || was_running(info->owner_pid)) {
     errno = saved;
     return 0;
   }
@@ -250,16 +279,18 @@ static int packet(slog2_packet_info_t *info, void *data, void *param) {
 int main(int argc, char **argv) {
   char *sets = NULL;
   int option, list = 0;
-  while ((option = getopt(argc, argv, "wb:N:l")) != -1) {
+  while ((option = getopt(argc, argv, "wb:N:P:el")) != -1) {
     switch (option) {
       case 'w': live = 1; break;
       case 'b': sets = optarg; break;
       case 'N': read_before(optarg); break;
+      case 'P': read_running(optarg); break;
+      case 'e': entries_only = 1; break;
       case 'l': list = 1; break;
       default: usage();
     }
   }
-  if (optind != argc || (list && (live || sets || have_before))) usage();
+  if (optind != argc || (list && (live || sets || have_before || running || entries_only))) usage();
   static char buffer[65536];
   setvbuf(stdout, buffer, _IOFBF, sizeof buffer);
   if (list) return list_files();

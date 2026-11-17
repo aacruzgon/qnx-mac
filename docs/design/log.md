@@ -278,7 +278,12 @@ capture holds its line and byte counts and its first 1 MB or 16 MB; the Mac keep
 in that part, drops a last line the cut left incomplete, and counts the rest in `size_omitted`
 [tested: `log-probe --flood 6000`, 2.8 MB of text, gives 2,182 entries and `size_omitted` 3,818 in a
 one-shot run, all 6,000 in the persistent VM]. Before, the cut also took the capture's end marker, so
-a run over 1 MB came back with no entries and the wrong reason.
+a run over 1 MB came back with no entries and the wrong reason. The reader prints only the run's
+entries (`-P` leaves out the processes that were running before, `-e` the markers of sets coming
+online or of lost synchronisation), so nothing the run would drop uses up the limit, and
+`size_omitted` counts entries of the run's alone [tested in `log-host.sh`: 30 entries of a process
+that ran before and 10 markers ahead of a program's 3 entries; before, they filled the limit, and
+the run came back with none of the program's and `size_omitted` 42].
 
 ## JSON
 

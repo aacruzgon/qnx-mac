@@ -60,7 +60,8 @@ packet() {
 # The fakes. ssh runs the remote command with bash, as QNX's shell would; FAKE_SSH=refuse fails as
 # ssh does when nothing answers. The reader, installed in $tmp/data/slog/KEY as bin/qnx-mac would
 # have it, prints the fixture: only the sets of -b, and with -N <listing> only the packets of files
-# in $FAKE_DIR/shmem/slogger2 that aren't in the listing, with FAKE_NAMES ("pid=name ...") as the
+# in $FAKE_DIR/shmem/slogger2 that aren't in the listing (-P: nor of the processes in a file of
+# pids; -e: no packets of types 2 and 3), with FAKE_NAMES ("pid=name ...") as the
 # names of processes it would find running; with -w it then prints each line added to $FAKE_DIR/live
 # until killed, writing its pid to $FAKE_DIR/reader-w.pid. -l lists $FAKE_DIR/shmem/slogger2, each
 # name in hexadecimal. FAKE_READER=fail fails as the reader does, with its reason on standard error.
@@ -120,12 +121,17 @@ $| = 1;
 my $dir = $ENV{FAKE_DIR};
 if (open(my $log, '>>', "$dir/reader-args")) { print $log "@ARGV\n"; close $log }
 if (($ENV{FAKE_READER} // '') eq 'fail') { print STDERR "qnx-mac-slog: can't read the system log: No such file or directory\n"; exit 1 }
-my ($wait, %sets, $listing, %before) = (0);
+my ($wait, %sets, $listing, %before, %running, $entries_only) = (0);
 my $shmem = "$dir/shmem/slogger2";
 while (@ARGV) {
     my $a = shift @ARGV;
     $wait = 1 if $a eq '-w';
     if ($a eq '-b') { $sets{$_} = 1 for split /,/, shift @ARGV }
+    $entries_only = 1 if $a eq '-e';
+    if ($a eq '-P') {
+        open(my $l, '<', shift @ARGV) or die "qnx-mac-slog: can't read the pids\n";
+        while (<$l>) { chomp; $running{$_} = 1 if /\A\d+\z/ }
+    }
     if ($a eq '-N') {
         $listing = shift @ARGV;
         open(my $l, '<', $listing) or die "qnx-mac-slog: can't read $listing\n";
@@ -145,6 +151,7 @@ my $show = sub {
     (my $set = $file) =~ s/\.$f[2](?:\.\.\d+)?\z//;
     return if %sets && !$sets{$set};
     return if defined $listing && ($before{$file} || !-e "$shmem/$file");
+    return if $running{ $f[2] } || ($entries_only && $f[7] >= 2);
     $f[10] = unpack('H*', $names{ $f[2] }) if exists $names{ $f[2] };
     print join(' ', @f);
 };
@@ -671,7 +678,8 @@ touch "$tmp/shmem/slogger2/logprobe.2850833" "$tmp/shmem/slogger2/logprobe_child
   "$tmp/shmem/slogger2/logprobe.2850833..0" "$tmp/shmem/slogger2/a.5.2850833"
 : > "$tmp/reader-args"
 /bin/bash -c "$capture_after"
-check "capture: the reader asked for the files that weren't listed before" "-N $tmp/run.slog.before" "$(cat "$tmp/reader-args")"
+check "capture: the reader asked for the files that weren't listed before, not the running processes'" \
+  "-e -N $tmp/run.slog.before -P $tmp/run.slog.pids" "$(cat "$tmp/reader-args")"
 check "capture: the program's entries, not an older set's of the same name" "16 null" \
   "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'local $/; open(my $f, "<", shift) or die; my $l = Slog::run_log(<$f>, "T", 2850833, "log-probe");
     print scalar(@{$l->{entries}}), " ", $l->{error} // "null"' "$tmp/run.slog")"
@@ -693,6 +701,29 @@ check "capture: cut at its limit, whole entries kept and the rest counted" "yes 
     my $n = @{$l->{entries}}; print $n > 0 && $l->{size_omitted} > 0 && $n + $l->{size_omitted} == 16 ? "yes" : "no: $n + $l->{size_omitted}",
     " ", (grep { $_->{code} == 203 && length $_->{message} < 501 } @{$l->{entries}}) ? "partial" : "no partial"' "$tmp/run.slog")"
 check "capture: cut, its working files removed" "run.slog" "$(cd "$tmp" && ls run.slog*)"
+# What the run leaves out takes none of the limit and isn't counted as left out by it: a new set of a
+# process that ran before the program (pid 16387), with 30 entries, and markers of sets coming online,
+# all before the program's three entries, which alone fit in the limit.
+rm -rf "$tmp/shmem/slogger2"
+mkdir -p "$tmp/shmem/slogger2"
+for i in 1 2 3; do packet "179477447798$i" 6000 1 "$i" 5 0 prog.6000 main '' "entry $i"; done > "$tmp/three"
+limit=$(($(wc -c < "$tmp/three") + 10))
+capture_parts="$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print join("\n#AFTER\n", Slog::run_capture_script("T", $ARGV[0], $ARGV[1], $ARGV[2]))' \
+  "$tmp/run.slog" "$tmp/reader" "$limit")"
+capture_before="${capture_parts%%$'\n'#AFTER$'\n'*}"
+capture_after="${capture_parts#*$'\n'#AFTER$'\n'}"
+capture_before="${capture_before//\/proc/$tmp/proc}"
+/bin/bash -c "$capture_before"
+touch "$tmp/shmem/slogger2/console.16387..0" "$tmp/shmem/slogger2/prog.6000"
+{
+  for i in $(seq 1 30); do packet 1794774477970 16387 1 "$i" 5 0 console.16387..0 main console "a running process's $i"; done
+  for i in $(seq 1 10); do packet 1794774477971 6000 0 0 0 3 prog.6000 '' '' '-----ONLINE-----'; done
+  cat "$tmp/three"
+} > "$tmp/others.txt"
+FAKE_FIXTURE="$tmp/others.txt" /bin/bash -c "$capture_after"
+check "capture: packets the run leaves out neither use its limit nor count as left out" "3 0 entry 3" \
+  "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'local $/; open(my $f, "<", shift) or die; my $l = Slog::run_log(<$f>, "T", 6000, "prog", $ARGV[0]);
+    print scalar(@{$l->{entries}}), " $l->{size_omitted} ", ($l->{entries}[-1] // {})->{message} // "none"' "$tmp/run.slog" "$limit")"
 check "capture: the processes running before, listed" "1 16387" "$(sed -n '/^T pids$/,/^T after$/p' "$tmp/run.slog" | grep -E '^[0-9]+$' | paste -sd' ' -)"
 # Names no shell can split or cut: slogger2 keeps a newline or a tab in a set's name, and a name may
 # end in a dot or hold "..2" or "..1x" [tested on QNX: tests/log-probe.c --names]; the listing

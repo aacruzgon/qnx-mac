@@ -257,8 +257,9 @@ sub entries_json {
 # on QNX, lists them with -l: each name in hexadecimal, since a set's name may hold a newline), pids
 # (the processes running then: what `ls /proc` lists), "entries <lines> <bytes>" (what the reader
 # printed, once the program had ended and before its process group was killed, of the files that
-# weren't there before: -N, which compares whole names; then its first <max bytes>, and a newline: a
-# cut may leave the last line incomplete), stderr (what the reader said there), then "<token> end
+# weren't there before (-N, which compares whole names), leaving out the processes that ran then
+# (-P) and packets that aren't entries (-e), so that its lines are the run's entries and nothing
+# else; then its first <max bytes>, and a newline: a cut may leave the last line incomplete), stderr (what the reader said there), then "<token> end
 # <the reader's status>", 127 when it isn't there. A shell text for both run back ends: its files
 # are <file prefix> and next to it.
 # Usage: Slog::run_capture_script(<token>, <file prefix>, <reader>, <max bytes>)
@@ -274,7 +275,7 @@ sub run_capture_script {
         qq{echo '$token before'; cat '$prefix.before' 2>/dev/null;},
         qq{echo '$token pids'; cat '$prefix.pids' 2>/dev/null;},
         qq{: >'$prefix.entries'; if [ ! -x '$reader' ]; then e=127; elif [ -e '$prefix.nolist' ]; then e=1;},
-        qq{else '$reader' -N '$prefix.before' >'$prefix.entries' 2>'$prefix.err'; e=\$?; fi;},
+        qq{else '$reader' -e -N '$prefix.before' -P '$prefix.pids' >'$prefix.entries' 2>'$prefix.err'; e=\$?; fi;},
         qq{echo "$token entries \$((\$(wc -l <'$prefix.entries'))) \$((\$(wc -c <'$prefix.entries')))";},
         qq{head -c $max '$prefix.entries'; echo;},
         qq{echo '$token stderr'; cat '$prefix.err' 2>/dev/null;},
@@ -298,7 +299,8 @@ sub run_capture_files {
 # io-sock, isn't the run's, even with a new buffer set; in a VM where other runs start programs at
 # the same time, theirs are counted too: QNX keeps no record of an exited process's parent. When the
 # reader printed more than the capture's <max bytes>, the complete entries within them are kept, and
-# size_omitted counts the packets left out.
+# size_omitted counts the entries left out: the reader printed only the run's (-N, -P, -e), so each of
+# its lines is one.
 # Usage: Slog::run_log(<text>, <token>, <pid>, <name>, <max bytes>)
 sub run_log {
     my ($text, $token, $pid, $name, $max) = @_;
