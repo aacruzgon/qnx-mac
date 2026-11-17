@@ -4,7 +4,15 @@
 # Requests: GDB can't read its input while a program runs under pdebug (the qnx target is synchronous),
 # so a request to pause or end the session would wait forever. This watches for those requests and
 # tells GDB with a SIGINT, which makes it stop the program and read on, and passes the rest through.
-# On end-of-file it does the same, and so on SIGUSR1, which qnx-mac sends when it gets a SIGINT.
+# It does the same on SIGUSR1, which qnx-mac sends when it gets a SIGINT.
+#
+# Ending the session (-gdb-exit, or end-of-file) with MI: the SIGINT goes only to a GDB whose program is
+# running, as GDB's replies show (^running or *running, until *stopped), and never after GDB's ^exit.
+# A SIGINT that GDB gets while it ends the session, as it detaches from or kills the program, ends GDB
+# with "terminate called after throwing an instance of 'gdb_exception_quit'" (a bug in the SDP's GDB),
+# and docker delivers it when it can, so it is never sent to a GDB that will read the request anyway.
+# A command that resumed the program just before the request is caught by its ^running. With DAP,
+# whose replies aren't followed here, and without the reply side, every request to end is signalled.
 #
 # Replies (MI only): GDB reports a program it stopped for a SIGINT with signal-name="0", because of
 # how pdebug reports it. VS Code's debugger treats only SIGINT or SIGTRAP as the pause it asked for, and
@@ -72,6 +80,8 @@ pipe(my $asked_read, my $asked_write) or die "qnx-mac: pipe: $!\n";
 pipe(my $inject_read, my $inject_write) or die "qnx-mac: pipe: $!\n";
 # Each command that resumes the program, with its token, so that the reply side knows what ran.
 pipe(my $resumed_read, my $resumed_write) or die "qnx-mac: pipe: $!\n";
+# A byte for each request to end the session (MI), which the reply side signals GDB for if it must.
+pipe(my $exit_read, my $exit_write) or die "qnx-mac: pipe: $!\n";
 if (defined $gdb_output) {
     my $pid = fork() // die "qnx-mac: fork: $!\n";
     if ($pid == 0) {
@@ -81,6 +91,9 @@ if (defined $gdb_output) {
         close($asked_write);
         close($inject_read);
         close($resumed_write);
+        close($exit_write);
+        # Only MI's replies say whether the program runs.
+        undef $exit_read if $mode ne 'mi2';
         $SIG{PIPE} = 'IGNORE';
         replies();
         exit 0;
@@ -92,13 +105,16 @@ if (defined $gdb_output) {
 close($asked_read);
 close($inject_write);
 close($resumed_read);
+close($exit_read);
 # Without the reply side, nobody reads the pipes.
 unless (defined $gdb_output && $mode eq 'mi2') {
     undef $asked_write unless defined $gdb_output;
     close($inject_read);
     close($resumed_write);
+    close($exit_write);
     undef $inject_read;
     undef $resumed_write;
+    undef $exit_write;
 }
 # Never wait on the reply side: it reads this pipe when it needs to, and a lost line only makes the
 # recovery above continue rather than repeat a step.
@@ -112,15 +128,30 @@ $SIG{USR1} = sub { interrupt() };
 
 sub interrupt {
     syswrite($asked_write, 'i') if $asked_write;
+    signal_gdb();
+}
+
+# A request to end the session: the reply side decides whether GDB needs a SIGINT to read it.
+sub end_session {
+    if ($exit_write) {
+        syswrite($exit_write, 'x');
+    } else {
+        interrupt();
+    }
+}
+
+sub signal_gdb {
     # The request is handled by GDB once it has stopped the program. docker's messages, such as one
     # for a container that has already gone, are of no use to the editor.
-    open(my $saved, '>&', \*STDOUT) or return;
-    open(my $saved_err, '>&', \*STDERR) or return;
-    open(STDOUT, '>', '/dev/null') or return;
-    open(STDERR, '>', '/dev/null');
-    system('docker', 'kill', '-s', 'INT', $container);
-    open(STDOUT, '>&', $saved);
-    open(STDERR, '>&', $saved_err);
+    # The reply side has no standard output of its own, so docker gets /dev/null in a process of its own.
+    my $pid = fork() // return;
+    if ($pid == 0) {
+        open(STDIN, '<', '/dev/null');
+        open(STDOUT, '>', '/dev/null');
+        open(STDERR, '>', '/dev/null');
+        exec('docker', 'kill', '-s', 'INT', $container) or POSIX::_exit(127);
+    }
+    1 while waitpid($pid, 0) == -1 && $!{EINTR};
 }
 
 sub replies {
@@ -131,8 +162,18 @@ sub replies {
         fcntl($pipe, F_SETFL, $flags | O_NONBLOCK);
     }
     my ($asked, $buffer) = (0, '');
-    # GDB's last output, for qnx-mac to show if GDB crashes.
+    # Whether GDB's program is running, as GDB reports it; a request to end the session; whether GDB has
+    # been signalled for it since the program last stopped; GDB's ^exit. And GDB's last output, for
+    # qnx-mac to show if GDB crashes.
+    my ($gdb_running, $exiting, $exit_signalled, $exited) = (0, 0, 0, 0);
     my $tail = '';
+    my $end_if_running = sub {
+        return unless $exiting && $gdb_running && !$exit_signalled && !$exited;
+        $exit_signalled = 1;
+        # The stop that follows is the pause asked for, as for an interrupt from the request side.
+        $asked++;
+        signal_gdb();
+    };
     # The commands that resumed the program, by token, as the request side saw them; what is running
     # now; the thread of the last stop; and the recovery under way, if any.
     my (%resumed, $resumed_buffer, $running, $running_command, $last_thread, $recovering, $recoveries);
@@ -158,6 +199,28 @@ sub replies {
         return $_[0];
     };
     while (1) {
+        if ($exit_read) {
+            my $wanted = '';
+            vec($wanted, fileno($from_gdb), 1) = 1;
+            vec($wanted, fileno($exit_read), 1) = 1;
+            my $ready = select(my $readable = $wanted, undef, undef, undef);
+            if ($ready < 0) {
+                next if $!{EINTR};
+                last;
+            }
+            if (!vec($readable, fileno($from_gdb), 1)) {
+                # A request to end the session, or the request side gone: the same at end-of-file.
+                my $n = sysread($exit_read, my $bytes, 64);
+                next if !defined $n && $!{EINTR};
+                if (!$n) {
+                    close($exit_read);
+                    undef $exit_read;
+                }
+                $exiting = 1;
+                $end_if_running->();
+                next;
+            }
+        }
         my $n = sysread($from_gdb, my $chunk, 65536);
         if (!defined $n) {
             next if $!{EINTR};
@@ -174,6 +237,13 @@ sub replies {
         my $out = '';
         while ($buffer =~ s/\A([^\n]*\n)//) {
             my $line = $1;
+            if ($line =~ /\A\d*(?:\^running|\*running,)/) {
+                $gdb_running = 1;
+            } elsif ($line =~ /\A\d*\*stopped,/) {
+                ($gdb_running, $exit_signalled) = (0, 0);
+            } elsif ($line =~ /\A\d*\^exit\b/) {
+                $exited = 1;
+            }
             if ($line =~ /\A$own(\d+)\^(\w+)(.*)/) {
                 # A reply to qnx-mac's own command, for the recovery.
                 my ($step, $class, $rest) = ($1, $2, $3);
@@ -247,6 +317,7 @@ sub replies {
             $out .= $buffer;
             $buffer = '';
         }
+        $end_if_running->();
         if ($out ne '' && !defined syswrite($editor, $out)) {
             write_tail($tail);
             exit 0;
@@ -315,7 +386,7 @@ sub mi_rewrite {
         interrupt();
         return "$1-gdb-set confirm off\n";
     }
-    interrupt() if $line =~ /^\d*-gdb-exit\b/;
+    end_session() if $line =~ /^\d*-gdb-exit\b/;
     return $line;
 }
 sub scan_mi {
@@ -399,4 +470,4 @@ while (1) {
     $buffer .= $chunk;
     if ($mode eq 'dap') { scan_dap() } else { scan_mi() }
 }
-interrupt();
+end_session();

@@ -547,6 +547,12 @@ qnx-mac:   &".../gdb/infrun.c:6265: internal-error: finish_step_over: Assertion 
 Start the session again. GDB runs under the container's init, not as its first process: a first
 process that crashes ends with 127, which looked like a missing command, or doesn't end at all.
 
+GDB also crashed, with `terminate called after throwing an instance of 'gdb_exception_quit'`, when an
+interrupt reached it as it ended a session (`-gdb-exit` in MI, or the end of its input). qnx-mac
+interrupts GDB to end a session only while the program runs, when GDB can't read the request
+otherwise. In the testing above, it ended 11 of 100 sessions before that change, and none of 100
+after.
+
 ### Debugging from an editor
 
 Both editors run `bin/qnx-gdb`, a small wrapper, in place of GDB. It runs `qnx-mac debug --interpreter

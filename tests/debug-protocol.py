@@ -355,6 +355,9 @@ if mode in ("mi2", "vscode"):
             result["resumed_after_lost_thread"] = sum(1 for l in record if l and l.startswith('&"qnx-mac: a thread ended'))
             if status is None:
                 fail("qnx-mac debug did not exit after -gdb-exit")
+            elif status != 0:
+                # GDB's status after -gdb-exit: anything else is GDB ending badly, such as a crash.
+                fail(f"qnx-mac debug exited with {status} after -gdb-exit")
             result["failures"] = failures
             report(result)
             sys.exit(1 if failures or not result["clean"] else 0)
@@ -478,6 +481,8 @@ if mode in ("mi2", "vscode"):
         proc.stdin.close()
         status = wait_exit()
         result["qnx_mac_status"] = status
+        if status != 0:
+            fail(f"qnx-mac debug exited with {status} after -gdb-exit")
         result["failures"] = failures
         report(result)
         sys.exit(1 if failures or not result["clean"] else 0)
@@ -501,6 +506,8 @@ if mode in ("mi2", "vscode"):
     send("-gdb-exit")
     until(r"^\^exit", 30)
     proc.stdin.close()
+    if wait_exit() not in (0, None):
+        fail(f"qnx-mac debug exited with {proc.returncode} after -gdb-exit")
 else:
     messages = queue.Queue()
 

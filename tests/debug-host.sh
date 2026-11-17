@@ -1286,9 +1286,60 @@ sleep 0.3
 printf '%s\n' "$stop0" >&6
 exec 5>&- 6>&-
 wait "$pump"
-check "MI: SIGUSR1 signals GDB" 2 "$(grep -c '^signal INT c8' "$tmp/docker-signals")"
+# Once: the end-of-file that follows finds the program stopped, so it needs no signal (see "ending").
+check "MI: SIGUSR1 signals GDB" 1 "$(grep -c '^signal INT c8' "$tmp/docker-signals")"
 check "MI: and the stop after it says SIGINT" "$stop_int" "$(cat "$tmp/out")"
 
+# Ending the session: GDB is signalled only while its program runs, as its replies say, never when it
+# will read the request anyway. A SIGINT that lands as GDB detaches at -gdb-exit crashes it (README).
+# Usage: ending <GDB's lines> <requests> <GDB's lines after them>; the requests' end comes before
+# the end of GDB's output. Leaves the number of signals in $ending_signals, GDB's input in $tmp/gdb-in,
+# the editor's side in $tmp/out, and GDB's last lines in $tmp/tail.
+ending() {
+  pump_reset
+  rm -f "$tmp/req" "$tmp/gdb-out" "$tmp/tail" && mkfifo "$tmp/req" "$tmp/gdb-out"
+  QNX_MAC_DEBUG_TAIL="$tmp/tail" perl "$input_pump" mi2 c12 "$tmp/gdb-out" <"$tmp/req" >"$tmp/gdb-in" 3>"$tmp/out" &
+  local pump=$!
+  exec 5>"$tmp/req" 6>"$tmp/gdb-out"
+  printf '%s' "$1" >&6
+  sleep 0.3
+  printf '%s' "$2" >&5
+  sleep 0.5
+  printf '%s' "$3" >&6
+  sleep 0.3
+  exec 5>&-
+  sleep 0.5
+  exec 6>&-
+  wait "$pump"
+  ending_signals="$(cat "$tmp/docker-signals" 2>/dev/null | grep -c '^signal INT c12')"
+}
+at_break=$'*stopped,reason="breakpoint-hit",bkptno="1",thread-id="2",stopped-threads="all"\n(gdb) \n'
+gone=$'5^exit\n=thread-group-exited,id="i1"\n'
+ending "$at_break" $'5-gdb-exit\n' "$gone"
+check "ending, the program stopped: -gdb-exit and end-of-file signal nothing" 0 "$ending_signals"
+check "ending, the program stopped: -gdb-exit passes" "5-gdb-exit" "$(cat "$tmp/gdb-in")"
+check "ending: GDB's last lines are kept for a crash" "$(printf '%s\n' '*stopped,reason="breakpoint-hit",bkptno="1",thread-id="2",stopped-threads="all"' '(gdb) ' 5^exit '=thread-group-exited,id="i1"')" \
+  "$(cat "$tmp/tail")"
+ending $'1^running\n*running,thread-id="all"\n(gdb) \n' $'5-gdb-exit\n' "$stop0"$'\n'"$gone"
+check "ending, the program running: one signal" 1 "$ending_signals"
+check "ending, the program running: the stop says SIGINT" "$stop_int" "$(grep -F '*stopped' "$tmp/out")"
+ending "$at_break" $'3-exec-continue\n5-gdb-exit\n' $'3^running\n*running,thread-id="all"\n'
+check "ending just after a resume: the signal waits for its ^running" 1 "$ending_signals"
+ending "$at_break" '' ''
+check "end-of-file, the program stopped: no signal" 0 "$ending_signals"
+ending $'*running,thread-id="all"\n' '' ''
+check "end-of-file, the program running: one signal" 1 "$ending_signals"
+ending $'*running,thread-id="all"\n' $'5-gdb-exit\n' $'*running,thread-id="all"\n'
+check "ending: one signal until the program stops again" 1 "$ending_signals"
+ending $'*running,thread-id="all"\n'"$stop0"$'\n5^exit\n' '' $'*running,thread-id="all"\n'
+check "ending: never after GDB's ^exit" 0 "$ending_signals"
+# GDB writes its crash message in pieces: the lines kept for qnx-mac's message are read whole, GDB's
+# lines about the crash first, then its last 6 lines.
+ending $'&"/x/infrun.c:6265: internal-error: finish_step_over: Assertion failed.\\n"\n(gdb) \n&"Fatal s' '' \
+  $'ignal: "\n&"Aborted"\n&"a"\n&"b"\n&"c"\n&"d"\n&"e"\n&"f"\n'
+check "a crash's lines: GDB's message about it, then its last lines" \
+  "$(printf '%s\n' '&"/x/infrun.c:6265: internal-error: finish_step_over: Assertion failed.\n"' '&"Fatal signal: "' '&"a"' '&"b"' '&"c"' '&"d"' '&"e"' '&"f"')" \
+  "$(cat "$tmp/tail")"
 
 # ------------------------------------------------------------------------------------- the editor wrapper
 wrapper="$root/bin/qnx-gdb"
