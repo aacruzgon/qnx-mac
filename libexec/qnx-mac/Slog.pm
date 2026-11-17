@@ -59,7 +59,15 @@ sub line {
         return ();
     }
     my $message = Slog::unhex($data);
-    $message =~ s/\x00.*\z//s if $type == 0;
+    # A text message ends with its NUL byte: one without it was cut short (the line was cut in its
+    # data at an even number of digits), and isn't taken for a shorter message.
+    if ($type == 0) {
+        if ($message !~ /\x00\z/) {
+            $self->{unparsed}++;
+            return ();
+        }
+        $message =~ s/\x00.*\z//s;
+    }
     $file = Slog::unhex($file);
     # The set's name is the file's without the owner's pid (and, for a further set, its number).
     (my $set = $file) =~ s/\.\Q$pid\E(?:\.\.\d+)?\z//;

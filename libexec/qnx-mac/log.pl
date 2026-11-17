@@ -280,7 +280,17 @@ my $closing;    # when standard input was closed, asking the remote side to stop
 
 sub take_line {
     my ($line) = @_;
-    if (index($line, "$token ") == 0) {
+    my $at = index($line, "$token ");
+    if ($at > 0) {
+        # A marker after part of a line: the reader stopped (was killed) in the middle of writing one,
+        # which may happen between two writes of a line longer than its buffer. The token can't be in
+        # the reader's own output, which is digits, hexadecimal and "-": the part before it is a
+        # packet cut short, not an entry.
+        $parser->{unparsed}++;
+        $line = substr($line, $at);
+        $at = 0;
+    }
+    if ($at == 0) {
         my $rest = substr($line, length("$token "));
         if ($rest eq 'missing') { $missing = 1; return }
         if ($rest eq 'dump') { $section = 'dump'; return }
@@ -354,7 +364,8 @@ sub read_log {
             }
         }
     }
-    $partial ne '' and take_line($partial);
+    # A last line the connection's end cut short is a packet cut short, not an entry.
+    $parser->{unparsed}++ if $partial ne '';
     close $in if defined fileno($in);
     if ($select->count) {
         kill 'TERM', $ssh;

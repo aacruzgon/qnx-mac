@@ -150,6 +150,9 @@ my $show = sub {
 };
 open(my $f, '<:raw', $ENV{FAKE_FIXTURE}) or die;
 $show->($_) while <$f>;
+# FAKE_READER=partial: then the first part of a packet's line, as a reader stopped in the middle of
+# writing one leaves it.
+print "1794802700000000000 0 2850833 1 0 300 2 0 6c6f6770726f62652e32383530383333 6d61696e - 4e4557" if ($ENV{FAKE_READER} // '') eq 'partial';
 exit 0 unless $wait;
 # The live mode prints the whole log, as above, then what comes.
 if (open(my $p, '>', "$dir/reader-w.pid")) { print $p "$$\n"; close $p }
@@ -242,12 +245,23 @@ check "forged, text: a message's further lines are indented under it" \
 # (a set coming online, a loss of synchronisation) are left out.
 check "unparsed lines and markers" "1 2 2" "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'my $p = Slog::Parser->new;
   my @e = map { $p->line($_) } ("not a packet", "1 0 0 0 0 0 0 3 6c6f67 - - 2d2d00", "1 0 0 0 0 0 0 2 6c6f67 - - -",
-    "1794801902097000000 0 5 1 0 0 5 0 782e35 6d - 6869", "1794801902097000000 0 5 1 0 0 9 0 782e35 6d - 6869");
+    "1794801902097000000 0 5 1 0 0 5 0 782e35 6d - 686900", "1794801902097000000 0 5 1 0 0 9 0 782e35 6d - 686900");
   print scalar(@e), " $p->{markers} $p->{unparsed}"')"
-# A text message ends at its NUL byte; binary data is kept whole.
+# A text message ends at its first NUL byte; binary data is kept whole. Text without its final NUL
+# byte was cut short (a line cut in its data, at an even number of digits): not an entry.
 check "a text message ends at its NUL byte; binary data doesn't" "abc a\0b" "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'my $p = Slog::Parser->new;
-  my @e = map { $p->line($_) } ("1 0 5 1 0 0 5 0 782e35 6d - 61626300646566", "1 0 5 1 0 0 5 1 782e35 6d - 610062");
+  my @e = map { $p->line($_) } ("1 0 5 1 0 0 5 0 782e35 6d - 6162630064656600", "1 0 5 1 0 0 5 1 782e35 6d - 610062");
   print join(" ", map { $_->{message} =~ s/\0/\\0/gr } @e)')"
+check "a text message without its final NUL byte: unparsed, not a shorter message" "0 1" \
+  "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'my $p = Slog::Parser->new;
+  my @e = $p->line("1794801902097000000 0 5 1 0 0 5 0 782e35 6d - 68656c6c6f20776f72");
+  print scalar(@e), " $p->{unparsed}"')"
+
+# A reader that stopped in the middle of a line: the remote side's end line follows the part it
+# wrote, on the same line. The end is still found, and the part is counted, not an entry.
+FAKE_READER=partial log --json --lines all
+check "a line cut short before the end line: every entry, the part unparsed" "0 32 1 1" \
+  "$status $(query "$out" 'scalar(@e) . " $j->{unparsed_lines} " . scalar(@{$j->{warnings}})')"
 
 # --------------------------------------------------------------------------------------- filters
 
@@ -448,6 +462,17 @@ wait "$follower"
 check "follow: a lost connection ends it with 1, and says so" "1 qnx-mac: lost the connection to the VM, so the follow ended (ssh was killed by signal 9)" \
   "$? $(tail -1 "$err")"
 check "follow: a lost connection, the old entries first" 10 "$(grep -c -v '^    ' "$out")"
+# The connection lost in the middle of a line, which held a whole packet but its newline: not an entry.
+rm -f "$tmp/live" "$tmp/reader-w.pid"
+perl "$helper" --follow -n 1 >"$out" 2>"$err" &
+follower=$!
+wait_for "$tmp/reader-w.pid" .
+packet 1794802700000 2850833 1 300 2 0 logprobe.2850833 main log-probe 'CUT before its newline' | tr -d '\n' >> "$tmp/live"
+sleep 0.5
+ssh_pid="$(pgrep -P "$follower" | head -1)"
+if [[ -n "$ssh_pid" && "$(ps -p "$ssh_pid" -o command=)" == *"$tmp/bin/ssh"* ]]; then kill -KILL "$ssh_pid"; fi
+wait "$follower"
+check "follow: a last line the lost connection cut short isn't an entry" "1 0" "$? $(grep -c CUT "$out")"
 # The same when the VM stopped: its state file no longer says running, or is gone, or its QEMU is.
 # A pid no process has: a process that has ended.
 dead="$(perl -e 'print $$')"

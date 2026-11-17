@@ -127,6 +127,11 @@ packet per line, every field that a program chooses in hexadecimal:
 so that nothing a program writes, in its message or its set's and buffer's names, can pass for
 another entry or another field: one packet is one entry, with its pid, set and buffer from the
 packet, and its message exactly as stored, newlines, empty lines and a final newline included.
+A line cut short is never taken for an entry: a text packet's data must end with its NUL byte (a
+line cut inside the data, at an even number of digits, would otherwise read as a shorter message),
+the last line of a connection that ended without its newline is left out, and a marker of the
+remote shell's that follows part of a line (a reader killed between two writes of a line longer than
+its 64 KB buffer) is still found; each such part is counted in `unparsed_lines`.
 `<process>` is the base name of `/proc/<pid>/exefile` when the process runs as the packet is read
 (cached by pid; in live mode for a second), so that no name lookups go over SSH. `-b` passes a list
 of set names to the library, `-w` is the live mode; for `run --log`, `-l` lists the buffer set files,
