@@ -1205,7 +1205,12 @@ in `/system/qnx-mac`, which is on `LD_LIBRARY_PATH` so that QNX's loader finds l
 with it;
 their names can only use letters, digits and `. _ + -`. The program runs in a process group of its
 own, as in the persistent VM: once it exits, whatever it started that is still in that group is
-killed, so output from a background process it started is lost after that. One virtual
+killed, so output from a background process it started is lost after that. A program that stops
+itself (`raise(SIGSTOP)`) ends the run as it does in the persistent VM: QNX's shell takes the stop
+for its end, the run reports exit status 0 at once, and the stopped program is killed with its
+group (before, a one-shot run waited for the timeout, 124). Its group isn't the console's
+foreground group, but the console isn't a controlling terminal either way, so terminal calls on it
+fail with `ENOTTY` and never stop the program with `SIGTTOU`. One virtual
 machine runs at a time, and Ctrl-C stops it, also while the image is being built. The image and
 console log are in `~/.qnx-mac/vm`.
 

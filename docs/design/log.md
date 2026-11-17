@@ -264,6 +264,20 @@ persistent VM]. Before, a one-shot run left the program in the boot script's gro
 running was left out, and one that held standard output open was captured only after it exited,
 unnamed.
 
+What else the group changes in a one-shot run, compared on QNX with `main` (`dafd4ec`) and this
+branch, one-shot runs with no persistent VM [tested]:
+
+- **A program that stops itself** (`raise(SIGSTOP)`): `main` waited for the timeout (`--timeout 40`:
+  exit 124 after 40 s, `before raise` printed); now the run ends at once with exit status 0 and the
+  stopped program is killed with its group, which is what the persistent VM does (exit 0 after
+  0.3 s): QNX's shell, with job control on, returns from `wait` when the job stops. Left as it is:
+  the program didn't work on `main` either, and both back ends now agree.
+- **Terminal calls** (`tcgetpgrp(1)`, `tcgetattr()`/`tcsetattr()` on standard output): no SIGTTOU in
+  either. The console is a tty (`isatty(1)` is 1) but no one's controlling terminal: `tcgetpgrp(1)`
+  is -1 and `tcgetattr()` fails with `ENOTTY` on `main` and on this branch alike; only `getpgrp()`
+  differs (the boot script's group on `main`, the program's own here). In the persistent VM
+  standard output is a pipe (`isatty(1)` 0, the same `ENOTTY`).
+
 **When**: in the persistent VM the capture is made **by the run's own script**, in its SSH session,
 and copied back afterwards like librcheck's events: a capture made after the run, from another
 connection, could already have lost the program's sets off the 16-set queue. After a timeout, the
