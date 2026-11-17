@@ -1,7 +1,8 @@
 # AGENTS.md
 
 Instructions for coding agents working on qnx-mac itself. To *use* qnx-mac to build and run a QNX
-program, read [skills/qnx-mac/SKILL.md](skills/qnx-mac/SKILL.md) instead. [README.md](README.md)
+program, read [skills/qnx-mac/SKILL.md](skills/qnx-mac/SKILL.md) instead, and the reference in
+[skills/qnx-mac/references/](skills/qnx-mac/references) that it names for the feature. [README.md](README.md)
 is the reference for users.
 
 ## Project
@@ -52,7 +53,8 @@ runs QNX.
 | `share/qnx-mac/templates/` | The `qnx-mac new` templates (0BSD, so generated projects take any license), and `common/`, the files every project gets; their `README.md` explains placeholders and manifests |
 | `libexec/qnx-mac/new-project.pl` | `qnx-mac new`: checks the name, writes a template's files with its placeholders replaced, configures with CMake, runs `qnx-mac editor`, prints the result |
 | `examples/hello/` | A small program and Makefile |
-| `skills/qnx-mac/` | The Agent Skill for using qnx-mac; `.claude/skills/` and `.agents/skills/` link to it |
+| `skills/qnx-mac/` | The Agent Skill for using qnx-mac: `SKILL.md` (finding the CLI, the setup check, build, run and the JSON, exit statuses, a map of the references) and `references/<topic>.md`, one per feature; `.claude/skills/` and `.agents/skills/` link to it |
+| `tests/skill.sh` | The skill's frontmatter against the Agent Skills specification, and its links |
 | `mcp/` | The MCP server (`qnx-mac-mcp`), a Rust crate that `qnx-mac mcp` builds and runs; `mcp/tests/fake-qnx-mac` is the stand-in its tests drive it with, `mcp/tests/golden/` the JSON of the real `bin/qnx-mac` |
 | `docs/mcp.md` | The MCP server's design: protocol, clients, tools, debug sessions, tests |
 | `docs/rust-style.md` | The house style for Rust code, with the crate's lint table and checks |
@@ -123,6 +125,7 @@ perl -c tests/vscode-dap.pl
 /bin/bash tests/mcp-golden.sh    # qnx-mac's JSON for the MCP server: fails if mcp/tests/golden changed; needs LLVM and the target files
 /bin/bash tests/serial-host.sh   # vm serial, recording and replay with a fake QEMU and fake boards; a few minutes
 /bin/bash tests/forward-host.sh  # vm forward with a fake ssh master that relays TCP; needs curl; a minute and a half
+/bin/bash tests/skill.sh        # the skill's frontmatter and links; a second
 ```
 
 These need the installed SDP (`bin/qnx-mac doctor` shows all `ok`). Run them when you change the
@@ -174,7 +177,11 @@ bug gets a case in the matching test script. Check that the case fails without t
 ## Changing behaviour
 
 - When you change a command, option, exit status or JSON field, update the usage text in
-  `bin/qnx-mac`, the tables in `README.md` and `skills/qnx-mac/SKILL.md` in the same change.
+  `bin/qnx-mac`, the tables in `README.md`, and the skill in the same change: `skills/qnx-mac/SKILL.md`
+  for building, running and the run result, and the feature's `skills/qnx-mac/references/<topic>.md`
+  (with its row in SKILL.md's map of the references when what it covers changes). The skill's
+  frontmatter stays within the Agent Skills specification (a description of at most 1024 characters,
+  valid YAML), which `tests/skill.sh` checks.
 - `--json` output is an interface for scripts and agents: add fields rather than renaming or
   removing them. It must stay valid JSON for any program output, including invalid UTF-8 and
   control characters.
