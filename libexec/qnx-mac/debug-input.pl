@@ -12,9 +12,10 @@
 # with "terminate called after throwing an instance of 'gdb_exception_quit'" (a bug in the SDP's GDB),
 # and docker delivers it when it can, so it is never sent to a GDB that will read the request anyway:
 # nor while an interrupt asked for just before (-exec-interrupt, or Ctrl-C to qnx-mac) is still on its
-# way, which stops the program by itself. A command that resumed the program just before the request
-# is caught by its ^running. With DAP, whose replies aren't followed here, and without the reply side,
-# every request to end is signalled.
+# way, which stops the program by itself. GDB's replies are followed by whole lines, also when a line
+# reaches the editor in pieces. A command that resumed the program just before the request is caught
+# by its ^running. With DAP, whose replies aren't followed here, and without the reply side, every
+# request to end is signalled.
 #
 # Replies (MI only): GDB reports a program it stopped for a SIGINT with signal-name="0", because of
 # how pdebug reports it. VS Code's debugger treats only SIGINT or SIGTRAP as the pause it asked for, and
@@ -173,6 +174,9 @@ sub replies {
     # qnx-mac to show if GDB crashes.
     my ($gdb_running, $exiting, $exit_signalled, $exited) = (0, 0, 0, 0);
     my $tail = '';
+    # GDB's output, whole lines only, for the state above: a line that the editor gets in pieces is
+    # read here once it is whole.
+    my $track = '';
     # When a request to end the session found an interrupt still on its way (see below).
     my $interrupt_pending_since;
     my $read_asked = sub {
@@ -268,9 +272,8 @@ sub replies {
             syswrite($editor, $chunk) // exit 0;
             next;
         }
-        $buffer .= $chunk;
-        my $out = '';
-        while ($buffer =~ s/\A([^\n]*\n)//) {
+        $track .= $chunk;
+        while ($track =~ s/\A([^\n]*\n)//) {
             my $line = $1;
             if ($line =~ /\A\d*(?:\^running|\*running,)/) {
                 $gdb_running = 1;
@@ -280,6 +283,11 @@ sub replies {
             } elsif ($line =~ /\A\d*\^exit\b/) {
                 $exited = 1;
             }
+        }
+        $buffer .= $chunk;
+        my $out = '';
+        while ($buffer =~ s/\A([^\n]*\n)//) {
+            my $line = $1;
             if ($line =~ /\A$own(\d+)\^(\w+)(.*)/) {
                 # A reply to qnx-mac's own command, for the recovery.
                 my ($step, $class, $rest) = ($1, $2, $3);

@@ -1307,11 +1307,13 @@ check "MI: and the stop after it says SIGINT" "$stop_int" "$(cat "$tmp/out")"
 # Ending the session: GDB is signalled only while its program runs, as its replies say, never when it
 # will read the request anyway. A SIGINT that lands as GDB detaches at -gdb-exit crashes it (README).
 # Usage: ending <GDB's lines> <requests> <GDB's lines after them> [<seconds before the requests end>];
-# the requests' end comes before the end of GDB's output. Leaves the number of signals in
-# $ending_signals, and of those before the requests' end-of-file, which is a request to end of its own
-# and would hide a signal that came late or not at all, in $ending_before_eof; GDB's input in $tmp/gdb-in, the editor's side in $tmp/out, and
+# the requests' end comes before the end of GDB's output. A ^A in GDB's lines after the requests splits
+# them into separate writes. Leaves the number of signals in $ending_signals, and of those before the
+# requests' end-of-file, which is a request to end of its own and would hide a signal that came late or
+# not at all, in $ending_before_eof; GDB's input in $tmp/gdb-in, the editor's side in $tmp/out, and
 # GDB's last lines in $tmp/tail.
 ending() {
+  local rest="$3" split=$'\001'
   pump_reset
   rm -f "$tmp/req" "$tmp/gdb-out" "$tmp/tail" && mkfifo "$tmp/req" "$tmp/gdb-out"
   QNX_MAC_DEBUG_TAIL="$tmp/tail" perl "$input_pump" mi2 c12 "$tmp/gdb-out" <"$tmp/req" >"$tmp/gdb-in" 3>"$tmp/out" &
@@ -1321,7 +1323,12 @@ ending() {
   sleep 0.3
   printf '%s' "$2" >&5
   sleep 0.5
-  printf '%s' "$3" >&6
+  while [[ "$rest" == *"$split"* ]]; do
+    printf '%s' "${rest%%"$split"*}" >&6
+    rest="${rest#*"$split"}"
+    sleep 0.3
+  done
+  printf '%s' "$rest" >&6
   sleep "${4:-0.3}"
   ending_before_eof="$(cat "$tmp/docker-signals" 2>/dev/null | grep -c '^signal INT c12')"
   exec 5>&-
@@ -1342,6 +1349,12 @@ check "ending, the program running: one signal, at the request" "1 1" "$ending_b
 check "ending, the program running: the stop says SIGINT" "$stop_int" "$(grep -F '*stopped' "$tmp/out")"
 ending "$at_break" $'3-exec-continue\n5-gdb-exit\n' $'3^running\n*running,thread-id="all"\n'
 check "ending just after a resume: the signal waits for its ^running, and comes with it" "1 1" "$ending_before_eof $ending_signals"
+# GDB's ^running and *running each split across reads: the part before the line's end reaches the
+# editor at once, and the whole line still tells that the program runs.
+ending "$at_break" $'3-exec-continue\n5-gdb-exit\n' $'3^run\001ning\n*runn\001ing,thread-id="all"\n'
+check "ending, the resume's records split across reads: one signal, at the request" "1 1" "$ending_before_eof $ending_signals"
+check "ending, the resume's records split across reads: the editor gets them whole" \
+  "$(printf '%s\n' '3^running' '*running,thread-id="all"')" "$(grep -F 'running' "$tmp/out")"
 ending "$at_break" '' ''
 check "end-of-file, the program stopped: no signal" 0 "$ending_signals"
 ending $'*running,thread-id="all"\n' '' ''
