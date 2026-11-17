@@ -266,6 +266,26 @@ and copied back afterwards like librcheck's events: a capture made after the run
 connection, could already have lost the program's sets off the 16-set queue. After a timeout, the
 helper makes the capture itself, then. [tested]
 
+**Its time**: the run's script says the program's status (`<token> ended <status>`) as soon as the
+program has ended, before the capture, so the capture counts neither against `--timeout` nor in
+`run_seconds`, in either back end [tested in `run-host.sh`: a reader that took 4 s under `--timeout
+3` gave exit 124 and no log before; now the program's 0, its entries, `run_seconds` under 2]. The
+capture has a time of its own on QNX, 30 seconds (`QNX_MAC_LOG_CAPTURE_SECONDS`, 1 to 3600): the
+script runs the reader in the background, looks every tenth of a second whether it has ended (QNX
+has no `timeout` command), and kills it when the time runs out; the log's `error` says so and the
+exit status stays the program's. The persistent VM's helper gives what follows the program (the
+capture, the group's kill, `tracelogger`'s stop) that time and 30 seconds more before it stops the
+remote command itself; a one-shot run's watcher gives what the script sends after the program 120
+seconds and the capture's time. The capture writes `<file>.part` and renames it once whole, and
+stopping the run's shell (a timeout, an interrupt) also kills what it started besides the program,
+each in a process group of its own under `set -m`: before, the reader went on writing its file
+after a timeout, and the helper could read it half-written [tested in `run-host.sh`: SIGTERM during
+the capture left the reader running; now it is gone]. A program that ends while `vm stop` is
+already under way (its guest shutdown sends SIGTERM) still gives 125 when the connection then
+closes before the script's end, as when no status comes at all [tested: `vm-tests.sh`'s `vm stop`
+during a run, which gave 143 once the status came early; and in `run-host.sh`]; one that ended by
+itself keeps its status, and the log says the connection was lost.
+
 **One-shot boots**: supported. The run's script does the same once the program has ended, and sends
 the capture over the console as it sends librcheck's events (gzipped, base64, lines starting with
 `:`, between `<token> log <pid> <bytes> <gzipped bytes>` and `<token> log-end`) [tested: 16

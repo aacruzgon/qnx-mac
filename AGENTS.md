@@ -283,9 +283,11 @@ bug gets a case in the matching test script. Check that the case fails without t
   remote shell kills it when the connection's input ends, since the live reader outlives a closed
   connection; it also ends one, with exit 1 and its reason, when slogger2 restarts (its pid, checked
   once a second on QNX), the VM stops or the connection is lost. slogger2 keeps only the last 16
-  exited processes' buffer sets, so `run --log` captures in the run's own script, before the
-  program's process group is killed (both back ends run the program in a group of its own, `set
-  -m`), and keeps the new sets of every process that wasn't running when the run started (`ls
+  exited processes' buffer sets, so `run --log` captures in the run's own script, after the script has
+  said the program's status (`<token> ended`: the capture counts neither against `--timeout` nor in
+  `run_seconds`, and has its own time on QNX, `QNX_MAC_LOG_CAPTURE_SECONDS`, 30 by default, whose end
+  goes to `log.error`, never the exit status), before the program's process group is killed (both
+  back ends run the program in a group of its own, `set -m`), and keeps the new sets of every process that wasn't running when the run started (`ls
   /proc` before the program), daemons included; the capture holds at most 1 MB of the reader's text
   in a one-shot run and 16 MB in the persistent VM, the whole entries within it, the rest counted in
   `size_omitted`. The persistent image's `sshd` logs to `/dev/null` (`-E`), not to slog2, where each

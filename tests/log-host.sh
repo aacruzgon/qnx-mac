@@ -749,7 +749,7 @@ check "capture: names with a newline, a tab, dots and digits, each set exactly" 
   'nl\nset tab\tset dot..2 tr. dot..1x old' \
   "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'local $/; open(my $f, "<", shift) or die; my $l = Slog::run_log(<$f>, "T", 5000, "p");
     print join(" ", map { $_->{buffer_set} =~ s/\n/\\n/gr =~ s/\t/\\t/gr } @{$l->{entries}}), $l->{error} // ""' "$tmp/run.slog")"
-check "capture: the files a run that ended early removes" "'P' 'P.before' 'P.pids' 'P.entries' 'P.err' 'P.nolist'" \
+check "capture: the files a run that ended early removes" "'P' 'P.part' 'P.before' 'P.pids' 'P.entries' 'P.err' 'P.nolist'" \
   "$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print join(" ", Slog::run_capture_files("P"))')"
 
 if [[ $failures -gt 0 ]]; then

@@ -74,7 +74,10 @@ Usage:
                                    omitted, size_omitted, error; with --max-output, the newest that
                                    fit). At most 1 MB of them in a one-shot run, 16 MB in the
                                    persistent VM: the first whole entries, the rest counted. In both
-                                   kinds of run; a missing log never changes the exit status
+                                   kinds of run, after the program's status: it counts neither
+                                   against --timeout nor in run_seconds, and has 30 seconds of its
+                                   own (QNX_MAC_LOG_CAPTURE_SECONDS); a missing log never changes
+                                   the exit status
   qnx-mac trace [options] <program> [args...]
                                    Run the program in the persistent VM while QNX's tracelogger
                                    records kernel events (thread states and priorities, messages,
@@ -943,10 +946,12 @@ core_console_max() {
   printf '%d' $((mb * 1048576))
 }
 
-# The end of a one-shot run's script, for the QNX shell, once the program's status is in $s: it says
-# the program has ended, then, if a signal for which dumper writes a core ended it, waits up to 2
-# seconds for dumper's <program>-<pid>.core and writes it to the console, gzipped and in base64,
-# between markers that watch-console.pl decodes into the core store. Each line of base64 starts with
+# The end of a one-shot run's script, for the QNX shell, once the program's status is in $s and the
+# script has said "<token> ended <status>" (at the program's end, before run --log's capture, so
+# that the capture counts neither against the timeout nor in run_seconds): if a signal for which
+# dumper writes a core ended it, waits up to 2 seconds for dumper's <program>-<pid>.core and writes
+# it to the console, gzipped and in base64, between markers that watch-console.pl decodes into the
+# core store. Each line of base64 starts with
 # a colon, so that the watcher can tell it from anything else that reaches the console meanwhile (a
 # child of the program still writing, a kernel message), which stays program output. A core too
 # large for the console, or one not wanted (--no-core), is reported as skipped. The core goes from
@@ -962,7 +967,6 @@ oneshot_core_script() {
     memcheck="$(perl -I"$root/libexec/qnx-mac" -MMemcheck -e 'print Memcheck::oneshot_script(@ARGV)' "$token" "$events" "$MEMCHECK_CONSOLE_MAX")"
   fi
   cat <<EOS
-echo "$token ended \$s"
 $memcheck
 $([[ -z "$log_file" ]] || oneshot_log_script "$token" "$log_file")
 case \$s in ($pattern)
@@ -1222,6 +1226,15 @@ slog_reader() {
   SLOG_READER="$out" SLOG_READER_KEY="$key"
 }
 
+# How long run --log's capture may take on QNX once the program has ended, in seconds: 30, or
+# QNX_MAC_LOG_CAPTURE_SECONDS (1 to 3600). It counts neither against --timeout nor in run_seconds;
+# a capture that runs out of time leaves the run without its log (log.error), with the program's status.
+log_capture_seconds() {
+  local seconds="${QNX_MAC_LOG_CAPTURE_SECONDS:-30}"
+  [[ "$seconds" =~ ^[1-9][0-9]{0,3}$ && "$seconds" -le 3600 ]] || seconds=30
+  printf '%d' "$seconds"
+}
+
 # Sets up run --log for a run whose capture on QNX goes in <file>: LOG_BEFORE, the run script's text
 # that lists the slog2 buffer sets before the program starts, LOG_AFTER, the text that captures what
 # changed once it has ended with qnx-mac's reader, <reader> on QNX (Slog.pm's run_capture_script),
@@ -1239,11 +1252,12 @@ log_setup() {
     LOG_HELPER_ENV=("QNX_MAC_RUN_LOG=1" "QNX_MAC_RUN_LOG_ERROR=$SLOG_READER_ERROR")
     return 0
   fi
-  local reader="${3//<key>/$SLOG_READER_KEY}"
-  LOG_BEFORE="$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print +(Slog::run_capture_script(@ARGV))[0]' "$2" "$1" "$reader" "$4")"
-  LOG_AFTER="$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print +(Slog::run_capture_script(@ARGV))[1]' "$2" "$1" "$reader" "$4")"
+  local reader="${3//<key>/$SLOG_READER_KEY}" seconds
+  seconds="$(log_capture_seconds)"
+  LOG_BEFORE="$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print +(Slog::run_capture_script(@ARGV))[0]' "$2" "$1" "$reader" "$4" "$seconds")"
+  LOG_AFTER="$(perl -I"$root/libexec/qnx-mac" -MSlog -e 'print +(Slog::run_capture_script(@ARGV))[1]' "$2" "$1" "$reader" "$4" "$seconds")"
   LOG_HELPER_ENV=("QNX_MAC_RUN_LOG=1" "QNX_MAC_RUN_LOG_NAME=$(basename "$program")" "QNX_MAC_RUN_LOG_FILE=$1"
-    "QNX_MAC_RUN_LOG_AFTER=$LOG_AFTER" "QNX_MAC_RUN_LOG_ERROR=" "QNX_MAC_RUN_LOG_MAX=$4")
+    "QNX_MAC_RUN_LOG_AFTER=$LOG_AFTER" "QNX_MAC_RUN_LOG_ERROR=" "QNX_MAC_RUN_LOG_MAX=$4" "QNX_MAC_RUN_LOG_SECONDS=$seconds")
 }
 
 # The part of a one-shot run's script that sends run --log's capture, which the script made once the
@@ -1448,7 +1462,9 @@ set -m
 ( ${exports}exec $pid_wrapper $command_line </dev/null 2>&4 4>&- ) &
 p=\$!
 wait \$p
-echo \$? >/tmp/.qnx-mac-status
+s=\$?
+echo \$s >/tmp/.qnx-mac-status
+echo "$token ended \$s"
 $LOG_AFTER
 kill -KILL -- -\$p 2>/dev/null
 ) 4>&1 1>&3 2>/dev/null 3>&- |
@@ -1456,6 +1472,7 @@ kill -KILL -- -\$p 2>/dev/null
 status=\$(cat /tmp/.qnx-mac-status 2>/dev/null)
 rm -f /tmp/.qnx-mac-status
 s=\${status:-255}
+[ -n "\$status" ] || echo "$token ended \$s"
 $(oneshot_core_script "$token" "$name" "$core" "$memcheck_file" "$log_file")
 EOF
   else
@@ -1463,8 +1480,8 @@ EOF
     # console as its standard error. The command is on lines of its own (an argument may hold a
     # newline), between "exec" and the closing parenthesis.
     # shellcheck disable=SC2016  # expanded by QNX's shell
-    printf 'cd /tmp 2>/dev/null || cd /\n%s\nexport LD_LIBRARY_PATH\nexec 3>&2 2>/dev/null\n%s\nset -m\n(\nexec </dev/null 2>&3 3>&-\n%sexec %s %s\n) &\np=$!\nwait $p\ns=$?\n%s\nkill -KILL -- -$p 2>/dev/null\nset +m\n%s\n' \
-      "$library_path" "$LOG_BEFORE" "$exports" "$pid_wrapper" "$command_line" "$LOG_AFTER" "$(oneshot_core_script "$token" "$name" "$core" "$memcheck_file" "$log_file")" > "$vm/payload/.qnx-mac-run"
+    printf 'cd /tmp 2>/dev/null || cd /\n%s\nexport LD_LIBRARY_PATH\nexec 3>&2 2>/dev/null\n%s\nset -m\n(\nexec </dev/null 2>&3 3>&-\n%sexec %s %s\n) &\np=$!\nwait $p\ns=$?\necho "%s ended $s"\n%s\nkill -KILL -- -$p 2>/dev/null\nset +m\n%s\n' \
+      "$library_path" "$LOG_BEFORE" "$exports" "$pid_wrapper" "$command_line" "$token" "$LOG_AFTER" "$(oneshot_core_script "$token" "$name" "$core" "$memcheck_file" "$log_file")" > "$vm/payload/.qnx-mac-run"
   fi
 
   local entry
@@ -1795,8 +1812,12 @@ run_in_vm() {
   else
     # The --env variables are assignments before the command, so they are the program's alone.
     # shellcheck disable=SC2016  # $d is expanded by the QNX shell
-    remote+="${LOG_BEFORE:+$LOG_BEFORE }$(env_assignments '"$d"' ${MEMCHECK_ENVS[@]+"${MEMCHECK_ENVS[@]}"} ${envs[@]+"${envs[@]}"})$command_line </dev/null 2>&3 3>&- & p=\$!; echo \$p > .qnx-mac-pid; wait \$p; s=\$?; ${LOG_AFTER:+$LOG_AFTER }"
+    remote+="${LOG_BEFORE:+$LOG_BEFORE }$(env_assignments '"$d"' ${MEMCHECK_ENVS[@]+"${MEMCHECK_ENVS[@]}"} ${envs[@]+"${envs[@]}"})$command_line </dev/null 2>&3 3>&- & p=\$!; echo \$p > .qnx-mac-pid; wait \$p; s=\$?; "
   fi
+  # The program's status is said as soon as it has ended, so that what comes after (run --log's
+  # capture, which has a time limit of its own, the group's kill, tracelogger's stop) counts neither
+  # against --timeout nor in run_seconds; "exit" says the rest is done.
+  remote+="echo \"$token ended \$s \$p\" >&3; ${LOG_AFTER:+$LOG_AFTER }"
   remote+="kill -KILL -- -\$p 2>/dev/null; "
   [[ -z "${trace_options:-}" ]] || remote+="$(trace_stop_script "$token") "
   remote+="cd /; rm -rf \"\$d\"; echo \"$token exit \$s \$p\" >&3"

@@ -16,8 +16,10 @@
 #   base64, each line of it starting with ":", or says why not ("<token> core-skipped <pid> <bytes>
 #   <reason>"); the core goes into the core store (CoreStore.pm; QNX_MAC_RUN_CORE_STORE,
 #   QNX_MAC_CORE_RUN and QNX_MAC_CORE_COPIES come from qnx-mac run). Any other line meanwhile is
-#   still program output. Once the program has ended, its timeout no longer counts: the transfer has
-#   120 seconds of its own, so that a program that crashes just before its timeout still gets its core.
+#   still program output. The script says "ended" as soon as the program has, before --log's
+#   capture: from then on its timeout no longer counts, nor does its run time: the transfer has 120
+#   seconds of its own (and the capture's time with --log), so that a program that crashes just
+#   before its timeout still gets its core.
 #   A core is kept only if it is an ELF core file of at most the size announced; the program can
 #   print the markers too (it can read the run's script), so they are checked, not trusted. The core's
 #   lines are then taken out of the log, which only its owner can read.
@@ -89,7 +91,10 @@ my $log_text_max = $log_max + 262144;
 my ($log_capture, $run_log);
 # A run whose log can't be captured (qnx-mac's reader couldn't be built) says why.
 $run_log = { entries => [], error => $ENV{QNX_MAC_RUN_LOG_ERROR} } if $log_on && ($ENV{QNX_MAC_RUN_LOG_ERROR} // '') ne '';
-my $transfer_seconds = 120;
+# After the program's end: 120 seconds for what the script sends then, and with --log the time its
+# capture may take on QNX (QNX_MAC_RUN_LOG_SECONDS), none of which counts against the timeout.
+my $log_seconds = ($ENV{QNX_MAC_RUN_LOG_SECONDS} // '') =~ /\A[1-9][0-9]{0,3}\z/ ? $ENV{QNX_MAC_RUN_LOG_SECONDS} : 30;
+my $transfer_seconds = 120 + ($log_on ? $log_seconds : 0);
 my @recent;
 # The program's lines, each followed by \n in its files; the last \n is left out of the result.
 my $spool;

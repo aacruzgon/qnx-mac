@@ -1065,6 +1065,11 @@ entries of 200 bytes), and 16 MB over SSH in the persistent VM. Beyond that, the
 within the limit come back whole, and a line (`--json`: the log's `size_omitted`) says how many more
 were left out.
 
+The program's status, `--timeout` and `run_seconds` end when the program does: the capture comes
+after, with a time of its own, 30 seconds on QNX (`QNX_MAC_LOG_CAPTURE_SECONDS`, up to 3600, gives it
+longer). A capture that runs out of time leaves the run without its log, says why in `log.error`
+(and on standard error), and never changes the exit status.
+
 **How long QNX keeps it.** slog2 lives in RAM. A running process's buffers are rings that keep its
 latest entries; an exited process's stay until 16 more processes that logged have exited, then go.
 `run --log` reads them before that, in the run's own connection. qnx-mac's own SSH connections no

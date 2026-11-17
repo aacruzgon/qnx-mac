@@ -259,14 +259,19 @@ sub entries_json {
 # printed, once the program had ended and before its process group was killed, of the files that
 # weren't there before (-N, which compares whole names), leaving out the processes that ran then
 # (-P) and packets that aren't entries (-e), so that its lines are the run's entries and nothing
-# else; then its first <max bytes>, and a newline: a cut may leave the last line incomplete), stderr (what the reader said there), then "<token> end
-# <the reader's status>", 127 when it isn't there. A shell text for both run back ends: its files
-# are <file prefix> and next to it.
-# Usage: Slog::run_capture_script(<token>, <file prefix>, <reader>, <max bytes>)
+# else; then its first <max bytes>, and a newline: a cut may leave the last line incomplete), stderr
+# (what the reader said there), then "<token> end <the reader's status> <seconds>", 127 when it
+# isn't there. The reader has <seconds> (30 by default) to finish, then is killed: status 124, and
+# the run goes on without its log. The text is written to <file prefix>.part, which becomes <file
+# prefix> once whole, so that a capture cut short (the run's script killed during it) is never read
+# as one. A shell text for both run back ends: its files are <file prefix> and next to it.
+# Usage: Slog::run_capture_script(<token>, <file prefix>, <reader>, <max bytes>, <seconds>)
 #        -> (before the program, after it)
 sub run_capture_script {
-    my ($token, $prefix, $reader, $max) = @_;
+    my ($token, $prefix, $reader, $max, $seconds) = @_;
     $max = 16777216 unless defined $max && $max =~ /\A[1-9][0-9]{0,11}\z/;
+    $seconds = 30 unless defined $seconds && $seconds =~ /\A[1-9][0-9]{0,3}\z/;
+    my $ticks = $seconds * 10;
     # A listing that failed (no /dev/shmem/slogger2) is marked, so that the capture fails with the
     # reader's reason rather than take every set for new.
     my $before = qq{'$reader' -l >'$prefix.before' 2>'$prefix.err' || : >'$prefix.nolist'; ls /proc >'$prefix.pids' 2>/dev/null;};
@@ -275,12 +280,18 @@ sub run_capture_script {
         qq{echo '$token before'; cat '$prefix.before' 2>/dev/null;},
         qq{echo '$token pids'; cat '$prefix.pids' 2>/dev/null;},
         qq{: >'$prefix.entries'; if [ ! -x '$reader' ]; then e=127; elif [ -e '$prefix.nolist' ]; then e=1;},
-        qq{else '$reader' -e -N '$prefix.before' -P '$prefix.pids' >'$prefix.entries' 2>'$prefix.err'; e=\$?; fi;},
+        # The reader runs in the background, watched every tenth of a second (QNX has no timeout
+        # command), and is killed when its time runs out; the shell's own message about it goes
+        # to /dev/null.
+        qq{else '$reader' -e -N '$prefix.before' -P '$prefix.pids' >'$prefix.entries' 2>'$prefix.err' & r=\$!; i=0;},
+        qq{while kill -0 \$r 2>/dev/null && [ \$i -lt $ticks ]; do sleep 0.1; i=\$((i + 1)); done;},
+        q{if kill -0 $r 2>/dev/null; then { kill -KILL $r; wait $r; } 2>/dev/null; e=124; else wait $r; e=$?; fi; fi;},
         qq{echo "$token entries \$((\$(wc -l <'$prefix.entries'))) \$((\$(wc -c <'$prefix.entries')))";},
         qq{head -c $max '$prefix.entries'; echo;},
         qq{echo '$token stderr'; cat '$prefix.err' 2>/dev/null;},
-        qq{echo "$token end \$e";},
-        qq[} >'$prefix' 2>&1; rm -f '$prefix.before' '$prefix.pids' '$prefix.entries' '$prefix.err' '$prefix.nolist';]);
+        qq{echo "$token end \$e $seconds";},
+        qq[} >'$prefix.part' 2>&1; mv -f '$prefix.part' '$prefix';],
+        qq[rm -f '$prefix.before' '$prefix.pids' '$prefix.entries' '$prefix.err' '$prefix.nolist';]);
     return ($before, $after);
 }
 
@@ -288,7 +299,7 @@ sub run_capture_script {
 # before it removed them.
 sub run_capture_files {
     my ($prefix) = @_;
-    return map { "'$prefix$_'" } '', '.before', '.pids', '.entries', '.err', '.nolist';
+    return map { "'$prefix$_'" } '', '.part', '.before', '.pids', '.entries', '.err', '.nolist';
 }
 
 # Reads what run_capture_script wrote, and returns the run's log as
@@ -306,12 +317,12 @@ sub run_log {
     my ($text, $token, $pid, $name, $max) = @_;
     my %part;
     my $current;
-    my $status;
+    my ($status, $seconds);
     my ($lines, $bytes) = (0, 0);
     for my $line (split /\n/, $text // '', -1) {
         if (index($line, "$token ") == 0) {
             my $rest = substr($line, length("$token "));
-            if ($rest =~ /\Aend (\d+)/) { $status = $1; $current = undef; next }
+            if ($rest =~ /\Aend (\d+)(?: (\d+))?/) { ($status, $seconds) = ($1, $2); $current = undef; next }
             if ($rest =~ /\A(before|pids|stderr)\z/) { $current = $1; $part{$1} = ''; next }
             if ($rest =~ /\Aentries (\d+) (\d+)\z/) { ($lines, $bytes) = ($1, $2); $current = 'entries'; $part{entries} = ''; next }
         }
@@ -321,6 +332,9 @@ sub run_log {
         unless defined $status;
     return { entries => [], error => "qnx-mac's reader of the system log (qnx-mac-slog) isn't on QNX, so the log can't be read" }
         if $status == 127;
+    return { entries => [], error => "qnx-mac's reader of the system log didn't finish within "
+        . ($seconds // 30) . "s, so the run's log is missing (QNX_MAC_LOG_CAPTURE_SECONDS gives it longer)" }
+        if $status == 124;
     if ($status != 0) {
         my $said = ($part{stderr} // '') =~ /([^\n]+)\n*\z/ ? $1 : '';
         $said =~ s/\Aqnx-mac-slog: //;
