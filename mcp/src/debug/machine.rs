@@ -119,7 +119,9 @@ pub enum EndReason {
 pub struct Ended {
     /// Why.
     pub reason: EndReason,
-    /// qnx-mac's exit status: GDB's, or 126 if the session couldn't start.
+    /// qnx-mac's exit status: GDB's; 128 + the signal's number when GDB crashed (134 for SIGABRT, 139
+    /// for SIGSEGV), with `qnx-mac: GDB crashed` and GDB's last lines in `stderr_tail`; or 126 if the
+    /// session couldn't start.
     pub exit_status: Option<i32>,
     /// The signal that ended qnx-mac, if one did.
     pub signal: Option<i32>,

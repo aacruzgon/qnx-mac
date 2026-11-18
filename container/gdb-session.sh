@@ -11,6 +11,7 @@
 #              QNX_MAC_DEBUG_SSH_USER    the user to log in to QNX as
 #              QNX_MAC_DEBUG_SSH_DIR     a read-only directory with the VM's key (id_ed25519) and known_hosts
 #              QNX_MAC_DEBUG_HOST        a host name that reaches the Mac, tried first
+#              QNX_MAC_DEBUG_STATUS_FILE where gdb-run.pl writes the signal that ended GDB, if one did
 #
 # "@TARGET@" in the session file stands for the connection to pdebug. A file named connected.gdb next
 # to it, if there is one, runs after it: it checks that GDB did connect.
@@ -55,7 +56,7 @@ if [[ -n "${QNX_MAC_DEBUG_GUEST_PORT:-}" ]]; then
   session="$copy"
 fi
 
-if [[ -f "$check" ]]; then
-  exec ntoaarch64-gdb -q -nx -x "$session" -x "$check" "$@"
-fi
-exec ntoaarch64-gdb -q -nx -x "$session" "$@"
+# GDB runs as a child of gdb-run.pl, which tells a crash from an exit (see there): never as PID 1.
+run=(perl "$(dirname "${BASH_SOURCE[0]}")/gdb-run.pl" ntoaarch64-gdb -q -nx -x "$session")
+[[ ! -f "$check" ]] || run+=(-x "$check")
+exec "${run[@]}" "$@"

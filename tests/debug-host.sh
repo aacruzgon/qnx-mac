@@ -93,6 +93,11 @@ printf '__asm__(".pushsection .debug_gdb_scripts, \\"MS\\",@progbits,1\\n.byte 1
 #   output     print one protocol line to stdout, one to stderr, exit 0
 #   stdin      wait for end-of-file on stdin, exit 0
 #   hang       wait until docker kill is called for the container
+#   crash:<n>  crash as GDB does with signal n: an internal error on stdout, a fatal signal on stderr,
+#              "signal <n>" in QNX_MAC_DEBUG_STATUS_FILE (as gdb-run.pl writes it), exit 128 + n
+#   stay:<n>   crash as GDB can, its fatal signal's message in MI on stdout, then stay until a line
+#              comes (kept in gdb-read), and end as crash:<n> does
+#   stay-eof:<n>  the same, until the end of input (the lines kept in gdb-read)
 cat > "$tmp/bin/docker" <<'FAKE'
 #!/bin/bash
 echo "docker $*" >> "$FAKE_DIR/docker-calls"
@@ -127,10 +132,11 @@ if [[ "$*" == *"coreinfo -l"* ]]; then
   exit 0
 fi
 printf '%s\n' "$@" > "$FAKE_DIR/docker-run"
-name="" session=""
+name="" session="" status_file=""
 args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
   [[ "${args[$i]}" == --name ]] && name="${args[$((i + 1))]}"
+  [[ "${args[$i]}" == QNX_MAC_DEBUG_STATUS_FILE=* ]] && status_file="${args[$i]#*=}"
   [[ "${args[$i]}" == /opt/qnx-mac/gdb-session.sh ]] && session="${args[$((i + 1))]}"
 done
 [[ -z "$session" ]] || cp "$session" "$FAKE_DIR/session.gdb"
@@ -139,6 +145,22 @@ case "${FAKE_GDB:-exit:0}" in
   exit:*) exit "${FAKE_GDB#exit:}" ;;
   output) echo '=gdb-protocol-line'; echo 'a line on stderr' >&2; exit 0 ;;
   stdin) cat >/dev/null; exit 0 ;;
+  crash:*)
+    echo '&"../../gdb/infrun.c:6265: internal-error: finish_step_over: Assertion failed.\n"'
+    echo 'Fatal signal: Aborted' >&2
+    [[ -z "$status_file" ]] || echo "signal ${FAKE_GDB#crash:}" > "$status_file"
+    exit $((128 + ${FAKE_GDB#crash:})) ;;
+  stay:* | stay-eof:*)
+    echo '=thread-group-added,id="i1"'
+    printf '%s\n' '&"\n\n"' '&"Fatal signal: "' '&"Segmentation fault"' '&"\n"' \
+      '&"A fatal error internal to GDB has been detected, further\ndebugging is not possible.  GDB will now terminate.\n\n"'
+    if [[ "$FAKE_GDB" == stay:* ]]; then
+      IFS= read -r line && printf '%s\n' "$line" > "$FAKE_DIR/gdb-read"
+    else
+      cat > "$FAKE_DIR/gdb-read"
+    fi
+    [[ -z "$status_file" ]] || echo "signal ${FAKE_GDB#*:}" > "$status_file"
+    exit $((128 + ${FAKE_GDB#*:})) ;;
   hang)
     trap '' TERM HUP
     while [[ ! -e "$FAKE_DIR/killed-$name" ]]; do sleep 0.1; done
@@ -228,6 +250,8 @@ vm_start() {
   rm -f "$tmp/qemu-pid"
   FAKE_GDB=exit:0 "$root/bin/qnx-mac" vm start >/dev/null 2>&1
 }
+# The token of debug-input.pl's own commands to GDB.
+own=4242424242
 reset_logs() {
   rm -f "$tmp/ssh-log" "$tmp/docker-calls" "$tmp/docker-run" "$tmp/session.gdb" "$tmp/hold-ended" "$tmp/docker-signals" \
     "$tmp"/killed-* "$tmp/netstat-count" "$tmp/out" "$tmp/err"
@@ -320,6 +344,14 @@ check "a session: 0" 0 "$status"
 FAKE_GDB=exit:5 debug "$program" one "two words"
 check "the exit status is GDB's" 5 "$status"
 run_args="$tmp/docker-run"
+# GDB isn't the container's first process, whose crash would end with 127 or not at all: an init is,
+# and sends the container's signals to GDB's process group. GDB's own core isn't kept.
+contains "GDB runs under an init" "--init" "$run_args"
+contains "the init sends each signal to GDB's process group" "TINI_KILL_PROCESS_GROUP=1" "$run_args"
+contains "no core file of GDB itself" "core=0" "$run_args"
+contains "gdb-run.pl's status file is in a directory of the session's" "QNX_MAC_DEBUG_STATUS_FILE=$home/vm/persistent/debug." "$run_args"
+check "that directory is the one mount GDB may write to" "/gdb" \
+  "$(grep '^type=bind' "$run_args" | grep -v ',readonly$' | sed -n 's/.*\(\/gdb\)",.*/\1/p')"
 lacks "not a terminal: no docker -t" "-t" <(grep -x -- '-t' "$run_args")
 contains "the container's name" "--name" "$run_args"
 contains "never looks for the image online" "--pull" "$run_args"
@@ -356,6 +388,62 @@ contains "cleanup stops the program by its directory" "'$remote_dir'/*" "$tmp/ho
 contains "cleanup removes the directory" "rm -rf '$remote_dir'" "$tmp/hold-ended"
 check "cleanup happens once, in the shell on QNX" "" "$(grep -v 'read -r x' "$tmp/ssh-log" | grep -F "rm -rf '$remote_dir'" || true)"
 session_was_torn_down "a session"
+
+# A crash of GDB, which gdb-run.pl records in the session's status file: 128 + the signal, and a message
+# that says so, with GDB's last lines in MI. An exit status above 128 without the record is GDB's own.
+FAKE_GDB=crash:6 debug "$program"
+check "GDB crashed: 128 + its signal" 134 "$status"
+contains "GDB crashed: says so" "qnx-mac: GDB crashed (signal 6, SIGABRT): a fault in the SDP's GDB" "$tmp/err"
+lacks "GDB crashed, not MI: no lines from the protocol" "the last of what GDB wrote" "$tmp/err"
+session_was_torn_down "GDB crashed"
+FAKE_GDB=crash:11 debug --interpreter mi2 "$program"
+check "GDB crashed, MI: 128 + its signal" 139 "$status"
+contains "GDB crashed, MI: says so" "qnx-mac: GDB crashed (signal 11, SIGSEGV)" "$tmp/err"
+contains "GDB crashed, MI: GDB's last lines" 'qnx-mac:   &"../../gdb/infrun.c:6265: internal-error: finish_step_over' "$tmp/err"
+check "GDB crashed, MI: standard output is the protocol alone, GDB's and then qnx-mac's" \
+  '&"../../gdb/infrun.c:6265: internal-error: finish_step_over: Assertion failed.\n"|~"qnx-mac: GDB crashed|~"qnx-mac: GDB message' \
+  "$(sed -e 's/GDB crashed.*/GDB crashed/' -e "s/GDB's message.*/GDB message/" "$tmp/out" | paste -sd '|' -)"
+session_was_torn_down "GDB crashed, MI"
+check "GDB crashed, MI: the editor's console says so too" \
+  '~"qnx-mac: GDB crashed (signal 11, SIGSEGV): a fault in the SDP'"'"'s GDB, not in the program or qnx-mac. The session has ended; start it again.\n"' \
+  "$(grep -F '~"qnx-mac: GDB crashed' "$tmp/out")"
+check "GDB crashed, MI: and gives GDB's own words" \
+  '~"qnx-mac: GDB'"'"'s message: internal-error: finish_step_over: Assertion failed.\n"' "$(grep -F '~"qnx-mac: GDB'"'"'s message' "$tmp/out")"
+FAKE_GDB=exit:134 debug --interpreter mi2 "$program"
+check "GDB's own exit status 134: passed on" 134 "$status"
+lacks "GDB's own exit status 134: not a crash" "crashed" "$tmp/err"
+lacks "GDB's own exit status 134: not a crash in the editor's console" "crashed" "$tmp/out"
+# A GDB that crashed and stays until it reads another line, while the editor sends nothing and keeps
+# its side open: the session still ends by itself, with the crash's status, within a few seconds.
+crash_stays() {  # Usage: crash_stays <FAKE_GDB>; leaves $status, $crash_seconds
+  local pid start i
+  reset_logs
+  rm -f "$tmp/gdb-read" "$tmp/editor" && mkfifo "$tmp/editor"
+  FAKE_GDB="$1" "$root/bin/qnx-mac" debug --interpreter mi2 "$program" <"$tmp/editor" >"$tmp/out" 2>"$tmp/err" &
+  pid=$!
+  start=$SECONDS
+  exec 7>"$tmp/editor"
+  for ((i = 0; i < 300; i++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  kill -0 "$pid" 2>/dev/null && kill -TERM "$pid"
+  wait "$pid"
+  status=$?
+  crash_seconds=$((SECONDS - start))
+  exec 7>&-
+}
+crash_stays stay:11
+check "GDB crashed and stayed: 139" 139 "$status"
+check "GDB crashed and stayed: the session ended by itself" yes "$([[ $crash_seconds -le 15 ]] && echo yes || echo "no, after ${crash_seconds}s")"
+check "GDB crashed and stayed: what GDB read was qnx-mac's own command" "${own}5-list-features" "$(cat "$tmp/gdb-read" 2>/dev/null)"
+contains "GDB crashed and stayed: says so" "qnx-mac: GDB crashed (signal 11, SIGSEGV)" "$tmp/err"
+session_was_torn_down "GDB crashed and stayed"
+crash_stays stay-eof:6
+check "GDB crashed and stayed for the end of its input: 134" 134 "$status"
+check "GDB crashed and stayed for the end of its input: the session ended by itself" yes "$([[ $crash_seconds -le 15 ]] && echo yes || echo "no, after ${crash_seconds}s")"
+check "GDB crashed and stayed for the end of its input: it got it" "${own}5-list-features" "$(cat "$tmp/gdb-read" 2>/dev/null)"
+session_was_torn_down "GDB crashed and stayed for the end of its input"
 
 # --env: the variables go to pdebug, whose environment the program inherits, quoted for QNX's shell, and
 # LD_LIBRARY_PATH's value after the session's directory.
@@ -647,7 +735,9 @@ vm_start
 session_status() {  # Starts a session in the background that waits forever; leaves its pid in $session.
   reset_logs
   # A background process ignores SIGINT unless it is put back, as a foreground one in a terminal gets.
-  FAKE_GDB=hang perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' "$root/bin/qnx-mac" debug "$@" </dev/null >"$tmp/out" 2>"$tmp/err" &
+  # SIGHUP and SIGTERM too, in case this test was started with them ignored (nohup, some runners): bash
+  # can't trap a signal ignored when it started, and the session would never end.
+  FAKE_GDB=hang perl -e '$SIG{$_} = "DEFAULT" for qw(INT HUP TERM); exec @ARGV' "$root/bin/qnx-mac" debug "$@" </dev/null >"$tmp/out" 2>"$tmp/err" &
   session=$!
   # Long enough for a Mac busy with other work, such as another copy of this test.
   for _ in $(seq 1 600); do
@@ -656,12 +746,28 @@ session_status() {  # Starts a session in the background that waits forever; lea
   done
   sleep 0.2
 }
+# Waits for the session, at most 60 seconds, and then kills it: a session that didn't end fails the
+# test rather than hang it. Leaves its exit status in $session_exit.
+wait_session() {  # Usage: wait_session <name>
+  local i
+  for ((i = 0; i < 600; i++)); do
+    kill -0 "$session" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "$session" 2>/dev/null; then
+    echo "FAIL: $1: the session didn't end within 60 seconds"
+    failures=$((failures + 1))
+    kill -KILL "$session" 2>/dev/null
+  fi
+  wait "$session"
+  session_exit=$?
+}
 for sig in TERM:143 HUP:129 INT:130; do
   name="${sig%:*}" expected="${sig#*:}"
   session_status "$program"
   kill "-$name" "$session"
-  wait "$session"
-  check "SIG$name: exit status" "$expected" "$?"
+  wait_session "SIG$name"
+  check "SIG$name: exit status" "$expected" "$session_exit"
   check "SIG$name: the container is killed" 1 "$(find "$tmp" -maxdepth 1 -name 'killed-*' | wc -l | tr -d ' ')"
   contains "SIG$name: QNX cleans up" "rm -rf '/tmp/qnx-mac-" "$tmp/hold-ended"
   session_was_torn_down "SIG$name"
@@ -677,8 +783,8 @@ sleep 0.4
 check "--interpreter: SIGINT is passed to GDB" $((before + 1)) "$(grep -c '^signal INT qnx-mac-debug' "$tmp/docker-signals")"
 check "--interpreter: the session goes on" running "$(kill -0 "$session" 2>/dev/null && echo running || echo stopped)"
 kill -TERM "$session"
-wait "$session"
-check "--interpreter: SIGTERM still ends it" 143 "$?"
+wait_session "--interpreter SIGTERM"
+check "--interpreter: SIGTERM still ends it" 143 "$session_exit"
 session_was_torn_down "--interpreter SIGTERM"
 
 # Killed outright: the watchdog stops the Mac side, and QNX is told by the pipe.
@@ -802,10 +908,35 @@ FAKE
 cat > "$tmp/bin/ntoaarch64-gdb" <<'FAKE'
 #!/bin/bash
 printf '%s\n' "$@" > "$FAKE_DIR/gdb-args"
+ps -o command= -p "$PPID" > "$FAKE_DIR/gdb-parent"
 # The session file GDB is given first, as gdb-session.sh rewrote it.
 while [[ $# -gt 0 && "$1" != -x ]]; do shift; done
 cp "$2" "$FAKE_DIR/gdb-session"
 echo "FROM_SDP=${FROM_SDP:-}"
+# FAKE_GDB_END: how GDB ends. abort: as GDB's crash handler does, by raising SIGABRT; exit:<n>; wait-int:
+# until a SIGINT comes, which GDB handles, then a second more for any other (each one is a line in
+# gdb-int), then exit 0. In Perl, whose handler runs for each signal: bash ran its trap once for two
+# SIGINTs that came close together.
+case "${FAKE_GDB_END:-}" in
+  abort) kill -ABRT $$ ;;
+  exit:*) exit "${FAKE_GDB_END#exit:}" ;;
+  wait-int)
+    exec perl -e '
+      my $got = 0;
+      $SIG{INT} = sub {
+        open(my $f, ">>", "$ENV{FAKE_DIR}/gdb-int") or die;
+        print $f "got-int\n";
+        close $f;
+        $got++;
+      };
+      open(my $p, ">", "$ENV{FAKE_DIR}/gdb-pid") or die;
+      print $p "$$\n";
+      close $p;
+      select(undef, undef, undef, 0.1) until $got;
+      my $end = time + 1;
+      select(undef, undef, undef, 0.1) while time < $end;
+      exit 0;' ;;
+esac
 FAKE
 chmod +x "$tmp/bin/timeout" "$tmp/bin/ntoaarch64-gdb"
 mkdir -p "$tmp/s"
@@ -844,6 +975,34 @@ check "no host reachable: nothing on stdout" "" "$(cat "$tmp/out")"
 container_script none QNX_MAC_DEBUG_GUEST_PORT=
 check "a core file: no connection, so no host is needed" "FROM_SDP=1" "$(cat "$tmp/out")"
 check "a core file: the session file as it is" "target qnx @TARGET@" "$(cat "$tmp/gdb-session")"
+# GDB runs as gdb-run.pl's child, never exec'd as the container's first process: a crash is 128 + its
+# signal and is recorded in the status file; an exit is GDB's status, recorded nowhere.
+container_script host.docker.internal
+contains "GDB is gdb-run.pl's child" "gdb-run.pl" "$tmp/gdb-parent"
+rm -f "$tmp/gdb-status"
+container_script host.docker.internal FAKE_GDB_END=abort QNX_MAC_DEBUG_STATUS_FILE="$tmp/gdb-status"
+check "GDB ended by SIGABRT: 134" 134 "$?"
+check "GDB ended by SIGABRT: recorded" "signal 6" "$(cat "$tmp/gdb-status" 2>/dev/null)"
+rm -f "$tmp/gdb-status"
+container_script host.docker.internal FAKE_GDB_END=exit:134 QNX_MAC_DEBUG_STATUS_FILE="$tmp/gdb-status"
+check "GDB's own exit status 134: passed on" 134 "$?"
+check "GDB's own exit status 134: nothing recorded" no "$([[ -e "$tmp/gdb-status" ]] && echo yes || echo no)"
+container_script host.docker.internal FAKE_GDB_END=exit:3
+check "GDB's own exit status, no status file given" 3 "$?"
+# A SIGINT for the session, sent to the process group as the container's init sends it, reaches GDB,
+# which handles it; gdb-run.pl waits on and passes GDB's status through.
+rm -f "$tmp/gdb-int" "$tmp/gdb-pid"
+env HOME="$gdb_home" FAKE_GDB_END=wait-int QNX_MAC_DEBUG_GUEST_PORT= \
+  perl -e 'setpgrp(0, 0); exec @ARGV' /bin/bash "$session_script" "$tmp/s/s.gdb" >/dev/null 2>&1 &
+group=$!
+for _ in $(seq 1 100); do [[ -s "$tmp/gdb-pid" ]] && break; sleep 0.05; done
+kill -INT -- "-$group"
+# GDB that never gets it would wait for ever: five seconds, then the group is killed.
+for _ in $(seq 1 50); do [[ -s "$tmp/gdb-int" ]] && break; sleep 0.1; done
+[[ -s "$tmp/gdb-int" ]] || kill -KILL -- "-$group" 2>/dev/null
+wait "$group"
+check "a SIGINT to the group: gdb-run.pl stays and passes GDB's status on" 0 "$?"
+check "a SIGINT to the group: GDB gets it, once (gdb-run.pl passes nothing on under an init)" got-int "$(cat "$tmp/gdb-int" 2>/dev/null)"
 
 # ------------------------------------------------------------------------ the hint at GDB's prompt
 # gdb-hint.py runs in GDB's Python; here a fake gdb module stands in for GDB. Each step of a scenario
@@ -1101,7 +1260,6 @@ check "MI: a thread's target-id says Thread T, and other lines are unchanged" \
 # own, and resumes the program from one that is alive: the same step from the same thread, or else a
 # continue. Usage: recovery <requests> <GDB's lines> <-thread-info's threads>; GDB's input goes to
 # $tmp/gdb-in, the editor's side to $tmp/out.
-own=4242424242
 dead='{id="3",target-id="pid 5 tid 3",details="STOPPED",frame={level="0",addr="<unavailable>",func="??",args=[]},state="stopped"}'
 alive1='{id="1",target-id="pid 5 tid 1",details="STOPPED",frame={level="0",addr="0x00000000781ce624",func="ThreadJoin_r",args=[]},state="stopped"}'
 alive2='{id="2",target-id="pid 5 tid 2",details="STOPPED",frame={level="0",addr="0x00000000100c2c50",func="compute",args=[{name="id",value="1"}]},state="stopped"}'
@@ -1213,8 +1371,133 @@ sleep 0.3
 printf '%s\n' "$stop0" >&6
 exec 5>&- 6>&-
 wait "$pump"
-check "MI: SIGUSR1 signals GDB" 2 "$(grep -c '^signal INT c8' "$tmp/docker-signals")"
+# Once: the end-of-file that follows finds the program stopped, so it needs no signal (see "ending").
+check "MI: SIGUSR1 signals GDB" 1 "$(grep -c '^signal INT c8' "$tmp/docker-signals")"
 check "MI: and the stop after it says SIGINT" "$stop_int" "$(cat "$tmp/out")"
+
+# Ending the session: GDB is signalled only while its program runs, as its replies say, never when it
+# will read the request anyway. A SIGINT that lands as GDB detaches at -gdb-exit crashes it (README).
+# Usage: ending <GDB's lines> <requests> <GDB's lines after them> [<seconds before the requests end>];
+# the requests' end comes before the end of GDB's output. A ^A in GDB's lines after the requests splits
+# them into separate writes. Leaves the number of signals in $ending_signals, and of those before the
+# requests' end-of-file, which is a request to end of its own and would hide a signal that came late or
+# not at all, in $ending_before_eof; GDB's input in $tmp/gdb-in, the editor's side in $tmp/out, and
+# GDB's last lines in $tmp/tail.
+ending() {
+  local rest="$3" split=$'\001'
+  pump_reset
+  rm -f "$tmp/req" "$tmp/gdb-out" "$tmp/tail" && mkfifo "$tmp/req" "$tmp/gdb-out"
+  QNX_MAC_DEBUG_TAIL="$tmp/tail" perl "$input_pump" mi2 c12 "$tmp/gdb-out" <"$tmp/req" >"$tmp/gdb-in" 3>"$tmp/out" &
+  local pump=$!
+  exec 5>"$tmp/req" 6>"$tmp/gdb-out"
+  printf '%s' "$1" >&6
+  sleep 0.3
+  printf '%s' "$2" >&5
+  sleep 0.5
+  while [[ "$rest" == *"$split"* ]]; do
+    printf '%s' "${rest%%"$split"*}" >&6
+    rest="${rest#*"$split"}"
+    sleep 0.3
+  done
+  printf '%s' "$rest" >&6
+  sleep "${4:-0.3}"
+  ending_before_eof="$(cat "$tmp/docker-signals" 2>/dev/null | grep -c '^signal INT c12')"
+  exec 5>&-
+  sleep 0.5
+  exec 6>&-
+  wait "$pump"
+  ending_signals="$(cat "$tmp/docker-signals" 2>/dev/null | grep -c '^signal INT c12')"
+}
+at_break=$'*stopped,reason="breakpoint-hit",bkptno="1",thread-id="2",stopped-threads="all"\n(gdb) \n'
+gone=$'5^exit\n=thread-group-exited,id="i1"\n'
+ending "$at_break" $'5-gdb-exit\n' "$gone"
+check "ending, the program stopped: -gdb-exit and end-of-file signal nothing" 0 "$ending_signals"
+check "ending, the program stopped: -gdb-exit passes" "5-gdb-exit" "$(cat "$tmp/gdb-in")"
+check "ending: GDB's last lines are kept for a crash" "$(printf '%s\n' '*stopped,reason="breakpoint-hit",bkptno="1",thread-id="2",stopped-threads="all"' '(gdb) ' 5^exit '=thread-group-exited,id="i1"')" \
+  "$(cat "$tmp/tail")"
+ending $'1^running\n*running,thread-id="all"\n(gdb) \n' $'5-gdb-exit\n' "$stop0"$'\n'"$gone"
+check "ending, the program running: one signal, at the request" "1 1" "$ending_before_eof $ending_signals"
+check "ending, the program running: the stop says SIGINT" "$stop_int" "$(grep -F '*stopped' "$tmp/out")"
+ending "$at_break" $'3-exec-continue\n5-gdb-exit\n' $'3^running\n*running,thread-id="all"\n'
+check "ending just after a resume: the signal waits for its ^running, and comes with it" "1 1" "$ending_before_eof $ending_signals"
+# GDB's ^running and *running each split across reads: the part before the line's end reaches the
+# editor at once, and the whole line still tells that the program runs.
+ending "$at_break" $'3-exec-continue\n5-gdb-exit\n' $'3^run\001ning\n*runn\001ing,thread-id="all"\n'
+check "ending, the resume's records split across reads: one signal, at the request" "1 1" "$ending_before_eof $ending_signals"
+check "ending, the resume's records split across reads: the editor gets them whole" \
+  "$(printf '%s\n' '3^running' '*running,thread-id="all"')" "$(grep -F 'running' "$tmp/out")"
+ending "$at_break" '' ''
+check "end-of-file, the program stopped: no signal" 0 "$ending_signals"
+ending $'*running,thread-id="all"\n' '' ''
+check "end-of-file, the program running: one signal" 1 "$ending_signals"
+ending $'*running,thread-id="all"\n' $'5-gdb-exit\n' $'*running,thread-id="all"\n'
+check "ending: one signal until the program stops again" "1 1" "$ending_before_eof $ending_signals"
+# A stop resets that: a program resumed after it (by a command already queued, say) gets its own.
+ending $'*running,thread-id="all"\n' $'5-gdb-exit\n' "$stop0"$'\n*running,thread-id="all"\n'
+check "ending: the program resumed after the stop: a signal again" "2 2" "$ending_before_eof $ending_signals"
+# An interrupt asked for just before the request to end, in the same write, while the program runs: its
+# stop lets GDB read the request, and a second SIGINT could reach GDB as it ends the session.
+ending $'*running,thread-id="all"\n' $'11-exec-interrupt\n12-gdb-exit\n' "$stop0"$'\n11^done\n12^exit\n'
+check "ending after -exec-interrupt: one signal, the interrupt's" "1 1" "$ending_before_eof $ending_signals"
+check "ending after -exec-interrupt: the stop says SIGINT" "$stop_int" "$(grep -F '*stopped' "$tmp/out")"
+check "ending after -exec-interrupt: both requests reach GDB" "11-gdb-set confirm off|12-gdb-exit|" "$(tr '\n' '|' <"$tmp/gdb-in")"
+# An interrupt asked for while the program was stopped is never answered by a stop: a request to end
+# while the program runs later waits for it a few seconds, then signals GDB.
+ending "$at_break" $'7-exec-interrupt\n3-exec-continue\n5-gdb-exit\n' $'7^done\n3^running\n*running,thread-id="all"\n' 6
+check "ending, an interrupt never answered: GDB is signalled after a few seconds" "2 2" "$ending_before_eof $ending_signals"
+ending $'*running,thread-id="all"\n'"$stop0"$'\n5^exit\n' '' $'*running,thread-id="all"\n'
+check "ending: never after GDB's ^exit" 0 "$ending_signals"
+# GDB writes its crash message in pieces: the lines kept for qnx-mac's message are read whole, GDB's
+# lines about the crash first, then its last 6 lines.
+ending $'&"/x/infrun.c:6265: internal-error: finish_step_over: Assertion failed.\\n"\n(gdb) \n&"Fatal s' '' \
+  $'ignal: "\n&"Aborted"\n&"a"\n&"b"\n&"c"\n&"d"\n&"e"\n&"f"\n'
+check "a crash's lines: GDB's message about it, then its last lines" \
+  "$(printf '%s\n' '&"/x/infrun.c:6265: internal-error: finish_step_over: Assertion failed.\n"' '&"Fatal signal: "' '&"a"' '&"b"' '&"c"' '&"d"' '&"e"' '&"f"')" \
+  "$(cat "$tmp/tail")"
+# GDB may stay after it crashed until it reads another line (README, "When GDB crashes"): seen in its
+# replies, it gets a harmless command of qnx-mac's own at once (and the end of its input later, which
+# the session tests above check), and no SIGINT to end the session.
+check "a fatal signal: GDB gets a command of qnx-mac's own" "${own}5-list-features" "$(cat "$tmp/gdb-in")"
+internal=$'&"/x/infrun.c:6265: internal-error: finish_step_over: Assertion failed.\\nA problem internal to GDB has been detected,\\nfurther debugging may prove unreliable."\n&"\\n"\n'
+ending $'*running,thread-id="all"\n'"$internal"$'&"Recursive internal problem.\\n"\n' $'5-gdb-exit\n' ''
+check "an internal error GDB quits for: GDB gets a command of qnx-mac's own" "${own}5-list-features|5-gdb-exit|" "$(tr '\n' '|' <"$tmp/gdb-in")"
+check "a crash: no SIGINT to end the session" 0 "$ending_signals"
+ending "$internal" '' $'&"A fatal error internal to GDB has been detected, further\\ndebugging is not possible.  GDB will now terminate.\\n\\n"\n'
+check "GDB's last words after a crash: GDB gets a command of qnx-mac's own" "${own}5-list-features" "$(cat "$tmp/gdb-in")"
+# What only looks like it: GDB's echo of a command typed in an editor's console, the program's output
+# (target records) and GDB's console output, an internal error alone, and the line it would quit with
+# without the internal error. A normal session never matches.
+ending "$internal" $'5-thread-info\n' '&"Fatal signal: \n"'$'\n''@"Fatal signal: "'$'\n''~"Fatal signal: "'$'\n'\
+'&"A fatal error internal to GDB has been detected\n"'$'\n''@"A fatal error internal to GDB has been detected, further\ndebugging is not possible.  GDB will now terminate.\n\n"'$'\n'
+check "a crash's look-alikes: nothing for GDB" "5-thread-info" "$(cat "$tmp/gdb-in")"
+ending "$at_break" '' $'&"Recursive internal problem.\\n"\n'
+check "a crash's look-alikes: no internal error before GDB's line" "" "$(cat "$tmp/gdb-in")"
+
+# ------------------------------------------------------------------------- debug-tests.sh's flake retry
+# debug-tests.sh runs a session once more only after GDB's internal error as threads step, which qnx-mac
+# can't fix (README, "When GDB crashes"), never after a crash as GDB ended the session, which qnx-mac's
+# own interrupt caused before: that one must fail the test. GDB writes "Fatal signal" for both.
+flake() {  # Usage: flake <crash line...>: what debug-flake.py says of a result with those lines
+  python3 -c 'import json, sys; json.dump({"gdb_crash": sys.argv[2:]}, open(sys.argv[1], "w"))' "$tmp/flake.json" "$@"
+  python3 "$root/tests/debug-flake.py" "$tmp/flake.json"
+}
+fatal='&"Fatal signal: "'
+terminate="stderr: terminate called after throwing an instance of 'gdb_exception_quit'"
+last_words='&"A fatal error internal to GDB has been detected, further\ndebugging is not possible.  GDB will now terminate.\n\n"'
+step_over='&"/builds/workspace/tools_gdb_be-800/code/gdb/infrun.c:6265: internal-error: finish_step_over: Assertion `ecs->event_thread->control.trap_expected'"'"' failed.\nA problem internal to GDB has been detected,\nfurther debugging may prove unreliable."'
+resume='&"/builds/workspace/tools_gdb_be-800/code/gdb/infrun.c:2547: internal-error: resume_1: Assertion `pc_in_thread_step_range (pc, tp)'"'"' failed.\nA problem internal to GDB has been detected,\nfurther debugging may prove unreliable."'
+# Five crashes at the end of a session, as GDB and qnx-mac report them: none is retried.
+check "flake: a crash at the session's end, as GDB 127 on PID 1 left it" "" "$(flake "$terminate" "$fatal" "$last_words")"
+check "flake: a crash at the session's end, with qnx-mac's report" "" \
+  "$(flake "$terminate" "$fatal" "$last_words" "stderr: qnx-mac: GDB crashed (signal 6, SIGABRT): a fault in the SDP's GDB" "stderr: qnx-mac:   $fatal")"
+check "flake: a fatal signal alone" "" "$(flake "$fatal" '&"Aborted"' "$last_words")"
+check "flake: a fatal signal, GDB's last words only" "" "$(flake "$last_words")"
+check "flake: an internal error, then a crash at the session's end" "" "$(flake "$step_over" "$fatal" "$terminate")"
+# GDB's internal error as threads step: retried.
+check "flake: finish_step_over is retried" "${step_over:0:200}" "$(flake "$step_over" "$fatal" "$last_words")"
+check "flake: resume_1 is retried" "${resume:0:200}" "$(flake "$resume" "$fatal")"
+check "flake: another internal error is not" "" "$(flake '&"/x/gdb/regcache.c:1: internal-error: other: Assertion failed."' "$fatal")"
+check "flake: one in qnx-mac's report alone is not" "" "$(flake "stderr: qnx-mac:   $step_over")"
 
 # ------------------------------------------------------------------------------------- the editor wrapper
 wrapper="$root/bin/qnx-gdb"

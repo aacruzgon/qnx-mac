@@ -38,6 +38,30 @@ contains() {  # Usage: contains <name> <text> <file>
   fi
 }
 vm_quiet() { "$qnx_mac" vm shell -- /bin/sh -c "$1" 2>/dev/null; }
+# The SDP's GDB crashes now and then with an internal error in a session that steps through threads
+# (README, "When GDB crashes"; tests/debug-stress.sh measures how often). qnx-mac can't fix that, so a
+# session whose GDB reported one in its MI stream runs once more, and counts as a GDB flake, not a pass.
+# Only that internal error: a crash as GDB ends the session is never retried (tests/debug-flake.py).
+flakes=0
+gdb_crash() {  # Usage: gdb_crash <debug-protocol.py result>: GDB's internal error, if the session is a flake
+  python3 "$root/tests/debug-flake.py" "$1"
+}
+# Runs an editor's session; after a GDB crash, once more. Leaves its status in $protocol_status.
+# Usage: protocol <name> <result file> <command...>
+protocol() {
+  local name="$1" file="$2" crash
+  shift 2
+  "$@" >"$file" 2>&1
+  protocol_status=$?
+  [[ $protocol_status != 0 ]] || return 0
+  crash="$(gdb_crash "$file")"
+  [[ -n "$crash" ]] || return 0
+  flakes=$((flakes + 1))
+  echo "FLAKE: $name: GDB crashed ($crash); running it once more (the first result: ${file%.json}.flake.json)"
+  mv "$file" "${file%.json}.flake.json"
+  "$@" >"$file" 2>&1
+  protocol_status=$?
+}
 vm_key="${QNX_MAC_HOME:-$HOME/.qnx-mac}/vm/persistent/id_ed25519"
 # Processes on the Mac that use this VM's key, such as a forward or the connection a session holds:
 # ssh with the key anywhere in its command line. The key's path is matched as fixed text.
@@ -72,7 +96,8 @@ nothing_left() {  # Usage: nothing_left <name>
 rm -rf "$out"
 space="$out/debug sources"
 mkdir -p "$space"
-cp "$root/tests/debug/threads.cpp" "$root/tests/debug/shared-lib.c" "$root/tests/debug/shared-main.c" "$root/tests/debug/env.c" "$root/tests/debug/together.c" "$space/"
+cp "$root/tests/debug/threads.cpp" "$root/tests/debug/shared-lib.c" "$root/tests/debug/shared-main.c" "$root/tests/debug/env.c" "$root/tests/debug/together.c" \
+  "$root/tests/debug/race.c" "$space/"
 # Built in their own directory, so that DWARF records the path with the space in it.
 (
   cd "$space" || exit 1
@@ -81,6 +106,7 @@ cp "$root/tests/debug/threads.cpp" "$root/tests/debug/shared-lib.c" "$root/tests
   "$root/bin/qnx-clang" -g -O0 shared-main.c libtwice.so.1 -o shared || exit 1
   "$root/bin/qnx-clang" -g -O0 env.c -o env || exit 1
   "$root/bin/qnx-clang" -g -O0 together.c -o together || exit 1
+  "$root/bin/qnx-clang" -g -O0 race.c -o race || exit 1
 ) || exit 1
 threads="$space/threads"
 compute_line=22
@@ -171,6 +197,50 @@ nothing_left "--env"
 "$qnx_mac" debug "$threads" <<<'quit 7' >/dev/null 2>"$out/status.err"
 check "qnx-mac debug exits with GDB's status" 7 "$?"
 nothing_left "status"
+
+# A crash of GDB, raised here from GDB's own shell (whose parent is GDB). GDB isn't the container's
+# first process, so the crash ends it with 128 + the signal, as a shell reports it (not 127, which
+# PID 1 gets from abort(), or never, after a SIGSEGV it raises itself), and qnx-mac says so.
+# shellcheck disable=SC2016  # expanded by GDB's shell
+"$qnx_mac" debug "$threads" <<<'shell kill -ABRT $PPID' >"$out/gdb-crash.out" 2>"$out/gdb-crash.err"
+check "GDB crashed: 128 + SIGABRT" 134 "$?"
+contains "GDB crashed: says so" "qnx-mac: GDB crashed (signal 6, SIGABRT)" "$out/gdb-crash.err"
+nothing_left "GDB crashed"
+# With MI: a SIGSEGV, with GDB's last lines. The time limit is for a GDB that is the first process.
+# shellcheck disable=SC2016  # expanded by GDB's shell
+printf '%s\n' '-interpreter-exec console "shell kill -SEGV $PPID"' |
+  perl -e 'alarm 120; exec @ARGV' "$qnx_mac" debug --interpreter mi2 "$threads" >"$out/gdb-crash-mi.out" 2>"$out/gdb-crash-mi.err"
+check "GDB crashed, MI: 128 + SIGSEGV" 139 "$?"
+contains "GDB crashed, MI: says so" "qnx-mac: GDB crashed (signal 11, SIGSEGV)" "$out/gdb-crash-mi.err"
+contains "GDB crashed, MI: with GDB's last lines" "qnx-mac: the last of what GDB wrote:" "$out/gdb-crash-mi.err"
+check "GDB crashed, MI: standard output is the protocol alone" "" \
+  "$(grep -vE '^[0-9]*[*=+~@&^]|^\(gdb\) ?$' "$out/gdb-crash-mi.out" || true)"
+nothing_left "GDB crashed, MI"
+# GDB's own internal error, set off at will (tests/debug-crash.py): the editor sends nothing after
+# -exec-run and keeps its side open, so a GDB that stays after crashing would wait for ever. The
+# session ends by itself, with the crash's status, says so on standard error and in the editor's
+# console, and leaves nothing behind. GDB hardly ever goes a minute without the crash; if it does,
+# the session is run again, at most three times.
+crash_json() {  # Usage: crash_json <field>: a field of debug-crash.py's result
+  python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); v = r.get(sys.argv[2]); print(json.dumps(v) if isinstance(v, (list, dict)) else v)' "$out/gdb-internal.json" "$1" 2>/dev/null
+}
+for attempt in 1 2 3; do
+  perl -e 'alarm 300; exec @ARGV' python3 "$root/tests/debug-crash.py" "$qnx_mac" "$space/race" 60 >"$out/gdb-internal.json" 2>&1
+  [[ "$(crash_json crashed)" == True ]] && break
+  echo "GDB's internal error: no crash in a minute (attempt $attempt of 3)"
+  nothing_left "GDB's internal error, no crash"
+done
+check "GDB's internal error: GDB crashed" True "$(crash_json crashed)"
+check "GDB's internal error: the session ended by itself, with 128 + the signal" yes \
+  "$(status="$(crash_json status)"; [[ "$status" == 134 || "$status" == 139 ]] && echo yes || echo "no: status $status")"
+check "GDB's internal error: soon after the crash" yes \
+  "$(python3 -c 'import sys; s = sys.argv[1]; print("yes" if s not in ("", "None") and float(s) <= 20 else "no: " + s)' "$(crash_json seconds)")"
+check "GDB's internal error: says so" "qnx-mac: GDB crashed (signal" \
+  "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["stderr"][0][:28])' "$out/gdb-internal.json" 2>/dev/null)"
+contains "GDB's internal error: and in the editor's console" '~\"qnx-mac: GDB crashed (signal' "$out/gdb-internal.json"
+contains "GDB's internal error: with GDB's words there" "~\\\"qnx-mac: GDB's message: internal-error: " "$out/gdb-internal.json"
+check "GDB's internal error: standard output is the protocol alone" "[]" "$(crash_json stray)"
+nothing_left "GDB's internal error"
 
 # ---------------------------------------------------------------- shared library installed with --file
 cat > "$out/shared.gdb" <<'GDB'
@@ -300,8 +370,8 @@ check "run --no-core: skipped, nothing left on QNX" "--no-core|" "$(field "$out/
 
 # ---------------------------------------------------------------- MI and DAP, as an editor
 for mode in mi2 dap; do
-  python3 "$root/tests/debug-protocol.py" "$mode" "$qnx_mac" "$threads" "$space/threads.cpp" "$compute_line" >"$out/$mode.json" 2>&1
-  check "$mode: the editor session succeeds" 0 "$?"
+  protocol "$mode" "$out/$mode.json" python3 "$root/tests/debug-protocol.py" "$mode" "$qnx_mac" "$threads" "$space/threads.cpp" "$compute_line"
+  check "$mode: the editor session succeeds" 0 "$protocol_status"
   grep -q '"failures": \[\]' "$out/$mode.json" || sed 's/^/    /' "$out/$mode.json" | head -30
   check "$mode: nothing else on stdout" true "$(python3 -c 'import json,sys; print(str(json.load(open(sys.argv[1]))["clean"]).lower())' "$out/$mode.json")"
 done
@@ -315,17 +385,17 @@ grep -q '"failures": \[\]' "$out/late-trap.json" || sed 's/^/    /' "$out/late-t
 echo "MI: sessions that showed a late breakpoint trap: $(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print("%d of %d" % (r.get("late_traps", 0), len(r.get("sessions", []))))' "$out/late-trap.json" 2>/dev/null)"
 nothing_left "late trap"
 # Zed passes the program's arguments after it in gdb_args, and none in the launch request.
-QNX_MAC_TEST_ARGS='["count", "a", "two words", "say \"hi\"", "\u00e9"]' \
-  python3 "$root/tests/debug-protocol.py" dap "$qnx_mac" "$threads" "$space/threads.cpp" "$compute_line" >"$out/dap-args.json" 2>&1
-check "dap: arguments after the program reach it" 0 "$?"
+protocol "dap, arguments" "$out/dap-args.json" env QNX_MAC_TEST_ARGS='["count", "a", "two words", "say \"hi\"", "\u00e9"]' \
+  python3 "$root/tests/debug-protocol.py" dap "$qnx_mac" "$threads" "$space/threads.cpp" "$compute_line"
+check "dap: arguments after the program reach it" 0 "$protocol_status"
 grep -q '"failures": \[\]' "$out/dap-args.json" || sed 's/^/    /' "$out/dap-args.json" | head -20
 # VS Code: what its C/C++ extension sends with the launch.json that qnx-mac editor --vscode writes, from
 # the project directory, which has a .gdbinit that the extension passes with -x after the program.
 "$qnx_mac" editor --print --vscode "$space" 2>/dev/null | awk '/^==> .vscode\/launch.json <==$/ { found = 1; next } found' >"$out/launch.json"
 printf 'echo a .gdbinit that is not for the container\n' >"$space/.gdbinit"
-QNX_MAC_TEST_LOG="$out/vscode.log" \
-  python3 "$root/tests/debug-protocol.py" vscode "$out/launch.json" "$threads" "$space/threads.cpp" "$compute_line" >"$out/vscode.json" 2>&1
-check "VS Code: the launch, a breakpoint, stack, locals, a watch, a step and the end" 0 "$?"
+protocol "VS Code" "$out/vscode.json" env QNX_MAC_TEST_LOG="$out/vscode.log" \
+  python3 "$root/tests/debug-protocol.py" vscode "$out/launch.json" "$threads" "$space/threads.cpp" "$compute_line"
+check "VS Code: the launch, a breakpoint, stack, locals, a watch, a step and the end" 0 "$protocol_status"
 if ! grep -q '"failures": \[\]' "$out/vscode.json"; then
   sed 's/^/    /' "$out/vscode.json" | head -40
   echo "    the last of what qnx-mac printed ($out/vscode.log):"
@@ -345,14 +415,16 @@ grep -v '"targetArchitecture"' "$out/launch.json" >"$out/launch-no-arch.json"
 python3 "$root/tests/debug-protocol.py" vscode "$out/launch-no-arch.json" "$threads" "$space/threads.cpp" "$compute_line" >"$out/vscode-no-arch.json" 2>&1
 check "VS Code: no targetArchitecture fails as the extension does" "1 Parameter 'arch'" \
   "$? $(grep -o "Parameter 'arch'" "$out/vscode-no-arch.json")"
-QNX_MAC_TEST_PAUSE="wait" python3 "$root/tests/debug-protocol.py" vscode "$out/launch.json" "$threads" "$space/threads.cpp" "$compute_line" >"$out/pause-vscode.json" 2>&1
-check "VS Code: Pause, a breakpoint added while running, and Stop" 0 "$?"
+protocol "VS Code, pause" "$out/pause-vscode.json" env QNX_MAC_TEST_PAUSE="wait" \
+  python3 "$root/tests/debug-protocol.py" vscode "$out/launch.json" "$threads" "$space/threads.cpp" "$compute_line"
+check "VS Code: Pause, a breakpoint added while running, and Stop" 0 "$protocol_status"
 grep -q '"failures": \[\]' "$out/pause-vscode.json" || sed 's/^/    /' "$out/pause-vscode.json" | head -40
 rm -f "$space/.gdbinit"
 nothing_left "VS Code"
 for mode in mi2 dap; do
-  QNX_MAC_TEST_PAUSE="wait" python3 "$root/tests/debug-protocol.py" "$mode" "$qnx_mac" "$threads" "$space/threads.cpp" 0 >"$out/pause-$mode.json" 2>&1
-  check "$mode: a running program: Pause (mi2) and ending the session work" 0 "$?"
+  protocol "pause, $mode" "$out/pause-$mode.json" env QNX_MAC_TEST_PAUSE="wait" \
+    python3 "$root/tests/debug-protocol.py" "$mode" "$qnx_mac" "$threads" "$space/threads.cpp" 0
+  check "$mode: a running program: Pause (mi2) and ending the session work" 0 "$protocol_status"
   grep -q '"failures": \[\]' "$out/pause-$mode.json" || sed 's/^/    /' "$out/pause-$mode.json" | head -30
   nothing_left "pause, $mode"
 done
@@ -364,14 +436,26 @@ grep -q '^EXIT: 0' "$out/tty.out" || sed 's/^/    /' "$out/tty.out" | tail -20
 nothing_left "terminal"
 
 # ---------------------------------------------------------------- two sessions at once
-for i in 1 2; do
-  python3 "$root/tests/debug-protocol.py" mi2 "$qnx_mac" "$threads" "$space/threads.cpp" "$compute_line" >"$out/two-$i.json" 2>&1 &
-  eval "two$i=\$!"
-done
-# shellcheck disable=SC2154  # set by eval above
-wait "$two1"; first=$?
-# shellcheck disable=SC2154
-wait "$two2"; second=$?
+two_sessions() {
+  for i in 1 2; do
+    python3 "$root/tests/debug-protocol.py" mi2 "$qnx_mac" "$threads" "$space/threads.cpp" "$compute_line" >"$out/two-$i.json" 2>&1 &
+    eval "two$i=\$!"
+  done
+  # shellcheck disable=SC2154  # set by eval above
+  wait "$two1"; first=$?
+  # shellcheck disable=SC2154
+  wait "$two2"; second=$?
+}
+two_sessions
+# Run both once more after a GDB crash, unless the other failed for another reason.
+crashed="$(gdb_crash "$out/two-1.json")$(gdb_crash "$out/two-2.json")"
+if [[ -n "$crashed" ]] &&
+  { [[ $first == 0 || -n "$(gdb_crash "$out/two-1.json")" ]] && [[ $second == 0 || -n "$(gdb_crash "$out/two-2.json")" ]]; }; then
+  flakes=$((flakes + 1))
+  echo "FLAKE: two sessions at once: GDB crashed (${crashed:0:200}); running both once more"
+  for i in 1 2; do mv "$out/two-$i.json" "$out/two-$i.flake.json"; done
+  two_sessions
+fi
 check "two sessions at once: both succeed" "0 0" "$first $second"
 nothing_left "two sessions"
 
@@ -458,6 +542,8 @@ fi
 
 # A GDB that can't connect to pdebug ends the session with 126 and says why, rather than going on to a
 # prompt with nothing to debug: the container script and qnx-mac's check, with pdebug's port closed.
+# (Run without --init, so gdb-run.pl is the container's first process and passes signals on itself.)
+results="$out"
 (
   # shellcheck source=../bin/qnx-mac
   source "$qnx_mac"
@@ -473,6 +559,9 @@ fi
     -- bash /opt/qnx-mac/gdb-session.sh "$work/session.gdb" --interpreter=mi2 </dev/null >"$work/out" 2>"$work/err"
   echo "status=$?"
 ) >"$out/no-pdebug.status"
+# bin/qnx-mac, sourced in the subshell above, has variables of its own named as this script's; shellcheck
+# takes them for this script's, changed in a subshell.
+out="$results"
 check "no pdebug to connect to: 126" "status=126" "$(cat "$out/no-pdebug.status")"
 contains "no pdebug to connect to: says so" "couldn't connect to pdebug" "$out/no-pdebug/err"
 check "no pdebug to connect to: stops there" "" "$(grep not-reached "$out/no-pdebug/out" || true)"
@@ -493,7 +582,15 @@ done
 
 check "the person's core store is unchanged" "$user_cores_before" "$(ls -A "$user_cores" 2>/dev/null)"
 if [[ $failures -gt 0 ]]; then
-  echo "debug-tests: $failures FAILED"
+  if [[ $flakes -gt 0 ]]; then
+    echo "debug-tests: $failures FAILED, and $flakes GDB flake(s) (FLAKE above)"
+  else
+    echo "debug-tests: $failures FAILED"
+  fi
   exit 1
+fi
+if [[ $flakes -gt 0 ]]; then
+  echo "debug-tests: PASS, with $flakes GDB flake(s): GDB crashed in a session that then passed once more (FLAKE above)"
+  exit 0
 fi
 echo "debug-tests: PASS"

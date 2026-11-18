@@ -235,8 +235,9 @@ Usage:
   qnx-mac debug [options] <program> [args...]
                                    Debug a program in the running persistent VM with GDB: copies
                                    the program and --file files to QNX, runs it under pdebug and
-                                   stops at main. Exits with GDB's status, or 126 (qnx-mac
-                                   couldn't start the session). Refuses arguments GDB can't pass
+                                   stops at main. Exits with GDB's status, 128 + the signal's
+                                   number if GDB crashed (134, 139), or 126 (qnx-mac couldn't
+                                   start the session). Refuses arguments GDB can't pass
                                    as given: empty ones, ones starting with <, > or 2>, and
                                    control characters such as a newline, in paths too
       --attach <pid> <program>     Debug a process already running on QNX, instead of starting one
@@ -3405,7 +3406,13 @@ debug_command() {
     docker_args+=(--mount "$(bind_mount "$VM_KNOWN_HOSTS" "$DEBUG_SSH_DIR/known_hosts" readonly)")
   fi
   docker_args+=("${DEBUG_MOUNTS[@]}")
-  # GDB is PID 1 in the container and handles SIGINT itself, so no init process is needed.
+  # GDB must not be the container's first process, or a crash ends it with 127, or not at all (see
+  # container/gdb-run.pl): an init runs first and sends each signal for the container to GDB's process
+  # group. gdb-run.pl writes the signal that ended GDB, if one did, to the one directory GDB may write.
+  # A core file of GDB itself is of no use.
+  mkdir "$DEBUG_WORK/gdb"
+  docker_args+=(--init -e TINI_KILL_PROCESS_GROUP=1 --ulimit core=0
+    -e "QNX_MAC_DEBUG_STATUS_FILE=$DEBUG_WORK/gdb/status" --mount "$(bind_mount "$DEBUG_WORK/gdb" "$DEBUG_WORK/gdb")")
   local gdb_args=()
   if [[ -n "$DEBUG_INTERPRETER" ]]; then
     gdb_args+=("--interpreter=$DEBUG_INTERPRETER")
@@ -3425,7 +3432,7 @@ debug_command() {
     # below, and each waits for the other.
     local input="$DEBUG_WORK/input" output="$DEBUG_WORK/output"
     mkfifo "$input" "$output"
-    perl "$root/libexec/qnx-mac/debug-input.pl" "$DEBUG_INTERPRETER" "$DEBUG_CONTAINER" "$output" \
+    QNX_MAC_DEBUG_TAIL="$DEBUG_WORK/gdb/tail" perl "$root/libexec/qnx-mac/debug-input.pl" "$DEBUG_INTERPRETER" "$DEBUG_CONTAINER" "$output" \
       -- ${DEBUG_ARGS[@]+"${DEBUG_ARGS[@]}"} <&0 3>&1 >"$input" 8>&- &
     DEBUG_INPUT_PID=$!
     disown "$DEBUG_INPUT_PID"  # no "Terminated" notice when the teardown stops it
@@ -3452,8 +3459,43 @@ debug_command() {
     wait "$DEBUG_GDB_PID" || status=$?
     [[ "$DEBUG_GOT_SIGNAL" == 1 ]] || break
   done
-  # An ordinary exit: GDB has already stopped the program it ran. GDB's status is qnx-mac's.
+  debug_report_crash
+  # An ordinary exit: GDB has already stopped the program it ran. GDB's status is qnx-mac's, and a
+  # crash's is 128 + its signal's number, as a shell gives it.
   return "$status"
+}
+
+# Says so when a signal ended GDB, which gdb-run.pl recorded: a crash of the SDP's GDB, which qnx-mac
+# can't fix (README, "When GDB crashes"), with the last lines of the protocol GDB wrote, where its message
+# usually is (an internal error goes there with --interpreter). Without --interpreter, GDB's messages
+# are already on the terminal. With MI, the editor's console gets the message too, and GDB's own words
+# about the crash, as console records (~): VS Code shows those and drops log records (&), GDB's own
+# message among them.
+debug_report_crash() {
+  local signal i name message said=""
+  signal="$(sed -n 's/^signal \([0-9][0-9]*\)$/\1/p' "$DEBUG_WORK/gdb/status" 2>/dev/null || true)"
+  [[ -n "$signal" ]] || return 0
+  name="$(kill -l "$signal" 2>/dev/null)" || name=""
+  message="qnx-mac: GDB crashed (signal $signal${name:+, SIG${name#SIG}}): a fault in the SDP's GDB, not in the program or qnx-mac. The session has ended; start it again."
+  printf '%s\n' "$message" >&2
+  [[ "$DEBUG_INTERPRETER" == mi2 ]] || return 0
+  # debug-input.pl writes the lines once GDB's output has ended, which may be just after docker exits,
+  # and has then written all of GDB's output to the editor.
+  for ((i = 0; i < 20; i++)); do
+    [[ ! -e "$DEBUG_WORK/gdb/tail" ]] || break
+    sleep 0.1
+  done
+  if [[ -s "$DEBUG_WORK/gdb/tail" ]]; then
+    printf 'qnx-mac: the last of what GDB wrote:\n' >&2
+    sed 's/^/qnx-mac:   /' "$DEBUG_WORK/gdb/tail" >&2
+    # Up to the end of the C string or an escape, so that it needs no escaping of its own.
+    said="$(sed -n 's/^&".*\(internal-error: [^\\"]*\).*/\1/p' "$DEBUG_WORK/gdb/tail" | head -1)"
+  fi
+  # In a subshell: an editor that has gone (SIGPIPE) must not keep the session from being torn down.
+  (
+    printf '~"%s\\n"\n' "$message"
+    [[ -z "$said" ]] || printf '~"qnx-mac: GDB'"'"'s message: %s\\n"\n' "$said"
+  ) 2>/dev/null || true
 }
 
 # ------------------------------------------------------------------------------------------------ core

@@ -16,6 +16,7 @@ launch steps), Debugger.cs SetTargetArch, CmdBreakInternal and CmdTerminate (the
 stop), DebuggedThread.cs (thread ids) and MICommandFactory.cs (the commands after a stop). The program is
 ${workspaceFolder}/${input:qnxProgram}.
 """
+import collections
 import json
 import os
 import queue
@@ -38,8 +39,29 @@ log_file = os.environ.get("QNX_MAC_TEST_LOG")
 # Set to a JSON list, QNX_MAC_TEST_ARGS gives the program arguments after it on the command line (dap).
 extra_args = json.loads(os.environ.get("QNX_MAC_TEST_ARGS", "[]"))
 TIMEOUT = int(os.environ.get("QNX_MAC_TEST_TIMEOUT", "120"))
+# Set to MI commands, one per line, QNX_MAC_TEST_SETUP sends them before the breakpoint (mi2), as an
+# editor's setup commands: tests/debug-stress.sh tries GDB settings with it.
+setup_commands = [c for c in os.environ.get("QNX_MAC_TEST_SETUP", "").splitlines() if c.strip()]
 result = {"mode": mode, "clean": True, "stray_output": []}
 failures = []
+# The last lines (MI) or messages (DAP) qnx-mac printed, and every line of a GDB crash, on its standard
+# output or error, kept in the result so that a failure that happens now and then shows its cause.
+last_lines = collections.deque(maxlen=40)
+CRASH = re.compile(r"internal-error|Fatal signal|terminate called|A fatal error internal to GDB|qnx-mac: GDB crashed")
+crash_lines = []
+
+
+def keep(text):
+    last_lines.append(text[:500])
+    if CRASH.search(text) and len(crash_lines) < 20:
+        crash_lines.append(text[:500])
+
+
+def report(values):
+    """Prints the result, with the evidence above, as one JSON object."""
+    values["last_lines"] = list(last_lines)
+    values["gdb_crash"] = crash_lines
+    print(json.dumps(values, indent=2))
 
 
 def fail(what):
@@ -126,7 +148,7 @@ def write_log():
 
 sys.excepthook = lambda *exc: (
     write_log(),
-    print(json.dumps({"mode": mode, "fatal": repr(exc[1]), "stderr": "".join(stderr_lines)[-2000:], "qnx_mac_status": proc.poll(), "failures": failures}, indent=2)),
+    report({"mode": mode, "fatal": repr(exc[1]), "stderr": "".join(stderr_lines)[-2000:], "qnx_mac_status": proc.poll(), "failures": failures}),
     sys.exit(1),
 )
 stderr_lines = []
@@ -137,7 +159,15 @@ proc = subprocess.Popen(
     stderr=subprocess.PIPE,
     bufsize=0,
 )
-threading.Thread(target=lambda: [stderr_lines.append(l.decode("utf-8", "replace")) for l in proc.stderr], daemon=True).start()
+def read_stderr():
+    for raw in proc.stderr:
+        text = raw.decode("utf-8", "replace")
+        stderr_lines.append(text)
+        if CRASH.search(text) and len(crash_lines) < 20:
+            crash_lines.append("stderr: " + text.rstrip("\n")[:500])
+
+
+threading.Thread(target=read_stderr, daemon=True).start()
 
 
 def wait_exit():
@@ -157,6 +187,7 @@ if mode in ("mi2", "vscode"):
     def reader():
         for raw in proc.stdout:
             text = raw.decode("utf-8", "replace").rstrip("\r\n")
+            keep(text)
             if text and not MI_LINE.match(text):
                 result["clean"] = False
                 result["stray_output"].append(text[:200])
@@ -316,8 +347,6 @@ if mode in ("mi2", "vscode"):
 
         def finish():
             write_log()
-            if failures:
-                result["last_lines"] = [l for l in record[-20:] if l is not None]
             proc.stdin.close()
             status = wait_exit()
             result["qnx_mac_status"] = status
@@ -326,8 +355,11 @@ if mode in ("mi2", "vscode"):
             result["resumed_after_lost_thread"] = sum(1 for l in record if l and l.startswith('&"qnx-mac: a thread ended'))
             if status is None:
                 fail("qnx-mac debug did not exit after -gdb-exit")
+            elif status != 0:
+                # GDB's status after -gdb-exit: anything else is GDB ending badly, such as a crash.
+                fail(f"qnx-mac debug exited with {status} after -gdb-exit")
             result["failures"] = failures
-            print(json.dumps(result, indent=2))
+            report(result)
             sys.exit(1 if failures or not result["clean"] else 0)
 
         # Debugger.WaitForConsoleDebuggerInitialize: the first prompt.
@@ -432,6 +464,8 @@ if mode in ("mi2", "vscode"):
 
     # The prompt appears once GDB has read the session file.
     until(r"^\(gdb\)")
+    for setup in setup_commands:
+        command(setup)
     if pause_arg:
         command("-exec-run")
         time.sleep(float(os.environ.get("QNX_MAC_TEST_PAUSE_WAIT", "6")))
@@ -447,8 +481,10 @@ if mode in ("mi2", "vscode"):
         proc.stdin.close()
         status = wait_exit()
         result["qnx_mac_status"] = status
+        if status != 0:
+            fail(f"qnx-mac debug exited with {status} after -gdb-exit")
         result["failures"] = failures
-        print(json.dumps(result, indent=2))
+        report(result)
         sys.exit(1 if failures or not result["clean"] else 0)
     command(f'-break-insert "{source}:{line}"')
     command("-exec-run")
@@ -470,6 +506,8 @@ if mode in ("mi2", "vscode"):
     send("-gdb-exit")
     until(r"^\^exit", 30)
     proc.stdin.close()
+    if wait_exit() not in (0, None):
+        fail(f"qnx-mac debug exited with {proc.returncode} after -gdb-exit")
 else:
     messages = queue.Queue()
 
@@ -486,11 +524,13 @@ else:
             if not match:
                 result["clean"] = False
                 result["stray_output"].append(repr(header)[:200])
+                keep(repr(header))
                 continue
             size = int(match.group(1))
             body = b""
             while len(body) < size:
                 body += proc.stdout.read(size - len(body))
+            keep(body.decode("utf-8", "replace"))
             messages.put(json.loads(body))
 
     threading.Thread(target=reader, daemon=True).start()
@@ -558,7 +598,7 @@ else:
         status = wait_exit()
         result["qnx_mac_status"] = status
         result["failures"] = failures
-        print(json.dumps(result, indent=2))
+        report(result)
         sys.exit(1 if failures or not result["clean"] else 0)
     if pause_arg:
         launch = send("launch", {"program": "/opt/qnx-mac-debug/program", "cwd": "/tmp"})
@@ -572,7 +612,7 @@ else:
         status = wait_exit()
         result["qnx_mac_status"] = status
         result["failures"] = failures
-        print(json.dumps(result, indent=2))
+        report(result)
         sys.exit(1 if failures or not result["clean"] else 0)
     # What .zed/debug.json sends: a fixed path (GDB's DAP can't take a path with a space) and a cwd
     # that exists in the container.
@@ -614,5 +654,5 @@ result["stderr"] = "".join(stderr_lines)[-2000:]
 if status is None:
     fail("qnx-mac debug did not exit after the editor disconnected")
 result["failures"] = failures
-print(json.dumps(result, indent=2))
+report(result)
 sys.exit(1 if failures or not result["clean"] else 0)
