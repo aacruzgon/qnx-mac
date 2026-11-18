@@ -19,7 +19,17 @@ installs a library next to the program, as `qnx-mac run` does, and finds its sym
 reach the program as with `qnx-mac run`, except an empty one or one that starts with `<`, `>` or
 `2>`, and any control character such as a newline: those are refused with 126. With no VM
 running it exits 126 naming `qnx-mac vm start`: start one, don't work around it. The exit status is
-GDB's; 126 means the session couldn't start. In a program with several threads, if `continue` or
+GDB's; 126 means the session couldn't start.
+
+If GDB itself crashes (the SDP's GDB 14.2 sometimes fails an internal check, `internal-error:
+finish_step_over` or `resume_1`, while threads step, and soon after any conditional breakpoint on a
+function that several threads run in a loop), `qnx-mac debug` ends the session itself and exits with
+128 plus the signal's number: 134 (`SIGABRT`) or 139 (`SIGSEGV`). It says `qnx-mac: GDB crashed
+(signal N, SIG…)` on standard error and, with `--interpreter mi2`, also as a `~` console record on
+standard output. The fault is GDB's, not the program's or qnx-mac's: start the session again. In the
+MCP server the session ends with `ended.reason` `gdb_exited` and that `exit_status`.
+
+In a program with several threads, if `continue` or
 `next` prints `PC register is not available` and returns to the prompt, GDB lost a thread that had
 just ended (a GDB and `pdebug` fault), and a line starting `qnx-mac:` follows that names a thread
 that is alive: send `thread <that number>`, then `continue` (or the step again). If the line says no
