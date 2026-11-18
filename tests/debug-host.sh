@@ -392,7 +392,8 @@ check "the container is labelled with its QNX_MAC_HOME, resolved" "qnx-mac.home=
 contains "never looks for the image online" "--pull" "$run_args"
 contains "the host name is added for runtimes that lack it" "--add-host=host.docker.internal:host-gateway" "$run_args"
 contains "the program is mounted at its own path, read-only" ",\"dst=$program\",readonly" "$run_args"
-contains "the source directory is mounted, read-only" "type=bind,\"src=$tmp/project/src\",\"dst=$tmp/project/src\",readonly" "$run_args"
+contains "the project's directory is mounted, read-only, for its sources" "type=bind,\"src=$tmp/project\",\"dst=$tmp/project\",readonly" "$run_args"
+lacks "not the source's own directory, which a rebuild can replace" "\"dst=$tmp/project/src\"" "$run_args"
 contains "the target files are mounted, read-only" "type=bind,\"src=$tmp/sysroot\",\"dst=$tmp/sysroot\",readonly" "$run_args"
 lacks "the home directory isn't mounted" "\"dst=$HOME\"" "$run_args"
 contains "GDB's session file is passed on" "/opt/qnx-mac/gdb-session.sh" "$run_args"
@@ -566,7 +567,7 @@ done
 contains "crafted debug information: a source outside the project is mounted alone" \
   ",\"dst=$crafted_home/elsewhere/lib/shared.c\",readonly" "$run_args"
 lacks "crafted debug information: not its directory" "\"src=$crafted_home/elsewhere/lib\"" "$run_args"
-contains "crafted debug information: the program's own sources still are" "\"src=$tmp/project/src\"" "$run_args"
+contains "crafted debug information: the program's own sources still are" "\"src=$tmp/project\"," "$run_args"
 
 # Sources named with .. (the audit's): GDB runs, and opens them by those paths, through the
 # directories mounted on the way.
@@ -575,8 +576,7 @@ cd "$root" || exit 1
 check "a header included as ../common/util.h: a session" 0 "$status"
 check "a header included as ../common/util.h: the debug information names it so" yes \
   "$("${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/llvm-dwarfdump" --show-sources "$tmp/inc/prog" | grep -qxF "$tmp/inc/src/../common/util.h" && echo yes || echo no)"
-contains "a header included as ../common/util.h: its directory is mounted" "type=bind,\"src=$tmp/inc/common\",\"dst=$tmp/inc/common\",readonly" "$run_args"
-contains "a header included as ../common/util.h: and the source's" "type=bind,\"src=$tmp/inc/src\",\"dst=$tmp/inc/src\",readonly" "$run_args"
+contains "a header included as ../common/util.h: the project's directory is mounted" "type=bind,\"src=$tmp/inc\",\"dst=$tmp/inc\",readonly" "$run_args"
 lacks "a header included as ../common/util.h: no mount by a path with .." "/../" "$run_args"
 lacks "a header included as ../common/util.h: no warning" "warning" "$tmp/err"
 cd "$tmp/oot/build" && FAKE_GDB=exit:0 debug "$tmp/oot/build/prog"
@@ -909,9 +909,30 @@ mkdir -p "$fh/work/app/src" "$fh/work/app/lib/deep" "$fh/work/app/.hidden" "$fh/
 touch "$fh/top.c" "$fh/work/app/main.c" "$fh/work/app/src/a.c" "$fh/work/app/lib/deep/b.c" "$fh/work/app/.hidden/h.c" \
   "$fh/other/lib/x.c" "$fh/other/lib/y.c" "$fh/.ssh/known_hosts" "$fh/Library/Keychains/login.keychain-db" \
   "$fh/Documents/d.c" "$tmp/cwd/src/c.c" "$tmp/sysroot/usr/include/c.h"
-check "a source directory in the program's directory is mounted, and only once" "$fh/work/app/src" "$(plan "$fh/work/app/src/a.c" "$fh/work/app/src/a.c")"
+check "a source in the program's directory: that directory is mounted, and only once" "$fh/work/app" "$(plan "$fh/work/app/src/a.c" "$fh/work/app/src/a.c")"
 check "a directory inside another adds nothing" "$fh/work/app" "$(plan "$fh/work/app/src/a.c" "$fh/work/app/main.c")"
-check "a source directory in the current directory is mounted" "$tmp/cwd/src" "$(plan "$tmp/cwd/src/c.c")"
+check "a source in the current directory: that directory is mounted" "$tmp/cwd" "$(plan "$tmp/cwd/src/c.c")"
+check "sources in both: both" "$(printf '%s\n' "$tmp/cwd" "$fh/work/app")" "$(plan "$tmp/cwd/src/c.c" "$fh/work/app/lib/deep/b.c")"
+# The outer of the two, when one holds the other: a rebuild that removes the program's directory then
+# replaces a directory inside the mount, not the mount itself.
+mkdir -p "$fh/work/app/build"
+touch "$fh/work/app/build/gen.c"
+check "the program's directory inside the current directory: the current directory" "$fh/work/app" \
+  "$(printf '%s\n' "$fh/work/app/build/gen.c" "$fh/work/app/src/a.c" | perl "$sources" "$fh" "$fh/work/app/build" "$fh/work/app")"
+check "the current directory inside the program's: the program's" "$fh/work/app" \
+  "$(printf '%s\n' "$fh/work/app/src/a.c" | perl "$sources" "$fh" "$fh/work/app" "$fh/work/app/src")"
+# A volume is never mounted whole, as the home directory isn't: the Mac's own disk in /Volumes, a link
+# to /, stands for one.
+volume=""
+for v in /Volumes/*; do [[ -L "$v" && "$(readlink "$v")" == / ]] && volume="$v" && break; done
+if [[ -n "$volume" && -f "$volume/usr/bin/true" ]]; then
+  check "the current directory a volume: only the program's directory" "$volume/usr/bin" \
+    "$(printf '%s\n' "$volume/usr/bin/true" | perl "$sources" "$fh" "$volume/usr/bin" "$volume")"
+  check "a volume as both: its sources one at a time" "$volume/usr/bin/true" \
+    "$(printf '%s\n' "$volume/usr/bin/true" | perl "$sources" "$fh" "$volume" "$volume")"
+else
+  echo "skipped: a volume as the current directory (no link to / in /Volumes)"
+fi
 check "sources elsewhere are mounted one file at a time" "$(printf '%s\n' "$fh/other/lib/x.c" "$fh/other/lib/y.c")" \
   "$(plan "$fh/other/lib/x.c" "$fh/other/lib/y.c")"
 check "a source in the home directory is mounted as a file" "$fh/top.c" "$(plan "$fh/top.c")"
@@ -920,7 +941,7 @@ check "nothing in a dot-directory, even in the project" "" "$(plan "$fh/work/app
 check "nothing in ~/Library" "" "$(plan "$fh/Library/Keychains/login.keychain-db")"
 mkdir -p "$fh/work/.worktrees/app/src" "$fh/work/.worktrees/other" "$fh/.local/app/src"
 touch "$fh/work/.worktrees/app/src/w.c" "$fh/work/.worktrees/other/o.c" "$fh/.local/app/src/l.c"
-check "a project inside a dot-directory, such as a git worktree, has its sources mounted" "$fh/work/.worktrees/app/src" \
+check "a project inside a dot-directory, such as a git worktree, has its sources mounted" "$fh/work/.worktrees/app" \
   "$(printf '%s\n' "$fh/work/.worktrees/app/src/w.c" | perl "$sources" "$fh" "$fh/work/.worktrees/app" "$tmp/cwd")"
 check "but nothing in a dot-directory outside it" "" \
   "$(printf '%s\n' "$fh/work/.worktrees/other/o.c" | perl "$sources" "$fh" "$fh/work/.worktrees/app" "$tmp/cwd")"
@@ -928,9 +949,8 @@ check "a project in one of the home directory's dot-directories has nothing moun
   "$(printf '%s\n' "$fh/.local/app/src/l.c" | perl "$sources" "$fh" "$fh/.local/app" "$fh/.local/app")"
 check "nothing in ~/library, the same directory on APFS" "" "$(plan "$fh/library/Keychains/login.keychain-db")"
 check "a path with .. that leads into ~/.ssh is skipped" "" "$(plan "$fh/work/app/../../.ssh/known_hosts" "$fh/work/app/./../../.ssh/known_hosts")"
-check "a path with .. counts as the path it leads to" "$fh/work/app/src" "$(plan "$fh/work/app/src/../src/a.c")"
-check "a path with .. and ., as #include \"../x.h\" gives" "$(printf '%s\n' "$fh/work/app/lib/deep" "$fh/work/app/src")" \
-  "$(plan "$fh/work/app/src/./../lib/deep/b.c" "$fh/work/app/src/a.c")"
+check "a path with .. counts as the path it leads to" "$fh/work/app" "$(plan "$fh/work/app/src/../src/a.c")"
+check "a path with .. and ., as #include \"../x.h\" gives" "$fh/work/app" "$(plan "$fh/work/app/src/./../lib/deep/b.c")"
 mkdir -p "$fh/work/app/build"
 check "an out-of-tree build's ../src: the file, alone, outside the build directory" "$fh/work/app/src/a.c" \
   "$(printf '%s\n' "$fh/work/app/build/../src/a.c" | perl "$sources" "$fh" "$fh/work/app/build" "$fh/work/app/build")"
@@ -951,7 +971,8 @@ for i in $(seq 1 70); do
   touch "$fh/work/app/big/d$i/x.c"
   many+=("$fh/work/app/big/d$i/x.c")
 done
-check "too many directories become their parent, inside the program's directory" "$fh/work/app/big" "$(plan "${many[@]}")"
+check "many source directories: one mount, the program's directory" "$fh/work/app" "$(plan "${many[@]}" 2>"$tmp/err")"
+check "many source directories: no warning" "" "$(cat "$tmp/err")"
 many=()
 for i in $(seq 1 300); do
   touch "$fh/other/lib/f$i.c"
@@ -1682,7 +1703,7 @@ check "copies: an unreadable source file: GDB still runs" 0 "$status"
 contains "copies: an unreadable source file: a warning names it, and why" \
   "qnx-mac: warning: couldn't copy the source file $shared for GDB, which won't show it: Permission denied" "$tmp/err"
 check "copies: an unreadable source file: not mounted" "" "$(mount_source "$shared")"
-contains "copies: an unreadable source file: the program's own sources still are" "\"src=$tmp/project/src\"" "$tmp/docker-run"
+contains "copies: an unreadable source file: the program's own sources still are" "\"src=$tmp/project\"," "$tmp/docker-run"
 lacks "copies: an unreadable source file: not 'no source files found'" "no source files found" "$tmp/err"
 session_was_torn_down "copies: an unreadable source file"
 cp "$tmp/project/libthing.so.1" "$tmp/unreadable.so.1"

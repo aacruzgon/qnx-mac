@@ -6,18 +6,21 @@
 # installed SDP.
 #
 # What it catches, and how often: the fault was intermittent, so a pass of the old code proves little.
-# Before qnx-mac copied these files and the source directories into the session's directory, it
-# mounted them by themselves, and OrbStack 2.2.5 then sometimes gave GDB's container the file or
-# directory as it was before: removed, shown as deleted (ls: -?????????; ssh: "No ED25519 host key is
-# known"; GDB: "<program>: No such file or directory"), or missing (docker: "bind source path does not
-# exist"). It happened mostly after a pause between vm stop and vm start: the audit saw quick restarts
-# pass 8 of 8, and a 180 s pause fail 2 of 3. Measured with this test on 2026-11-18, OrbStack 2.2.5:
+# A file or directory mounted by itself that had just been replaced on the Mac: OrbStack 2.2.5 then
+# sometimes gave GDB's container the one before, removed, shown as deleted (ls: -?????????; ssh: "No
+# ED25519 host key is known"; GDB: "<program>: No such file or directory"), or missing (docker: "bind
+# source path does not exist"). It happened mostly after a pause between vm stop and vm start: the
+# audit saw quick restarts pass 8 of 8, and a 180 s pause fail 2 of 3. Measured on 2026-11-18,
+# OrbStack 2.2.5, with a 180 s pause and the program's directory removed and built again in it:
 #   - main (b027e9e, files mounted by themselves): 5 of 9 restarts failed (2 for known_hosts, 3 for the
-#     program), 1 of 3 rebuilds, and the first session of a run started right after another's vm stop;
-#     each of its 3 runs failed (one of 5 rounds, two with the defaults);
-#   - copies of the files, the source directories still mounted (de695da): 1 of 5 restarts failed,
-#     for the program, whose directory was the replaced one;
-#   - copies of both: 5 of 5 restarts and every rebuild passed.
+#     program), 1 of 3 rebuilds; each of its 3 runs failed (one of 5 rounds, two with the defaults);
+#   - copies of the files, the program's own directory mounted as its sources' (de695da, and this
+#     branch after its copies of source files were undone): 1 of 5 restarts failed, then 3 of 6, all
+#     3 where it was the first session after vm start, 0 of 3 as the second, five seconds later;
+#   - copies of the files, the project's directory above it mounted instead: 6 of 6 passed, 3 of
+#     them as the first session; then this test with 5 rounds passed every restart and the rebuild.
+# So the sessions run from $out, the project's directory, which holds program/, and check that it is
+# the one mounted, not program/.
 #
 # QNX_MAC_TEST_ROUNDS (default 2): how many restarts, each with a rebuild in its pause.
 # QNX_MAC_TEST_RESTART_GAP (default 180): the seconds between vm stop and vm start.
@@ -54,8 +57,10 @@ check() {
 session() {
   local name="$1" result
   result="$out/$(echo "$1" | tr ' :' '--')"
-  printf 'break compute\ncontinue\nlist 20,24\nquit\n' |
-    perl -e 'alarm 240; exec @ARGV' "$qnx_mac" debug "$2" >"$result.out" 2>"$result.err"
+  # What is mounted at the project's directory and at program/ (mountinfo's fifth field).
+  printf '%s\n' 'break compute' continue 'list 20,24' \
+    "shell awk -v p='$out' -v d='$out/program' '\$5 == p { a++ } \$5 == d { b++ } END { printf \"MOUNTS=%d/%d\\n\", a, b }' /proc/self/mountinfo" quit |
+    (cd "$out" && perl -e 'alarm 240; exec @ARGV' "$qnx_mac" debug "$2") >"$result.out" 2>"$result.err"
   check "$name: GDB's status" 0 "$?"
   local said
   said="$(grep -h -m1 -E 'Host key verification failed|No ED25519 host key|No such file or directory|bind source path does not exist|No symbol table' \
@@ -63,6 +68,7 @@ session() {
   check "$name: no missing host key or file" "" "$said"
   check "$name: stops at the breakpoint in a thread" yes "$(grep -q 'hit Breakpoint' "$result.out" && echo yes || echo no)"
   check "$name: the source is read" yes "$(grep -q 'long value = id \* 100 + step' "$result.out" && echo yes || echo no)"
+  check "$name: the project's directory is mounted, not program/" "MOUNTS=1/0" "$(grep -o 'MOUNTS=[0-9]*/[0-9]*' "$result.out")"
   check "$name: nothing left on the Mac" "" "$(find "$vm_dir" -maxdepth 1 -name 'debug.*' 2>/dev/null)"
 }
 build() {  # Builds the program, with its source, in a directory of its own.

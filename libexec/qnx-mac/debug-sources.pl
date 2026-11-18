@@ -5,9 +5,10 @@
 #
 # The paths come from the program's debug information, which whoever built the program controls, so
 # they decide nothing on their own:
-#   - a source's directory is mounted whole only when it is inside the program's directory or the
-#     current directory (the project), and neither of those is the home directory, an ancestor of it
-#     or a system directory;
+#   - a source inside the program's directory or the current directory (the project) has the
+#     project's directory mounted whole, the outer of the two if one holds the other, rather than the
+#     source's own directory (see below), as long as that isn't the home directory, an ancestor of it,
+#     a volume (/Volumes/<name>) or a system directory;
 #   - any other source is mounted as that one file;
 #   - a path with . or .. in it counts as the path it resolves to in its text, and only when that is
 #     the same file on the Mac (a symbolic link on the way can lead elsewhere);
@@ -25,7 +26,6 @@ use File::Basename ();
 
 my ($home, $program_dir, $cwd, @skip) = @ARGV;
 s{/+\z}{} for $home, $program_dir, $cwd;
-my $max_dirs = 64;
 my $max_files = 256;
 
 # Directories the container's own files live in: a mount of a Mac directory with the same path would
@@ -47,6 +47,7 @@ sub may_mount {
     return 0 if under($path, '/var') && !under($path, '/var/folders');
     return 0 if under($path, '/opt/qnx-mac') || under($path, '/opt/qnx-mac-debug');
     return 0 if $path eq $home;
+    return 0 if $path =~ m{\A/Volumes(?:/[^/]+)?\z};    # a whole disk, as the home directory is
     return 0 if under($home, $path);    # an ancestor of the home directory
     return 1;
 }
@@ -58,7 +59,7 @@ sub home_private {
     return index($path, "$home/.") == 0 || under(lc $path, lc "$home/Library");
 }
 
-# The directories whose source directories may be mounted whole: the project.
+# The directories that may be mounted whole, for the sources inside them: the project.
 my @roots = grep { $_ ne '' && may_mount($_) && !home_private("$_/x") } $program_dir, $cwd;
 sub in_project {
     my ($path) = @_;
@@ -109,28 +110,20 @@ while (my $path = <STDIN>) {
     }
 }
 
-# Keep only the top of each tree: a directory already inside a kept one adds nothing.
-my @kept;
-for my $dir (sort keys %dirs) {
-    push @kept, $dir unless grep { under($dir, $_) } @kept;
+# A source directory in the project is mounted as the project's directory that holds it, the
+# outermost (the current directory, if the program's directory is inside it), never the source
+# directory itself: a rebuild can remove a directory and make it again (rm -rf and a build, for one
+# with the program in it), and OrbStack then gave a container that mounted that directory the
+# removed one, without the program mounted inside it. What a rebuild replaces inside a mounted
+# directory was always seen as it is now.
+my %tops;
+for my $dir (keys %dirs) {
+    my ($top) = sort { length($a) <=> length($b) } in_project($dir);
+    $tops{$top} = 1;
 }
-if (@kept > $max_dirs) {
-    # Too many mounts make the container slow to start. One common directory will do if it is in the
-    # project too.
-    my @parts = split m{/}, $kept[0];
-    for my $dir (@kept[1 .. $#kept]) {
-        my @other = split m{/}, $dir;
-        my $n = 0;
-        $n++ while $n < @parts && $n < @other && $parts[$n] eq $other[$n];
-        @parts = @parts[0 .. $n - 1];
-    }
-    my $common = join('/', @parts) || '/';
-    if (may_mount($common) && in_project($common)) {
-        @kept = ($common);
-    } else {
-        print STDERR "qnx-mac: warning: the program's sources are in too many directories; only the first $max_dirs are mounted\n";
-        $#kept = $max_dirs - 1;
-    }
+my @kept;
+for my $dir (sort keys %tops) {
+    push @kept, $dir unless grep { under($dir, $_) } @kept;
 }
 my @mounts = @kept;
 my @single = grep { my $file = $_; !grep { under($file, $_) } @kept } sort keys %files;

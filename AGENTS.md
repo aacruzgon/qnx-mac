@@ -25,7 +25,7 @@ runs QNX.
 | `share/qnx-mac/qnx-mac.toolchain.cmake` | CMake toolchain file; `qnx-mac env` prints its path |
 | `container/` | The tools image (`Dockerfile`), the SDP install (`install-sdp.sh`) and the target-file copy (`sync-target.sh`) |
 | `libexec/qnx-mac/vm-run.pl` | Deploys into the persistent VM over SSH during `qnx-mac run` and prints the result |
-| `libexec/qnx-mac/debug-sources.pl` | Chooses what to mount in the GDB container for a program's sources: whole directories only in the project, never a dot-directory, `~/Library` or the home directory |
+| `libexec/qnx-mac/debug-sources.pl` | Chooses what to mount in the GDB container for a program's sources: the project's directory whole (the program's or the current one, the outer), never a source's own directory, nor a dot-directory, `~/Library`, the home directory or a volume; `..` in a path resolved in its text, only when that is the same file |
 | `libexec/qnx-mac/debug-input.pl` | Passes an editor's requests to GDB, interrupting it when it can't read them because the program is running (and, for the end of an MI session, only then: GDB's replies say so), and GDB's replies back, keeping GDB's last lines for a crash's message and making a GDB that crashed and stayed end, with a pause reported as SIGINT, a thread group's repeated start dropped, and the program resumed after a lost thread or a late breakpoint trap |
 | `container/gdb-session.sh` | Runs GDB in the container for `qnx-mac debug`, after finding the host name that reaches the Mac |
 | `container/gdb-run.pl` | Runs GDB as its child under the container's init (never as PID 1, where a crash ends with 127 or hangs), and records the signal that ended it, for `qnx-mac debug`'s crash message |
@@ -221,9 +221,12 @@ bug gets a case in the matching test script. Check that the case fails without t
   not exist"). Mount a copy in a directory new to the runtime (`debug_mount_copy`, the session's
   directory, removed with it), or a directory that is never replaced itself: qnx-mac's `container/`,
   the target files, the Rust toolchain's, one-shot `run`'s `$QNX_MAC_HOME/vm` (its `payload` inside
-  is made anew for each run) and `qnx-mac container`'s `$PWD`. What was replaced inside a mounted
-  directory was always seen as it is now: 0 of 12 one-shot runs with a rebuilt program, 0 of 7
-  containers, after pauses of up to four minutes.
+  is made anew for each run), `qnx-mac container`'s `$PWD`, and `debug`'s project directory (never a
+  source's own directory, which `rm -rf build` and a build replace). What was replaced inside a
+  mounted directory was always seen as it is now: 0 of 12 one-shot runs with a rebuilt program, 0 of
+  7 containers, after pauses of up to four minutes; and with the program's directory removed and
+  built again in a 180 s pause between `vm stop` and `vm start`, the first session failed 3 of 3 with
+  that directory mounted and passed 8 of 8 with the folder above it (`tests/debug-restart.sh`).
 - The MCP server's tool names, parameters and output fields are an interface, like `--json`: add
   rather than rename or remove, and update [docs/mcp.md](docs/mcp.md) in the same change. The server
   reads `bin/qnx-mac`'s `--json` output, so a change to that output updates the golden files in
