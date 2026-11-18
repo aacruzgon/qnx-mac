@@ -3084,12 +3084,24 @@ debug_copy() {
 # removed the old one, an editor saves a source file as a new file. The first container to mount
 # such a path afterwards can get the file that was removed, missing in the container ("No such file
 # or directory"): OrbStack 2.2.5 did, in GDB's container. A copy's path is new to the container
-# runtime, so it can't have seen an older file there. Sets DEBUG_COPY to the copy's path.
-# Usage: debug_mount_copy <file> [<path>]
+# runtime, so it can't have seen an older file there. Sets DEBUG_COPY to the copy's path. A copy that
+# fails ends the session, unless the file is a source file (--source): then a warning says so and GDB
+# goes without it (it says so too, when it needs the file), as it did when the file was mounted.
+# Usage: debug_mount_copy [--source] <file> [<path>]
 debug_mount_copy() {
+  local source=false reason
+  [[ "$1" != --source ]] || { source=true; shift; }
   DEBUG_COPIES=$((DEBUG_COPIES + 1))
   DEBUG_COPY="$DEBUG_WORK/copies/$DEBUG_COPIES"
-  debug_copy "$1" "$DEBUG_COPY" || debug_fail "couldn't copy $1 into the session's directory, $DEBUG_WORK"
+  if ! reason="$(debug_copy "$1" "$DEBUG_COPY" 2>&1)"; then
+    rm -f "$DEBUG_COPY"
+    reason="${reason#cp: }" reason="${reason#"$1: "}"
+    if [[ "$source" == true ]]; then
+      debug_say "warning: couldn't copy the source file $1 for GDB, which won't show it: ${reason:-cp failed}"
+      return 1
+    fi
+    debug_fail "couldn't copy $1 into the session's directory, $DEBUG_WORK: ${reason:-cp failed}"
+  fi
   DEBUG_MOUNTS+=(--mount "$(bind_mount "$DEBUG_COPY" "${2:-$1}" readonly)")
 }
 
@@ -3118,8 +3130,7 @@ debug_prepare_mounts() {
       found_source=true
     elif [[ -n "$line" ]]; then
       # A source file mounted alone, outside the project: a copy.
-      debug_mount_copy "$line"
-      found_source=true
+      debug_mount_copy --source "$line" && found_source=true
     fi
   done < <(
     for elf in "$DEBUG_PROGRAM" ${files[@]+"${files[@]}"}; do
