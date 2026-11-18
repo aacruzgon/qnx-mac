@@ -3109,6 +3109,7 @@ debug_mount_copy() {
     fi
     debug_fail "couldn't copy $1 into the session's directory, $DEBUG_WORK: ${reason:-cp failed}"
   fi
+  debug_mount_point "${2:-$1}"
   DEBUG_MOUNTS+=(--mount "$(bind_mount "$DEBUG_COPY" "${2:-$1}" readonly)")
 }
 
@@ -3130,33 +3131,84 @@ debug_prepare_mounts() {
   sysroot_real="$(cd "$QNX_MAC_SYSROOT" && pwd -P)"
   [[ -d "$sysroot" ]] && debug_mount "$sysroot"
   [[ "$sysroot_real" == "$sysroot" ]] || debug_mount "$sysroot_real"
-  local found_source=false
+  local found_source=false list="$DEBUG_WORK/sources.list"
+  for elf in "$DEBUG_PROGRAM" ${files[@]+"${files[@]}"}; do
+    "$QNX_MAC_LLVM/bin/llvm-dwarfdump" --show-sources "$(debug_deployed "$elf")" 2>/dev/null || true
+  done | LC_ALL=C sort -u > "$list"
+  DEBUG_SOURCE_DIRS=()
   while IFS= read -r line; do
     if [[ -d "$line" ]]; then
-      debug_mount "$line"
-      found_source=true
+      DEBUG_SOURCE_DIRS+=("$line")
     elif [[ -n "$line" ]]; then
       # A source file mounted alone, outside the project: a copy.
-      debug_mount_copy --source "$line" && found_source=true
+      if debug_mount_copy --source "$line"; then found_source=true; fi
     fi
-  done < <(
-    for elf in "$DEBUG_PROGRAM" ${files[@]+"${files[@]}"}; do
-      "$QNX_MAC_LLVM/bin/llvm-dwarfdump" --show-sources "$(debug_deployed "$elf")" 2>/dev/null || true
-    done | LC_ALL=C sort -u |
-      perl "$root/libexec/qnx-mac/debug-sources.pl" "$HOME" "$(dirname "$DEBUG_PROGRAM")" "$PWD" "$sysroot" "$sysroot_real"
-  )
+  done < <(perl "$root/libexec/qnx-mac/debug-sources.pl" "$HOME" "$(dirname "$DEBUG_PROGRAM")" "$PWD" "$sysroot" "$sysroot_real" < "$list")
+  if [[ ${#DEBUG_SOURCE_DIRS[@]} -gt 0 ]]; then
+    debug_mirror_sources "$list"
+    found_source=true
+  fi
   [[ "$found_source" == true ]] ||
     debug_say "warning: no source files found for $DEBUG_PROGRAM; build it with -g to see sources and variables"
   # The session's copies, at the files' own paths (debug_deployed): the program's own directory needn't
   # otherwise be visible. Docker allows these inside a directory already mounted above.
   local copy
   copy="$(debug_deployed "$DEBUG_PROGRAM")"
+  debug_mount_point "$DEBUG_PROGRAM"
   DEBUG_MOUNTS+=(--mount "$(bind_mount "$copy" "$DEBUG_PROGRAM" readonly)")
   # GDB's DAP launch request runs "file <program>" without quoting it, so a path with a space can't
   # be passed to it. An editor gives this fixed path instead; see the Zed configuration.
   DEBUG_MOUNTS+=(--mount "$(bind_mount "$copy" "$DEBUG_DAP_PROGRAM" readonly)")
   for file in ${files[@]+"${files[@]}"}; do
+    debug_mount_point "$file"
     DEBUG_MOUNTS+=(--mount "$(bind_mount "$(debug_deployed "$file")" "$file" readonly)")
+  done
+}
+
+# The project's source directories aren't mounted either, only a copy of the source files the
+# program's debug information names in them, in the session's directory ($DEBUG_WORK/sources/<path>),
+# each directory mounted read-only at its own path. A directory can be replaced as a file can (rm -rf
+# and a build again, for one with the program in it), and OrbStack then gave the container the
+# removed directory, without the program mounted inside it ("No such file or directory"). Only the
+# named files are copied, never what else the directory holds; a symbolic link is copied as the link.
+# A file that can't be read is left out, with a warning. Usage: debug_mirror_sources <list of sources>
+debug_mirror_sources() {
+  local mirror="$DEBUG_WORK/sources" dir err
+  mkdir -p "$mirror"
+  # The files under the directories, relative to /, separated by NULs (tar --null: no name is an option).
+  perl -e 'my ($list, @dirs) = @ARGV; open(my $f, "<", $list) or die "$list: $!\n";
+    while (my $p = <$f>) { chomp $p; next unless -f $p;
+      print substr($p, 1), "\0" if grep { index($p, "$_/") == 0 } @dirs }' "$1" "${DEBUG_SOURCE_DIRS[@]}" > "$mirror.files"
+  err="$( (cd / && tar --null -cf - -T "$mirror.files") 2>&1 >"$mirror.tar")" || true
+  # tar names each file it couldn't read ("Can't open `<path>': <reason>"), then ends with an error.
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^tar:\ Can\'t\ open\ \`(.*)\':\ (.*)$ ]]; then
+      debug_say "warning: couldn't copy the source file /${BASH_REMATCH[1]} for GDB, which won't show it: ${BASH_REMATCH[2]}"
+    elif [[ -n "$line" && "$line" != "tar: Error exit delayed from previous errors." ]]; then
+      debug_say "warning: copying the program's sources for GDB: ${line#tar: }"
+    fi
+  done <<< "$err"
+  tar -xf "$mirror.tar" -C "$mirror" 2>/dev/null || debug_fail "couldn't copy the program's sources into the session's directory, $DEBUG_WORK"
+  chmod -R go+rX "$mirror"
+  rm -f "$mirror.tar" "$mirror.files"
+  for dir in "${DEBUG_SOURCE_DIRS[@]}"; do
+    mkdir -p "$mirror$dir"
+    DEBUG_MOUNTS+=(--mount "$(bind_mount "$mirror$dir" "$dir" readonly)")
+  done
+}
+
+# A file mounted inside a source directory gets an empty file to mount on in the session's copy of
+# the directory, as the directory itself had one, so that the runtime needn't make one there.
+# Usage: debug_mount_point <path in the container>
+debug_mount_point() {
+  local dir point
+  for dir in ${DEBUG_SOURCE_DIRS[@]+"${DEBUG_SOURCE_DIRS[@]}"}; do
+    if [[ "$1" == "$dir/"* ]]; then
+      point="$DEBUG_WORK/sources$1"
+      [[ -e "$point" ]] || { mkdir -p "$(dirname "$point")" && : > "$point"; } ||
+        debug_fail "couldn't make $point"
+      return 0
+    fi
   done
 }
 

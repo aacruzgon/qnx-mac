@@ -59,6 +59,12 @@ printf 'int value;\nint main(void) { return value; }\n' > "$tmp/project/src/prog
 printf 'int lib(void) { return 1; }\n' > "$tmp/project/src/lib.c"
 (cd "$tmp/project" && "$root/bin/qnx-clang" -shared src/lib.c -o libthing.so.1) || exit 1
 program="$tmp/project/prog"
+# A program built in the directory that holds its sources, with a file there that isn't one of them.
+mkdir -p "$tmp/together"
+printf 'int two(void) { return 2; }\n' > "$tmp/together/two.c"
+printf 'int two(void);\nint main(void) { return two(); }\n' > "$tmp/together/main.c"
+(cd "$tmp/together" && "$root/bin/qnx-clang" -g main.c two.c -o prog) || exit 1
+echo notes > "$tmp/together/notes.txt"
 # A program with no debug information.
 (cd "$tmp/project" && "$root/bin/qnx-clang" src/prog.c -o nodebug) || exit 1
 # A program whose debug information names files in the home directory's dot-directories and Library,
@@ -383,7 +389,7 @@ check "the container is labelled with its QNX_MAC_HOME, resolved" "qnx-mac.home=
 contains "never looks for the image online" "--pull" "$run_args"
 contains "the host name is added for runtimes that lack it" "--add-host=host.docker.internal:host-gateway" "$run_args"
 contains "the program is mounted at its own path, read-only" ",\"dst=$program\",readonly" "$run_args"
-contains "the source directory is mounted, read-only" "type=bind,\"src=$tmp/project/src\",\"dst=$tmp/project/src\",readonly" "$run_args"
+contains "the source directory is mounted, read-only" ",\"dst=$tmp/project/src\",readonly" "$run_args"
 contains "the target files are mounted, read-only" "type=bind,\"src=$tmp/sysroot\",\"dst=$tmp/sysroot\",readonly" "$run_args"
 lacks "the home directory isn't mounted" "\"dst=$HOME\"" "$run_args"
 contains "GDB's session file is passed on" "/opt/qnx-mac/gdb-session.sh" "$run_args"
@@ -557,7 +563,7 @@ done
 contains "crafted debug information: a source outside the project is mounted alone" \
   ",\"dst=$crafted_home/elsewhere/lib/shared.c\",readonly" "$run_args"
 lacks "crafted debug information: not its directory" "\"src=$crafted_home/elsewhere/lib\"" "$run_args"
-contains "crafted debug information: the program's own sources still are" "\"src=$tmp/project/src\"" "$run_args"
+contains "crafted debug information: the program's own sources still are" ",\"dst=$tmp/project/src\",readonly" "$run_args"
 
 # With no debug information, GDB still runs, with a warning.
 FAKE_GDB=exit:0 debug "$tmp/project/nodebug"
@@ -1641,7 +1647,7 @@ check "copies: an unreadable source file: GDB still runs" 0 "$status"
 contains "copies: an unreadable source file: a warning names it, and why" \
   "qnx-mac: warning: couldn't copy the source file $shared for GDB, which won't show it: Permission denied" "$tmp/err"
 check "copies: an unreadable source file: not mounted" "" "$(mount_source "$shared")"
-contains "copies: an unreadable source file: the program's own sources still are" "\"src=$tmp/project/src\"" "$tmp/docker-run"
+contains "copies: an unreadable source file: the program's own sources still are" ",\"dst=$tmp/project/src\",readonly" "$tmp/docker-run"
 lacks "copies: an unreadable source file: not 'no source files found'" "no source files found" "$tmp/err"
 session_was_torn_down "copies: an unreadable source file"
 cp "$tmp/project/libthing.so.1" "$tmp/unreadable.so.1"
@@ -1662,6 +1668,36 @@ contains "copies: an unreadable core: why" "Permission denied" "$tmp/err"
 check "copies: an unreadable core: GDB didn't start" no "$([[ -e "$tmp/docker-run" ]] && echo yes || echo no)"
 session_was_torn_down "copies: an unreadable core"
 rm -f "$tmp/unreadable core"
+# The project's source directories: a copy of the sources they hold, never the directory, which a
+# rebuild can remove and make again (the program's own here): OrbStack then gave GDB's container the
+# removed directory, without the program in it.
+cd "$tmp/together" && FAKE_GDB=exit:0 debug "$tmp/together/prog"
+cd "$root" || exit 1
+check "copies: a program in its source directory: a session" 0 "$status"
+check "copies: the source directory is the session's copy" yes "$(in_session "$(mount_source "$tmp/together")")"
+lacks "copies: not the source directory itself" "\"src=$tmp/together\"" "$tmp/docker-run"
+check "copies: its sources" "$(stat -f %Lp "$tmp/together/main.c") $(sum "$tmp/together/main.c") $tmp/together/main.c
+$(stat -f %Lp "$tmp/together/two.c") $(sum "$tmp/together/two.c") $tmp/together/two.c" \
+  "$(mounted_line "$tmp/together/main.c"; mounted_line "$tmp/together/two.c")"
+check "copies: nothing it doesn't name" "" "$(mounted_line "$tmp/together/notes.txt")"
+check "copies: the program, on a file to mount on in the copy" \
+  "$(printf '%s\n' "$(sum /dev/null)" "$(sum "$tmp/together/prog")" | sort | tr '\n' ' ' | sed 's/ $//')" \
+  "$(mounted_line "$tmp/together/prog" | cut -d' ' -f2 | sort | tr '\n' ' ' | sed 's/ $//')"
+check "copies: the program's copy is mounted after its directory" yes \
+  "$(awk -v d="\"dst=$tmp/together\"," -v p="\"dst=$tmp/together/prog\"," 'index($0, d) { a = NR } index($0, p) { b = NR } END { print (a && b > a) ? "yes" : "no" }' "$tmp/docker-run")"
+session_was_torn_down "copies: a program in its source directory"
+# One that can't be read: a warning, and the others still are copied (as for a file mounted alone).
+chmod 000 "$tmp/together/two.c"
+cd "$tmp/together" && FAKE_GDB=exit:0 debug "$tmp/together/prog"
+cd "$root" || exit 1
+chmod 644 "$tmp/together/two.c"
+check "copies: an unreadable source in a directory: GDB still runs" 0 "$status"
+contains "copies: an unreadable source in a directory: a warning names it, and why" \
+  "qnx-mac: warning: couldn't copy the source file $tmp/together/two.c for GDB, which won't show it: Permission denied" "$tmp/err"
+check "copies: an unreadable source in a directory: the other is copied" \
+  "$(stat -f %Lp "$tmp/together/main.c") $(sum "$tmp/together/main.c") $tmp/together/main.c" "$(mounted_line "$tmp/together/main.c")"
+check "copies: an unreadable source in a directory: it isn't" "" "$(mounted_line "$tmp/together/two.c")"
+session_was_torn_down "copies: an unreadable source in a directory"
 FAKE_GDB=exit:0 debug --core "$tmp/core file" "$program"
 check "copies: a core on the Mac" "$(stat -f %Lp "$tmp/core file") $(sum "$tmp/core file") $tmp/core file" "$(mounted_line "$tmp/core file")"
 check "copies: coreinfo reads the session's copy of the core" yes "$(in_session "$(mount_source /tmp/qnx-mac-core "$tmp/coreinfo-run")")"

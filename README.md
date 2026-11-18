@@ -408,8 +408,9 @@ symbols: `info sharedlibrary` shows `Yes`. A library installed with `--file` res
 The source paths come from the program's debug information, which whoever built the program
 chooses, so qnx-mac doesn't trust them to say what to mount:
 
-- a source's directory is mounted whole only if it is inside the program's directory or the current
-  directory, and neither of those is your home directory or a folder above it;
+- a source's directory is mounted as a directory only if it is inside the program's directory or the
+  current directory, and neither of those is your home directory or a folder above it (what is
+  mounted there is a copy of the sources it holds that the program names, see below);
 - any other source file is mounted alone, as that one file, up to 256 of them;
 - nothing inside your home directory's own dot-folders (`~/.ssh`, `~/.config`) or `~/Library` is
   mounted at all, nor your home directory itself, nor anything in a dot-folder inside the project
@@ -417,21 +418,23 @@ chooses, so qnx-mac doesn't trust them to say what to mount:
   worktree in `.claude/worktrees` is, if that isn't one of your home directory's own.
 
 So run `qnx-mac debug` from the project's directory, or keep the program in it, to have the
-project's sources mounted whole. A source that GDB can't show is one of the excluded ones: move it
+project's source directories mounted. A source that GDB can't show is one of the excluded ones: move it
 out of the dot-folder, or copy it into the project, and build again. For VS Code the current
 directory is qnx-mac's `bin`, so sources outside the program's directory are mounted file by file.
 
-No file is mounted by itself: the program, `--file` files, a core file on the Mac and each source
-file mounted alone are copies the session makes in its own directory, mounted at the files' paths,
-and removed with the session. That holds with `--attach` and `--core` too, which copy the program
+No file or project directory is mounted by itself: the program, `--file` files, a core file on the
+Mac and the program's source files are copies the session makes in its own directory, mounted at
+the files' and directories' paths, and removed with the session. A source directory's copy holds
+only the source files the program names in it, nothing else the directory holds. That holds with `--attach` and `--core` too, which copy the program
 (and a core on the Mac). A copy is an APFS clone, which takes no space, when the file is on the same
 APFS volume as `QNX_MAC_HOME` (`~/.qnx-mac`); from another volume, such as a project on an external
 disk, it is a full copy, which takes the file's size on the home's disk for as long as the session
 lasts. A source file that can't be copied (one you can't read) is left out with a warning.
 
-Why copies: a file mounted by itself may be one that was replaced just before, by a rebuild, an
-editor's save, or `vm start`'s new `known_hosts`, and OrbStack then sometimes gave the container
-the file as it was before, in one of two ways. Either the container saw the removed file, shown as
+Why copies: a file or directory mounted by itself may be one that was replaced just before, by a
+rebuild (`rm -rf` of the directory and a build again), an editor's save, or `vm start`'s new
+`known_hosts`, and OrbStack then sometimes gave the container the file as it was before, in one of
+two ways. Either the container saw the removed file, shown as
 deleted (`ls` gives `-?????????`; GDB says `No such file or directory` for a program built again a
 moment before, ssh `No ED25519 host key is known`), or docker refused to start the container, with
 `bind source path does not exist`, while the file was there on the Mac. It happened mostly after a
