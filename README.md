@@ -416,14 +416,16 @@ chooses, so qnx-mac doesn't trust them to say what to mount:
   `cd ~/Documents && qnx-mac debug proj/build/prog` mounts `~/Documents/proj`, not `~/Documents`.
   The parent is left out when the program's directory holds `.git`, the top of a checkout, which a
   rebuild doesn't remove;
-- any other source file is mounted alone, as that one file, up to 256 of them;
+- any other source file is mounted alone, as that one file, up to 256 of them, and so is a source in
+  the project reached through a symbolic link to a folder outside it (`vendor -> ../vendorlib`);
 - a source named with `..` in its path (a header included as `../common/util.h`, or `../src/main.c` in
   an out-of-tree build) counts as the path it leads to, if that is the same file on the Mac: a
   symbolic link on the way can lead elsewhere, and then the source isn't mounted;
 - nothing inside your home directory's own dot-folders (`~/.ssh`, `~/.config`) or `~/Library` is
-  mounted at all, nor your home directory itself, nor anything in a dot-folder inside the project
-  (`.git`) or, outside the project, in any dot-folder. The project itself may be inside one, as a git
-  worktree in `.claude/worktrees` is, if that isn't one of your home directory's own.
+  mounted at all, by its path or by where its symbolic links lead, nor your home directory itself,
+  nor anything in a dot-folder inside the project (`.git`) or, outside the project, in any
+  dot-folder. The project itself may be inside one, as a git worktree in `.claude/worktrees` is, if
+  that isn't one of your home directory's own.
 
 So run `qnx-mac debug` from the project's directory, or keep the program in it, to have the
 project's sources mounted together. A source that GDB can't show is one of the excluded ones: move

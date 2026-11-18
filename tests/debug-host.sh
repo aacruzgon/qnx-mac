@@ -92,6 +92,15 @@ int d(void) { return 4; }
 int main(void) { return a() + b() + c() + d(); }
 EOF
 (cd "$tmp/project" && "$root/bin/qnx-clang" -g src/crafted.c -o crafted) || exit 1
+# A source reached through a symbolic link to a directory outside the project (vendor -> elsewhere),
+# and one through a link, without a dot in its name, to the home directory's ~/.ssh.
+mkdir -p "$tmp/linked/src" "$tmp/vendorlib"
+printf 'int vend(void) { return 7; }\n' > "$tmp/vendorlib/v.c"
+ln -s "$tmp/vendorlib" "$tmp/linked/vendor"
+ln -s "$crafted_home/.ssh" "$tmp/linked/keys"
+printf 'int vend(void);\n#line 1 "%s"\nint k(void) { return 1; }\n#line 5 "%s"\nint main(void) { return vend() + k(); }\n' \
+  "$tmp/linked/keys/known_hosts" "$tmp/linked/src/main.c" > "$tmp/linked/src/main.c"
+(cd "$tmp/linked" && "$root/bin/qnx-clang" -g src/main.c vendor/v.c -o prog) || exit 1
 # A program that names Rust's pretty-printers in .debug_gdb_scripts, as rustc's programs do.
 printf '__asm__(".pushsection .debug_gdb_scripts, \\"MS\\",@progbits,1\\n.byte 1\\n.asciz \\"gdb_load_rust_pretty_printers.py\\"\\n.popsection");\nint main(void) { return 0; }\n' \
   > "$tmp/project/src/rusty.c"
@@ -951,6 +960,12 @@ check "but nothing in a dot-directory outside it" "" \
 check "a project in one of the home directory's dot-directories has nothing mounted" "" \
   "$(printf '%s\n' "$fh/.local/app/src/l.c" | perl "$sources" "$fh" "$fh/.local/app" "$fh/.local/app")"
 check "nothing in ~/library, the same directory on APFS" "" "$(plan "$fh/library/Keychains/login.keychain-db")"
+# By the real path, with symbolic links followed (the audit's): a source outside the project that is a
+# link to a file in ~/.ssh, or that is reached through a link to ~/.ssh.
+ln -s "$fh/.ssh/known_hosts" "$fh/other/k.c"
+check "a source that is a link into ~/.ssh is skipped" "" "$(plan "$fh/other/k.c")"
+ln -s "$fh/.ssh" "$tmp/keys"
+check "nothing through a link to ~/.ssh" "" "$(plan "$tmp/keys/known_hosts")"
 check "a path with .. that leads into ~/.ssh is skipped" "" "$(plan "$fh/work/app/../../.ssh/known_hosts" "$fh/work/app/./../../.ssh/known_hosts")"
 check "a path with .. counts as the path it leads to" "$fh/work/app" "$(plan "$fh/work/app/src/../src/a.c")"
 check "a path with .. and ., as #include \"../x.h\" gives" "$fh/work/app" "$(plan "$fh/work/app/src/./../lib/deep/b.c")"
@@ -1010,6 +1025,22 @@ if [[ -f /Users/Shared/.localized ]]; then
 else
   echo "skipped: /Users/Shared as a root (no /Users/Shared/.localized)"
 fi
+# A source reached through a symbolic link to a directory outside the project (vendor -> elsewhere):
+# the container sees the link, not what it leads to, so the file is mounted alone at its path, and
+# the link doesn't widen the mount. A link to ~/.ssh: nothing.
+mkdir -p "$tmp/vl/src" "$tmp/vendorlib"
+touch "$tmp/vl/src/main.c" "$tmp/vendorlib/v.c"
+ln -s "$tmp/vendorlib" "$tmp/vl/vendor"
+ln -s "$fh/.ssh" "$tmp/vl/link-ssh"
+check "a source through a link out of the project: the file alone, at its path" "$(printf '%s\n' "$tmp/vl/src" "$tmp/vl/vendor/v.c")" \
+  "$(printf '%s\n' "$tmp/vl/src/main.c" "$tmp/vl/vendor/v.c" | perl "$sources" "$fh" "$fh/work/app" "$tmp/vl")"
+check "a source through a link out of the project, the project mounted whole: the file too" "$(printf '%s\n' "$tmp/vl" "$tmp/vl/vendor/v.c")" \
+  "$(printf '%s\n' "$tmp/vl/src/main.c" "$tmp/vl/vendor/v.c" | perl "$sources" "$fh" "$tmp/vl" "$tmp/vl")"
+check "a source through a link to ~/.ssh: nothing" "$tmp/vl/src" \
+  "$(printf '%s\n' "$tmp/vl/src/main.c" "$tmp/vl/link-ssh/known_hosts" | perl "$sources" "$fh" "$fh/work/app" "$tmp/vl")"
+ln -s src "$tmp/vl/same"
+check "a source through a link inside the project: seen in the mount, nothing more" "$tmp/vl" \
+  "$(printf '%s\n' "$tmp/vl/src/main.c" "$tmp/vl/same/main.c" | perl "$sources" "$fh" "$fh/work/app" "$tmp/vl")"
 check "a missing source is skipped" "" "$(plan "$fh/missing.c" "/builds/workspace/x.c")"
 check "the target files aren't mounted again" "" "$(plan "$tmp/sysroot/usr/include/c.h")"
 check "system directories are left alone" "" "$(plan /usr/include/stdio.h /bin/ls)"
@@ -1741,6 +1772,18 @@ cd "$root" || exit 1
 shared="$crafted_home/elsewhere/lib/shared.c"
 check "copies: a source file mounted alone" "$(stat -f %Lp "$shared") $(sum "$shared") $shared" "$(mounted_line "$shared")"
 check "copies: the source file's copy is the session's" yes "$(in_session "$(mount_source "$shared")")"
+# Through a link to a directory outside the project: the container would see only the link, so the
+# file's copy is mounted at the path GDB opens, which docker places where the link leads. Through a
+# link to ~/.ssh: nothing.
+cd "$tmp/linked" && HOME="$crafted_home" FAKE_GDB=exit:0 debug "$tmp/linked/prog"
+cd "$root" || exit 1
+check "copies: a source through a link out of the project: a session" 0 "$status"
+contains "copies: a source through a link out of the project: the project is mounted" \
+  "type=bind,\"src=$tmp/linked\",\"dst=$tmp/linked\",readonly" "$tmp/docker-run"
+check "copies: a source through a link out of the project: its copy, at the path GDB opens" \
+  "$(stat -f %Lp "$tmp/vendorlib/v.c") $(sum "$tmp/vendorlib/v.c") $tmp/linked/vendor/v.c" "$(mounted_line "$tmp/linked/vendor/v.c")"
+lacks "copies: a source through a link to ~/.ssh: not mounted" "$tmp/linked/keys" "$tmp/docker-run"
+lacks "copies: a source through a link to ~/.ssh: not copied" "$(sum "$crafted_home/.ssh/known_hosts")" "$tmp/mounted"
 # A source file that can't be read: a warning, and GDB goes without it, as it did when the file
 # itself was mounted (the audit's). The program, a --file file and a core can't be skipped: 126.
 chmod 000 "$shared"

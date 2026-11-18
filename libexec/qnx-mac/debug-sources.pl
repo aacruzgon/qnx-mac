@@ -13,19 +13,23 @@
 #     directory's parent (when that is inside the root, and the program's directory doesn't hold
 #     .git) is mounted whole, never anything above the root (see below for why not each source's own
 #     directory);
-#   - any other source is mounted as that one file;
+#   - any other source is mounted as that one file, and so is a source inside a root whose real path
+#     leads out of it (through a symbolic link to a directory elsewhere): the container sees the link,
+#     not what it leads to, and the copy goes where the link leads in the container;
 #   - a path with . or .. in it counts as the path it resolves to in its text, and only when that is
 #     the same file on the Mac (a symbolic link on the way can lead elsewhere);
 #   - nothing inside the home directory's own dot-directories (~/.ssh, ~/.config) or ~/Library is
-#     mounted at all, nor anything inside a dot-directory of the project (.git) or, outside the
-#     project, inside any dot-directory; the project itself may be inside one (a git worktree in
-#     .claude/worktrees, say), as long as that isn't one of the home directory's own;
+#     mounted at all, by its path or by where its symbolic links lead, nor anything inside a
+#     dot-directory of the project (.git) or, outside the project, inside any dot-directory; the
+#     project itself may be inside one (a git worktree in .claude/worktrees, say), as long as that
+#     isn't one of the home directory's own;
 #   - nor the container's own system directories;
 #   - directories inside the Mac's copy of the target files are skipped: they are mounted already.
 #
 # Usage: debug-sources.pl <home directory> <program's directory> <current directory> [<directory to skip>...]
 use strict;
 use warnings;
+use Cwd ();
 use File::Basename ();
 
 my ($home, $program_dir, $cwd, @skip) = @ARGV;
@@ -33,6 +37,20 @@ s{/+\z}{} for $home, $program_dir, $cwd;
 my $max_files = 256;
 
 sub dirname { return File::Basename::dirname($_[0]) }
+
+# The real path, with every symbolic link followed; for a path that doesn't exist, its directory's.
+my %reals;
+sub real {
+    my ($path) = @_;
+    return $reals{$path} //= do {
+        my $r = -e $path ? Cwd::abs_path($path) : undef;
+        if (!defined $r) {
+            my $d = Cwd::abs_path(dirname($path));
+            $r = defined $d ? ($d eq '/' ? '' : $d) . '/' . File::Basename::basename($path) : $path;
+        }
+        $r;
+    };
+}
 
 my @tmpdirs = grep { $_ ne '' } map { (my $t = $_) =~ s{/+\z}{}; $t } grep { defined } $ENV{TMPDIR};
 
@@ -64,28 +82,39 @@ sub may_mount {
     return 1;
 }
 
-# Inside the home directory's own dot-directories or ~/Library? APFS is usually case-insensitive, so
-# ~/library is the same directory.
-sub home_private {
+# Inside the home directory's own dot-directories or ~/Library, by the path or by its real one? APFS is
+# usually case-insensitive, so ~/library is the same directory.
+sub home_private_path {
     my ($path) = @_;
     return index($path, "$home/.") == 0 || under(lc $path, lc "$home/Library");
+}
+sub home_private {
+    my ($path) = @_;
+    return home_private_path($path) || home_private_path(real($path));
 }
 
 # The directories whose sources may be mounted together: the project.
 my @roots = grep { $_ ne '' && may_mount($_) && !home_private("$_/x") } $program_dir, $cwd;
+my %root_real = map { $_ => real($_) } @roots;
 sub in_project {
     my ($path) = @_;
     return grep { under($path, $_) } @roots;
 }
 
-# Never mounted, even as a single file: see above. The test is on the file's directory.
-sub private {
-    my ($path) = @_;
-    return 1 if home_private($path);
+# Is a dot-directory on the way to this file, below the project root that holds it (any, outside the
+# project)? By the path's text, against the roots as named, or by its real path, against theirs.
+sub in_dot_dir {
+    my ($path, @dirs) = @_;
     my $dir = dirname($path);
-    my ($root) = sort { length($b) <=> length($a) } in_project($dir);
+    my ($root) = sort { length($b) <=> length($a) } grep { under($dir, $_) } @dirs;
     my $below = defined $root ? substr($dir, length $root) : $dir;
     return $below =~ m{/\.} ? 1 : 0;
+}
+
+# Never mounted, even as a single file: see above.
+sub private {
+    my ($path) = @_;
+    return home_private($path) || in_dot_dir($path, @roots) || in_dot_dir(real($path), values %root_real);
 }
 
 # A path with . or .. in it (#include "../common/util.h", or an out-of-tree build's ../src/main.c), as
@@ -127,7 +156,9 @@ while (my $path = <STDIN>) {
     next if grep { under($path, $_) } @skip;
     next if private($path);
     my $dir = dirname($path);
-    if (in_project($dir) && may_mount($dir)) {
+    my @holders = in_project($dir);
+    # In the project, and really there: not through a symbolic link to a directory outside it.
+    if (@holders && may_mount($dir) && grep { under(real($path), $root_real{$_}) } @holders) {
         $in_root{$path} = 1;
     } elsif (may_mount($path)) {
         $files{$path} = 1;
@@ -157,13 +188,16 @@ for my $dir (sort { length($a) <=> length($b) || $a cmp $b } keys %tops) {
     push @kept, $dir unless grep { under($dir, $_) } @kept;
 }
 
-# A source inside a mounted directory needs nothing more. The others are mounted one at a time: those
-# outside the project, and those whose root had nothing mounted.
+# A source the container sees inside a mounted directory needs nothing more. The others are mounted
+# one at a time: those outside the project, those whose root had nothing mounted, and those reached
+# through a symbolic link that leads out of the directory mounted.
 sub seen {
     my ($file) = @_;
-    return grep { under($file, $_) } @kept;
+    return grep { under($file, $_) && under(real($file), real($_)) } @kept;
 }
 my @single = grep { !seen($_) && may_mount($_) } sort(keys %in_root, keys %files);
+my %once;
+@single = grep { !$once{$_}++ } @single;
 if (@single > $max_files) {
     print STDERR "qnx-mac: warning: the program has more than $max_files source files outside its directory and the current directory; only the first $max_files are mounted. Run qnx-mac debug from the project's directory to mount its sources whole.\n";
     $#single = $max_files - 1;

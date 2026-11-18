@@ -47,7 +47,8 @@ from another disk. A source file that can't be read is left out with a warning. 
 from the project's directory: GDB's container mounts, read-only, the deepest folder of it that holds
 the sources and the program's directory's parent (a path such as `../common/util.h` included; never
 above the current directory or the program's, never the home directory, `$TMPDIR` or
-`/Users/Shared`), rather than each source's own directory, which a rebuild can replace. If the first session after a rebuild that removed the program's directory says
+`/Users/Shared`), rather than each source's own directory, which a rebuild can replace. A source
+reached through a symbolic link to a folder outside the project is mounted as that one file. If the first session after a rebuild that removed the program's directory says
 `<program>: No such file or directory`, start another one.
 
 ## Crashes: core files

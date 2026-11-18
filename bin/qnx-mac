@@ -3136,7 +3136,8 @@ debug_prepare_mounts() {
       debug_mount "$line"
       found_source=true
     elif [[ -n "$line" ]]; then
-      # A source file mounted alone, outside the project: a copy.
+      # A source file mounted alone, outside the project or reached through a link out of it: a copy,
+      # at the path GDB opens (docker places it where a link on the way leads in the container).
       if debug_mount_copy --source "$line"; then found_source=true; fi
     fi
   done < <(
