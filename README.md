@@ -1805,8 +1805,11 @@ so that `list` in a std frame shows its lines.
   crashes at once, a binary whose build ID differs), a path with a space, MI and DAP spoken as an editor speaks them, VS Code's own launch sequence
   replayed from its debugger's source, two sessions at once, that `pdebug` can't be reached from the
   Mac, `--env`, a Rust program's threads and pretty-printed `Vec`, and cleanup however a session ends.
-  `tests/debug-restart.sh` tests the first session right after `vm stop` and `vm start`, and right
-  after the program's directory was removed and built again, on real QNX.
+  `tests/debug-restart.sh` tests the first session after `vm stop`, a pause of three minutes and
+  `vm start`, with the program's directory removed and built again in the pause, and after a rebuild
+  alone, on real QNX (about seven minutes). The fault it guards against was intermittent: without
+  the copies, 5 of 9 such restarts failed, so a pass of the old code proves little; its header has
+  the counts.
   `tests/vscode-core.sh` drives the Microsoft C/C++ extension's own debug adapter (`OpenDebugAD7`) with
   the "QNX: open a core file" configuration, as VS Code does, on a real crash: the session must stop,
   show `main` at the crash's line with its source and variables, and leave nothing behind. It is

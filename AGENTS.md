@@ -140,7 +140,7 @@ drivers, `qnx-mac run`, the container or the image:
 /bin/bash tests/vm-tests.sh      # the persistent VM on real QNX: deploys, timeouts, vm shell, qnx-mac log, serial ports; a few minutes
 /bin/bash tests/trace-tests.sh   # qnx-mac trace on real QNX, in a VM of its own: threads, priorities, --max-mb, --ring, --seconds; a few minutes
 /bin/bash tests/debug-tests.sh   # qnx-mac debug on real QNX: GDB, attach, core, MI and DAP, cleanup; a few minutes
-/bin/bash tests/debug-restart.sh # qnx-mac debug after vm stop, a pause and vm start, and after a rebuild, on real QNX; about ten minutes
+/bin/bash tests/debug-restart.sh # qnx-mac debug after vm stop, a pause and vm start, and after a rebuild, on real QNX; about seven minutes
 /bin/bash tests/debug-stress.sh  # optional, with a VM up: how often the SDP's GDB crashes in concurrent MI sessions under load
 /bin/bash tests/vscode-core.sh   # VS Code's core and debug configurations through the C/C++ extension's adapter; skipped without it
 make -C examples/hello && bin/qnx-mac run examples/hello/hello
