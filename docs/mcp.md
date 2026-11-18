@@ -1335,7 +1335,11 @@ auto-load stays at its default safe path, so scripts in the program's directory 
    qnx-mac's `debug-input.pl` puts a `kill` of its own before the `-gdb-exit` (or the end of input),
    which GDB reads once the program has stopped (`[Inferior 1 (pid N) killed]`), and sends GDB no
    `SIGINT` once it has answered it. It does that only after an `-exec-run` (the server's), never for
-   a process GDB attached to.
+   a process GDB attached to. The stop's `program` is what GDB says it did as it exits: `killed`
+   for `[Inferior 1 (pid N) killed]`, and `detached` for `[Inferior 1 (pid N) detached]`, as when
+   GDB had lost the program's threads and refused the kill (`Process N has no active threads!`,
+   seen now and then in `tests/debug-stress.sh`); qnx-mac's teardown then ends the program on QNX
+   (step 3). Without either line it is what the server asked for.
 3. `-gdb-exit`, then close standard input. qnx-mac's teardown kills the container, closes the SSH
    connection that tells QNX to kill the program and `pdebug` and remove the session directory, and
    removes its work directory.
