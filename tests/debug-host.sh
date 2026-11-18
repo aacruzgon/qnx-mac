@@ -1697,6 +1697,15 @@ threads_pump "g:$started2" r:$'1019-exec-interrupt\n' "g:$odd_stop"$'\n(gdb) \n'
 check "a stop in a command's reply: GDB answers the next -thread-info, with frames" \
   "1021^done,threads=[${real1//pid 77 tid /Thread },${real2//pid 77 tid /Thread }],current-thread-id=\"1\"" "$(grep '^1021\^' "$tmp/out")"
 lacks "a stop in a command's reply: no answer here says running" 'state="running"' "$tmp/out"
+check "a stop in a command's reply: the editor gets it as a stop, the pause's, then the reply" \
+  "*stopped,reason=\"signal-received\",signal-name=\"SIGINT\",signal-meaning=\"Interrupt\",frame={addr=\"0x0000000078050700\",func=\"TimerTimeout\",args=[]},thread-id=\"1\"|1019^done" \
+  "$(grep -E '^(\*stopped|1019\^)' "$tmp/out" | tr '\n' '|' | sed 's/|$//')"
+# The same stop in the reply to qnx-mac's own command after an interrupt, the first command GDB reads.
+threads_pump "g:$started2" r:$'7-exec-interrupt\n' "g:${odd_stop/1019/${own}8}"$'\n(gdb) \n7^done\n(gdb) \n'
+check "a stop in the reply to qnx-mac's command: the editor gets the stop, and its own reply" \
+  "*stopped,reason=\"signal-received\",signal-name=\"SIGINT\",signal-meaning=\"Interrupt\",frame={addr=\"0x0000000078050700\",func=\"TimerTimeout\",args=[]},thread-id=\"1\"|7^done" \
+  "$(grep -E '^(\*stopped|[0-9]+\^)' "$tmp/out" | grep -v '^2^running' | tr '\n' '|' | sed 's/|$//')"
+lacks "a stop in the reply to qnx-mac's command: not qnx-mac's reply" "$own" "$tmp/out"
 # The program's output in pieces: no answer goes in the middle of its line.
 threads_pump "g:$started2" g:'@"partial' r:$'3-thread-info\n' g:$' output"\n'
 check "no answer in the middle of a line" "@\"partial output\"|3^done,threads=[$run1,$run2],current-thread-id=\"1\"" \

@@ -647,6 +647,15 @@ runs and no stop has come, so such a pause takes 3 to 9 seconds rather than a te
 never sends one once GDB has stopped the program or read a command: a SIGINT that reaches GDB as it
 ends the session crashes it (see [When GDB crashes](#when-gdb-crashes)).
 
+In such a program `pdebug` also falls behind now and then, and GDB says `Remote exhausted 2
+retries.` (about one session in ten through the extension's adapter). GDB may then report the
+pause's stop only in its reply to the next command it reads, with no stop record; `qnx-mac debug`
+passes it on as the stop record the extension waits for. Or GDB loses the program: the next
+continue ends with `ERROR: Process N has no active threads!`, the program doesn't run again, and the
+extension, which takes it for running, tries to pause it every 3 seconds and doesn't answer Stop.
+Stop the session; when the adapter ends, `qnx-mac debug` ends with it and removes everything it
+started, as the test with the adapter showed (no process or container left).
+
 **Zed**: `qnx-mac editor --zed` writes `.zed/debug.json`, using Zed's GDB adapter. Replace `a.out` in
 `gdb_args` with your program's path; Zed has no prompt for that. Your program's arguments go after
 it in `gdb_args`, for example `["-i=dap", "$ZED_WORKTREE_ROOT/build/app", "one", "two words"]`; an

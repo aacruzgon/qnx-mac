@@ -527,6 +527,13 @@ sub replies {
             # A result record other than ^running: GDB has read a command, so it answers the next ones
             # itself (see $gdb_running above).
             $editor_running = 0 if $line =~ /\A\d*\^(?!running)/;
+            if ($line =~ /\A(\d*)\^done,(reason="[^"]*".*)\z/s) {
+                # A stop that GDB reported in its reply to the next command it read, with no *stopped
+                # record (on QNX, after "Remote exhausted 2 retries" as a pause stopped the program):
+                # the editor, which waits for the *stopped record, gets it, then the reply without it.
+                $buffer = "*stopped,$2$1^done\n$buffer";
+                next;
+            }
             if ($line =~ /\A(${own}7\d+)\^(.*)\z/s) {
                 # GDB's reply to an editor's -thread-info, under qnx-mac's token for it: the first
                 # request with that token, as GDB answers in order. Dropped if it was answered here,
