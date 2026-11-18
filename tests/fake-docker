@@ -5,6 +5,7 @@
 #   FAKE_VOLUME=0|1    whether the SDP volume exists (default 1)
 #   FAKE_TEST=<n>      status of the "is the SDP installed" probe: 0 yes, 1 no, 125 docker failed
 #   FAKE_INSTALL=<n>   status of install-sdp.sh (default 0); "wait" waits for docker kill, 10s at most
+# install-sdp.sh writes the path mounted at /opt/installer.run, and its contents, to $FAKE_DIR/installer.
 set -uo pipefail
 dir="${FAKE_DIR:?}"
 { printf 'docker'; printf ' %s' "$@"; echo; } >>"$dir/calls"
@@ -25,13 +26,16 @@ esac
 
 # docker run: skip the options to find the image, then act on the command after it.
 shift
-sysroot=""
+sysroot="" installer=""
 while [[ $# -gt 0 && "$1" != "${QNX_MAC_IMAGE:-qnx-mac-tools:8.0}" ]]; do
   case "$1" in
     --mount)
       if [[ "$2" == *',"dst=/out"' ]]; then
         sysroot="${2#type=bind,\"src=}"
         sysroot="${sysroot%\",\"dst=/out\"}"
+      elif [[ "$2" == *',"dst=/opt/installer.run",readonly' ]]; then
+        installer="${2#type=bind,\"src=}"
+        installer="${installer%\",\"dst=/opt/installer.run\",readonly}"
       fi ;;
     -v)
       # Like docker: src:dst[:ro|rw], so a path containing ":" is split, and a source that isn't
@@ -49,6 +53,7 @@ case "$1 ${2:-}" in
   "test -f") exit "${FAKE_TEST:-0}" ;;
   "bash /opt/qnx-mac/install-sdp.sh")
     cat >"$dir/stdin"
+    [[ -z "$installer" ]] || { echo "$installer"; cat "$installer"; } >"$dir/installer"
     echo "install: started"
     if [[ "${FAKE_INSTALL:-0}" == wait ]]; then
       # Like the docker client, ignore Ctrl-C and wait until the container is killed, or 10 seconds.

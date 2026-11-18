@@ -214,7 +214,7 @@ bug gets a case in the matching test script. Check that the case fails without t
   nothing behind however it ends: the program and `pdebug` on QNX, the container and its ssh, while the VM stays up. Under `--interpreter`, standard output belongs to the protocol: no progress on it.
   `pdebug` gives the first client root on QNX, so its port is never opened on the Mac: GDB reaches it
   with `target qnx | ssh -W` from its own container, with a copy of the VM's key mounted read-only.
-  No file is bind-mounted by itself in `debug`: a container runtime (OrbStack) can mount
+  No file is bind-mounted by itself, in `debug` or `setup`: a container runtime (OrbStack) can mount
   the file that a rebuild, an editor's save or `vm start` (a new `known_hosts`) has just replaced,
   missing in the container. Mount a copy in a directory new to the runtime (`debug_mount_copy`, the
   session's directory, removed with it), or a directory that is never replaced.

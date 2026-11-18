@@ -709,17 +709,25 @@ setup() {
     # Ctrl-C reaches only the docker client, which leaves the installer running in the container,
     # so the container is named and killed when setup exits. bash runs a trap only after a
     # foreground command finishes, but interrupts "wait", so the install runs in the background.
-    setup_container="qnx-mac-setup-$$"
-    trap 'docker kill "$setup_container" >/dev/null 2>&1 || true' EXIT
+    setup_container="qnx-mac-setup-$$" setup_copy=""
+    trap 'docker kill "$setup_container" >/dev/null 2>&1 || true; [[ -z "$setup_copy" ]] || rm -rf "$setup_copy"' EXIT
     trap 'exit 130' INT TERM
     local mounts=(--name "$setup_container" -e "QNX_MODE=$mode" -e "QNX_PACKAGES=$packages")
-    [[ -n "$installer" ]] &&
-      mounts+=(--mount "$(bind_mount "$(cd "$(dirname "$installer")" && pwd)/$(basename "$installer")" /opt/installer.run readonly)")
+    if [[ -n "$installer" ]]; then
+      # The container gets a copy, in a directory of this setup's own (a clone on APFS), not the file
+      # itself: an installer downloaded again under the same name is a new file, and the container
+      # runtime can mount the one removed in its place (see debug_mount_copy).
+      setup_copy="$(mktemp -d "$QNX_MAC_HOME/setup.XXXXXX")" || die "couldn't make a directory in $QNX_MAC_HOME"
+      cp -c "$installer" "$setup_copy/installer.run" 2>/dev/null || cp "$installer" "$setup_copy/installer.run" ||
+        die "couldn't copy the installer to $setup_copy"
+      mounts+=(--mount "$(bind_mount "$setup_copy/installer.run" /opt/installer.run readonly)")
+    fi
     printf '%s\n%s\n' "$user" "$password" |
       in_container "${mounts[@]}" -- bash /opt/qnx-mac/install-sdp.sh 2>&1 |
       tee "$log" &
     wait $! || die "installing failed; the log is $log"
     trap - EXIT INT TERM
+    [[ -z "$setup_copy" ]] || rm -rf "$setup_copy"
     unset password
   elif [[ "$sync_only" == false ]]; then
     echo "== QNX SDP is already installed in volume $QNX_MAC_VOLUME"
