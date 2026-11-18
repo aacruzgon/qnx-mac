@@ -9,6 +9,8 @@
 #     current directory (the project), and neither of those is the home directory, an ancestor of it
 #     or a system directory;
 #   - any other source is mounted as that one file;
+#   - a path with . or .. in it counts as the path it resolves to in its text, and only when that is
+#     the same file on the Mac (a symbolic link on the way can lead elsewhere);
 #   - nothing inside the home directory's own dot-directories (~/.ssh, ~/.config) or ~/Library is
 #     mounted at all, nor anything inside a dot-directory of the project (.git) or, outside the
 #     project, inside any dot-directory; the project itself may be inside one (a git worktree in
@@ -73,10 +75,30 @@ sub private {
     return $below =~ m{/\.} ? 1 : 0;
 }
 
+# A path with . or .. in it (#include "../common/util.h", or an out-of-tree build's ../src/main.c), as
+# the container resolves it: there each directory on the way is a real one or a mount point, so .. is
+# the parent in the path's text. Only if that names the same file on the Mac, where a symbolic link on
+# the way leads elsewhere; otherwise nothing (an empty string).
+sub resolved {
+    my ($path) = @_;
+    return $path unless $path =~ m{/\.\.?(/|\z)};
+    my @parts;
+    for my $part (split m{/}, $path) {
+        next if $part eq '' || $part eq '.';
+        if ($part eq '..') { pop @parts } else { push @parts, $part }
+    }
+    my $plain = '/' . join('/', @parts);
+    my @given = stat $path;
+    my @found = stat $plain;
+    return @given && @found && $given[0] == $found[0] && $given[1] == $found[1] ? $plain : '';
+}
+
 my (%dirs, %files);
 while (my $path = <STDIN>) {
     chomp $path;
-    next unless $path =~ m{^/} && $path !~ m{/\.\.?(/|\z)} && -f $path;
+    next unless $path =~ m{^/} && -f $path;
+    $path = resolved($path);
+    next unless $path ne '' && -f $path;
     next if grep { under($path, $_) } @skip;
     next if private($path);
     my $dir = File::Basename::dirname($path);

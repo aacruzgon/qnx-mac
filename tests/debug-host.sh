@@ -61,6 +61,15 @@ printf 'int lib(void) { return 1; }\n' > "$tmp/project/src/lib.c"
 program="$tmp/project/prog"
 # A program with no debug information.
 (cd "$tmp/project" && "$root/bin/qnx-clang" src/prog.c -o nodebug) || exit 1
+# Sources named with .. in their paths: a header included as "../common/util.h", and an out-of-tree
+# build (cd build && cc ../src/main.c gen.c).
+mkdir -p "$tmp/inc/src" "$tmp/inc/common" "$tmp/oot/src" "$tmp/oot/build"
+printf 'static inline int util(int x) { return x - 1; }\n' > "$tmp/inc/common/util.h"
+printf '#include "../common/util.h"\nint main(void) { return util(1); }\n' > "$tmp/inc/src/main.c"
+(cd "$tmp/inc" && "$root/bin/qnx-clang" -g src/main.c -o prog) || exit 1
+printf 'int gen(void);\nint main(void) { return gen(); }\n' > "$tmp/oot/src/main.c"
+printf 'int gen(void) { return 0; }\n' > "$tmp/oot/build/gen.c"
+(cd "$tmp/oot/build" && "$root/bin/qnx-clang" -g ../src/main.c gen.c -o prog) || exit 1
 # A program whose debug information names files in the home directory's dot-directories and Library,
 # and a source outside the project, by #line, as a crafted program could.
 crafted_home="$tmp/crafted-home"
@@ -559,6 +568,26 @@ contains "crafted debug information: a source outside the project is mounted alo
 lacks "crafted debug information: not its directory" "\"src=$crafted_home/elsewhere/lib\"" "$run_args"
 contains "crafted debug information: the program's own sources still are" "\"src=$tmp/project/src\"" "$run_args"
 
+# Sources named with .. (the audit's): GDB runs, and opens them by those paths, through the
+# directories mounted on the way.
+cd "$tmp/inc" && FAKE_GDB=exit:0 debug "$tmp/inc/prog"
+cd "$root" || exit 1
+check "a header included as ../common/util.h: a session" 0 "$status"
+check "a header included as ../common/util.h: the debug information names it so" yes \
+  "$("${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/llvm-dwarfdump" --show-sources "$tmp/inc/prog" | grep -qxF "$tmp/inc/src/../common/util.h" && echo yes || echo no)"
+contains "a header included as ../common/util.h: its directory is mounted" "type=bind,\"src=$tmp/inc/common\",\"dst=$tmp/inc/common\",readonly" "$run_args"
+contains "a header included as ../common/util.h: and the source's" "type=bind,\"src=$tmp/inc/src\",\"dst=$tmp/inc/src\",readonly" "$run_args"
+lacks "a header included as ../common/util.h: no mount by a path with .." "/../" "$run_args"
+lacks "a header included as ../common/util.h: no warning" "warning" "$tmp/err"
+cd "$tmp/oot/build" && FAKE_GDB=exit:0 debug "$tmp/oot/build/prog"
+cd "$root" || exit 1
+check "an out-of-tree build: a session" 0 "$status"
+check "an out-of-tree build: the debug information names ../src/main.c" yes \
+  "$("${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/llvm-dwarfdump" --show-sources "$tmp/oot/build/prog" | grep -qxF "$tmp/oot/build/../src/main.c" && echo yes || echo no)"
+contains "an out-of-tree build: the build directory is mounted" "type=bind,\"src=$tmp/oot/build\",\"dst=$tmp/oot/build\",readonly" "$run_args"
+contains "an out-of-tree build: ../src/main.c is mounted alone, at the path it leads to" ",\"dst=$tmp/oot/src/main.c\",readonly" "$run_args"
+lacks "an out-of-tree build: no mount by a path with .." "/../" "$run_args"
+
 # With no debug information, GDB still runs, with a warning.
 FAKE_GDB=exit:0 debug "$tmp/project/nodebug"
 contains "no sources for the program: a warning" "no source files found" "$tmp/err"
@@ -898,7 +927,19 @@ check "but nothing in a dot-directory outside it" "" \
 check "a project in one of the home directory's dot-directories has nothing mounted" "" \
   "$(printf '%s\n' "$fh/.local/app/src/l.c" | perl "$sources" "$fh" "$fh/.local/app" "$fh/.local/app")"
 check "nothing in ~/library, the same directory on APFS" "" "$(plan "$fh/library/Keychains/login.keychain-db")"
-check "a path with .. in it is skipped" "" "$(plan "$fh/work/app/../../.ssh/known_hosts" "$fh/work/app/src/../src/a.c")"
+check "a path with .. that leads into ~/.ssh is skipped" "" "$(plan "$fh/work/app/../../.ssh/known_hosts" "$fh/work/app/./../../.ssh/known_hosts")"
+check "a path with .. counts as the path it leads to" "$fh/work/app/src" "$(plan "$fh/work/app/src/../src/a.c")"
+check "a path with .. and ., as #include \"../x.h\" gives" "$(printf '%s\n' "$fh/work/app/lib/deep" "$fh/work/app/src")" \
+  "$(plan "$fh/work/app/src/./../lib/deep/b.c" "$fh/work/app/src/a.c")"
+mkdir -p "$fh/work/app/build"
+check "an out-of-tree build's ../src: the file, alone, outside the build directory" "$fh/work/app/src/a.c" \
+  "$(printf '%s\n' "$fh/work/app/build/../src/a.c" | perl "$sources" "$fh" "$fh/work/app/build" "$fh/work/app/build")"
+check "a path with .. out of the project: a file alone" "$fh/other/lib/x.c" "$(plan "$fh/work/app/../../other/lib/x.c")"
+# Through a symbolic link, .. on the Mac is the link's target's parent, not the parent in the text.
+ln -s "$fh/other/lib" "$fh/work/app/ln"
+touch "$fh/work/app/lib/x.c"
+check "a path with .. after a symbolic link, that names another file in its text, is skipped" "" "$(plan "$fh/work/app/ln/../lib/x.c")"
+check "a missing path with .. is skipped" "" "$(plan "$fh/work/app/src/../nothing/a.c" "$fh/work/app/nothing/../src/a.c")"
 check "the home directory as the current directory mounts no directory" "$fh/Documents/d.c" \
   "$(printf '%s\n' "$fh/Documents/d.c" | perl "$sources" "$fh" "$fh" "$fh")"
 check "a missing source is skipped" "" "$(plan "$fh/missing.c" "/builds/workspace/x.c")"

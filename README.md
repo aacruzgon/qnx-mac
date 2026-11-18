@@ -411,6 +411,9 @@ chooses, so qnx-mac doesn't trust them to say what to mount:
 - a source's directory is mounted whole only if it is inside the program's directory or the current
   directory, and neither of those is your home directory or a folder above it;
 - any other source file is mounted alone, as that one file, up to 256 of them;
+- a source named with `..` in its path (a header included as `../common/util.h`, or `../src/main.c` in
+  an out-of-tree build) counts as the path it leads to, if that is the same file on the Mac: a
+  symbolic link on the way can lead elsewhere, and then the source isn't mounted;
 - nothing inside your home directory's own dot-folders (`~/.ssh`, `~/.config`) or `~/Library` is
   mounted at all, nor your home directory itself, nor anything in a dot-folder inside the project
   (`.git`) or, outside the project, in any dot-folder. The project itself may be inside one, as a git
