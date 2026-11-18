@@ -5,9 +5,6 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
-# shellcheck source=libexec/qnx-mac/config.sh
-source "$root/libexec/qnx-mac/config.sh"
-
 usage() {
   cat <<'EOF'
 qnx-mac: QNX 8.0 development on Apple Silicon
@@ -354,6 +351,35 @@ Usage:
       --session-idle-timeout <t>   As for serve, written into the entry
       --print                      Print what would be written, and write nothing
       --force                      Replace a qnx-mac entry that something else wrote
+  qnx-mac skill install [options]  Install qnx-mac's Agent Skill for coding agents, as a link to this
+                                   checkout's skills/qnx-mac, so that it follows the checkout. With no
+                                   target given, the Claude Code and Codex links. Makes the skills
+                                   folder if missing; never replaces a directory or file there, nor a
+                                   link to another skill without --force. Running it again changes
+                                   nothing. Exits 0, 1 when a target was refused or failed (the
+                                   others are still done), 2 for a usage error
+      --claude                     Link ~/.claude/skills/qnx-mac, for Claude Code
+      --codex, --agents            Link ~/.agents/skills/qnx-mac, for Codex and other tools that
+                                   read the Agent Skills user folder
+      --zip <file>                 Write the skill as a zip to upload in Claude Desktop or claude.ai
+                                   (Customize, Skills): a copy, which doesn't update itself, of
+                                   SKILL.md and references/*.md only, with a description of at most
+                                   200 characters for the upload (the links keep the full one). A
+                                   directory gets qnx-mac.zip; a zip of this skill with the same
+                                   files is replaced, any other file only with --force; a path in
+                                   the skill's folder, or a symbolic link there, is refused
+      --force                      Replace a link to another skill or checkout (or a dangling one),
+                                   or an existing file at --zip's path
+      --json                       Print one JSON result: ok, command, skill, and per target its
+                                   path, ok, state, changed, link_target, previous, error and note
+                                   (the zip's: replaced, bytes and files)
+  qnx-mac skill uninstall [--claude] [--codex | --agents] [--json]
+                                   Remove the links (both by default), only where they lead to this
+                                   checkout's skill; anything else there is left alone
+  qnx-mac skill status [--json]    Show what is at each link's path: linked (this checkout), absent,
+                                   other (a link elsewhere), broken, not_a_link, or unknown (a path
+                                   it can't look at, such as a folder it may not read: that target's
+                                   ok is false, and status exits 1)
   qnx-mac container <command> [args...]
                                    Run an SDP host tool (qcc, mkifs, mkqnximage) in the container,
                                    in the current directory
@@ -370,6 +396,33 @@ QNX_MAC_CORE_MAX_MB (their megabytes in all, default 1024), QNX_MAC_CORE_CONSOLE
 core a one-shot run carries back, in gzipped megabytes, default 16).
 EOF
 }
+
+# ---------------------------------------------------------------------------------------------- skill
+
+# qnx-mac skill: links skills/qnx-mac into the user's skills folders for Claude Code and Codex, or
+# zips it for Claude Desktop; the Perl helper does the work (docs/design/skill-install.md).
+skill_command() {
+  if [[ $# -eq 0 ]]; then
+    usage | sed -n '/^  qnx-mac skill install/,/^  qnx-mac container/p' | sed '$d' >&2
+    exit 2
+  fi
+  if [[ "$1" == -h || "$1" == --help ]]; then
+    usage | sed -n '/^  qnx-mac skill install/,/^  qnx-mac container/p' | sed '$d'
+    return 0
+  fi
+  exec perl "$root/libexec/qnx-mac/skill-install.pl" "$root" "$@"
+}
+
+# qnx-mac skill reads none of config.sh's settings, so it runs before config.sh, which needs HOME for
+# QNX_MAC_HOME: without HOME, the helper says so in its own words (as JSON with --json).
+if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == skill ]]; then
+  shift
+  skill_command "$@"
+  exit 0
+fi
+
+# shellcheck source=libexec/qnx-mac/config.sh
+source "$root/libexec/qnx-mac/config.sh"
 
 die() {
   printf 'qnx-mac: %s\n' "$*" >&2

@@ -88,6 +88,7 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac new [options] <template> <name> [<dir>]` | Writes a QNX project from a template into `<dir>` (default `./<name>`): CMake with a `qnx` preset, clangd's and VS Code's files, a README, and tests that `ctest` runs on QNX. `--list` lists the templates; `--json` prints one result. See [Starting a project](#starting-a-project). |
 | `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
 | `qnx-mac mcp build\|serve\|install` | Builds the [MCP server](#the-mcp-server) for coding agents, runs it on standard input and output as MCP clients do, or adds it to a client's configuration (`install --client claude-code\|codex\|claude-desktop\|vscode\|zed`, building it first if needed). |
+| `qnx-mac skill install\|uninstall\|status` | Installs qnx-mac's [Agent Skill](#coding-agents) for coding agents: links in `~/.claude/skills` (Claude Code) and `~/.agents/skills` (Codex), or with `--zip <file>` a zip to upload in Claude Desktop or claude.ai; removes the links that lead to this checkout, and shows what is installed. `--json` prints one result. |
 | `qnx-mac env` | Prints exports for `PATH`, `CC`, `CXX`, `AR`, `RANLIB`, `STRIP`, `NM` and `QNX_MAC_CMAKE_TOOLCHAIN` (the [CMake toolchain file](#cmake)): `eval "$(bin/qnx-mac env)"`. |
 
 ### Compiler drivers
@@ -1134,21 +1135,50 @@ used to leave four buffer sets), so its logins aren't in the system log. The des
 
 `doctor`, `build` and `run` take `--json` and print one result object, so a coding agent can build
 a program, run it on QNX, read the result and fix its code in a loop.
-[skills/qnx-mac/SKILL.md](skills/qnx-mac/SKILL.md) is an [Agent Skill](https://agentskills.io) that
-teaches an agent that loop: the JSON fields, the exit statuses, what the QNX virtual machine
-provides, and what it must leave to you, such as `qnx-mac setup` and your myQNX login.
+[skills/qnx-mac](skills/qnx-mac) is an [Agent Skill](https://agentskills.io) that teaches an agent
+that loop: [SKILL.md](skills/qnx-mac/SKILL.md) has the JSON fields, the exit statuses, what the QNX
+virtual machine provides, and what it must leave to you, such as `qnx-mac setup` and your myQNX
+login; the agent reads the reference in [references/](skills/qnx-mac/references) for a feature (Rust,
+debugging and core files, the heap checker and UBSan, traces, the system log, port forwards, serial
+devices, CMake and templates, editors, MCP) only when a task needs it.
 
 Agents working in this repository find the skill by themselves: Claude Code through
 `.claude/skills/` and Codex through `.agents/skills/`, which both link to `skills/qnx-mac`. To use
-it in your own projects, link it into your user skills folder:
+it in your own projects, install it for your user:
 
 ```sh
-ln -s "$PWD/skills/qnx-mac" ~/.claude/skills/qnx-mac   # Claude Code
-ln -s "$PWD/skills/qnx-mac" ~/.agents/skills/qnx-mac   # Codex and other Agent Skills tools
+qnx-mac skill install                 # Claude Code and Codex: links in ~/.claude/skills and ~/.agents/skills
+qnx-mac skill install --claude        # only Claude Code (--codex: only Codex and other Agent Skills tools)
+qnx-mac skill install --zip ~/Downloads   # ~/Downloads/qnx-mac.zip, to upload in Claude Desktop or claude.ai
+qnx-mac skill status                  # what is installed where
+qnx-mac skill uninstall               # removes the links that lead to this checkout
 ```
 
-Run these from the qnx-mac checkout, after creating the skills folder if it doesn't exist yet
-(`mkdir -p ~/.claude/skills`).
+`install` links `~/.claude/skills/qnx-mac` and `~/.agents/skills/qnx-mac` (the user skills folder that
+Codex reads, as do other tools that follow the Agent Skills layout) to this checkout's
+`skills/qnx-mac`, creating the skills folders if needed, so the skill follows the checkout as you
+update it. Running it again changes nothing. It never replaces a directory or file named `qnx-mac`
+in a skills folder, which may be another skill, and replaces a link that leads elsewhere (another
+checkout, or one that moved) only with `--force`; it says what it found and goes on with the other
+target, then exits 1. `uninstall` removes only links that lead to this checkout's skill. `--json`
+prints one result: `ok`, and per target its `path`, `state` (`linked`, `absent`, `other`, `broken`,
+`not_a_link`, or `unknown` for a path it can't look at, such as a skills folder it may not read; that
+target's `ok` is false and the command exits 1), `changed`, `link_target`, `previous` and `error`.
+
+Claude Desktop and claude.ai don't read a skills folder: upload the zip in **Customize → Skills**
+(**+**, **Create skill**, **Upload a skill**; skills need code execution turned on). It holds the
+`qnx-mac` folder at its top, as the upload asks, with only the skill's own files (`SKILL.md` and
+`references/*.md`; a symbolic link in the skill's folder is refused). Its `SKILL.md` carries a
+description of at most 200 characters, as Claude's upload asks, from
+`share/qnx-mac/skill-zip-description.txt`; the links keep the full one. The zip is a copy: it doesn't
+follow the checkout, so write and upload it again after you update qnx-mac (`--zip` replaces a zip
+of this skill that holds the same files, and any other file, an older qnx-mac's zip with other
+references included, only with `--force`). Claude runs an uploaded skill in its own sandbox, not on
+your Mac. In Claude Desktop it builds and runs QNX programs through [the MCP server](#the-mcp-server)
+(`qnx-mac mcp install --client claude-desktop --root <your project>`), whose tools the skill
+describes. claude.ai in a browser can't reach an MCP server on your Mac, so there the skill can
+explain qnx-mac and write code, but not build or run it. The design is in
+[docs/design/skill-install.md](docs/design/skill-install.md).
 
 For agents that change qnx-mac itself, [AGENTS.md](AGENTS.md) has the project's rules and checks.
 Claude Code reads it through [CLAUDE.md](CLAUDE.md), which imports it.

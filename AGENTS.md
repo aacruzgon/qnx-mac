@@ -1,7 +1,8 @@
 # AGENTS.md
 
 Instructions for coding agents working on qnx-mac itself. To *use* qnx-mac to build and run a QNX
-program, read [skills/qnx-mac/SKILL.md](skills/qnx-mac/SKILL.md) instead. [README.md](README.md)
+program, read [skills/qnx-mac/SKILL.md](skills/qnx-mac/SKILL.md) instead, and the reference in
+[skills/qnx-mac/references/](skills/qnx-mac/references) that it names for the feature. [README.md](README.md)
 is the reference for users.
 
 ## Project
@@ -52,8 +53,10 @@ runs QNX.
 | `tests/cmake/` | The project `tests/cmake.sh` builds with the toolchain file |
 | `share/qnx-mac/templates/` | The `qnx-mac new` templates (0BSD, so generated projects take any license), and `common/`, the files every project gets; their `README.md` explains placeholders and manifests |
 | `libexec/qnx-mac/new-project.pl` | `qnx-mac new`: checks the name, writes a template's files with its placeholders replaced, configures with CMake, runs `qnx-mac editor`, prints the result |
+| `libexec/qnx-mac/skill-install.pl` | `qnx-mac skill install\|uninstall\|status`: links `skills/qnx-mac` into `~/.claude/skills` and `~/.agents/skills`, or zips it for Claude Desktop and claude.ai, with the zip's short description from `share/qnx-mac/skill-zip-description.txt` |
 | `examples/hello/` | A small program and Makefile |
-| `skills/qnx-mac/` | The Agent Skill for using qnx-mac; `.claude/skills/` and `.agents/skills/` link to it |
+| `skills/qnx-mac/` | The Agent Skill for using qnx-mac: `SKILL.md` (finding the CLI, the setup check, build, run and the JSON, exit statuses, a map of the references) and `references/<topic>.md`, one per feature; `.claude/skills/` and `.agents/skills/` link to it, and `qnx-mac skill install` links it into the user's skills folders or zips it |
+| `tests/skill.sh` | The skill's frontmatter against the Agent Skills specification, and its links; `qnx-mac skill` in scratch home directories |
 | `mcp/` | The MCP server (`qnx-mac-mcp`), a Rust crate that `qnx-mac mcp` builds and runs; `mcp/tests/fake-qnx-mac` is the stand-in its tests drive it with, `mcp/tests/golden/` the JSON of the real `bin/qnx-mac` |
 | `docs/mcp.md` | The MCP server's design: protocol, clients, tools, debug sessions, tests |
 | `docs/rust-style.md` | The house style for Rust code, with the crate's lint table and checks |
@@ -100,6 +103,7 @@ perl -Ilibexec/qnx-mac -c libexec/qnx-mac/memcheck.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/trace-json.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/core-store.pl
 perl -c libexec/qnx-mac/new-project.pl
+perl -c libexec/qnx-mac/skill-install.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/serial-bridge.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/vm-forward.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/log.pl
@@ -124,6 +128,7 @@ perl -c tests/vscode-dap.pl
 /bin/bash tests/mcp-golden.sh    # qnx-mac's JSON for the MCP server: fails if mcp/tests/golden changed; needs LLVM and the target files
 /bin/bash tests/serial-host.sh   # vm serial, recording and replay with a fake QEMU and fake boards; a few minutes
 /bin/bash tests/forward-host.sh  # vm forward with a fake ssh master that relays TCP; needs curl; a minute and a half
+/bin/bash tests/skill.sh        # the skill's frontmatter and links, qnx-mac skill install, uninstall and status; a few seconds
 ```
 
 These need the installed SDP (`bin/qnx-mac doctor` shows all `ok`). Run them when you change the
@@ -176,7 +181,11 @@ bug gets a case in the matching test script. Check that the case fails without t
 ## Changing behaviour
 
 - When you change a command, option, exit status or JSON field, update the usage text in
-  `bin/qnx-mac`, the tables in `README.md` and `skills/qnx-mac/SKILL.md` in the same change.
+  `bin/qnx-mac`, the tables in `README.md`, and the skill in the same change: `skills/qnx-mac/SKILL.md`
+  for building, running and the run result, and the feature's `skills/qnx-mac/references/<topic>.md`
+  (with its row in SKILL.md's map of the references when what it covers changes). The skill's
+  frontmatter stays within the Agent Skills specification (a description of at most 1024 characters,
+  valid YAML), which `tests/skill.sh` checks.
 - `--json` output is an interface for scripts and agents: add fields rather than renaming or
   removing them. It must stay valid JSON for any program output, including invalid UTF-8 and
   control characters.
@@ -312,6 +321,16 @@ bug gets a case in the matching test script. Check that the case fails without t
   `libexec/qnx-mac/trace-json.pl`, which reads only `traceprinter`'s text and counts what it doesn't
   understand in `unparsed_lines`; its test fixture is written by hand, never saved SDP output.
   `qnx_trace_query` reads the trace file a line at a time, so keep one event per line.
+- `qnx-mac skill install` links the user's skills folders (`~/.claude/skills/qnx-mac`,
+  `~/.agents/skills/qnx-mac`) to this checkout's `skills/qnx-mac`: it makes a link only where nothing
+  is, replaces a link that leads elsewhere only with `--force`, and never removes or replaces a
+  directory or file; `uninstall` removes only a link that leads to this checkout's skill. `--zip`
+  writes only `SKILL.md` and `references/*.md`, refuses a symbolic link in the skill's folder and a
+  path inside it, replaces without `--force` only a zip of the skill with the same entries, and puts
+  in the zipped `SKILL.md` the description of `share/qnx-mac/skill-zip-description.txt` (at most 200
+  characters, for Claude's upload; kept outside the skill's folder, so the links keep the full one,
+  at most 1024). `skill` runs before `config.sh`, so that it reports a missing `HOME` itself. Its
+  tests run with a scratch `HOME`, never the person's.
 - `qnx-mac editor` takes the compile flags from `qnx-clang --print-compile-flags`, so a flag added to
   the driver reaches editors without other changes; users run `qnx-mac editor --force` again to
   pick it up. Keep that mode printing every flag the driver compiles with.

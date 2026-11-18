@@ -1,0 +1,26 @@
+# Editors: clangd and VS Code
+
+Editor or LSP diagnostics such as `'sys/neutrino.h' file not found`, `call to undeclared
+function 'ChannelCreate'` or `incomplete type 'struct _pulse'` mean clangd is reading the code
+with the Mac's target. They aren't build errors; the build's `diagnostics` are what count.
+
+To fix them, run `qnx-mac editor` in the project once: it writes a `.clangd` with the drivers' QNX
+flags. If a `.clangd` exists already, it refuses; pass `--force` only if the person agrees to
+replace theirs. For CMake, configure with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` into `build/`.
+
+```sh
+qnx-mac editor                 # .clangd in the current directory (or name the project's directory)
+qnx-mac editor --vscode        # also .vscode/settings.json, extensions.json and launch.json
+qnx-mac editor --print         # print the configuration, write nothing
+```
+
+If C++17 code still shows errors such as `no template named 'optional' in namespace 'std'`, the
+editor runs Apple's clangd (`/usr/bin/clangd`, C++14 by default): point it at Homebrew's,
+`/opt/homebrew/opt/llvm/bin/clangd`, as `qnx-mac editor`'s note says. For VS Code,
+`qnx-mac editor --vscode` also writes `.vscode/settings.json` (Homebrew's clangd, and the
+Microsoft C/C++ extension's IntelliSense off) unless the person has one of their own.
+
+Other options: `--headers c|c++` (read `.h` files as C or C++; the default is C++ when the project
+has C++ files), `--zed` (also `.zed/debug.json`, a debug configuration for Zed) and
+`--program <path>` (the program the debug configurations name, relative to the project; default
+`a.out`). A project made by `qnx-mac new` has these files already.

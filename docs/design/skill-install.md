@@ -1,0 +1,191 @@
+# The Agent Skill: references, and `qnx-mac skill install`
+
+Status: implemented on 2026-11-17. Size: **small** (a Perl helper, a test script, the skill split
+into references, docs).
+
+`skills/qnx-mac` teaches a coding agent to use qnx-mac. Two problems: its `SKILL.md` had grown to 509
+lines and 39 KB, over the Agent Skills guidance of under 500 lines and 5,000 tokens, with every
+feature's detail loaded on every task; and the README told people to install it with `ln -s` and
+`mkdir -p` by hand, with nothing for Claude Desktop.
+
+## Sources and labels
+
+- **[tested]**: run on this Mac on 2026-11-17 (macOS 27.2, Codex CLI 0.167.2), in scratch home
+  directories.
+- **[docs]**: the [Agent Skills specification](https://agentskills.io/specification) and
+  [best practices](https://agentskills.io/skill-creation/best-practices); OpenAI's
+  [Build skills](https://learn.chatgpt.com/docs/build-skills) page (where the Codex docs lead);
+  Claude's help pages [How to create custom skills](https://support.claude.com/en/articles/12512198-how-to-create-custom-skills)
+  and [Use skills in Claude](https://support.claude.com/en/articles/12512180-use-skills-in-claude),
+  all read on 2026-11-17.
+
+## The skill's layout
+
+`SKILL.md` keeps what an agent needs on every task: the frontmatter, finding the CLI, the setup
+check, building, running and the run's JSON, the exit statuses, how a run works, and a table of the
+references with when to read each. Each feature's detail moved into `references/<topic>.md`, one level
+deep, grouped by what an agent loads together. Most moved unchanged, but three gained text that
+`SKILL.md` never had, taken from `bin/qnx-mac`'s usage and the README and checked against them:
+`log.md` a table of `qnx-mac log`'s options, more examples and its exit statuses; `editor.md` the
+options `--headers`, `--zed` and `--program`; `rust.md` the `run` options that `qnx-mac cargo` passes
+on, Rust tests under the heap checker, and `--print-config`.
+
+| Reference | What |
+| --- | --- |
+| `rust.md` | `qnx-mac cargo`, its JSON, Rust tests under the heap checker |
+| `debug-and-cores.md` | `qnx-mac debug`, and a crash's core file (`core show`, `core debug`): a crash leads to both |
+| `memcheck.md` | `run --memcheck` and UBSan, with the `memcheck` and `ubsan` fields |
+| `log.md` | `run --log` and `qnx-mac log` |
+| `trace.md` | `qnx-mac trace` |
+| `forward.md` | `qnx-mac vm forward` |
+| `serial.md` | `qnx-mac vm serial` and recordings |
+| `cmake-and-templates.md` | The CMake toolchain file and `qnx-mac new`: a new project is a CMake project |
+| `editor.md` | `qnx-mac editor` and clangd's false errors |
+| `mcp.md` | The MCP tools, for a client that has them instead of a shell |
+
+Gotchas an agent would trip on before it knew to look (refused flags, `qnx-ar`, strict standards,
+the editor's false errors) stay in `SKILL.md`, as the best practices advise. The run result's
+`memcheck` and `log` rows keep one line each there, pointing at their reference. The check that
+nothing was lost compared the old file with the new set by script: every backtick span (476), flag
+(91), `qnx-mac` command (48) and code-block line (46) is in the new files, and of 248 sentences the
+only ones not found verbatim are the three cross-references ("see ... below") that became links.
+
+**[tested]** The old frontmatter wasn't valid: its description had 1115 characters, over the
+specification's 1024, and its `` `qnx-mac new`: resource manager`` holds a `: ` that makes a strict
+YAML parser (Ruby's) reject the frontmatter, though Claude Code's accepts it. The description now has
+1020 characters, without `: `; it gained the crash, heap-checker and UBSan triggers and lost
+`qnx-ar`, "natively" and `run --log` (`qnx-mac log` stays), which a later change added back, with
+"kernel event traces", still at 1020 characters. Claude's help page gives 200 characters as the
+description's maximum **[docs]**; the specification and Claude's own skill validator say 1024, and an
+upload of this zip to claude.ai wasn't tried. So the zip carries a description of its own, 179
+characters, in `share/qnx-mac/skill-zip-description.txt`: outside the skill's folder, so that it is
+neither zipped as a file nor read as part of the skill, and written into the zipped `SKILL.md` only.
+Claude Code and Codex, which read the folder through the links, keep the full description.
+
+## Where agents read user skills
+
+- **Claude Code**: `~/.claude/skills/<name>/SKILL.md`.
+- **Codex** **[docs]**: the user scope is `$HOME/.agents/skills`, besides each repository's
+  `.agents/skills` up to its root, `/etc/codex/skills` and its bundled skills; it follows symbolic
+  links. **[tested]** The installed Codex CLI 0.167.2 has no `skills` subcommand
+  (`codex --help`); its binary names the roots `user-agent-skills` (`.agents/skills`) and
+  `codex-home-skills` (`$CODEX_HOME/skills`, by default `~/.codex/skills`, where its own
+  `skill-installer` puts skills and its bundled ones live under `.system/`). The documentation names
+  only `~/.agents/skills`, so that is where `--codex` links; nothing is written in `~/.codex`.
+  **[tested]** With `HOME` and `CODEX_HOME` set to scratch directories, after
+  `qnx-mac skill install --codex`, `codex debug prompt-input hello` lists the skill, its description and
+  `qnx-mac/SKILL.md` under `~/.agents/skills`: Codex reads it through the link.
+- **Other Agent Skills tools**: `~/.agents/skills` is the specification's shared user folder, so
+  `--agents` is the same target as `--codex`.
+- **Claude Desktop and claude.ai** **[docs]**: no skills folder. Customize → Skills, **+**, **Create
+  skill**, **Upload a skill** takes a ZIP "containing your skill folder", whose name matches the
+  skill's: `qnx-mac.zip` holding `qnx-mac/SKILL.md` and `qnx-mac/references/`, never the files at the
+  zip's top. Skills there need code execution, so they run in Claude's sandbox, not on the Mac. Only
+  Claude Desktop reaches the Mac, through a local MCP server or desktop extension: there the skill
+  uses qnx-mac's MCP server (`qnx-mac mcp install --client claude-desktop`), which
+  `references/mcp.md` describes. claude.ai in a browser can't reach a local stdio MCP server, so there
+  the skill can explain and write code but not build or run it. That much is from the docs; an
+  uploaded skill using the MCP server in Claude Desktop wasn't tried.
+
+## The command
+
+```sh
+qnx-mac skill install [--claude] [--codex | --agents] [--zip <file>] [--force] [--json]
+qnx-mac skill uninstall [--claude] [--codex | --agents] [--json]
+qnx-mac skill status [--json]
+```
+
+`libexec/qnx-mac/skill-install.pl` does the work, with only macOS's Perl, `zip` and `unzip`.
+
+**A link per target.** Each link is a symbolic link to the real path of this checkout's
+`skills/qnx-mac`, so that the skill follows `git pull` and stays one copy. Before acting, each path
+is inspected: `absent`, `linked` (it leads to this checkout's skill, whatever the link's text, as a
+link to the repository's `.claude/skills/qnx-mac` does), `broken` (a link to nothing), `other` (a
+link to something else) or `not_a_link` (a directory or file).
+
+| State | `install` | `install --force` | `uninstall` |
+| --- | --- | --- | --- |
+| `absent` | makes the skills folder if needed, then the link | same | nothing |
+| `linked` | nothing (`changed` false) | nothing | removes the link |
+| `other`, `broken` | refuses, says where it leads | replaces the link (a new link renamed over it; what it led to is untouched), `previous` says where it led | leaves it, with a note |
+| `not_a_link` | refuses: never replaced | refuses | leaves it |
+
+A skills folder that is itself a link (to a dotfiles repository) is used through it, never
+replaced. If it leads to this checkout's `skills/`, the skill counts as installed, and `uninstall`
+says to remove that link by hand rather than touch the checkout.
+
+**The zip.** `--zip <file>` holds only the skill's own files, `SKILL.md` and `references/*.md`,
+named one by one: whatever else gathers in the folder (`.DS_Store`, an editor's backup, a zip
+written there) stays out. That list rather than `git ls-files`, because it works the same in a copy
+without `.git` (a release, the Homebrew layout) and takes a reference being written before it is
+committed; `tests/skill.sh` checks that it equals what git tracks, so a new kind of file in the skill
+fails a test rather than being left out silently. A symbolic link anywhere in the skill's folder is
+refused, since the zip would hold what it leads to, and so is a path inside the folder, where the
+zip would become part of the skill. The files are copied into a temporary folder, `SKILL.md` with the
+short description in place of its own, each keeping its source's time so that the same skill gives
+the same bytes, and zipped from there with `zip -X` (no extended attributes; `ZIPOPT` unset), so
+every entry starts with `qnx-mac/`. A directory gets `qnx-mac.zip`; a missing folder is an error,
+not created. It is written to a temporary file beside the target and renamed over it, so an
+interrupted run leaves the old file. An existing zip of this skill, with exactly the entries `--zip`
+would write and a `SKILL.md` named `qnx-mac`, is replaced (its text may be older); one with the same
+bytes is left as it is (`changed` false); any other file needs `--force`, an older qnx-mac's zip
+with other references and another skill's zip of a `qnx-mac/` folder included, as a directory at a
+link's path is never replaced. `--zip` takes no value that starts with `-`, so that
+`--zip --json` can't write a file named `--json`. The result's `note` says that the zip is a copy
+that doesn't update itself.
+
+**Errors.** `skill` runs before `config.sh`, whose `QNX_MAC_HOME` needs `HOME`, so that an unset
+`HOME` gets the helper's own error (as JSON with `--json`); a relative `HOME`, one that doesn't
+exist and one that is a file each get theirs. An option before the command (`skill --json install`)
+is a usage error, as it is for `vm`, `core` and `vm forward`, which says where it goes, as JSON when
+`--json` was given. A path the helper can't look at is `unknown`, with that target's `ok` false and
+exit status 1.
+
+**Results.** Each target is done whatever happened to the others. `--json` prints one object: `ok`,
+`command`, `skill`, and `targets`, each with `target` (`claude`, `agents` or `zip`), `path`, `ok`,
+`state` (`linked`, `absent`, `other`, `broken`, `not_a_link` or `unknown`; the zip's `written`,
+`absent` or `other`), `changed`, `error` and `note`; a link's `link_target` and `previous`; the zip's
+`replaced`, `bytes` and `files`. The exit status is 0, 1 when a target was refused or failed, 2 for a usage
+error, like `vm forward` and `log`.
+
+## Decisions
+
+- **The default target**, with no flag: both links. They cost nothing where the tool isn't installed,
+  and the README already told people to make both. The zip only when asked: it is a file the person
+  must upload, and it goes stale.
+- **`--codex` and `--agents` are one target**, `~/.agents/skills`, the folder Codex documents, not
+  `~/.codex/skills`.
+- **Never a copy for the links.** A copy would go stale like the zip; a link follows the checkout.
+- **`--force` replaces links only.** A directory or file named `qnx-mac` may be another skill or the
+  person's edited copy; deleting it is the person's call.
+- **`uninstall`** rather than `install --remove`, with `status` beside it, as `vm forward` has
+  `add`, `list` and `rm`. It never takes `--zip` (an uploaded zip is removed in Claude) or `--force`.
+- **No `--print`** (unlike `mcp install`): `status` shows what is there, and `install` says what it
+  did.
+- **Installed layout.** The Homebrew design ([install.md](install.md)) moves the skill to
+  `share/qnx-mac/skills`; when it is built, the links should name Homebrew's `opt` path, not the
+  versioned Cellar path that `brew cleanup` removes.
+
+## Tests
+
+`tests/skill.sh` (a few seconds) runs every case with `HOME` set to a scratch directory and a plain
+environment, and checks at its end that the person's `~/.claude/skills`, `~/.agents/skills` and
+`~/.codex/skills` list the same entries as at its start. It checks the frontmatter against the
+specification (name, 1024 characters, no angle brackets, the allowed keys, valid YAML with Python's
+PyYAML, else Ruby's, else a check of its own), the triggers the description must name, that
+`SKILL.md` stays under 500 lines, names every reference, and that every link in the skill resolves;
+then each row of the table above, `uninstall` of one target keeping the other, a link above the skill
+kept, `status` creating nothing and reporting `unknown`, a skills folder that can't be made, one that
+is a link, the zip's layout and contents (unzipped and compared with the skill and with what git
+tracks), its short description (at most 200 characters, valid YAML) while the links keep the full
+one, its idempotence and refusals (an unrelated zip, another `qnx-mac` zip with other files or
+another name, a symbolic link, a path inside the skill), a copy of the skill with `.DS_Store`,
+backups and a zip in it, usage errors, and a `HOME` that is unset, relative, missing or a file, each
+run under the test's own folder. Run against `main`, 44 of the first version's 51 cases failed (the
+7 others are guards, such as the person's folders being unchanged). Each of 17 mutations of the
+helper, `bin/qnx-mac` and the description (among them the audit's M5, M7, M9, M11, M12 and M19)
+fails at least one case.
+
+## Not verified
+
+- Uploading the zip to Claude Desktop or claude.ai, and the description's length limit there.
