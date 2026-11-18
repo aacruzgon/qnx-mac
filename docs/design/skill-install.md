@@ -23,8 +23,12 @@ feature's detail loaded on every task; and the README told people to install it 
 
 `SKILL.md` keeps what an agent needs on every task: the frontmatter, finding the CLI, the setup
 check, building, running and the run's JSON, the exit statuses, how a run works, and a table of the
-references with when to read each. Each feature's detail moved, unchanged, into
-`references/<topic>.md`, one level deep, grouped by what an agent loads together:
+references with when to read each. Each feature's detail moved into `references/<topic>.md`, one level
+deep, grouped by what an agent loads together. Most moved unchanged, but three gained text that
+`SKILL.md` never had, taken from `bin/qnx-mac`'s usage and the README and checked against them:
+`log.md` a table of `qnx-mac log`'s options, more examples and its exit statuses; `editor.md` the
+options `--headers`, `--zed` and `--program`; `rust.md` the `run` options that `qnx-mac cargo` passes
+on, Rust tests under the heap checker, and `--print-config`.
 
 | Reference | What |
 | --- | --- |
@@ -76,9 +80,12 @@ Claude Code and Codex, which read the folder through the links, keep the full de
 - **Claude Desktop and claude.ai** **[docs]**: no skills folder. Customize → Skills, **+**, **Create
   skill**, **Upload a skill** takes a ZIP "containing your skill folder", whose name matches the
   skill's: `qnx-mac.zip` holding `qnx-mac/SKILL.md` and `qnx-mac/references/`, never the files at the
-  zip's top. Skills there need code execution, so they run in Claude's sandbox, not on the Mac: the
-  skill reaches qnx-mac through the MCP server (`qnx-mac mcp install --client claude-desktop`), which
-  `references/mcp.md` describes. That last part is inferred from the docs, not tried.
+  zip's top. Skills there need code execution, so they run in Claude's sandbox, not on the Mac. Only
+  Claude Desktop reaches the Mac, through a local MCP server or desktop extension: there the skill
+  uses qnx-mac's MCP server (`qnx-mac mcp install --client claude-desktop`), which
+  `references/mcp.md` describes. claude.ai in a browser can't reach a local stdio MCP server, so there
+  the skill can explain and write code but not build or run it. That much is from the docs; an
+  uploaded skill using the MCP server in Claude Desktop wasn't tried.
 
 ## The command
 
@@ -136,8 +143,9 @@ exit status 1.
 
 **Results.** Each target is done whatever happened to the others. `--json` prints one object: `ok`,
 `command`, `skill`, and `targets`, each with `target` (`claude`, `agents` or `zip`), `path`, `ok`,
-`state`, `changed`, `error` and `note`; a link's `link_target` and `previous`; the zip's `replaced`,
-`bytes` and `files`. The exit status is 0, 1 when a target was refused or failed, 2 for a usage
+`state` (`linked`, `absent`, `other`, `broken`, `not_a_link` or `unknown`; the zip's `written`,
+`absent` or `other`), `changed`, `error` and `note`; a link's `link_target` and `previous`; the zip's
+`replaced`, `bytes` and `files`. The exit status is 0, 1 when a target was refused or failed, 2 for a usage
 error, like `vm forward` and `log`.
 
 ## Decisions

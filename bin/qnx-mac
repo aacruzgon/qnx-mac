@@ -376,7 +376,9 @@ Usage:
                                    Remove the links (both by default), only where they lead to this
                                    checkout's skill; anything else there is left alone
   qnx-mac skill status [--json]    Show what is at each link's path: linked (this checkout), absent,
-                                   other (a link elsewhere), broken or not_a_link
+                                   other (a link elsewhere), broken, not_a_link, or unknown (a path
+                                   it can't look at, such as a folder it may not read: that target's
+                                   ok is false, and status exits 1)
   qnx-mac container <command> [args...]
                                    Run an SDP host tool (qcc, mkifs, mkqnximage) in the container,
                                    in the current directory

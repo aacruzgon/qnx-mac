@@ -1110,8 +1110,9 @@ update it. Running it again changes nothing. It never replaces a directory or fi
 in a skills folder, which may be another skill, and replaces a link that leads elsewhere (another
 checkout, or one that moved) only with `--force`; it says what it found and goes on with the other
 target, then exits 1. `uninstall` removes only links that lead to this checkout's skill. `--json`
-prints one result: `ok`, and per target its `path`, `state` (`linked`, `absent`, `other`, `broken` or
-`not_a_link`), `changed`, `link_target`, `previous` and `error`.
+prints one result: `ok`, and per target its `path`, `state` (`linked`, `absent`, `other`, `broken`,
+`not_a_link`, or `unknown` for a path it can't look at, such as a skills folder it may not read; that
+target's `ok` is false and the command exits 1), `changed`, `link_target`, `previous` and `error`.
 
 Claude Desktop and claude.ai don't read a skills folder: upload the zip in **Customize → Skills**
 (**+**, **Create skill**, **Upload a skill**; skills need code execution turned on). It holds the
@@ -1124,7 +1125,8 @@ of this skill that holds the same files, and any other file, an older qnx-mac's 
 references included, only with `--force`). Claude runs an uploaded skill in its own sandbox, not on
 your Mac. In Claude Desktop it builds and runs QNX programs through [the MCP server](#the-mcp-server)
 (`qnx-mac mcp install --client claude-desktop --root <your project>`), whose tools the skill
-describes. The design is in
+describes. claude.ai in a browser can't reach an MCP server on your Mac, so there the skill can
+explain qnx-mac and write code, but not build or run it. The design is in
 [docs/design/skill-install.md](docs/design/skill-install.md).
 
 For agents that change qnx-mac itself, [AGENTS.md](AGENTS.md) has the project's rules and checks.
