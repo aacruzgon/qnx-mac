@@ -26,7 +26,7 @@ runs QNX.
 | `container/` | The tools image (`Dockerfile`), the SDP install (`install-sdp.sh`) and the target-file copy (`sync-target.sh`) |
 | `libexec/qnx-mac/vm-run.pl` | Deploys into the persistent VM over SSH during `qnx-mac run` and prints the result |
 | `libexec/qnx-mac/debug-sources.pl` | Chooses what to mount in the GDB container for a program's sources: whole directories only in the project, never a dot-directory, `~/Library` or the home directory |
-| `libexec/qnx-mac/debug-input.pl` | Passes an editor's requests to GDB, interrupting it when it can't read them because the program is running (and, for the end of an MI session, only then: GDB's replies say so), and GDB's replies back, keeping GDB's last lines for a crash's message and making a GDB that crashed and stayed end, with a pause reported as SIGINT, a thread group's repeated start dropped, the program resumed after a lost thread or a late breakpoint trap, `-thread-info` answered while the program runs (GDB answers only at the next stop, and VS Code then had no thread to pause), and ended threads left out of GDB's thread lists |
+| `libexec/qnx-mac/debug-input.pl` | Passes an editor's requests to GDB, interrupting it when it can't read them because the program is running (and, for the end of an MI session, only then: GDB's replies say so), and GDB's replies back, keeping GDB's last lines for a crash's message and making a GDB that crashed and stayed end, with a pause reported as SIGINT, a thread group's repeated start dropped, the program resumed after a lost thread or a late breakpoint trap, `-thread-info` answered while the program runs (GDB answers only at the next stop, and VS Code then had no thread to pause), ended threads left out of GDB's thread lists, and a program GDB started killed before the session ends (GDB would detach from it) |
 | `container/gdb-session.sh` | Runs GDB in the container for `qnx-mac debug`, after finding the host name that reaches the Mac |
 | `container/gdb-run.pl` | Runs GDB as its child under the container's init (never as PID 1, where a crash ends with 127 or hangs), and records the signal that ended it, for `qnx-mac debug`'s crash message |
 | `container/gdb-hint.py` | GDB's Python at GDB's own prompt: after the program was resumed and GDB gave the prompt back with no stop, a `qnx-mac:` line on which thread to select when a thread ended; after a late breakpoint trap, a line that says to continue |
@@ -209,7 +209,9 @@ bug gets a case in the matching test script. Check that the case fails without t
   shows: GDB runs under `docker run --init` with `TINI_KILL_PROCESS_GROUP=1`, never as the container's
   PID 1. With MI, a GDB that reported a fatal error gets a line of input and, if it is still there 3
   seconds later, the end of its input, so that the session ends by itself. A SIGINT that reaches GDB as it ends the session crashes it:
-  `debug-input.pl` sends one only while the program runs and no interrupt is on its way. It must leave
+  `debug-input.pl` sends one only while the program runs and no interrupt is on its way, and never
+  after GDB's reply to the `kill` it sends before the end of a session for a program GDB started (the
+  SDP's GDB detaches from one at `-gdb-exit` or the end of its input; `--attach` keeps detaching). It must leave
   nothing behind however it ends: the program and `pdebug` on QNX, the container and its ssh, while the VM stays up. Under `--interpreter`, standard output belongs to the protocol: no progress on it.
   `pdebug` gives the first client root on QNX, so its port is never opened on the Mac: GDB reaches it
   with `target qnx | ssh -W` from its own container, with the VM's key mounted read-only.

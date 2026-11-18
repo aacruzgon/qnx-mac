@@ -67,6 +67,12 @@
 # it, which comes after the next stop, is dropped. A request that GDB answers itself, with the program
 # stopped, passes as before; one that GDB hasn't answered when the program resumes, as when the editor
 # sends it just after a command that resumes the program, is answered at the resume's ^running.
+#
+# Ending a program that qnx-mac started (MI, not --attach): at -gdb-exit, or the end of its input, the
+# SDP's GDB detaches from a program it started on the qnx target rather than kill it, and the program
+# ran on by itself until qnx-mac's teardown killed it. A kill of qnx-mac's own goes to GDB first, which
+# reads it once the program has stopped, as it reads the request to end; no SIGINT goes to GDB once GDB
+# has answered it, the same guard as for GDB's ^exit.
 # Every other line passes unchanged.
 #
 # Arguments (DAP only): GDB's DAP launch request sets the program's arguments from its "args", and to
@@ -76,6 +82,7 @@
 # Usage: debug-input.pl <mi2|dap> <container> [<GDB's output> [-- <program argument>...]]
 #   standard input: the editor's requests; standard output: GDB's input;
 #   <GDB's output> (a FIFO): read and passed to descriptor 3, the editor's side.
+#   QNX_MAC_DEBUG_LAUNCHED=1: GDB started the program (not --attach or --core), so it is killed at the end.
 use strict;
 use warnings;
 use Fcntl qw(F_GETFL F_SETFL O_NONBLOCK);
@@ -158,6 +165,9 @@ for my $pipe (grep { $_ } $resumed_write, $info_write) {
     my $flags = fcntl($pipe, F_GETFL, 0);
     fcntl($pipe, F_SETFL, $flags | O_NONBLOCK);
 }
+# GDB started the program: the end of the session kills it (MI only, with the reply side's guard).
+my $launched = $exit_write && ($ENV{QNX_MAC_DEBUG_LAUNCHED} // '') eq '1';
+my $kill_sent = 0;
 # GDB may be gone by the time an interrupt or a request is written: that is no error here.
 $SIG{PIPE} = 'IGNORE';
 $SIG{USR1} = sub { interrupt() };
@@ -205,8 +215,8 @@ sub replies {
     my $request_side = getppid();
     my ($fatal_at, $fatal_closed, $internal_error);
     # Whether GDB's program is running, as GDB reports it; a request to end the session; whether GDB has
-    # been signalled for it since the program last stopped; GDB's ^exit. And GDB's last output, for
-    # qnx-mac to show if GDB crashes.
+    # been signalled for it since the program last stopped; GDB's ^exit, or its reply to qnx-mac's kill,
+    # after either of which GDB gets no SIGINT. And GDB's last output, for qnx-mac to show if GDB crashes.
     my ($gdb_running, $exiting, $exit_signalled, $exited) = (0, 0, 0, 0);
     my $tail = '';
     # GDB's output, whole lines only, for the state above: a line that the editor gets in pieces is
@@ -426,7 +436,8 @@ sub replies {
             } elsif ($line =~ /\A\d*\*stopped,/) {
                 ($gdb_running, $exit_signalled) = (0, 0);
                 $interrupt_pending_since = undef;
-            } elsif ($line =~ /\A\d*\^exit\b/) {
+            } elsif ($line =~ /\A\d*\^exit\b/ || $line =~ /\A${own}6\^/) {
+                # GDB's ^exit, or its reply to the kill before it (see kill_program).
                 $exited = 1;
             }
             $track_threads->($line);
@@ -657,7 +668,10 @@ sub mi_rewrite {
         my ($token, $thread) = ($1, thread_named($2));
         syswrite($info_write, "$token\t$thread\n") if defined $thread;
     }
-    end_session() if $line =~ /^\d*-gdb-exit\b/;
+    if ($line =~ /^\d*-gdb-exit\b/) {
+        end_session();
+        return kill_program() . $line;
+    }
     return $line;
 }
 
@@ -679,6 +693,12 @@ sub thread_named {
     return @rest == 1 && $rest[0] =~ /\A[1-9]\d*\z/ ? $rest[0] : undef;
 }
 
+# The command that kills a program GDB started, once, before the session ends; nothing otherwise.
+sub kill_program {
+    return '' unless $launched && !$kill_sent;
+    $kill_sent = 1;
+    return "${own}6kill\n";
+}
 sub scan_mi {
     while ($buffer =~ s/^([^\n]*\n)//) {
         syswrite(STDOUT, mi_rewrite($1)) // exit 0;
@@ -761,3 +781,5 @@ while (1) {
     if ($mode eq 'dap') { scan_dap() } else { scan_mi() }
 }
 end_session();
+# GDB ends at the end of its input, after it has read this.
+syswrite(STDOUT, kill_program());

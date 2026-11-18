@@ -1091,15 +1091,16 @@ container connected to it, and keeps standard output for GDB/MI alone. Its `debu
 solves the hard part of driving GDB on this target: GDB can't read input while the program runs (the
 `qnx` target is synchronous), so it turns `-exec-interrupt` into a `SIGINT` to the container,
 answers it with `^done` under the same token, rewrites the resulting `signal-name="0"` stop to
-`SIGINT`, and interrupts on `-gdb-exit` and at end of input. It answers `-thread-info` itself while
-the program runs (GDB would answer it only at the next stop), and leaves threads that have ended out
-of GDB's own replies; the server sends `-thread-info` only with the program stopped, so it gets
-GDB's replies. It also resumes the program when GDB leaves it stopped for something that isn't a
-stop of the program's: a thread that ended as GDB resumed the program, and a breakpoint trap that
-QNX reported late, after GDB had removed its breakpoint (README, "A breakpoint that two threads
-reach at once"); the server sees the program still running and a `qnx-mac:` line on GDB's error
-stream. `tests/debug-protocol.py` shows the sequence working on real QNX: breakpoints, `-exec-run`,
-stops, frames, variables, stepping, pauses, exit.
+`SIGINT`, and interrupts on `-gdb-exit` and at end of input, sending GDB a `kill` first for a
+program it started. It answers `-thread-info` itself while the program runs (GDB would answer it
+only at the next stop), and leaves threads that have ended out of GDB's own replies; the server
+sends `-thread-info` only with the program stopped, so it gets GDB's replies. It also resumes the
+program when GDB leaves it stopped for something that isn't a stop of the program's: a thread that
+ended as GDB resumed the program, and a breakpoint trap that QNX reported late, after GDB had
+removed its breakpoint (README, "A breakpoint that two threads reach at once"); the server sees the
+program still running and a `qnx-mac:` line on GDB's error stream. `tests/debug-protocol.py` shows
+the sequence working on real QNX: breakpoints, `-exec-run`, stops, frames, variables, stepping,
+pauses, exit.
 
 In the server, a session is:
 
@@ -1327,7 +1328,11 @@ auto-load stays at its default safe path, so scripts in the program's directory 
 
 1. If `running`: `-exec-interrupt`, wait up to 5 seconds for the stop.
 2. Attach: `-target-detach`, so the process keeps running, as `qnx-mac debug --attach` leaves it.
-   Launch: GDB kills the program it started when it exits (`confirm off`).
+   Launch: nothing here. On the qnx target the SDP's GDB detaches from a program it started when it
+   exits, even with `confirm off` (`[Inferior 1 (pid N) detached]`, 5 of 5 sessions on QNX), so
+   qnx-mac's `debug-input.pl` puts a `kill` of its own before the `-gdb-exit` (or the end of input),
+   which GDB reads once the program has stopped (`[Inferior 1 (pid N) killed]`), and sends GDB no
+   `SIGINT` once it has answered it.
 3. `-gdb-exit`, then close standard input. qnx-mac's teardown kills the container, closes the SSH
    connection that tells QNX to kill the program and `pdebug` and remove the session directory, and
    removes its work directory.
