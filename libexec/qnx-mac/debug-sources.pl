@@ -19,11 +19,11 @@
 #     not what it leads to, and the copy goes where the link leads in the container;
 #   - a path with . or .. in it counts as the path it resolves to in its text, and only when that is
 #     the same file on the Mac (a symbolic link on the way can lead elsewhere);
-#   - nothing inside the home directory's own dot-directories (~/.ssh, ~/.config) or ~/Library is
-#     mounted at all, by its path or by its real one (with symbolic links followed, and the same
-#     directory reached another way), nor anything inside a dot-directory of the project (.git) or,
-#     outside the project, inside any dot-directory; the project itself may be inside one (a git
-#     worktree in .claude/worktrees, say), as long as that isn't one of the home directory's own;
+#   - no source is chosen that is inside the home directory's own dot-directories (~/.ssh, ~/.config)
+#     or ~/Library, by its path or its real one, nor one inside a dot-directory of the project (.git)
+#     or, outside the project, inside any dot-directory; the project itself may be inside one (a git
+#     worktree in .claude/worktrees, say), as long as that isn't one of the home directory's own. A
+#     project directory that is mounted whole still holds its own dot-directories (.git, .env);
 #   - nor the container's own system directories;
 #   - directories inside the Mac's copy of the target files are skipped: they are mounted already.
 #
@@ -212,7 +212,7 @@ while (my $path = <STDIN>) {
 # directory's parent, never above the root. Not each source's own directory: a rebuild can remove a
 # directory and make it again (rm -rf and a build, for one with the program in it), and OrbStack then
 # gave a container that mounted that directory the removed one, without the program mounted inside
-# it. What a rebuild replaces inside a mounted directory was always seen as it is now.
+# it. A file that was replaced (a new file) inside a mounted directory was always seen as it is now.
 # The program's directory's parent keeps the program's directory out of the mounts when it is inside
 # the root; when it is the root, it is the root that is mounted. Not when the program's directory
 # holds .git: the top of a checkout, which a rebuild doesn't remove (cd ~/Documents && qnx-mac debug

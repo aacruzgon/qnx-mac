@@ -222,11 +222,14 @@ bug gets a case in the matching test script. Check that the case fails without t
   directory, removed with it), or a directory that is never replaced itself: qnx-mac's `container/`,
   the target files, the Rust toolchain's, one-shot `run`'s `$QNX_MAC_HOME/vm` (its `payload` inside
   is made anew for each run), `qnx-mac container`'s `$PWD`, and `debug`'s project directory (never a
-  source's own directory, which `rm -rf build` and a build replace). What was replaced inside a
-  mounted directory was always seen as it is now: 0 of 12 one-shot runs with a rebuilt program, 0 of
-  7 containers, after pauses of up to four minutes; and with the program's directory removed and
-  built again in a 180 s pause between `vm stop` and `vm start`, the first session failed 3 of 3 with
-  that directory mounted and passed 8 of 8 with the folder above it (`tests/debug-restart.sh`).
+  source's own directory, which `rm -rf build` and a build replace). What was replaced (a new file)
+  inside a mounted directory was always seen as it is now: 0 of 12 one-shot runs with a rebuilt
+  program, 0 of 7 containers, after pauses of up to four minutes; and with the program's directory
+  removed and built again in a 180 s pause between `vm stop` and `vm start`, the first session
+  failed 3 of 3 with that directory mounted and passed 8 of 8 with the folder above it
+  (`tests/debug-restart.sh`). A source written in place (the same inode, as some editors save) was
+  seen as it is in 30 of 30 sessions (GDB's `list`, on `/Volumes/P7` and the internal disk); under
+  `$TMPDIR` an audit saw files written in place stay stale for minutes in new containers.
 - The MCP server's tool names, parameters and output fields are an interface, like `--json`: add
   rather than rename or remove, and update [docs/mcp.md](docs/mcp.md) in the same change. The server
   reads `bin/qnx-mac`'s `--json` output, so a change to that output updates the golden files in

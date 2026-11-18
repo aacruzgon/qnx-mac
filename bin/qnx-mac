@@ -3123,7 +3123,7 @@ debug_deployed() {
 # target files (the program's DWARF has their paths, so that a header in them opens in the editor) and
 # the program's sources, from the paths in its debug information. Those paths are the program's to
 # choose, so debug-sources.pl mounts whole directories only inside the program's directory or the
-# current directory, and never anything in a dot-directory or ~/Library.
+# current directory, and never chooses a source in a dot-directory or ~/Library.
 debug_prepare_mounts() {
   local sysroot sysroot_real elf file line
   sysroot="$(cd "$QNX_MAC_SYSROOT" && pwd)"

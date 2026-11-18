@@ -422,33 +422,37 @@ chooses, so qnx-mac doesn't trust them to say what to mount:
 - a source named with `..` in its path (a header included as `../common/util.h`, or `../src/main.c` in
   an out-of-tree build) counts as the path it leads to, if that is the same file on the Mac: a
   symbolic link on the way can lead elsewhere, and then the source isn't mounted;
-- nothing inside your home directory's own dot-folders (`~/.ssh`, `~/.config`) or `~/Library` is
-  mounted at all, by its path or by where its symbolic links lead, nor your home directory itself,
-  nor anything in a dot-folder inside the project (`.git`) or, outside the project, in any
-  dot-folder. The project itself may be inside one, as a git worktree in `.claude/worktrees` is, if
-  that isn't one of your home directory's own.
+- qnx-mac never chooses a source inside your home directory's own dot-folders (`~/.ssh`, `~/.config`)
+  or `~/Library`, by its path or by where its symbolic links lead, nor one in a dot-folder inside
+  the project (`.git`) or, outside the project, in any dot-folder. The project itself may be inside
+  one, as a git worktree in `.claude/worktrees` is, if that isn't one of your home directory's own.
 
 So run `qnx-mac debug` from the project's directory, or keep the program in it, to have the
 project's sources mounted together. A source that GDB can't show is one of the excluded ones: move
 it out of the dot-folder, or copy it into the project, and build again. For VS Code the current
 directory is qnx-mac's `bin`, so sources outside the program's directory are mounted file by file.
-GDB's container sees the whole of the mounted project directory, read-only, dot-folders such as
-`.git` included, as it always did when a source was at the project's top. If the program sits at
-the top of a project that isn't a git checkout, its directory's parent is mounted when you run from
-there: `cd ~/Documents && qnx-mac debug proj/prog` mounts `~/Documents`, so run it from `proj`.
+A folder that is mounted whole holds everything in it, read-only, dot-folders such as `.git` and
+files such as `.env` included: GDB's container (and GDB's `shell`) can read them. If the program sits
+at the top of a project that isn't a git checkout, its directory's parent is mounted when you run
+from there: `cd ~/Documents && qnx-mac debug proj/prog` mounts `~/Documents`, so run it from `proj`.
 
 The project's folder is mounted, not each source's own: a rebuild that removes a directory and
 makes it again (`rm -rf build`, with the program and sources it generated in it) replaces the
 mounted directory itself, and OrbStack then sometimes gave the next container the removed one,
-so that GDB said `<program>: No such file or directory`. What is replaced inside a mounted
-directory was always seen as it is now. Measured after a 3-minute pause between `vm stop` and
-`vm start`, with the program's directory removed and built again in it: the first session failed
-3 of 3 times with the program's own directory mounted, and passed 8 of 8 with the folder above it
-mounted (and 3 of 3 more as a second session). When the program and its sources are in the very
-directory a rebuild replaces, and you run `qnx-mac debug` from there or from outside the project,
-that directory is still the one mounted, and so is `build/` when the only sources are ones the build
-generated in it: if the first session after such a rebuild says the program is missing, start
-another, which saw the new directory every time it was measured.
+so that GDB said `<program>: No such file or directory`. Measured after a 3-minute pause between
+`vm stop` and `vm start`, with the program's directory removed and built again in it: the first
+session failed 3 of 3 times with the program's own directory mounted, and passed 8 of 8 with the
+folder above it mounted (and 3 of 3 more as a second session). When the program and its sources are
+in the very directory a rebuild replaces, and you run `qnx-mac debug` from there or from outside the
+project, that directory is still the one mounted, and so is `build/` when the only sources are ones
+the build generated in it: if the first session after such a rebuild says the program is missing,
+start another, which saw the new directory every time it was measured.
+
+A file replaced inside a mounted directory (a new file, as a build or an editor that saves to a new
+file writes) was always seen as it is now, and so was a source written in place (the same file, as
+other editors save): 30 sessions of 30, on an external disk and on the internal one. Under `$TMPDIR`
+an audit saw files written in place stay as they were, in new containers, for minutes, so keep
+projects out of it.
 
 No file is mounted by itself: the program, `--file` files, a core file on the Mac and each source
 file mounted alone are copies the session makes in its own directory, mounted at the files' paths,
