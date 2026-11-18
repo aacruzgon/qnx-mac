@@ -357,7 +357,8 @@ Besides the `.clangd`, it writes two files in `.vscode`:
   asks for is used only for a core pulled from QNX, which has none. The session starts stopped at
   the crash, with the Call Stack, the variables and the source line shown. Continue and Step are
   refused for a core, as GDB refuses them, and Stop ends the session (the Debug Console then says the
-  program "exited with code 42", the extension's own placeholder for a core). The configuration's
+  program "exited with code 42", the placeholder the extension gives at Stop; see [Debugging from an
+  editor](#debugging-from-an-editor)). The configuration's
   `coreDumpPath` is what makes the extension treat the session as a core's: without it, VS Code
   shows the program running and never asks for its stack. It names the program, since the extension
   only checks that the file exists, and `qnx-gdb` opens the core you asked for.
@@ -644,6 +645,13 @@ thread the extension had been told was gone. The session then ended with "Failed
 break event", every time once an earlier stop had listed the threads without it. `qnx-mac debug
 --interpreter mi2` tells the extension about that thread again, with the `=thread-created` record
 GDB writes for a new thread: after GDB's warning, or else just before the stop.
+
+After Stop, the Debug Console says the program "exited with code 42" or "with code 0". Neither is the
+program's status. Both are placeholders of the extension's own: it adds an exit record with code 42
+when it stops a session, and makes one with code 0 when GDB says the program has gone. When the
+program was running at Stop, the 42 often wins a race inside the extension; when it was stopped, the
+0 does. In fact, the `kill` that Stop sends ends the program with `SIGKILL`, as the line before it
+says: `[Inferior 1 (pid N) killed]`.
 
 In a program that starts and ends threads many times a second, GDB sometimes loses the interrupt
 for a pause, or for the end of the session, altogether, a fault of GDB's with `pdebug`: on QNX, a
