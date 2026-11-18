@@ -1671,6 +1671,38 @@ threads_pump "g:$started2" "g:${stop0/thread-id=\"1\"/thread-id=\"2\"}"$'\n(gdb)
   g:$'7^running\n*running,thread-id="all"\n(gdb) \n' r:$'8-thread-info\n'
 check "an ended thread: left out at the stop, with GDB's current thread that was it" "6^done,threads=[${real1//pid 77 tid /Thread }]" "$(grep '^6\^' "$tmp/out")"
 check "an ended thread: still left out while the program runs, and not the current thread" "8^done,threads=[$run1],current-thread-id=\"1\"" "$(grep '^8\^' "$tmp/out")"
+# A thread id used again: QNX gives a new thread the id of one that ended, GDB takes it for the old one
+# (it warns, and reports no thread created), and a stop in it named a thread that VS Code's debugger
+# had been told was gone: "Failed to find thread 2 for break event", and the session ended. The editor
+# is told of the thread again, as GDB tells of a new one: after GDB's warning, or else before the stop.
+reused=$'&"warning: Thread pid 77 tid 5 already exists!\\n"'
+hit2='*stopped,reason="breakpoint-hit",disp="keep",bkptno="1",frame={addr="0x00000000100c0aa4",func="brief",args=[]},thread-id="2",stopped-threads="all"'
+created2='=thread-created,id="2",group-id="i1"'
+# The thread left out at a stop: the stop, the list without it, and a continue.
+hidden2=("g:$started2" "g:$stop0"$'\n(gdb) \n' r:$'6-thread-info\n' "g:$(ti 6)^done,threads=[$real1,$ended2],current-thread-id=\"1\""$'\n(gdb) \n'
+  r:$'7-exec-continue\n' g:$'7^running\n*running,thread-id="all"\n(gdb) \n')
+threads_pump "${hidden2[@]}" "g:$reused"$'\n' r:$'8-thread-info\n' "g:$hit2"$'\n(gdb) \n'
+check "a thread id used again: the editor is told of the thread after GDB's warning, once" \
+  "$reused|$created2|8^done,threads=[$run1,$run2],current-thread-id=\"1\"|$hit2" \
+  "$(sed -n '/already exists/,$p' "$tmp/out" | grep -v '^(gdb)' | tr '\n' '|' | sed 's/|$//')"
+threads_pump "${hidden2[@]}" "g:$hit2"$'\n(gdb) \n'
+check "a thread id used again, with no warning: the editor is told of it just before the stop" "$created2|$hit2" \
+  "$(sed -n '/^7\^running/,$p' "$tmp/out" | grep -E '^(=thread-created|\*stopped)' | tr '\n' '|' | sed 's/|$//')"
+check "a thread id used again: GDB's own record and qnx-mac's, nothing more" 2 "$(grep -c "^$created2\$" "$tmp/out")"
+# A thread that a later list of GDB's names is alive for the editor from that list: no record then.
+threads_pump "${hidden2[@]}" "g:$stop0"$'\n(gdb) \n' r:$'9-thread-info\n' "g:$(ti 9)^done,threads=[$real1,$real2]"$'\n(gdb) \n' \
+  r:$'10-exec-continue\n' g:$'10^running\n*running,thread-id="all"\n(gdb) \n' "g:$reused"$'\n' "g:$hit2"$'\n(gdb) \n'
+check "a thread listed again by GDB: no record of qnx-mac's" 1 "$(grep -c "^$created2\$" "$tmp/out")"
+# A thread the editor never saw left out, a thread id GDB takes again, and a stop in that thread: no
+# record either; nor once the program has ended, for a thread left out before.
+threads_pump "g:$started2" "g:$reused"$'\n' "g:$hit2"$'\n(gdb) \n'
+check "a thread never left out: no record of qnx-mac's" 1 "$(grep -c "^$created2\$" "$tmp/out")"
+threads_pump "${hidden2[@]}" g:$'=thread-group-exited,id="i1",exit-code="0"\n' "g:$reused"$'\n' "g:$hit2"$'\n(gdb) \n'
+check "a thread left out before the program ended: no record of qnx-mac's" 1 "$(grep -c "^$created2\$" "$tmp/out")"
+# GDB's late reply, which the editor never gets, tells it of no thread ended.
+threads_pump "g:$started2" r:$'8-thread-info\n' "g:$stop0"$'\n'"$(ti 8)^done,threads=[$real1,$ended2]"$'\n(gdb) \n' \
+  r:$'7-exec-continue\n' g:$'7^running\n*running,thread-id="all"\n(gdb) \n' "g:$hit2"$'\n(gdb) \n'
+check "a thread left out of a reply the editor never got: no record of qnx-mac's" 1 "$(grep -c "^$created2\$" "$tmp/out")"
 # A pause that GDB lost: signalled again every 3 seconds while the program runs, until it stops; an
 # interrupt asked for with the program stopped is no pause, once GDB has answered qnx-mac's command
 # after it; and an interrupt asked for with a resume, which GDB reads first, is one.

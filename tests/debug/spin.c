@@ -1,6 +1,6 @@
-// A program that runs until it is stopped, for the pause tests (tests/vscode-core.sh): main alone, or
-// main and one more thread, each in a sleep loop, or main starting short-lived threads one after
-// another. Usage: spin [1|2|churn]
+// A program that runs until it is stopped, for the pause and breakpoint tests (tests/vscode-core.sh):
+// main alone, or main and one more thread, each in a sleep loop, or main starting short-lived threads
+// one after another. Usage: spin [1|2|churn]
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -19,7 +19,7 @@ static void *loop(void *arg) {
 
 static void *brief(void *arg) {
     (void)arg;
-    laps++;
+    laps++;  // the breakpoint in a short-lived thread
     usleep(5000);
     return NULL;
 }
@@ -27,11 +27,12 @@ static void *brief(void *arg) {
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "1";
     if (strcmp(mode, "churn") == 0) {
-        // A thread starts and ends every 50 ms: GDB reports each one created, then exited.
+        // A thread starts and ends every 50 ms, each with the thread id of the one before: GDB reports
+        // the first one created, and takes each later one for it ("Thread ... already exists!").
         for (;;) {
             pthread_t t;
             if (pthread_create(&t, NULL, brief, NULL) == 0) pthread_join(t, NULL);
-            usleep(50000);
+            usleep(50000);  // the breakpoint in main, with no other thread alive
         }
     }
     if (strcmp(mode, "2") == 0) {

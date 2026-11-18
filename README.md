@@ -638,6 +638,13 @@ warns `Thread ... already exists!` when QNX gives a new thread its id), can't re
 and the extension ended the session at that stop with "Error while trying to enter break state.
 Debugging will now stop."
 
+GDB takes a new thread with the ended one's id for the ended one, and reports no new thread. So a stop
+in it, such as a breakpoint in a thread that the program starts and ends many times a second, named a
+thread the extension had been told was gone. The session then ended with "Failed to find thread 2 for
+break event", every time once an earlier stop had listed the threads without it. `qnx-mac debug
+--interpreter mi2` tells the extension about that thread again, with the `=thread-created` record
+GDB writes for a new thread: after GDB's warning, or else just before the stop.
+
 In a program that starts and ends threads many times a second, GDB sometimes loses the interrupt
 for a pause, or for the end of the session, altogether, a fault of GDB's with `pdebug`: on QNX, a
 program that started a thread every 50 ms lost about one pause in three, and the interrupt for

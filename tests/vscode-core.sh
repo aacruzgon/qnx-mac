@@ -7,12 +7,13 @@
 # give main at the crash's line in the project's source, main's variables read, the Debug Console
 # shows no error from the adapter, and disconnecting leaves no process or container. Then Pause, as
 # VS Code's button sends it, on a running program with one thread and with two: the threads listed
-# while it runs, two pauses, a breakpoint added while it runs, and Stop.
+# while it runs, two pauses, a breakpoint added while it runs, and Stop. And a breakpoint in a thread
+# that ends soon after it starts, in a program that starts one every 50 ms.
 #
 # Needs the installed SDP (a crash in qnx-mac run, then GDB in the container) and the extension: it
 # is skipped without it. QNX_MAC_TEST_CPPTOOLS names the adapter, if not the newest in
 # ~/.vscode/extensions. One run on QNX and a program debugged there, in the persistent VM (started
-# for the test, and stopped at its end, if none is up), then five debug sessions: two or three minutes.
+# for the test, and stopped at its end, if none is up), then six debug sessions: two or three minutes.
 #
 # What it doesn't cover: VS Code itself, whose C/C++ extension (TypeScript) passes the configuration
 # to this adapter; the adapter is the part that decides whether a session stops.
@@ -163,19 +164,19 @@ lacks_line "debug a program: no error from the adapter in the Debug Console" '^o
 # threads request while it runs (the adapter learns the threads only from GDB's -thread-info, which
 # GDB doesn't answer while the program runs, so it listed none, and VS Code never sent a pause), a
 # pause to the first thread listed, continue, a second pause, a breakpoint added while the program
-# runs, and Stop. Usage: pause_session <name> <program argument>
+# runs, and Stop. Usage: pause_session <name> <program argument> [<vscode-dap.pl scenario>]
 cp "$root/tests/debug/spin.c" "$project/spin.c"
 (cd "$project" && "$root/bin/qnx-clang" -g -O0 -o spin spin.c) || { echo "vscode-core: couldn't build spin.c"; exit 1; }
-spin_line="$(grep -n 'laps++;  // the breakpoint' "$project/spin.c" | cut -d: -f1)"
+spin_line="$(grep -n 'laps++;  // the breakpoint tests' "$project/spin.c" | cut -d: -f1)"
 pause_session() {
   resolve "QNX: debug a program" spin unused "$out/$1.json"
   SPIN_ARG="$2" perl -MJSON::PP -i -0777 -pe '
     my $c = JSON::PP->new->decode($_); $c->{miDebuggerArgs} .= " $ENV{SPIN_ARG}";
     $_ = JSON::PP->new->canonical->pretty->encode($c)' "$out/$1.json"
-  (cd "$project" && perl "$root/tests/vscode-dap.pl" "$adapter" "$out/$1.json" "$out/$1.transcript" 120 "pause:$project/spin.c:$spin_line") \
+  (cd "$project" && perl "$root/tests/vscode-dap.pl" "$adapter" "$out/$1.json" "$out/$1.transcript" 120 "${3:-pause:$project/spin.c:$spin_line}") \
     >"$out/$1.out" 2>&1
   echo "--- $1: the adapter's events"
-  grep -E '^(launched|running |paused |continued|breakpoint |stopped |event |no |disconnect|failed )' "$out/$1.out" | sed 's/^/  /'
+  grep -E '^(launched|running |paused |continued|breakpoint |first stop |stopped |event |no |disconnect|failed )' "$out/$1.out" | sed 's/^/  /'
 }
 for threads in 1 2; do
   name="pause-$threads"
@@ -195,6 +196,25 @@ for threads in 1 2; do
   has_line "$name: disconnect" 'disconnect ok' "$out/$name.out"
   lacks_line "$name: no error from the adapter in the Debug Console" '^output .*(ERROR|Exception while processing)' "$out/$name.out"
 done
+
+# A breakpoint in a thread that ends soon after it starts: spin churn starts one every 50 ms, each with
+# the QNX thread id of the one before, which GDB takes for the first one ("Thread ... already
+# exists!"). A breakpoint in main, added while the program runs, stops it when no other thread is
+# alive, so the threads GDB lists there leave the ended one out; it is then replaced by a breakpoint in
+# the short-lived thread, which stops the program five times. The adapter, told at the first stop that
+# the thread was gone, ended the session at the next: "Failed to find thread 2 for break event".
+main_line="$(grep -n '// the breakpoint in main, with no other thread alive' "$project/spin.c" | cut -d: -f1)"
+brief_line="$(grep -n '// the breakpoint in a short-lived thread' "$project/spin.c" | cut -d: -f1)"
+name=churn-breakpoint
+pause_session "$name" churn "breakpoint:$project/spin.c:$main_line:$brief_line"
+has_line "$name: the breakpoint in main stops the program" "first stop reason=breakpoint thread=[0-9]+ line=$main_line threads=[0-9]+" "$out/$name.out"
+check "$name: the breakpoint in the short-lived thread stops it five times" 5 \
+  "$(grep -cE "^breakpoint hit [1-5] reason=breakpoint thread=[0-9]+ line=$brief_line threads=([0-9]+,)*[0-9]+\$" "$out/$name.out")"
+check "$name: the program continues after each, and after the breakpoint goes" 6 "$(grep -cx 'continued' "$out/$name.out")"
+lacks_line "$name: never the thread the adapter can't find" 'Failed to find thread' "$out/$name.out"
+has_line "$name: Stop kills the program" 'output \[Inferior 1 \(pid [0-9]+\) killed\]' "$out/$name.out"
+has_line "$name: disconnect" 'disconnect ok' "$out/$name.out"
+lacks_line "$name: no error from the adapter in the Debug Console" '^output .*(ERROR|Exception while processing)' "$out/$name.out"
 
 # Nothing is left: the adapter, qnx-gdb and qnx-mac debug, and GDB's container.
 sleep 2

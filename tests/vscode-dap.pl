@@ -3,10 +3,14 @@
 # adapter (OpenDebugAD7) as VS Code does, with one launch configuration, and prints what a person would
 # see as lines that the test checks.
 #
-# Usage: vscode-dap.pl <adapter> <configuration JSON file> <transcript file> [<seconds> [pause[:<source>:<line>]]]
+# Usage: vscode-dap.pl <adapter> <configuration JSON file> <transcript file> [<seconds> [<scenario>]]
 #   The configuration is a launch.json entry with VS Code's ${...} values already resolved. The
-#   transcript gets every message both ways, one per line, prefixed "->" or "<-". With pause, the
-#   program is one that runs until stopped, and the pause scenario below runs instead.
+#   transcript gets every message both ways, one per line, prefixed "->" or "<-". With a scenario, the
+#   program is one that runs until stopped, and the scenario runs instead:
+#     pause[:<source>:<line>]        the pause scenario below
+#     breakpoint:<source>:[<first>:]<line>   the breakpoint scenario below, the breakpoint added while it
+#                                    runs (with <first>, a breakpoint there first, replaced at its stop)
+#     launch-breakpoint:<source>:<line>   the same, with the breakpoint set before the program starts
 # It sends initialize, launch and configurationDone, waits for a stopped event (or gives up), then
 # asks for the threads, the stopped thread's stack, the scopes and the variables of the frame that is
 # main, and disconnects. Standard output gets lines such as:
@@ -24,12 +28,17 @@ use Symbol ();
 use Time::HiRes qw(time);
 
 my ($adapter, $config_file, $transcript_file, $seconds, $scenario) = @ARGV;
-die "usage: vscode-dap.pl <adapter> <configuration> <transcript> [<seconds> [pause[:<source>:<line>]]]\n" unless defined $transcript_file;
+die "usage: vscode-dap.pl <adapter> <configuration> <transcript> [<seconds> [<scenario>]]\n" unless defined $transcript_file;
 $seconds //= 120;
-my ($scenario_source, $scenario_line);
+my ($scenario_name, $scenario_source, $scenario_first, $scenario_line);
 if (defined $scenario) {
-    ($scenario_source, $scenario_line) = $scenario =~ /\Apause(?::(.+):(\d+))?\z/
-        or die "vscode-dap.pl: the scenario is pause or pause:<source>:<line>\n";
+    ($scenario_name, $scenario_source, $scenario_line) = $scenario =~ /\A(pause)(?::(.+):(\d+))?\z/;
+    ($scenario_name, $scenario_source, $scenario_first, $scenario_line) = $scenario =~ /\A(breakpoint):(.+?):(?:(\d+):)?(\d+)\z/
+        unless defined $scenario_name;
+    ($scenario_name, $scenario_source, $scenario_line) = $scenario =~ /\A(launch-breakpoint):(.+):(\d+)\z/
+        unless defined $scenario_name;
+    die "vscode-dap.pl: the scenario is pause[:<source>:<line>], breakpoint:<source>:[<line>:]<line> or launch-breakpoint:<source>:<line>\n"
+        unless defined $scenario_name;
 }
 $| = 1;
 
@@ -211,6 +220,67 @@ sub pause_scenario {
     threads_now();
 }
 
+# The breakpoint scenario, for a breakpoint in a thread that ends soon after it starts (spin churn's
+# brief): the breakpoint, while the program runs or before it starts, then HITS stops at it, each with
+# what VS Code asks for at a stop (the threads, the stopped thread's stack) and a continue; then the
+# breakpoint is removed, the program continues, and Stop. With a first line, a breakpoint there is
+# added first, while the program runs, and at its stop replaced by the breakpoint, as a person moves
+# one. Each step prints a line:
+#   breakpoint verified=1
+#   first stop reason=breakpoint thread=1 line=34 threads=1
+#   breakpoint hit 1 reason=breakpoint thread=4 line=22 threads=1,4
+#   continued
+use constant HITS => 5;
+# A stop, with what VS Code asks for at one, as a line: <what> reason=... thread=... line=... threads=...
+sub show_stop {
+    my ($what, $stop) = @_;
+    my $thread = $stop->{body}{threadId};
+    my @ids = threads_now();
+    my $frames = response(request('stackTrace', { threadId => $thread, startFrame => 0, levels => 20 }), 20);
+    my $at = $frames ? $frames->{body}{stackFrames}[0]{line} // '' : '';
+    printf "%s reason=%s thread=%s line=%s threads=%s\n", $what, $stop->{body}{reason} // '', $thread // '', $at, join(',', @ids);
+    return $thread;
+}
+sub breakpoint_scenario {
+    my ($source, $line, $at_launch, $first) = @_;
+    my $thread;
+    if (!$at_launch) {
+        sleep 2;
+        my $stopped = stop_event(0.1);
+        if ($stopped) { print "event $stopped->{event} before the breakpoint\n"; return }
+        if (defined $first) {
+            response(request('setBreakpoints', { source => { path => $source }, breakpoints => [{ line => $first }] }), 30) or return;
+            my $stop = stop_event(30);
+            if (!$stop || $stop->{event} ne 'stopped') {
+                print $stop ? "event $stop->{event} at the first breakpoint\n" : "no stop at the first breakpoint\n";
+                return;
+            }
+            $thread = show_stop('first stop', $stop);
+        }
+        my $set = response(request('setBreakpoints', { source => { path => $source }, breakpoints => [{ line => $line }] }), 30) or return;
+        printf "breakpoint verified=%d\n", ($set->{body}{breakpoints}[0]{verified} ? 1 : 0);
+        if (defined $first) {
+            response(request('continue', { threadId => $thread }), 20) or return;
+            print "continued\n";
+        }
+    }
+    for my $hit (1 .. HITS) {
+        my $stop = stop_event(30);
+        if (!$stop || $stop->{event} ne 'stopped') {
+            print $stop ? "event $stop->{event} at hit $hit\n" : "no stop at hit $hit\n";
+            return;
+        }
+        $thread = show_stop((($stop->{body}{reason} // '') eq 'breakpoint' ? 'breakpoint hit' : 'stopped') . " $hit", $stop);
+        last if $hit == HITS;
+        response(request('continue', { threadId => $thread }), 20) or return;
+        print "continued\n";
+    }
+    response(request('setBreakpoints', { source => { path => $source }, breakpoints => [] }), 30) or return;
+    continue_on($thread) or return;
+    sleep 1;
+    threads_now();
+}
+
 my $init = request('initialize', { clientID => 'vscode', clientName => 'Visual Studio Code', adapterID => 'cppdbg',
     pathFormat => 'path', linesStartAt1 => JSON::PP::true, columnsStartAt1 => JSON::PP::true,
     supportsVariableType => JSON::PP::true, supportsVariablePaging => JSON::PP::true,
@@ -219,12 +289,21 @@ response($init, 30) or finish(1);
 my $launch = request('launch', $config);
 wait_for(sub { $_[0]{type} eq 'event' && $_[0]{event} eq 'initialized' }, 90)
     or do { print "no initialized event\n"; finish(1) };
+if (($scenario_name // '') eq 'launch-breakpoint') {
+    # As VS Code sends the breakpoints it has, between initialized and configurationDone.
+    my $set = response(request('setBreakpoints', { source => { path => $scenario_source }, breakpoints => [{ line => $scenario_line }] }), 30) or finish(1);
+    printf "breakpoint verified=%d\n", ($set->{body}{breakpoints}[0]{verified} ? 1 : 0);
+}
 response(request('configurationDone'), 30) or finish(1);
 response($launch, 60) or finish(1);
 print "launched\n";
 
 if (defined $scenario) {
-    pause_scenario($scenario_source, $scenario_line);
+    if ($scenario_name eq 'pause') {
+        pause_scenario($scenario_source, $scenario_line);
+    } else {
+        breakpoint_scenario($scenario_source, $scenario_line, $scenario_name eq 'launch-breakpoint', $scenario_first);
+    }
     my $disconnect = response(request('disconnect', { restart => JSON::PP::false, terminateDebuggee => JSON::PP::true }), 60);
     print $disconnect ? "disconnect ok\n" : "disconnect failed\n";
     finish($disconnect ? 0 : 1);

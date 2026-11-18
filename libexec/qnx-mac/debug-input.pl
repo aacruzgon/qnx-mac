@@ -85,6 +85,17 @@
 # other commands are left alone. The threads of GDB's replies, without those that ended (see below),
 # are the ones answered with while the program runs.
 #
+# A thread id used again (MI only): QNX gives a new thread the id of one that has ended, and GDB, which
+# saw no thread end, takes the new thread for the old one: it warns "Thread pid P tid T already
+# exists!" and reports no thread created. A thread list that the editor got without the old thread,
+# because it had ended (see without_ended_threads), told VS Code's debugger that the thread was gone,
+# and a later stop in the new thread, under the same GDB id, ended the session: "Error while trying to
+# enter break state. Debugging will now stop. Failed to find thread 2 for break event". (On QNX, a
+# breakpoint in a thread that a program starts and ends every 50 ms, after a pause.) The editor is told
+# of such a thread again with the =thread-created record GDB writes for a new one: after GDB's warning,
+# or else just before a *stopped record that names it. A thread that a later list of GDB's names is
+# alive for the editor again, from that list.
+#
 # Ending a program that GDB started (MI): at -gdb-exit, or the end of its input, the SDP's GDB detaches
 # from a program it started on the qnx target rather than kill it, and the program ran on by itself
 # until qnx-mac's teardown killed it. A kill of qnx-mac's own goes to GDB first, which reads it once the
@@ -314,6 +325,18 @@ sub replies {
     # The program's threads, as GDB reported them: GDB's id => the QNX thread id, '' until GDB names
     # it; the thread group of each; and the ids still waiting for their "[New pid P tid T]", in order.
     my (%tid, %group, @unnamed);
+    # The threads left out of a thread list that the editor got, because they had ended (see "A thread
+    # that ended"): GDB's id => {tid => the QNX thread id, group => its thread group}. The thread group
+    # of each such thread, as GDB reported it, until the editor has been told of it.
+    my (%hidden, %ended_group);
+    # The record that tells the editor of a thread it was told had ended, which GDB has given to a new
+    # QNX thread (see "A thread id used again"), if it is one; the thread is listed again.
+    my $reborn = sub {
+        my ($id) = @_;
+        my $thread = delete $hidden{$id} or return '';
+        ($tid{$id}, $group{$id}) = ($thread->{tid}, $thread->{group});
+        return qq(=thread-created,id="$id",group-id="$thread->{group}"\n);
+    };
     # Whether the editor has been told that the program runs: a ^running or *running record reached
     # it, and no *stopped record since. And whether the last write to the editor ended a line.
     my ($editor_running, $midline) = (0, 0);
@@ -398,6 +421,7 @@ sub replies {
             # being GDB's word.
             my ($kept, @ended) = without_ended_threads($line);
             for my $id (@ended) {
+                $ended_group{$id} = $group{$id} if defined $group{$id} && $group{$id} ne '';
                 delete $tid{$id};
                 delete $group{$id};
             }
@@ -413,7 +437,8 @@ sub replies {
         $recoveries = 0;
         $editor_running = 0;
         $last_thread = $1 if $_[0] =~ /thread-id="(\d+)"/;
-        return $_[0];
+        # A stop in a thread that the editor was told had ended: it is told of the thread first.
+        return ($_[0] =~ /\A\d*\*stopped,.*?\bthread-id="(\d+)"/ ? $reborn->($1) : '') . $_[0];
     };
     # Writes to the editor; GDB's output has no reader any more if that fails.
     my $to_editor = sub {
@@ -596,7 +621,31 @@ sub replies {
             if ($line =~ /\A\d*\^done,/ && $line =~ /target-id="pid \d+ tid \d+"/) {
                 $line =~ s/target-id="pid \d+ tid (\d+)"/target-id="Thread $1"/g;
             }
-            $line = without_ended_threads($line) if $line =~ /\A\d*\^done,threads=\[/;
+            if ($line =~ /\A\d*\^done,threads=\[/) {
+                # The editor learns the threads from this list: those left out have ended, for it, and
+                # those in it are alive.
+                my ($kept, @ended) = without_ended_threads($line);
+                my %listed = map { $_ => 1 } $kept =~ /\{id="(\d+)",/g;
+                delete @hidden{keys %listed};
+                for my $id (@ended) {
+                    my ($thread) = $line =~ /\{id="$id",target-id="Thread (\d+)"/;
+                    $hidden{$id} = {tid => $thread // '', group => $ended_group{$id} // (sort keys %started)[0] // 'i1'};
+                }
+                $line = $kept;
+            } elsif ($line =~ /\A&"warning: Thread pid \d+ tid (\d+) already exists!\\n"\n\z/) {
+                # QNX has given a thread's id to a new thread, which GDB takes for the old one: the
+                # editor, if it was told that one had ended, is told of it again.
+                my $thread = $1;
+                my ($id) = grep { $hidden{$_}{tid} eq $thread } sort { $a <=> $b } keys %hidden;
+                $line .= $reborn->($id) if defined $id;
+            } elsif ($line =~ /\A=thread-exited,id="(\d+)"/) {
+                delete $hidden{$1};
+                delete $ended_group{$1};
+            } elsif ($line =~ /\A=thread-group-exited,id="([^"]*)"/) {
+                my $gone = $1;
+                delete @hidden{grep { $hidden{$_}{group} eq $gone } keys %hidden};
+                %ended_group = ();
+            }
             if ($line =~ /\A\d*\*stopped,/) {
                 my $was_running = $running;
                 $running = 0;

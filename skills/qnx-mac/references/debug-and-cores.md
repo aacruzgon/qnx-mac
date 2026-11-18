@@ -45,7 +45,9 @@ killed]`), and leaves a process attached with `--attach`, `-target-attach` or `a
 session's teardown kills it a moment later, so send `kill` before `quit` to end it under GDB.
 `--attach` leaves the process running. With `--interpreter mi2`, `-thread-info` while the program
 runs gets an answer at once, listing its threads with `state="running"` and no frames (GDB itself
-can't answer until the program stops); interrupt it (`-exec-interrupt`) for frames.
+can't answer until the program stops); interrupt it (`-exec-interrupt`) for frames. Thread lists
+leave out a thread that has ended; when QNX gives its id to a new thread, which GDB takes for the old
+one, a `=thread-created` record names that thread again.
 
 ## Crashes: core files
 
