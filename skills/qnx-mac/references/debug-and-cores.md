@@ -39,6 +39,8 @@ had deleted (or where a `finish` or `next` would have ended) and a `qnx-mac:` li
 already removed that breakpoint, two threads trapped at once and QNX reported the second late:
 send `continue`. With `--interpreter mi2` qnx-mac resumes the program itself. Everything the session started on QNX and in the
 container goes away when it ends, and the VM stays up; don't run `qnx-mac vm stop` during a session.
+A session debugs a copy of the program made as it started (the copy that runs on QNX), so after a
+rebuild, end the session and start a new one.
 
 ## Crashes: core files
 

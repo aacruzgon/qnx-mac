@@ -140,6 +140,7 @@ drivers, `qnx-mac run`, the container or the image:
 /bin/bash tests/vm-tests.sh      # the persistent VM on real QNX: deploys, timeouts, vm shell, qnx-mac log, serial ports; a few minutes
 /bin/bash tests/trace-tests.sh   # qnx-mac trace on real QNX, in a VM of its own: threads, priorities, --max-mb, --ring, --seconds; a few minutes
 /bin/bash tests/debug-tests.sh   # qnx-mac debug on real QNX: GDB, attach, core, MI and DAP, cleanup; a few minutes
+/bin/bash tests/debug-restart.sh # qnx-mac debug right after vm stop and vm start, and after a rebuild, on real QNX; a few minutes
 /bin/bash tests/debug-stress.sh  # optional, with a VM up: how often the SDP's GDB crashes in concurrent MI sessions under load
 /bin/bash tests/vscode-core.sh   # VS Code's core and debug configurations through the C/C++ extension's adapter; skipped without it
 make -C examples/hello && bin/qnx-mac run examples/hello/hello
@@ -212,7 +213,11 @@ bug gets a case in the matching test script. Check that the case fails without t
   `debug-input.pl` sends one only while the program runs and no interrupt is on its way. It must leave
   nothing behind however it ends: the program and `pdebug` on QNX, the container and its ssh, while the VM stays up. Under `--interpreter`, standard output belongs to the protocol: no progress on it.
   `pdebug` gives the first client root on QNX, so its port is never opened on the Mac: GDB reaches it
-  with `target qnx | ssh -W` from its own container, with the VM's key mounted read-only.
+  with `target qnx | ssh -W` from its own container, with a copy of the VM's key mounted read-only.
+  No file is bind-mounted by itself in `debug`: a container runtime (OrbStack) can mount
+  the file that a rebuild, an editor's save or `vm start` (a new `known_hosts`) has just replaced,
+  missing in the container. Mount a copy in a directory new to the runtime (`debug_mount_copy`, the
+  session's directory, removed with it), or a directory that is never replaced.
 - The MCP server's tool names, parameters and output fields are an interface, like `--json`: add
   rather than rename or remove, and update [docs/mcp.md](docs/mcp.md) in the same change. The server
   reads `bin/qnx-mac`'s `--json` output, so a change to that output updates the golden files in

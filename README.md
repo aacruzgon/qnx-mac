@@ -421,6 +421,14 @@ project's sources mounted whole. A source that GDB can't show is one of the excl
 out of the dot-folder, or copy it into the project, and build again. For VS Code the current
 directory is qnx-mac's `bin`, so sources outside the program's directory are mounted file by file.
 
+No file is mounted by itself: the program, `--file` files, a core file on the Mac and each source
+file mounted alone are copies the session makes in its own directory (clones on APFS, which take no
+space), mounted at the files' paths, and removed with the session. A file mounted by itself may be
+one that was replaced just before, by a rebuild or an editor's save, and the container runtime can
+then give the container the file that was removed: OrbStack did, and GDB said `No such file or
+directory` for a program built again a moment before. So a session debugs the program as it was when
+the session started, the copy that runs on QNX; to debug a new build, start a new session.
+
 The session owns what it starts: a directory in `/tmp` on QNX, `pdebug` on a free port, and a
 container, so two sessions at once work. They all go away when GDB exits, whether it quits, the
 terminal closes or qnx-mac is killed outright; the VM stays up. If qnx-mac's whole process group is
@@ -442,8 +450,12 @@ a blocked program; `continue` carries on.
 
 `pdebug` serves the first client that connects, with root's rights on QNX, so its port is never
 opened on the Mac, where any local process could connect to it before GDB. GDB connects with
-`target qnx | ssh -W`: the `ssh` runs in GDB's container, with the VM's key and host key mounted
-read-only (they are never put in the image), and goes to the VM's SSH port on the Mac. It finds the
+`target qnx | ssh -W`: the `ssh` runs in GDB's container, with copies of the VM's key and host key
+mounted read-only from a directory of the session's own that only you can read (they are never put
+in the image), and goes to the VM's SSH port on the Mac. Copies, because `qnx-mac vm stop` removes
+the VM's `known_hosts` and `vm start` writes a new one: the first session after a restart, given the
+file itself, could get the removed one from the container runtime, and ssh said `Host key
+verification failed`. It finds the
 Mac at `host.docker.internal`, which OrbStack and Docker Desktop forward to ports bound to
 `127.0.0.1` (tested with OrbStack); `host.lima.internal` is tried next for Colima and Lima. If neither
 works, set `QNX_MAC_DEBUG_HOST` to a name or address that reaches the Mac from a container. If GDB
@@ -1779,6 +1791,8 @@ so that `list` in a std frame shows its lines.
   crashes at once, a binary whose build ID differs), a path with a space, MI and DAP spoken as an editor speaks them, VS Code's own launch sequence
   replayed from its debugger's source, two sessions at once, that `pdebug` can't be reached from the
   Mac, `--env`, a Rust program's threads and pretty-printed `Vec`, and cleanup however a session ends.
+  `tests/debug-restart.sh` tests the first session right after `vm stop` and `vm start`, and right
+  after the program's directory was removed and built again, on real QNX.
   `tests/vscode-core.sh` drives the Microsoft C/C++ extension's own debug adapter (`OpenDebugAD7`) with
   the "QNX: open a core file" configuration, as VS Code does, on a real crash: the session must stop,
   show `main` at the crash's line with its source and variables, and leave nothing behind. It is

@@ -132,6 +132,23 @@ if [[ "$*" == *"coreinfo -l"* ]]; then
   exit 0
 fi
 printf '%s\n' "$@" > "$FAKE_DIR/docker-run"
+# The session's own files that are mounted, as the container would find them: each file's mode and
+# checksum, and each directory's mode, under the path it is mounted at.
+: > "$FAKE_DIR/mounted"
+for arg in "$@"; do
+  case "$arg" in
+    type=bind,*/debug.*) ;;
+    *) continue ;;
+  esac
+  src="${arg#*\"src=}" src="${src%%\",\"dst=*}" dst="${arg#*\"dst=}" dst="${dst%%\"*}"
+  find "$src" -print | while IFS= read -r f; do
+    if [[ -d "$f" ]]; then
+      echo "$(stat -f %Lp "$f") dir $dst${f#"$src"}"
+    else
+      echo "$(stat -f %Lp "$f") $(shasum < "$f" | cut -c1-12) $dst${f#"$src"}"
+    fi
+  done >> "$FAKE_DIR/mounted"
+done
 name="" session="" status_file=""
 args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
@@ -178,10 +195,14 @@ FAKE
 # and answered as QNX would. The hold shell waits for end-of-file and then records what it would do.
 cat > "$tmp/bin/ssh" <<'FAKE'
 #!/bin/bash
-args=() forward=""
+args=() forward="" known="" port=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -p | -i | -o | -F) shift 2 ;;
+    -o)
+      case "$2" in UserKnownHostsFile=*) known="${2#*=}" known="${known#\"}" known="${known%\"}" ;; esac
+      shift 2 ;;
+    -p) port="$2"; shift 2 ;;
+    -i | -F) shift 2 ;;
     -L) forward="$2"; shift 2 ;;
     -N | -T | -t | -tt | -n) shift ;;
     *) args+=("$1"); shift ;;
@@ -196,6 +217,8 @@ if [[ -n "$forward" ]]; then
 fi
 echo "ssh $remote" >> "$FAKE_DIR/ssh-log"
 [[ "${FAKE_SSH:-up}" == up ]] || { echo "ssh: connect to host 127.0.0.1 port 22: Connection refused" >&2; exit 255; }
+# The VM's host key, recorded on first contact, as StrictHostKeyChecking=accept-new does.
+[[ -z "$known" || -e "$known" ]] || echo "[127.0.0.1]:$port ssh-ed25519 AAAAfake${FAKE_HOST_KEY:-1}" > "$known"
 case "$remote" in
   true | "") exit 0 ;;
   *"pdebug -f"* | *'pdebug)" -f'*) echo 777; exit 0 ;;
@@ -356,7 +379,7 @@ lacks "not a terminal: no docker -t" "-t" <(grep -x -- '-t' "$run_args")
 contains "the container's name" "--name" "$run_args"
 contains "never looks for the image online" "--pull" "$run_args"
 contains "the host name is added for runtimes that lack it" "--add-host=host.docker.internal:host-gateway" "$run_args"
-contains "the program is mounted at its own path, read-only" "type=bind,\"src=$program\",\"dst=$program\",readonly" "$run_args"
+contains "the program is mounted at its own path, read-only" ",\"dst=$program\",readonly" "$run_args"
 contains "the source directory is mounted, read-only" "type=bind,\"src=$tmp/project/src\",\"dst=$tmp/project/src\",readonly" "$run_args"
 contains "the target files are mounted, read-only" "type=bind,\"src=$tmp/sysroot\",\"dst=$tmp/sysroot\",readonly" "$run_args"
 lacks "the home directory isn't mounted" "\"dst=$HOME\"" "$run_args"
@@ -364,8 +387,7 @@ contains "GDB's session file is passed on" "/opt/qnx-mac/gdb-session.sh" "$run_a
 guest_port="$(sed -n 's/.*pdebug -f \([0-9]*\).*/\1/p' "$tmp/ssh-log" | head -1)"
 contains "pdebug's port on QNX is given to the container" "QNX_MAC_DEBUG_GUEST_PORT=$guest_port" "$run_args"
 contains "the VM's SSH port is given to the container" "QNX_MAC_DEBUG_SSH_PORT=$(sed -n 's/^ssh_port=//p' "$home/vm/persistent/state")" "$run_args"
-contains "the VM's key is mounted, read-only" "type=bind,\"src=$home/vm/persistent/id_ed25519\",\"dst=/opt/qnx-mac-debug/ssh/id_ed25519\",readonly" "$run_args"
-contains "the VM's known_hosts is mounted, read-only" "type=bind,\"src=$home/vm/persistent/known_hosts\",\"dst=/opt/qnx-mac-debug/ssh/known_hosts\",readonly" "$run_args"
+contains "the VM's key and known_hosts are mounted, read-only" ",\"dst=/opt/qnx-mac-debug/ssh\",readonly" "$run_args"
 lacks "pdebug's port isn't forwarded on the Mac" "forward " "$tmp/ssh-log"
 remote_dir="$(sed -n 's/^scp .* -> root@127.0.0.1:\(.*\)$/\1/p' "$tmp/ssh-log" | head -1)"
 check "the program goes to a directory of its own" yes "$([[ "$remote_dir" == /tmp/qnx-mac-* ]] && echo yes || echo no)"
@@ -511,14 +533,14 @@ contains "pdebug that never starts: says so" "couldn't start pdebug" "$tmp/err"
 
 # A --file library is deployed and its directory is searched.
 FAKE_GDB=exit:0 debug --file "$tmp/project/libthing.so.1" "$program"
-contains "--file: mounted, read-only" "type=bind,\"src=$tmp/project/libthing.so.1\",\"dst=$tmp/project/libthing.so.1\",readonly" "$run_args"
+contains "--file: mounted, read-only" ",\"dst=$tmp/project/libthing.so.1\",readonly" "$run_args"
 contains "--file: GDB searches its directory" "set solib-search-path $tmp/project" "$tmp/session.gdb"
 
 # A path with a space goes through the bind mount and to GDB unmangled.
 mkdir "$tmp/with space"
 cp "$program" "$tmp/with space/prog"
 FAKE_GDB=exit:0 debug "$tmp/with space/prog"
-contains "a space in a path: mounted" "\"src=$tmp/with space/prog\",\"dst=$tmp/with space/prog\"" "$run_args"
+contains "a space in a path: mounted" "\"dst=$tmp/with space/prog\"" "$run_args"
 contains "a space in a path: given to GDB whole" "$tmp/with space/prog" "$run_args"
 contains "a DAP client's fixed program path" "dst=/opt/qnx-mac-debug/program" "$run_args"
 
@@ -530,7 +552,7 @@ for name in .ssh .config/gh Library/Keychains; do
   lacks "crafted debug information: nothing under ~/$name is mounted" "src=$crafted_home/$name" "$run_args"
 done
 contains "crafted debug information: a source outside the project is mounted alone" \
-  "type=bind,\"src=$crafted_home/elsewhere/lib/shared.c\",\"dst=$crafted_home/elsewhere/lib/shared.c\",readonly" "$run_args"
+  ",\"dst=$crafted_home/elsewhere/lib/shared.c\",readonly" "$run_args"
 lacks "crafted debug information: not its directory" "\"src=$crafted_home/elsewhere/lib\"" "$run_args"
 contains "crafted debug information: the program's own sources still are" "\"src=$tmp/project/src\"" "$run_args"
 
@@ -575,7 +597,7 @@ QNX_MAC_DEBUG_CORE_CHECK_FILE="$tmp/check" FAKE_GDB=exit:0 debug --core "$tmp/ch
 check "core, the binary that crashed: GDB runs" 0 "$status"
 check "core, the binary that crashed: no warning" "" "$(grep warning "$tmp/err")"
 check "core, the binary that crashed: recorded as a match" match "$(cat "$tmp/check")"
-contains "core: coreinfo reads the core, read-only" "\"src=$tmp/checked.core\",\"dst=/tmp/qnx-mac-core\",readonly" "$tmp/coreinfo-run"
+contains "core: coreinfo reads the core, read-only" ",\"dst=/tmp/qnx-mac-core\",readonly" "$tmp/coreinfo-run"
 coreinfo_says 5b3306fe0000000000000000000000ff
 QNX_MAC_DEBUG_CORE_CHECK_FILE="$tmp/check" FAKE_GDB=exit:0 debug --core "$tmp/checked.core" "$program"
 check "core, another binary: refused with 126" 126 "$status"
@@ -659,7 +681,7 @@ lacks "attach: the program isn't" "pidin" "$tmp/hold-ended"
 
 printf 'core' > "$tmp/core file"
 FAKE_GDB=exit:0 debug --core "$tmp/core file" "$program"
-contains "core on the Mac: mounted" "\"src=$tmp/core file\",\"dst=$tmp/core file\",readonly" "$run_args"
+contains "core on the Mac: mounted" "\"dst=$tmp/core file\",readonly" "$run_args"
 contains "core on the Mac: GDB loads it, a path with a space unquoted" "core-file $tmp/core file" "$tmp/session.gdb"
 lacks "core on the Mac: no target" "target qnx" "$tmp/session.gdb"
 lacks "core on the Mac: no connection check" "quit 126" "$tmp/session.gdb"
@@ -1532,6 +1554,125 @@ check "the wrapper: Zed's arguments after the program" \
 wrapped /p/prog >"$tmp/out" 2>"$tmp/err"
 check "the wrapper: no interpreter: 126" 126 "$?"
 check "the real wrapper file is what bin/qnx-gdb runs" "$root/libexec/qnx-mac/qnx-gdb" "$(readlink -f "$wrapper")"
+
+# --------------------------------------------------------------- files replaced on the Mac: copies
+# No file is mounted by itself, only the session's copy of it, at the file's path: a container runtime
+# can mount the file that a rebuild or vm start has just replaced, which is then missing in the
+# container (OrbStack: ssh found no host key in the first session after vm stop and vm start, GDB no
+# program after a rebuild). debug-tests.sh has the real cases; these check the copies.
+vm_start
+mounted_line() {  # Usage: mounted_line <path in the container>: its line in $tmp/mounted
+  awk -v p="$1" '{ line = $0; sub(/^[^ ]+ [^ ]+ /, "", line); if (line == p) print }' "$tmp/mounted"
+}
+mount_source() {  # Usage: mount_source <path in the container> [<docker arguments file>]: what is mounted there
+  sed -n 's/^type=bind,"src=\(.*\)","dst=\(.*\)".*$/\2|\1/p' "${2:-$tmp/docker-run}" | awk -F'|' -v p="$1" '$1 == p { print $2 }'
+}
+in_session() {  # Usage: in_session <path>: whether it is in a session's directory
+  [[ "$1" == "$home/vm/persistent/debug."* ]] && echo yes || echo no
+}
+sum() { shasum < "$1" | cut -c1-12; }
+key_copies() {  # Copies of the VM's key anywhere in QNX_MAC_HOME
+  find "$home" -name id_ed25519 ! -path "$home/vm/persistent/id_ed25519" 2>/dev/null
+}
+FAKE_GDB=exit:0 debug "$program"
+check "copies: a session" 0 "$status"
+lacks "copies: the VM's key isn't mounted by itself" "\"src=$home/vm/persistent/id_ed25519\"" "$tmp/docker-run"
+lacks "copies: nor known_hosts" "\"src=$home/vm/persistent/known_hosts\"" "$tmp/docker-run"
+lacks "copies: nor the program" "\"src=$program\"" "$tmp/docker-run"
+check "copies: the ssh directory is the session's" yes "$(in_session "$(mount_source /opt/qnx-mac-debug/ssh)")"
+check "copies: only the user can open the ssh directory" "700 dir /opt/qnx-mac-debug/ssh" "$(mounted_line /opt/qnx-mac-debug/ssh)"
+check "copies: the key, private, as ssh requires" "600 $(sum "$home/vm/persistent/id_ed25519") /opt/qnx-mac-debug/ssh/id_ed25519" \
+  "$(mounted_line /opt/qnx-mac-debug/ssh/id_ed25519)"
+check "copies: known_hosts" "600 $(sum "$home/vm/persistent/known_hosts") /opt/qnx-mac-debug/ssh/known_hosts" \
+  "$(mounted_line /opt/qnx-mac-debug/ssh/known_hosts)"
+check "copies: nothing else in the ssh directory" 3 "$(grep -c ' /opt/qnx-mac-debug/ssh' "$tmp/mounted")"
+check "copies: the program, at its own path" "755 $(sum "$program") $program" "$(mounted_line "$program")"
+check "copies: the program is the session's copy" yes "$(in_session "$(mount_source "$program")")"
+check "copies: the DAP client's path has the same copy" "$(mount_source "$program")" "$(mount_source /opt/qnx-mac-debug/program)"
+check "copies: QNX runs the copy GDB reads" "$(dirname "$(mount_source "$program")")" \
+  "$(sed -n 's/^scp \(.*\) -> root@127.0.0.1:.*$/\1/p' "$tmp/ssh-log" | head -1)"
+session_was_torn_down "copies"
+
+# vm stop and vm start write a new known_hosts, with another host key: the next session has it.
+"$root/bin/qnx-mac" vm stop >/dev/null 2>&1
+check "copies: vm stop removes known_hosts" gone "$([[ -e "$home/vm/persistent/known_hosts" ]] && echo there || echo gone)"
+export FAKE_HOST_KEY=2
+vm_start
+unset FAKE_HOST_KEY
+contains "copies: vm start records the new host key" AAAAfake2 "$home/vm/persistent/known_hosts"
+FAKE_GDB=exit:0 debug "$program"
+check "copies: after vm stop and vm start, the session has the new known_hosts" \
+  "600 $(sum "$home/vm/persistent/known_hosts") /opt/qnx-mac-debug/ssh/known_hosts" "$(mounted_line /opt/qnx-mac-debug/ssh/known_hosts)"
+
+# A program whose directory is removed and built again: the session has the new program.
+# (qnx-clang can't run here, with the fake target files: another program is copied in.)
+mkdir -p "$tmp/rebuilt"
+cp "$program" "$tmp/rebuilt/prog"
+FAKE_GDB=exit:0 debug "$tmp/rebuilt/prog"
+first="$(sum "$tmp/rebuilt/prog")"
+check "copies: a program" "755 $first $tmp/rebuilt/prog" "$(mounted_line "$tmp/rebuilt/prog")"
+rm -rf "$tmp/rebuilt"
+mkdir -p "$tmp/rebuilt"
+cp "$tmp/project/nodebug" "$tmp/rebuilt/prog"
+FAKE_GDB=exit:0 debug "$tmp/rebuilt/prog"
+check "copies: the rebuilt program is another" yes "$([[ "$(sum "$tmp/rebuilt/prog")" != "$first" ]] && echo yes || echo no)"
+check "copies: the session has the rebuilt program" "755 $(sum "$tmp/rebuilt/prog") $tmp/rebuilt/prog" "$(mounted_line "$tmp/rebuilt/prog")"
+
+# A --file library, a source file mounted alone, and a core file on the Mac: copies too.
+FAKE_GDB=exit:0 debug --file "$tmp/project/libthing.so.1" "$program"
+check "copies: a --file library, at its own path" "755 $(sum "$tmp/project/libthing.so.1") $tmp/project/libthing.so.1" \
+  "$(mounted_line "$tmp/project/libthing.so.1")"
+lacks "copies: not the --file library itself" "\"src=$tmp/project/libthing.so.1\"" "$tmp/docker-run"
+cd "$tmp" && HOME="$crafted_home" FAKE_GDB=exit:0 debug "$tmp/project/crafted"
+cd "$root" || exit 1
+shared="$crafted_home/elsewhere/lib/shared.c"
+check "copies: a source file mounted alone" "$(stat -f %Lp "$shared") $(sum "$shared") $shared" "$(mounted_line "$shared")"
+check "copies: the source file's copy is the session's" yes "$(in_session "$(mount_source "$shared")")"
+FAKE_GDB=exit:0 debug --core "$tmp/core file" "$program"
+check "copies: a core on the Mac" "$(stat -f %Lp "$tmp/core file") $(sum "$tmp/core file") $tmp/core file" "$(mounted_line "$tmp/core file")"
+check "copies: coreinfo reads the session's copy of the core" yes "$(in_session "$(mount_source /tmp/qnx-mac-core "$tmp/coreinfo-run")")"
+session_was_torn_down "copies: a core on the Mac"
+
+# A known_hosts that can't be copied (a directory here: ssh records a missing one again): a clear
+# failure before GDB starts, with nothing left.
+mv "$home/vm/persistent/known_hosts" "$tmp/known_hosts.saved"
+mkdir "$home/vm/persistent/known_hosts"
+FAKE_GDB=exit:0 debug "$program"
+check "copies: known_hosts can't be copied: 126" 126 "$status"
+contains "copies: known_hosts can't be copied: says so" "couldn't copy the VM's SSH key and known_hosts" "$tmp/err"
+check "copies: known_hosts can't be copied: GDB didn't start" no "$([[ -e "$tmp/docker-run" ]] && echo yes || echo no)"
+session_was_torn_down "copies: known_hosts can't be copied"
+rmdir "$home/vm/persistent/known_hosts"
+mv "$tmp/known_hosts.saved" "$home/vm/persistent/known_hosts"
+
+# The copies go with the session's directory however the session ends: GDB's exit, a signal, kill -9 of
+# qnx-mac (the watchdog), or kill -9 of its whole process group (the next session).
+for end in exit TERM HUP INT KILL; do
+  session_status "$program"
+  check "copies, $end: the key's copy is there during the session" 1 "$(key_copies | wc -l | tr -d ' ')"
+  if [[ "$end" == exit ]]; then
+    touch "$tmp/killed-$(sed -n '/^--name$/{n;p;}' "$tmp/docker-run")"
+  else
+    kill "-$end" "$session"
+  fi
+  wait_session "copies, $end"
+  for _ in $(seq 1 100); do
+    [[ -z "$(key_copies)" ]] && break
+    sleep 0.1
+  done
+  check "copies, $end: no copy of the key is left" "" "$(key_copies)"
+  check "copies, $end: no session directory is left" "" "$(find "$home/vm/persistent" -maxdepth 1 -name 'debug.*')"
+done
+reset_logs
+FAKE_GDB=hang perl -e 'setpgrp(0, 0); exec @ARGV' "$root/bin/qnx-mac" debug "$program" </dev/null >/dev/null 2>&1 &
+group=$!
+for _ in $(seq 1 600); do [[ -e "$tmp/docker-run" ]] && break; sleep 0.05; done
+sleep 0.3
+check "copies, the whole process group killed: the key's copy is there during the session" 1 "$(key_copies | wc -l | tr -d ' ')"
+kill -9 -- "-$group"
+wait "$group" 2>/dev/null
+FAKE_GDB=exit:0 debug "$program"
+check "copies, the whole process group killed: the next session removes the copy" "" "$(key_copies)"
 
 if [[ $failures -gt 0 ]]; then
   echo "debug-host: $failures FAILED"
