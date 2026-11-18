@@ -7,8 +7,9 @@
 # The paths come from the program's debug information, which whoever built the program controls, so
 # they decide nothing on their own:
 #   - the roots are the program's directory and the current directory, unless one is the home
-#     directory, a directory above it, a whole disk (/Volumes/<name>), /Users, /Users/Shared, the
-#     temporary directory itself ($TMPDIR, /tmp) or a system directory;
+#     directory, a directory above it, a whole disk (/Volumes/<name>, /System/Volumes/Data), /Users,
+#     /Users/Shared, the temporary directory itself ($TMPDIR, /tmp) or a system directory, by its path
+#     or by its real one (with symbolic links followed, and the same directory reached another way);
 #   - for the sources inside a root, the deepest directory that holds all of them and the program's
 #     directory's parent (when that is inside the root, and the program's directory doesn't hold
 #     .git) is mounted whole, never anything above the root (see below for why not each source's own
@@ -19,10 +20,10 @@
 #   - a path with . or .. in it counts as the path it resolves to in its text, and only when that is
 #     the same file on the Mac (a symbolic link on the way can lead elsewhere);
 #   - nothing inside the home directory's own dot-directories (~/.ssh, ~/.config) or ~/Library is
-#     mounted at all, by its path or by where its symbolic links lead, nor anything inside a
-#     dot-directory of the project (.git) or, outside the project, inside any dot-directory; the
-#     project itself may be inside one (a git worktree in .claude/worktrees, say), as long as that
-#     isn't one of the home directory's own;
+#     mounted at all, by its path or by its real one (with symbolic links followed, and the same
+#     directory reached another way), nor anything inside a dot-directory of the project (.git) or,
+#     outside the project, inside any dot-directory; the project itself may be inside one (a git
+#     worktree in .claude/worktrees, say), as long as that isn't one of the home directory's own;
 #   - nor the container's own system directories;
 #   - directories inside the Mac's copy of the target files are skipped: they are mounted already.
 #
@@ -33,10 +34,21 @@ use Cwd ();
 use File::Basename ();
 
 my ($home, $program_dir, $cwd, @skip) = @ARGV;
-s{/+\z}{} for $home, $program_dir, $cwd;
+for ($home, $program_dir, $cwd) {
+    s{//+}{/}g;
+    s{(?<=.)/\z}{};
+}
 my $max_files = 256;
 
 sub dirname { return File::Basename::dirname($_[0]) }
+
+# The file a path names, by device and inode ('' if there is none): the same directory can be reached
+# by several paths (/Volumes/Macintosh HD/Users/me, /System/Volumes/Data/Users/me, $HOME//Library).
+my %ids;
+sub id_of {
+    my ($path) = @_;
+    return $ids{$path} //= do { my @s = stat $path; @s ? "$s[0]:$s[1]" : '' };
+}
 
 # The real path, with every symbolic link followed; for a path that doesn't exist, its directory's.
 my %reals;
@@ -52,7 +64,17 @@ sub real {
     };
 }
 
-my @tmpdirs = grep { $_ ne '' } map { (my $t = $_) =~ s{/+\z}{}; $t } grep { defined } $ENV{TMPDIR};
+# The home directory and every directory above it, by identity, as the home path and its real one
+# name them.
+my $home_id = id_of($home);
+my %home_or_above;
+for my $start ($home, real($home)) {
+    for (my $d = $start; ; $d = dirname($d)) {
+        $home_or_above{id_of($d)} = 1 if id_of($d) ne '';
+        last if $d eq '/' || $d eq '.';
+    }
+}
+my @tmpdirs = grep { $_ ne '' } map { (my $t = $_) =~ s{/+\z}{}; ($t, real($t)) } grep { defined } $ENV{TMPDIR};
 
 # Directories the container's own files live in: a mount of a Mac directory with the same path would
 # hide them. /tmp and /var/folders are only containers for per-user directories below them.
@@ -63,8 +85,8 @@ sub under {
     return $path eq $dir || index($path, $dir eq '/' ? '/' : "$dir/") == 0;
 }
 
-# May this exact path be a mount point?
-sub may_mount {
+# May this exact path be a mount point, by its text?
+sub may_mount_text {
     my ($path) = @_;
     return 0 if $path eq '/' || $path eq '/tmp' || $path eq '/private' || $path eq '/private/tmp'
         || $path eq '/var' || $path eq '/private/var' || $path eq '/opt' || $path eq '/opt/qnx-mac'
@@ -78,15 +100,35 @@ sub may_mount {
     return 0 if under($path, '/opt/qnx-mac') || under($path, '/opt/qnx-mac-debug');
     return 0 if $path eq $home;
     return 0 if $path =~ m{\A/Volumes(?:/[^/]+)?\z};    # a whole disk, as the home directory is
+    return 0 if $path =~ m{\A/System(?:/Volumes(?:/[^/]+)?)?\z};
     return 0 if under($home, $path);    # an ancestor of the home directory
     return 1;
 }
 
-# Inside the home directory's own dot-directories or ~/Library, by the path or by its real one? APFS is
-# usually case-insensitive, so ~/library is the same directory.
+# May this path be a mount point: by its text, by its real path (also as the container would name
+# it, without macOS's /private: /etc is /private/etc), and as long as it isn't the home directory or
+# a directory above it reached another way?
+sub may_mount {
+    my ($path) = @_;
+    return 0 unless may_mount_text($path);
+    return 0 if id_of($path) ne '' && $home_or_above{id_of($path)};
+    my $real = real($path);
+    (my $outside = $real) =~ s{\A/private(?=/)}{};
+    return $real eq $path || (may_mount_text($real) && may_mount_text($outside));
+}
+
+# Inside the home directory's own dot-directories or ~/Library, by the path's text or by identity:
+# some directory on the way is a dot-directory or Library of a directory that is the home directory.
+# APFS is usually case-insensitive, so ~/library is the same directory.
 sub home_private_path {
     my ($path) = @_;
-    return index($path, "$home/.") == 0 || under(lc $path, lc "$home/Library");
+    return 1 if index($path, "$home/.") == 0 || under(lc $path, lc "$home/Library");
+    return 0 if $home_id eq '';
+    for (my $p = $path; $p ne '/' && $p ne '.'; $p = dirname($p)) {
+        my $name = File::Basename::basename($p);
+        return 1 if ($name =~ /\A\./ || lc $name eq 'library') && id_of(dirname($p)) eq $home_id;
+    }
+    return 0;
 }
 sub home_private {
     my ($path) = @_;
@@ -150,6 +192,7 @@ sub common {
 my (%in_root, %files);
 while (my $path = <STDIN>) {
     chomp $path;
+    $path =~ s{//+}{/}g;
     next unless $path =~ m{^/} && -f $path;
     $path = resolved($path);
     next unless $path ne '' && -f $path;

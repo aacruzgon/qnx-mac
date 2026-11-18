@@ -409,8 +409,9 @@ The source paths come from the program's debug information, which whoever built 
 chooses, so qnx-mac doesn't trust them to say what to mount:
 
 - the program's directory and the current directory are the project's roots, unless one is your
-  home directory, a folder above it, a whole disk (`/Volumes/<name>`), `/Users`, `/Users/Shared` or
-  the temporary folder itself (`$TMPDIR`, `/tmp`);
+  home directory, a folder above it, a whole disk (`/Volumes/<name>`, `/System/Volumes/Data`),
+  `/Users`, `/Users/Shared` or the temporary folder itself (`$TMPDIR`, `/tmp`), by its path or by its
+  real one (`cd "/Volumes/Macintosh HD/Users/me"` is your home directory);
 - for the sources inside a root, the deepest folder that holds all of them, and the program's
   directory's parent when that is inside the root, is mounted whole, never anything above the root:
   `cd ~/Documents && qnx-mac debug proj/build/prog` mounts `~/Documents/proj`, not `~/Documents`.

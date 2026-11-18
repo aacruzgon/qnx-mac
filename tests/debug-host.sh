@@ -935,15 +935,34 @@ check "the current directory inside the program's: the program's" "$fh/work/app"
   "$(printf '%s\n' "$fh/work/app/src/a.c" | perl "$sources" "$fh" "$fh/work/app" "$fh/work/app/src")"
 # A volume is never mounted whole, as the home directory isn't: the Mac's own disk in /Volumes, a link
 # to /, stands for one.
+# A file reached through it stands for the volume's files.
 volume=""
 for v in /Volumes/*; do [[ -L "$v" && "$(readlink "$v")" == / ]] && volume="$v" && break; done
-if [[ -n "$volume" && -f "$volume/usr/bin/true" ]]; then
-  check "the current directory a volume: only the program's directory" "$volume/usr/bin" \
-    "$(printf '%s\n' "$volume/usr/bin/true" | perl "$sources" "$fh" "$volume/usr/bin" "$volume")"
-  check "a volume as both: its sources one at a time" "$volume/usr/bin/true" \
-    "$(printf '%s\n' "$volume/usr/bin/true" | perl "$sources" "$fh" "$volume" "$volume")"
+if [[ -n "$volume" && -f "$volume$tmp/cwd/src/c.c" ]]; then
+  check "the current directory a volume: only the program's directory" "$volume$tmp/cwd/src" \
+    "$(printf '%s\n' "$volume$tmp/cwd/src/c.c" | perl "$sources" "$fh" "$volume$tmp/cwd/src" "$volume")"
+  check "a volume as both: its sources one at a time" "$volume$tmp/cwd/src/c.c" \
+    "$(printf '%s\n' "$volume$tmp/cwd/src/c.c" | perl "$sources" "$fh" "$volume" "$volume")"
+  # The home directory through the volume (cd "/Volumes/Macintosh HD/Users/me"): by its real path, the
+  # home directory, so not a root, and its private directories are its own.
+  check "the home directory through a volume isn't a root" "$volume$fh/Documents/d.c" \
+    "$(printf '%s\n' "$volume$fh/Documents/d.c" | perl "$sources" "$fh" "$volume$fh" "$volume$fh")"
+  check "nothing in ~/.ssh or ~/Library through a volume" "" \
+    "$(plan "$volume$fh/.ssh/known_hosts" "$volume$fh/Library/Keychains/login.keychain-db")"
 else
-  echo "skipped: a volume as the current directory (no link to / in /Volumes)"
+  echo "skipped: a volume as the current directory, and the home directory through one (no link to / in /Volumes)"
+fi
+# The Mac's data volume, which holds the home directory, under its own name.
+data="/System/Volumes/Data"
+if [[ -f "$data$tmp/cwd/src/c.c" ]]; then
+  check "the data volume isn't a root" "$data$tmp/cwd/src/c.c" \
+    "$(printf '%s\n' "$data$tmp/cwd/src/c.c" | perl "$sources" "$fh" "$data" "$data")"
+  check "the home directory through the data volume isn't a root" "$data$fh/Documents/d.c" \
+    "$(printf '%s\n' "$data$fh/Documents/d.c" | perl "$sources" "$fh" "$data$fh" "$data$fh")"
+  check "nothing in ~/.ssh or ~/Library through the data volume" "" \
+    "$(plan "$data$fh/.ssh/known_hosts" "$data$fh/Library/Keychains/login.keychain-db")"
+else
+  echo "skipped: the home directory through $data (no such path to the test's files)"
 fi
 check "sources elsewhere are mounted one file at a time" "$(printf '%s\n' "$fh/other/lib/x.c" "$fh/other/lib/y.c")" \
   "$(plan "$fh/other/lib/x.c" "$fh/other/lib/y.c")"
@@ -960,10 +979,15 @@ check "but nothing in a dot-directory outside it" "" \
 check "a project in one of the home directory's dot-directories has nothing mounted" "" \
   "$(printf '%s\n' "$fh/.local/app/src/l.c" | perl "$sources" "$fh" "$fh/.local/app" "$fh/.local/app")"
 check "nothing in ~/library, the same directory on APFS" "" "$(plan "$fh/library/Keychains/login.keychain-db")"
+check "nothing in ~//Library" "" "$(plan "$fh//Library/Keychains/login.keychain-db" "$fh/Documents/..//Library/Keychains/login.keychain-db")"
 # By the real path, with symbolic links followed (the audit's): a source outside the project that is a
-# link to a file in ~/.ssh, or that is reached through a link to ~/.ssh.
+# link to a file in ~/.ssh, or that is reached through a link to ~/.ssh, and a link to the home
+# directory as the current directory.
 ln -s "$fh/.ssh/known_hosts" "$fh/other/k.c"
 check "a source that is a link into ~/.ssh is skipped" "" "$(plan "$fh/other/k.c")"
+ln -s "$fh" "$tmp/home-link"
+check "a link to the home directory isn't a root" "$tmp/home-link/Documents/d.c" \
+  "$(printf '%s\n' "$tmp/home-link/Documents/d.c" | perl "$sources" "$fh" "$tmp/home-link" "$tmp/home-link")"
 ln -s "$fh/.ssh" "$tmp/keys"
 check "nothing through a link to ~/.ssh" "" "$(plan "$tmp/keys/known_hosts")"
 check "a path with .. that leads into ~/.ssh is skipped" "" "$(plan "$fh/work/app/../../.ssh/known_hosts" "$fh/work/app/./../../.ssh/known_hosts")"
