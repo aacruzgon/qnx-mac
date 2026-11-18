@@ -65,10 +65,15 @@
 # *stopped record and no other result record, which GDB writes only once it reads commands again), the
 # request is answered here, with the threads that GDB reported (=thread-created, then
 # "[New pid P tid T]"; =thread-exited; GDB's own -thread-info replies), each "Thread T" (see below) with
-# state="running" and no frame, as GDB answers for a running thread where it can. GDB's own reply to
-# it, which comes after the next stop, is dropped. A request that GDB answers itself, with the program
-# stopped, passes as before; one that GDB hasn't answered when the program resumes, as when the editor
-# sends it just after a command that resumes the program, is answered at the resume's ^running.
+# state="running" and no frame, as GDB answers for a running thread where it can. A request that GDB
+# answers itself, with the program stopped, passes as before; one that GDB hasn't answered when the
+# program resumes, as when the editor sends it just after a command that resumes the program, is
+# answered at the resume's ^running. Each request goes to GDB under a token of qnx-mac's own, which
+# holds the editor's, so that GDB's reply is matched to its request exactly: dropped if the request
+# was answered here (GDB's comes after the next stop), else passed on with the editor's token. The
+# editor gets one reply to each request, whatever tokens it uses or reuses, and the replies to its
+# other commands are left alone. The threads of GDB's replies, without those that ended (see below),
+# are the ones answered with while the program runs.
 #
 # Ending a program that GDB started (MI): at -gdb-exit, or the end of its input, the SDP's GDB detaches
 # from a program it started on the qnx target rather than kill it, and the program ran on by itself
@@ -274,10 +279,11 @@ sub replies {
     # Whether the editor has been told that the program runs: a ^running or *running record reached
     # it, and no *stopped record since. And whether the last write to the editor ended a line.
     my ($editor_running, $midline) = (0, 0);
-    # The -thread-info requests GDB hasn't answered and that aren't answered here yet: [token, thread
-    # ('' for all), when it came]; and, by token, how many of GDB's replies to drop, for requests
-    # answered here. GDB answers requests in order, so the first replies with a token are the ones.
-    my (@thread_requests, %answered);
+    # The -thread-info requests GDB hasn't answered, in order: {own => the token GDB got, token => the
+    # editor's, thread => the thread asked for ('' for all, undef for a request GDB answers itself),
+    # select => the thread --thread selects ('' for none), since => when it came, answered => whether
+    # it was answered here}.
+    my @thread_requests;
     my $info_buffer = '';
     my $read_info = sub {
         return unless $info_read;
@@ -293,33 +299,38 @@ sub replies {
             }
             last;
         }
-        while ($info_buffer =~ s/\A(\d*)\t(\d*)\n//) {
-            push @thread_requests, [$1, $2, time];
+        while ($info_buffer =~ s/\A(\d+)\t(\d*|-)\t(\d*)\n//) {
+            push @thread_requests, {own => $1, token => editor_token($1), thread => $2 eq '-' ? undef : $2,
+                select => $3, since => time, answered => 0};
         }
     };
+    # The requests that this side may answer and hasn't yet.
+    my $unanswered = sub { grep { !$_->{answered} && defined $_->{thread} } @thread_requests };
     # Answers the requests that GDB can't while the program runs, and returns the replies, if the
     # editor knows that the program runs. A request whose threads aren't all named yet waits for that,
     # up to NAME_GRACE seconds.
     my $answer_running = sub {
-        return '' unless $editor_running && @thread_requests;
-        my ($out, @waiting) = ('');
-        for my $request (@thread_requests) {
-            my ($token, $thread, $since) = @$request;
+        return '' unless $editor_running;
+        my $out = '';
+        for my $request ($unanswered->()) {
+            my ($token, $thread, $select) = @$request{qw(token thread select)};
             my @ids = sort { $a <=> $b } grep { $thread eq '' || $_ == $thread } keys %tid;
-            if (grep({ $tid{$_} eq '' } @ids) && time - $since < NAME_GRACE) {
-                push @waiting, $request;
-                next;
-            }
+            next if grep({ $tid{$_} eq '' } @ids) && time - $request->{since} < NAME_GRACE;
             @ids = grep { $tid{$_} ne '' } @ids;
-            my $line = "$token^done,threads=[" . join(',', map { qq({id="$_",target-id="Thread $tid{$_}",state="running"}) } @ids) . ']';
-            if ($thread eq '' && @ids) {
-                my $current = defined $last_thread && grep({ $_ == $last_thread } @ids) ? $last_thread : $ids[0];
-                $line .= qq(,current-thread-id="$current");
+            my $line;
+            if ($select ne '' && !exists $tid{$select}) {
+                # As GDB answers a --thread that names no thread.
+                $line = qq($token^error,msg="Invalid thread id: $select");
+            } else {
+                $line = "$token^done,threads=[" . join(',', map { qq({id="$_",target-id="Thread $tid{$_}",state="running"}) } @ids) . ']';
+                if ($thread eq '' && @ids) {
+                    my $current = defined $last_thread && grep({ $_ == $last_thread } @ids) ? $last_thread : $ids[0];
+                    $line .= qq(,current-thread-id="$current");
+                }
             }
             $out .= "$line\n";
-            $answered{$token}++;
+            $request->{answered} = 1;
         }
-        @thread_requests = @waiting;
         return $out;
     };
     # A line of GDB's output, whole, for the threads above.
@@ -376,7 +387,8 @@ sub replies {
             if defined $interrupt_pending_since && $exiting && $gdb_running && !$exit_signalled;
         push @deadlines, $fatal_at + FATAL_GRACE if defined $fatal_at && !$fatal_closed;
         # A -thread-info that waits for GDB to name a thread; none is written in the middle of a line.
-        push @deadlines, $thread_requests[0][2] + NAME_GRACE if $editor_running && @thread_requests && !$midline;
+        my ($waiting) = $unanswered->();
+        push @deadlines, $waiting->{since} + NAME_GRACE if $editor_running && $waiting && !$midline;
         my $timeout;
         if (@deadlines) {
             my ($first) = sort { $a <=> $b } @deadlines;
@@ -463,7 +475,16 @@ sub replies {
             # A result record other than ^running: GDB has read a command, so it answers the next ones
             # itself (see $gdb_running above).
             $editor_running = 0 if $line =~ /\A\d*\^(?!running)/;
-            if ($line =~ /\A$own(\d+)\^(\w+)(.*)/) {
+            if ($line =~ /\A(${own}7\d+)\^(.*)\z/s) {
+                # GDB's reply to an editor's -thread-info, under qnx-mac's token for it: the first
+                # request with that token, as GDB answers in order. Dropped if it was answered here,
+                # else passed on with the editor's token.
+                my ($token, $rest) = ($1, $2);
+                my ($i) = grep { $thread_requests[$_]{own} eq $token } 0 .. $#thread_requests;
+                my $request = defined $i ? splice(@thread_requests, $i, 1) : undef;
+                next if $request && $request->{answered};
+                $line = editor_token($token) . "^$rest";
+            } elsif ($line =~ /\A$own(\d+)\^(\w+)(.*)/) {
                 # A reply to qnx-mac's own command, for the recovery.
                 my ($step, $class, $rest) = ($1, $2, $3);
                 if ($step eq '1' && $recovering) {
@@ -486,20 +507,6 @@ sub replies {
                     $held = undef;
                 }
                 next;
-            }
-            if ($line =~ /\A(\d*)\^(done,threads=\[|error,)/ && ($1 ne '' || $2 ne 'error,')) {
-                # GDB's reply to -thread-info (an error only with a token, as another command's could
-                # be one): dropped if the request was answered here, else no longer waiting.
-                my $token = $1;
-                if ($answered{$token}) {
-                    delete $answered{$token} unless --$answered{$token};
-                    next;
-                }
-                for my $i (0 .. $#thread_requests) {
-                    next unless $thread_requests[$i][0] eq $token;
-                    splice(@thread_requests, $i, 1);
-                    last;
-                }
             }
             if ($line =~ /\A(\d*)\^running/) {
                 $read_resumed->();
@@ -674,8 +681,11 @@ sub mi_rewrite {
         return "$1-gdb-set confirm off\n";
     }
     if ($info_write && $line =~ /^(\d*)-thread-info\b(.*)$/) {
-        my ($token, $thread) = ($1, thread_named($2));
-        syswrite($info_write, "$token\t$thread\n") if defined $thread;
+        # Under a token of qnx-mac's own, which holds the editor's (see editor_token).
+        my ($token, $arguments) = ("${own}7" . ($1 eq '' ? '0' : "1$1"), $2);
+        my ($thread, $select) = thread_named($arguments);
+        syswrite($info_write, "$token\t" . ($thread // '-') . "\t" . ($select // '') . "\n");
+        return "$token-thread-info$arguments\n";
     }
     if ($exit_write) {
         my $start = starts_or_attaches($line);
@@ -706,21 +716,31 @@ sub starts_or_attaches {
 }
 
 # The thread a -thread-info request names, '' for all of them, or undef for arguments not understood
-# here (GDB answers those itself). MI's --thread and --frame options select, they don't filter.
+# here (GDB answers those itself); and the thread its --thread option selects, '' for none. MI's
+# --thread and --frame options select, they don't filter; GDB refuses --frame without --thread.
 sub thread_named {
     my @words = split ' ', $_[0];
-    my @rest;
+    my (@rest, %option);
     while (@words) {
         my $word = shift @words;
-        if ($word =~ /\A--(?:thread|frame)\z/) {
+        if ($word =~ /\A--(thread|frame)\z/) {
+            my $name = $1;
             return undef unless @words && $words[0] =~ /\A\d+\z/;
-            shift @words;
+            $option{$name} = shift @words;
         } else {
             push @rest, $word;
         }
     }
-    return '' unless @rest;
-    return @rest == 1 && $rest[0] =~ /\A[1-9]\d*\z/ ? $rest[0] : undef;
+    return undef if defined $option{frame} && !defined $option{thread};
+    my $select = $option{thread} // '';
+    return ('', $select) unless @rest;
+    return @rest == 1 && $rest[0] =~ /\A[1-9]\d*\z/ ? ($rest[0], $select) : undef;
+}
+
+# The editor's token in qnx-mac's token for its -thread-info: 0 for none, or 1 and the editor's.
+sub editor_token {
+    my ($token) = @_;
+    return $token =~ /\A${own}71(\d*)\z/ ? $1 : '';
 }
 
 # The command that kills a program GDB started, once, before the session ends; nothing otherwise.

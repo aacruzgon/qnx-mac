@@ -1388,8 +1388,8 @@ check "late trap: no siginfo to read: the stop is the editor's" "$trap3" "$(grep
 late_trap $'23-exec-continue\n7-exec-interrupt\n' $'23^running\n*running,thread-id="all"\n7^done\n'"$trap3"$'\n' '^done,value="1"' "$ldr"
 check "late trap: a pause asked for is answered by the stop, which isn't held" "23-exec-continue|7-gdb-set confirm off|$trap3" \
   "$(head -2 "$tmp/gdb-in" | tr '\n' '|')$(grep -F '*stopped' "$tmp/out")"
-late_trap $'5-thread-info\n' "$trap3"$'\n' '^done,value="1"' "$ldr"
-check "late trap: a SIGTRAP stop with the program not being resumed passes at once" "5-thread-info|$trap3" \
+late_trap $'5-break-list\n' "$trap3"$'\n' '^done,value="1"' "$ldr"
+check "late trap: a SIGTRAP stop with the program not being resumed passes at once" "5-break-list|$trap3" \
   "$(tr '\n' '|' < "$tmp/gdb-in")$(grep -F '*stopped' "$tmp/out")"
 
 # qnx-mac's SIGINT reaches GDB through the pump, which counts it as a pause asked for.
@@ -1507,9 +1507,9 @@ check "GDB's last words after a crash: GDB gets a command of qnx-mac's own" "${o
 # What only looks like it: GDB's echo of a command typed in an editor's console, the program's output
 # (target records) and GDB's console output, an internal error alone, and the line it would quit with
 # without the internal error. A normal session never matches.
-ending "$internal" $'5-thread-info\n' '&"Fatal signal: \n"'$'\n''@"Fatal signal: "'$'\n''~"Fatal signal: "'$'\n'\
+ending "$internal" $'5-break-list\n' '&"Fatal signal: \n"'$'\n''@"Fatal signal: "'$'\n''~"Fatal signal: "'$'\n'\
 '&"A fatal error internal to GDB has been detected\n"'$'\n''@"A fatal error internal to GDB has been detected, further\ndebugging is not possible.  GDB will now terminate.\n\n"'$'\n'
-check "a crash's look-alikes: nothing for GDB" "5-thread-info" "$(cat "$tmp/gdb-in")"
+check "a crash's look-alikes: nothing for GDB" "5-break-list" "$(cat "$tmp/gdb-in")"
 ending "$at_break" '' $'&"Recursive internal problem.\\n"\n'
 check "a crash's look-alikes: no internal error before GDB's line" "" "$(cat "$tmp/gdb-in")"
 
@@ -1580,34 +1580,60 @@ real1='{id="1",target-id="pid 77 tid 1",details="STOPPED",frame={level="0",addr=
 real2='{id="2",target-id="pid 77 tid 5",details="STOPPED",frame={level="0",addr="0x00000000100c0a00",func="loop",args=[{name="arg",value="0x0"}],arch="aarch64"},state="stopped"}'
 run1='{id="1",target-id="Thread 1",state="running"}'
 run2='{id="2",target-id="Thread 5",state="running"}'
+# GDB gets each -thread-info under a token of qnx-mac's own, which holds the editor's: ti <editor's token>.
+ti() { if [[ -z "${1:-}" ]]; then printf '%s70' "$own"; else printf '%s71%s' "$own" "$1"; fi; }
 threads_pump "g:$started2" r:$'3-thread-info\n4-thread-info 2\n-thread-info\n9-thread-info --thread 1 1\n' \
-  "g:$stop0"$'\n(gdb) \n'"3^done,threads=[$real1,$real2],current-thread-id=\"1\""$'\n(gdb) \n'"4^done,threads=[$real2]"$'\n(gdb) \n'"^done,threads=[$real1,$real2],current-thread-id=\"1\""$'\n(gdb) \n'"9^done,threads=[$real1]"$'\n(gdb) \n' \
-  r:$'6-thread-info\n' "g:6^done,threads=[$real1,$real2],current-thread-id=\"1\""$'\n'
+  "g:$stop0"$'\n(gdb) \n'"$(ti 3)^done,threads=[$real1,$real2],current-thread-id=\"1\""$'\n(gdb) \n'"$(ti 4)^done,threads=[$real2]"$'\n(gdb) \n'"$(ti)^done,threads=[$real1,$real2],current-thread-id=\"1\""$'\n(gdb) \n'"$(ti 9)^done,threads=[$real1]"$'\n(gdb) \n' \
+  r:$'6-thread-info\n' "g:$(ti 6)^done,threads=[$real1,$real2],current-thread-id=\"1\""$'\n'
 check "running: every thread, named as GDB's own replies name them" "3^done,threads=[$run1,$run2],current-thread-id=\"1\"" "$(grep '^3\^' "$tmp/out")"
 check "running: one thread" "4^done,threads=[$run2]" "$(grep '^4\^' "$tmp/out")"
 check "running: no token" "^done,threads=[$run1,$run2],current-thread-id=\"1\"" "$(grep '^\^done,threads' "$tmp/out")"
 check "running: one thread, with MI's --thread" "9^done,threads=[$run1]" "$(grep '^9\^' "$tmp/out")"
 check "running: GDB's late replies, after the stop, are dropped: 4 answers here, and GDB's reply to 6" 5 "$(grep -c '^[0-9]*\^done,threads' "$tmp/out" | tr -d ' ')"
 check "running: answered at once, before the stop" "3^ *stopped" "$(grep -oE '^(3\^|\*stopped)' "$tmp/out" | tr '\n' ' ' | sed 's/ $//')"
-check "stopped: GDB answers, as before" "6^done,threads=[${real1//pid 77 tid /Thread },${real2//pid 77 tid /Thread }],current-thread-id=\"1\"" "$(grep '^6\^' "$tmp/out")"
-check "running: every request still reaches GDB" "3-thread-info|4-thread-info 2|-thread-info|9-thread-info --thread 1 1|6-thread-info|" "$(tr '\n' '|' <"$tmp/gdb-in")"
+check "stopped: GDB answers, with the editor's token" "6^done,threads=[${real1//pid 77 tid /Thread },${real2//pid 77 tid /Thread }],current-thread-id=\"1\"" "$(grep '^6\^' "$tmp/out")"
+check "every request reaches GDB, under qnx-mac's token" "$(ti 3)-thread-info|$(ti 4)-thread-info 2|$(ti)-thread-info|$(ti 9)-thread-info --thread 1 1|$(ti 6)-thread-info|" "$(tr '\n' '|' <"$tmp/gdb-in")"
+lacks "the editor never sees qnx-mac's tokens" "$own" "$tmp/out"
 # A request sent with a command that resumes the program: GDB answers neither until the next stop, so
 # the request is answered at the resume's ^running, and GDB's late reply dropped.
 threads_pump "g:$started2" "g:$stop0"$'\n(gdb) \n' r:$'7-exec-continue\n8-thread-info\n' g:$'7^running\n*running,thread-id="all"\n(gdb) \n' \
-  "g:$stop0"$'\n'"8^done,threads=[$real1,$real2],current-thread-id=\"1\""$'\n'
+  "g:$stop0"$'\n'"$(ti 8)^done,threads=[$real1,$real2],current-thread-id=\"1\""$'\n'
 check "a request just after a resume: answered at its ^running" "7^running|8^done,threads=[$run1,$run2],current-thread-id=\"1\"|*running,thread-id=\"all\"" \
   "$(grep -E '^(7|8)\^|^\*running' "$tmp/out" | tail -3 | tr '\n' '|' | sed 's/|$//')"
 check "a request just after a resume: GDB's late reply dropped" "8^done,threads=[$run1,$run2],current-thread-id=\"1\"" "$(grep '^8\^' "$tmp/out")"
 # A request GDB answered before the program resumed is not answered again.
-threads_pump "g:$started2" "g:$stop0"$'\n(gdb) \n' r:$'8-thread-info\n7-exec-continue\n' "g:8^done,threads=[$real1]"$'\n7^running\n*running,thread-id="all"\n'
+threads_pump "g:$started2" "g:$stop0"$'\n(gdb) \n' r:$'8-thread-info\n7-exec-continue\n' "g:$(ti 8)^done,threads=[$real1]"$'\n7^running\n*running,thread-id="all"\n'
 check "a request GDB answered before a resume: once" "8^done,threads=[${real1//pid 77 tid /Thread }]" "$(grep '^8\^' "$tmp/out")"
 # A token the editor uses twice: the first answered here while the program ran, the second by GDB.
 threads_pump "g:$started2" r:$'5-thread-info\n' "g:$stop0"$'\n' r:$'5-thread-info\n' \
-  "g:5^done,threads=[$real1,$real2]"$'\n'"5^done,threads=[$real2]"$'\n'
+  "g:$(ti 5)^done,threads=[$real1,$real2]"$'\n'"$(ti 5)^done,threads=[$real2]"$'\n'
 check "a token used twice: the answer here, then GDB's reply to the second" "5^done,threads=[$run1,$run2],current-thread-id=\"1\"|5^done,threads=[${real2//pid 77 tid /Thread }]" \
   "$(grep '^5\^' "$tmp/out" | tr '\n' '|' | sed 's/|$//')"
+# The editor's token on another command while the program runs, then on -thread-info: that command's
+# error is GDB's to give, and the thread list comes once.
+threads_pump "g:$started2" r:$'5-data-evaluate-expression nosuch\n5-thread-info\n' \
+  "g:$stop0"$'\n5^error,msg="No symbol \\"nosuch\\" in current context."\n'"$(ti 5)^done,threads=[$real1,$real2]"$'\n'
+check "a token reused for another command: its error, and one thread list" \
+  "5^done,threads=[$run1,$run2],current-thread-id=\"1\"|5^error,msg=\"No symbol \\\"nosuch\\\" in current context.\"" \
+  "$(grep '^5\^' "$tmp/out" | tr '\n' '|' | sed 's/|$//')"
+# No token, a thread that doesn't exist, while the program runs: the error GDB gives, once.
+threads_pump "g:$started2" r:$'-thread-info --thread 99\n' "g:$stop0"$'\n'"$(ti)^error,msg=\"Invalid thread id: 99\""$'\n'
+check "running: --thread naming no thread: GDB's error, once" '^error,msg="Invalid thread id: 99"' "$(grep '^\^' "$tmp/out")"
+# No token, an error with the program stopped: passed on, and nothing more at the next resume or stop.
+threads_pump "g:$started2" "g:$stop0"$'\n(gdb) \n' r:$'-thread-info --thread 99\n' "g:$(ti)^error,msg=\"Invalid thread id: 99\""$'\n(gdb) \n' \
+  r:$'7-exec-continue\n' g:$'7^running\n*running,thread-id="all"\n(gdb) \n' "g:$stop0"$'\n(gdb) \n' r:$'-thread-info\n' \
+  "g:$(ti)^done,threads=[$real1,$real2],current-thread-id=\"1\""$'\n(gdb) \n'
+check "stopped, no token: GDB's error, then nothing at the resume, then GDB's reply at the next stop" \
+  "2^running|^error,msg=\"Invalid thread id: 99\"|7^running|^done,threads=[${real1//pid 77 tid /Thread },${real2//pid 77 tid /Thread }],current-thread-id=\"1\"" \
+  "$(grep '^[0-9]*\^' "$tmp/out" | tr '\n' '|' | sed 's/|$//')"
+# Arguments GDB refuses or this side doesn't read (--frame without --thread, two threads): GDB answers.
+threads_pump "g:$started2" r:$'3-thread-info --frame 0\n4-thread-info 1 2\n' "g:$stop0"$'\n' \
+  "g:$(ti 3)^error,msg=\"Cannot specify --frame without --thread\""$'\n'"$(ti 4)^error,msg=\"Invalid MI command\""$'\n'
+check "arguments left to GDB: its replies, after the stop" \
+  "2^running|*stopped|3^error,msg=\"Cannot specify --frame without --thread\"|4^error,msg=\"Invalid MI command\"" \
+  "$(grep -E '^[0-9]*\^|^\*stopped' "$tmp/out" | sed 's/^\*stopped.*/*stopped/' | tr '\n' '|' | sed 's/|$//')"
 # GDB's late reply split across reads is still dropped whole.
-late="3^done,threads=[$real1,$real2],current-thread-id=\"1\""
+late="$(ti 3)^done,threads=[$real1,$real2],current-thread-id=\"1\""
 threads_pump "g:$started2" r:$'3-thread-info\n' "g:$stop0"$'\n'"${late:0:40}" "g:${late:40}"$'\n'
 check "a late reply split across reads: dropped" "3^done,threads=[$run1,$run2],current-thread-id=\"1\"" "$(grep '^3\^' "$tmp/out")"
 # A thread that ended, and one GDB hasn't named yet: the answer waits for its name, a moment.
@@ -1619,7 +1645,7 @@ threads_pump "g:$started2" g:$'=thread-created,id="3",group-id="i1"\n' r:$'12-th
 check "a thread GDB never names is left out, after a second" "12^done,threads=[$run1,$run2],current-thread-id=\"1\"" "$(grep '^12\^' "$tmp/out")"
 # GDB's own reply names a thread too; the program's end forgets its threads.
 threads_pump "g:$started2" g:$'=thread-created,id="3",group-id="i1"\n'"$stop0"$'\n' r:$'6-thread-info\n' \
-  "g:6^done,threads=[$real1,{id=\"3\",target-id=\"pid 77 tid 4\",state=\"stopped\"}]"$'\n' g:$'10^running\n' r:$'11-thread-info\n' \
+  "g:$(ti 6)^done,threads=[$real1,{id=\"3\",target-id=\"pid 77 tid 4\",state=\"stopped\"}]"$'\n' g:$'10^running\n' r:$'11-thread-info\n' \
   g:$'=thread-group-exited,id="i1",exit-code="0"\n' r:$'13-thread-info\n'
 check "a thread named in GDB's own reply" "11^done,threads=[$run1,$run2,{id=\"3\",target-id=\"Thread 4\",state=\"running\"}],current-thread-id=\"1\"" "$(grep '^11\^' "$tmp/out")"
 check "the program's end: no threads" "13^done,threads=[]" "$(grep '^13\^' "$tmp/out")"
@@ -1629,7 +1655,7 @@ check "the program's end: no threads" "13^done,threads=[]" "$(grep '^13\^' "$tmp
 odd_stop='1019^done,reason="signal-received",signal-name="0",signal-meaning="Signal 0",frame={addr="0x0000000078050700",func="TimerTimeout",args=[]},thread-id="1"'
 threads_pump "g:$started2" r:$'1019-exec-interrupt\n' "g:$odd_stop"$'\n(gdb) \n' r:$'1020-stack-info-frame\n' \
   g:$'1020^done,frame={level="0",addr="0x0000000078050700",func="TimerTimeout"}\n(gdb) \n' r:$'1021-thread-info\n' \
-  "g:1021^done,threads=[$real1,$real2],current-thread-id=\"1\""$'\n(gdb) \n'
+  "g:$(ti 1021)^done,threads=[$real1,$real2],current-thread-id=\"1\""$'\n(gdb) \n'
 check "a stop in a command's reply: GDB answers the next -thread-info, with frames" \
   "1021^done,threads=[${real1//pid 77 tid /Thread },${real2//pid 77 tid /Thread }],current-thread-id=\"1\"" "$(grep '^1021\^' "$tmp/out")"
 lacks "a stop in a command's reply: no answer here says running" 'state="running"' "$tmp/out"
