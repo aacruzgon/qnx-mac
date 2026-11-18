@@ -1649,6 +1649,15 @@ threads_pump "g:$started2" g:$'=thread-created,id="3",group-id="i1"\n'"$stop0"$'
   g:$'=thread-group-exited,id="i1",exit-code="0"\n' r:$'13-thread-info\n'
 check "a thread named in GDB's own reply" "11^done,threads=[$run1,$run2,{id=\"3\",target-id=\"Thread 4\",state=\"running\"}],current-thread-id=\"1\"" "$(grep '^11\^' "$tmp/out")"
 check "the program's end: no threads" "13^done,threads=[]" "$(grep '^13\^' "$tmp/out")"
+# A thread GDB lists at a stop with no address has ended (GDB on QNX reports no thread exited while the
+# program runs): it is left out of GDB's reply, and of the answers while the program runs after it;
+# and GDB's current thread, if it was that one, is named by neither.
+ended2='{id="2",target-id="pid 77 tid 5",details="STOPPED",frame={level="0",addr="<unavailable>",func="??",args=[],arch="aarch64"},state="stopped"}'
+threads_pump "g:$started2" "g:${stop0/thread-id=\"1\"/thread-id=\"2\"}"$'\n(gdb) \n' r:$'6-thread-info\n' \
+  "g:$(ti 6)^done,threads=[$real1,$ended2],current-thread-id=\"2\""$'\n(gdb) \n' r:$'7-exec-continue\n' \
+  g:$'7^running\n*running,thread-id="all"\n(gdb) \n' r:$'8-thread-info\n'
+check "an ended thread: left out at the stop, with GDB's current thread that was it" "6^done,threads=[${real1//pid 77 tid /Thread }]" "$(grep '^6\^' "$tmp/out")"
+check "an ended thread: still left out while the program runs, and not the current thread" "8^done,threads=[$run1],current-thread-id=\"1\"" "$(grep '^8\^' "$tmp/out")"
 # A stop that GDB reports in the reply to a command, with no *stopped record (seen on QNX after "Remote
 # exhausted 2 retries" as a pause stopped the program): GDB reads commands again, so it answers the
 # next -thread-info itself, with the frames VS Code's debugger needs to show the stop.

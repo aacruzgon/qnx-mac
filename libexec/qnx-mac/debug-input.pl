@@ -355,12 +355,19 @@ sub replies {
             }
             @unnamed = grep { exists $tid{$_} } @unnamed;
         } elsif ($line =~ /\A\d*\^done,threads=\[/) {
-            # GDB's own reply, with every thread it lists named: the names are GDB's word.
-            while ($line =~ /\{id="(\d+)",target-id="pid \d+ tid (\d+)"/g) {
+            # GDB's own reply, as the editor gets it: without the threads that have ended, which are
+            # gone (GDB never reports them exited), and with every thread it lists named, the names
+            # being GDB's word.
+            my ($kept, @ended) = without_ended_threads($line);
+            for my $id (@ended) {
+                delete $tid{$id};
+                delete $group{$id};
+            }
+            while ($kept =~ /\{id="(\d+)",target-id="pid \d+ tid (\d+)"/g) {
                 $tid{$1} = $2;
                 $group{$1} //= '';
             }
-            @unnamed = grep { $tid{$_} eq '' } @unnamed;
+            @unnamed = grep { exists $tid{$_} && $tid{$_} eq '' } @unnamed;
         }
     };
     # A stop that reaches the editor: the program is no longer being resumed.
@@ -531,7 +538,7 @@ sub replies {
             if ($line =~ /\A\d*\^done,/ && $line =~ /target-id="pid \d+ tid \d+"/) {
                 $line =~ s/target-id="pid \d+ tid (\d+)"/target-id="Thread $1"/g;
             }
-            $line = without_ended_threads($line) if $line =~ /\A\d*\^done,threads=\[/ && index($line, 'addr="<unavailable>"') >= 0;
+            $line = without_ended_threads($line) if $line =~ /\A\d*\^done,threads=\[/;
             if ($line =~ /\A\d*\*stopped,/) {
                 my $was_running = $running;
                 $running = 0;
@@ -608,15 +615,18 @@ sub write_tail {
 }
 
 # A -thread-info reply without the threads that have ended (MI only): GDB still lists a QNX thread that
-# ended without GDB seeing it end, as when QNX gave its id to a new thread ("Thread ... already
-# exists!"), and can't read its registers, so its frame has addr="<unavailable>". VS Code's debugger
-# can't read that address, and ended the session at the stop: "Error while trying to enter break
-# state. Debugging will now stop." The thread is gone on QNX, so the editor isn't told of it.
+# ended, as GDB on QNX reports no thread exited while the program runs (only when it ends), and can't
+# read its registers, so its frame has addr="<unavailable>". VS Code's debugger can't read that
+# address, and ended the session at the stop: "Error while trying to enter break state. Debugging
+# will now stop." The thread is gone on QNX, so the editor isn't told of it, nor given it as the
+# current thread (current-thread-id is left out then, as GDB leaves it out when it has none). In list
+# context, also the GDB ids of the threads left out.
 sub without_ended_threads {
     my ($line) = @_;
+    return $line if index($line, 'addr="<unavailable>"') < 0;
     my ($head, $list) = $line =~ /\A(\d*\^done,threads=\[)(.*)\z/s or return $line;
     # The list's entries, each {...} with its nested frame and arguments, up to the list's ].
-    my (@kept, $entry, $depth, $quoted, $escaped);
+    my (@kept, @ended, $entry, $depth, $quoted, $escaped);
     ($entry, $depth, $quoted, $escaped) = ('', 0, 0, 0);
     my $end;
     for my $i (0 .. length($list) - 1) {
@@ -634,12 +644,20 @@ sub without_ended_threads {
         if ($c eq '"') { $quoted = 1 }
         elsif ($c eq '{') { $depth++ }
         elsif ($c eq '}' && --$depth == 0) {
-            push @kept, $entry unless $entry =~ /\A\{id="\d+",[^{]*?frame=\{level="\d+",addr="<unavailable>"/;
+            if ($entry =~ /\A\{id="(\d+)",[^{]*?frame=\{level="\d+",addr="<unavailable>"/) {
+                push @ended, $1;
+            } else {
+                push @kept, $entry;
+            }
             $entry = '';
         }
     }
     return $line unless defined $end && $depth == 0 && $entry eq '';
-    return $head . join(',', @kept) . substr($list, $end);
+    my $rest = substr($list, $end);
+    my %ended = map { $_ => 1 } @ended;
+    $rest =~ s/,current-thread-id="(\d+)"// if $rest =~ /\A\],current-thread-id="(\d+)"/ && $ended{$1};
+    my $out = $head . join(',', @kept) . $rest;
+    return wantarray ? ($out, @ended) : $out;
 }
 
 # The second step of the recovery, given GDB's -thread-info reply: resumes the program from a thread

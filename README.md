@@ -632,10 +632,11 @@ the pause the extension asked for.
 A breakpoint added while the program runs takes effect without leaving it stopped: the extension
 pauses the program, adds the breakpoint and resumes it, and the next stop is the breakpoint's.
 
-A thread that ended while GDB didn't see it end (QNX gives a new thread the id of one that ended,
-and GDB warns `Thread ... already exists!`) is left out of the threads GDB lists at a stop: GDB
-can't read its registers, and the extension ended the session at that stop with "Error while trying
-to enter break state. Debugging will now stop." In a program that starts and ends threads many times
+A thread that ended while the program ran is left out of the threads GDB lists at a stop, and of the
+threads listed as running after it: GDB on QNX doesn't see a thread end until the program does (and
+warns `Thread ... already exists!` when QNX gives a new thread its id), can't read its registers,
+and the extension ended the session at that stop with "Error while trying to enter break state.
+Debugging will now stop." In a program that starts and ends threads many times
 a second, GDB sometimes misses the interrupt for a pause altogether, a fault of GDB's with `pdebug`
 (in 2 of 5 sessions of a program that started a thread every 50 ms through the extension's adapter,
 never in a program whose threads stay): the extension then waits for a stop that doesn't come, and
