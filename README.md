@@ -648,7 +648,7 @@ never sends one once GDB has stopped the program or read a command: a SIGINT tha
 ends the session crashes it (see [When GDB crashes](#when-gdb-crashes)).
 
 In such a program `pdebug` also falls behind now and then, and GDB says `Remote exhausted 2
-retries.` (about one session in ten through the extension's adapter). GDB may then report the
+retries.` (in 2 of 28 sessions through the extension's adapter). GDB may then report the
 pause's stop only in its reply to the next command it reads, with no stop record; `qnx-mac debug`
 passes it on as the stop record the extension waits for. Or GDB loses the program: the next
 continue ends with `ERROR: Process N has no active threads!`, the program doesn't run again, and the
