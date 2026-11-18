@@ -323,6 +323,15 @@ verdict "install: an unknown option is a usage error with the usage"
 skill_cmd usage install --zip
 [[ $status == 2 ]] && grep -q -- '--zip needs' "$out"
 verdict "install --zip: needs a file"
+skill_cmd usage install --zip --json
+[[ $status == 2 ]] && is_json && [[ "$(json "d['error']")" == *"not an option: --json"* ]] && [[ ! -e "$case/--json" ]]
+verdict "install --zip --json: an option is no file name, a usage error as JSON, and no file named --json"
+skill_cmd usage install --zip=-x
+[[ $status == 2 ]] && grep -q 'give ./-x' "$out" && [[ ! -e "$case/-x" ]]
+verdict "install --zip=-x: refused, and says how to name such a file"
+skill_cmd usage --json install
+[[ $status == 2 ]] && is_json && [[ "$(json "d['error']")" == *"qnx-mac skill install --json"* && "$(json "d['command']")" == install ]]
+verdict "skill --json install: a usage error, as JSON, that says the command comes first"
 skill_cmd usage status --claude
 [[ $status == 2 ]] && grep -q 'skill status reports on every target' "$out"
 verdict "status: takes no targets"
@@ -338,10 +347,27 @@ verdict "skill --help: the command's usage"
 [[ ! -e "$work/usage/home/.claude" && ! -e "$work/usage/home/.agents" ]]
 verdict "usage errors touch nothing"
 
-# A HOME that isn't a directory: no skills folder to link into.
-(env -i PATH=/usr/bin:/bin HOME=relative /bin/bash "$qnx_mac" skill install --json) >"$out" 2>&1
-[[ $? == 1 ]] && is_json && grep -q 'HOME' "$out"
-verdict "install: refuses a HOME that isn't an absolute directory"
+# A HOME that isn't a directory: no skills folder to link into. Each runs in a folder of its own
+# under $work, so that a HOME taken as relative could never write into the checkout.
+mkdir -p "$work/home-cases"
+(cd "$work/home-cases" && env -i PATH=/usr/bin:/bin HOME=relative /bin/bash "$qnx_mac" skill install --json) >"$out" 2>&1
+[[ $? == 1 ]] && is_json && [[ "$(json "d['error']")" == *"relative, which isn't an absolute path"* ]] &&
+  [[ ! -e "$work/home-cases/relative" && ! -e "$root/relative" ]]
+verdict "install: refuses a relative HOME, and writes nothing under it"
+(cd "$work/home-cases" && env -i PATH=/usr/bin:/bin /bin/bash "$qnx_mac" skill install --json) >"$out" 2>&1
+[[ $? == 1 ]] && is_json && [[ "$(json "d['error']")" == "HOME isn't set, so there is no skills folder to link into" ]]
+verdict "install --json: with HOME unset, the helper's own error, as JSON"
+(cd "$work/home-cases" && env -i PATH=/usr/bin:/bin /bin/bash "$qnx_mac" skill status) >"$out" 2>&1
+[[ $? == 1 ]] && grep -qx "qnx-mac: HOME isn't set, so there is no skills folder to link into" "$out"
+verdict "status: with HOME unset, says so"
+echo file >"$work/home-cases/home-file"
+(cd "$work/home-cases" && env -i PATH=/usr/bin:/bin HOME="$work/home-cases/home-file" /bin/bash "$qnx_mac" skill install --json) >"$out" 2>&1
+[[ $? == 1 ]] && is_json && [[ "$(json "d['error']")" == *"home-file, which isn't a directory"* ]] &&
+  [[ "$(cat "$work/home-cases/home-file")" == file ]]
+verdict "install: a HOME that is a file is refused as not a directory"
+(cd "$work/home-cases" && env -i PATH=/usr/bin:/bin HOME="$work/home-cases/nowhere" /bin/bash "$qnx_mac" skill install --json) >"$out" 2>&1
+[[ $? == 1 ]] && [[ "$(json "d['error']")" == *"nowhere, which doesn't exist"* ]] && [[ ! -e "$work/home-cases/nowhere" ]]
+verdict "install: a HOME that doesn't exist is refused, not created"
 
 # ------------------------------------------------------------------------------------------ the end
 

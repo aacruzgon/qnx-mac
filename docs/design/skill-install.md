@@ -111,6 +111,13 @@ existing zip of the skill (every entry in `qnx-mac/`, with `qnx-mac/SKILL.md`) i
 the same bytes is left as it is (`changed` false); any other file needs `--force`. The result's
 `note` says that the zip is a copy that doesn't update itself.
 
+**Errors.** `skill` runs before `config.sh`, whose `QNX_MAC_HOME` needs `HOME`, so that an unset
+`HOME` gets the helper's own error (as JSON with `--json`); a relative `HOME`, one that doesn't
+exist and one that is a file each get theirs. An option before the command (`skill --json install`)
+is a usage error, as it is for `vm`, `core` and `vm forward`, which says where it goes, as JSON when
+`--json` was given. A path the helper can't look at is `unknown`, with that target's `ok` false and
+exit status 1.
+
 **Results.** Each target is done whatever happened to the others. `--json` prints one object: `ok`,
 `command`, `skill`, and `targets`, each with `target` (`claude`, `agents` or `zip`), `path`, `ok`,
 `state`, `changed`, `error` and `note`; a link's `link_target` and `previous`; the zip's `replaced`,

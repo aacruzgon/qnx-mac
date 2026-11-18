@@ -66,7 +66,16 @@ if ($command eq '-h' || $command eq '--help' || $command eq 'help' || $command e
     print $USAGE;
     exit($command eq '' ? 2 : 0);
 }
-$json = 1 if grep { $_ eq '--json' } @ARGV;
+$json = 1 if grep { $_ eq '--json' } @ARGV, $command;
+# The command comes first, as in qnx-mac's other commands with subcommands (vm, core, vm forward):
+# an option before it is a usage error that says where it goes.
+if ($command =~ /\A-/) {
+    my ($named) = grep { /\A(?:install|uninstall|status)\z/ } @ARGV;
+    my $option = $command;
+    $command = $named // '';
+    usage_error("the command comes before its options: qnx-mac skill " . ($named // 'install|uninstall|status')
+        . " $option");
+}
 usage_error("unknown skill command: $command") unless $command =~ /\A(?:install|uninstall|status)\z/;
 
 while (@ARGV) {
@@ -78,6 +87,9 @@ while (@ARGV) {
     elsif ($a eq '--zip' || $a =~ /\A--zip=/) {
         my $v = $a eq '--zip' ? shift @ARGV : substr($a, 6);
         usage_error('--zip needs the file to write, such as ~/Downloads/qnx-mac.zip') unless defined $v && length $v;
+        # An option where the file should be (--zip --json) would otherwise become a file named --json.
+        usage_error("--zip needs the file to write, not an option: $v (for a file whose name starts with -, give ./$v)")
+            if $v =~ /\A-/;
         usage_error('--zip takes one file') if defined $zip;
         $zip = $v;
     }
@@ -96,7 +108,10 @@ my $skill = abs_path("$root/skills/qnx-mac");
 fail("this qnx-mac has no skill at $root/skills/qnx-mac/SKILL.md") unless defined $skill && -f "$skill/SKILL.md";
 
 my $home = $ENV{HOME} // '';
-fail('HOME isn\'t set to an absolute path, so there is no skills folder to link into') unless $home =~ m{\A/} && -d $home;
+fail('HOME isn\'t set, so there is no skills folder to link into') unless length $home;
+fail("HOME is $home, which isn't an absolute path, so there is no skills folder to link into") unless $home =~ m{\A/};
+fail("HOME is $home, which " . (-e $home ? "isn't a directory" : "doesn't exist") . ', so there is no skills folder to link into')
+    unless -d $home;
 $home =~ s{(?<=.)/+\z}{};
 
 my %LINKS = (

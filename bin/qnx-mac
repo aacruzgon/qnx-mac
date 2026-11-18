@@ -5,9 +5,6 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
-# shellcheck source=libexec/qnx-mac/config.sh
-source "$root/libexec/qnx-mac/config.sh"
-
 usage() {
   cat <<'EOF'
 qnx-mac: QNX 8.0 development on Apple Silicon
@@ -393,6 +390,33 @@ QNX_MAC_CORE_MAX_MB (their megabytes in all, default 1024), QNX_MAC_CORE_CONSOLE
 core a one-shot run carries back, in gzipped megabytes, default 16).
 EOF
 }
+
+# ---------------------------------------------------------------------------------------------- skill
+
+# qnx-mac skill: links skills/qnx-mac into the user's skills folders for Claude Code and Codex, or
+# zips it for Claude Desktop; the Perl helper does the work (docs/design/skill-install.md).
+skill_command() {
+  if [[ $# -eq 0 ]]; then
+    usage | sed -n '/^  qnx-mac skill install/,/^  qnx-mac container/p' | sed '$d' >&2
+    exit 2
+  fi
+  if [[ "$1" == -h || "$1" == --help ]]; then
+    usage | sed -n '/^  qnx-mac skill install/,/^  qnx-mac container/p' | sed '$d'
+    return 0
+  fi
+  exec perl "$root/libexec/qnx-mac/skill-install.pl" "$root" "$@"
+}
+
+# qnx-mac skill reads none of config.sh's settings, so it runs before config.sh, which needs HOME for
+# QNX_MAC_HOME: without HOME, the helper says so in its own words (as JSON with --json).
+if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == skill ]]; then
+  shift
+  skill_command "$@"
+  exit 0
+fi
+
+# shellcheck source=libexec/qnx-mac/config.sh
+source "$root/libexec/qnx-mac/config.sh"
 
 die() {
   printf 'qnx-mac: %s\n' "$*" >&2
@@ -4499,22 +4523,6 @@ new_command() {
   QNX_MAC_SYSROOT="$QNX_MAC_SYSROOT" exec perl "$root/libexec/qnx-mac/new-project.pl" "$root" "$@"
 }
 
-# ---------------------------------------------------------------------------------------------- skill
-
-# qnx-mac skill: links skills/qnx-mac into the user's skills folders for Claude Code and Codex, or
-# zips it for Claude Desktop; the Perl helper does the work (docs/design/skill-install.md).
-skill_command() {
-  if [[ $# -eq 0 ]]; then
-    usage | sed -n '/^  qnx-mac skill install/,/^  qnx-mac container/p' | sed '$d' >&2
-    exit 2
-  fi
-  if [[ "$1" == -h || "$1" == --help ]]; then
-    usage | sed -n '/^  qnx-mac skill install/,/^  qnx-mac container/p' | sed '$d'
-    return 0
-  fi
-  exec perl "$root/libexec/qnx-mac/skill-install.pl" "$root" "$@"
-}
-
 # ------------------------------------------------------------------------------------------- commands
 
 # Sourced by a test that calls the internal functions directly: don't run a command.
@@ -4535,7 +4543,6 @@ case "${1:-help}" in
   editor) shift; editor "$@" ;;
   mcp) shift; mcp_command "$@" ;;
   new) shift; new_command "$@" ;;
-  skill) shift; skill_command "$@" ;;
   container)
     shift
     [[ $# -gt 0 ]] || die "usage: qnx-mac container <command> [args...]"

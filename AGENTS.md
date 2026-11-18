@@ -317,8 +317,9 @@ bug gets a case in the matching test script. Check that the case fails without t
 - `qnx-mac skill install` links the user's skills folders (`~/.claude/skills/qnx-mac`,
   `~/.agents/skills/qnx-mac`) to this checkout's `skills/qnx-mac`: it makes a link only where nothing
   is, replaces a link that leads elsewhere only with `--force`, and never removes or replaces a
-  directory or file; `uninstall` removes only a link that leads to this checkout's skill. Its tests
-  run with a scratch `HOME`, never the person's.
+  directory or file; `uninstall` removes only a link that leads to this checkout's skill. `skill`
+  runs before `config.sh`, so that it reports a missing `HOME` itself. Its tests run with a scratch
+  `HOME`, never the person's.
 - `qnx-mac editor` takes the compile flags from `qnx-clang --print-compile-flags`, so a flag added to
   the driver reaches editors without other changes; users run `qnx-mac editor --force` again to
   pick it up. Keep that mode printing every flag the driver compiles with.
