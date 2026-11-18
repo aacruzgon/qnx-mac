@@ -40,9 +40,9 @@ already removed that breakpoint, two threads trapped at once and QNX reported th
 send `continue`. With `--interpreter mi2` qnx-mac resumes the program itself. Everything the session started on QNX and in the
 container goes away when it ends, and the VM stays up; don't run `qnx-mac vm stop` during a session.
 A session debugs a copy of the program made as it started (the copy that runs on QNX), so after a
-rebuild, end the session and start a new one. Every session copies the program, `--file` files, a
-core on the Mac (with `--attach` and `--core` too) and the source files the program names into its
-own directory under `QNX_MAC_HOME`, for as long as it lasts: free clones when they are on the same APFS volume as `QNX_MAC_HOME`, full copies
+rebuild, end the session and start a new one. Every session copies the program, `--file` files and a
+core on the Mac (with `--attach` and `--core` too) into its own directory under `QNX_MAC_HOME`, for
+as long as it lasts: free clones when they are on the same APFS volume as `QNX_MAC_HOME`, full copies
 from another disk. A source file that can't be read is left out with a warning.
 
 ## Crashes: core files

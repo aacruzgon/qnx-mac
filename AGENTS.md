@@ -214,17 +214,16 @@ bug gets a case in the matching test script. Check that the case fails without t
   nothing behind however it ends: the program and `pdebug` on QNX, the container and its ssh, while the VM stays up. Under `--interpreter`, standard output belongs to the protocol: no progress on it.
   `pdebug` gives the first client root on QNX, so its port is never opened on the Mac: GDB reaches it
   with `target qnx | ssh -W` from its own container, with a copy of the VM's key mounted read-only.
-  No file, nor a project's directory, is bind-mounted by itself, in `debug` or `setup`: after a
-  rebuild, an editor's save or `vm start` (a new `known_hosts`) has replaced a file or directory, a
-  container runtime (OrbStack) can give the next container the file as it was: the removed one,
-  shown as deleted inside (`ls`: `-?????????`; ssh: "No ED25519 host key is known"), or none, and
-  docker refuses the mount ("bind source path does not exist"). Mount a copy in a directory new to
-  the runtime (`debug_mount_copy` and `debug_mirror_sources`, the session's directory, removed with
-  it), or a directory that is never replaced itself: qnx-mac's `container/`, the target files, the
-  Rust toolchain's, one-shot `run`'s `$QNX_MAC_HOME/vm` (its `payload` inside is made anew for each
-  run) and `qnx-mac container`'s `$PWD`. What was replaced inside a mounted directory was always
-  seen as it is now: 0 of 12 one-shot runs with a rebuilt program, 0 of 7 containers, after pauses of
-  up to four minutes.
+  No file is bind-mounted by itself, in `debug` or `setup`: after a rebuild, an editor's save or `vm
+  start` (a new `known_hosts`) has replaced a file, a container runtime (OrbStack) can give the next
+  container the file as it was: the removed one, shown as deleted inside (`ls`: `-?????????`; ssh:
+  "No ED25519 host key is known"), or none, and docker refuses the mount ("bind source path does
+  not exist"). Mount a copy in a directory new to the runtime (`debug_mount_copy`, the session's
+  directory, removed with it), or a directory that is never replaced itself: qnx-mac's `container/`,
+  the target files, the Rust toolchain's, one-shot `run`'s `$QNX_MAC_HOME/vm` (its `payload` inside
+  is made anew for each run) and `qnx-mac container`'s `$PWD`. What was replaced inside a mounted
+  directory was always seen as it is now: 0 of 12 one-shot runs with a rebuilt program, 0 of 7
+  containers, after pauses of up to four minutes.
 - The MCP server's tool names, parameters and output fields are an interface, like `--json`: add
   rather than rename or remove, and update [docs/mcp.md](docs/mcp.md) in the same change. The server
   reads `bin/qnx-mac`'s `--json` output, so a change to that output updates the golden files in
