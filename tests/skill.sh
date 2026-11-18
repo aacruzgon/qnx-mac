@@ -97,7 +97,7 @@ yaml_check() {
   if python3 -c 'import yaml' 2>/dev/null; then
     python3 -c 'import sys, yaml; d = yaml.safe_load(open(sys.argv[1])); sys.exit(0 if isinstance(d, dict) and d.get("name") == "qnx-mac" and d.get("description") == sys.argv[2] else 1)' "$1" "$2"
   elif command -v ruby >/dev/null; then
-    ruby -ryaml -e 'd = YAML.safe_load(File.read(ARGV[0])); exit(d.is_a?(Hash) && d["name"] == "qnx-mac" && d["description"] == ARGV[1] ? 0 : 1)' "$1" "$2"
+    ruby -ryaml -e 'd = YAML.safe_load(File.read(ARGV[0], encoding: "UTF-8")); exit(d.is_a?(Hash) && d["name"] == "qnx-mac" && d["description"] == ARGV[1].dup.force_encoding("UTF-8") ? 0 : 1)' "$1" "$2"
   else
     perl -ne 'next if /^  /; exit 1 unless /^[a-z-]+: (.*)$/ && $1 !~ /: | #|^[-?:,\[\]{}#&*!|>\x27"%@`]/' "$1" &&
       grep -qxF "description: $2" "$1"
