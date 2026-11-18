@@ -44,9 +44,10 @@ rebuild, end the session and start a new one. Every session copies the program, 
 core on the Mac (with `--attach` and `--core` too) into its own directory under `QNX_MAC_HOME`, for
 as long as it lasts: free clones when they are on the same APFS volume as `QNX_MAC_HOME`, full copies
 from another disk. A source file that can't be read is left out with a warning. Run `qnx-mac debug`
-from the project's directory: GDB's container mounts it whole, read-only, for the sources (a path
-such as `../common/util.h` included), rather than each source's own directory, which a rebuild can
-replace. If the first session after a rebuild that removed the program's directory says
+from the project's directory: GDB's container mounts, read-only, the deepest folder of it that holds
+the sources and the program's directory's parent (a path such as `../common/util.h` included; never
+above the current directory or the program's, never the home directory, `$TMPDIR` or
+`/Users/Shared`), rather than each source's own directory, which a rebuild can replace. If the first session after a rebuild that removed the program's directory says
 `<program>: No such file or directory`, start another one.
 
 ## Crashes: core files

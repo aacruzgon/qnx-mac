@@ -911,10 +911,13 @@ touch "$fh/top.c" "$fh/work/app/main.c" "$fh/work/app/src/a.c" "$fh/work/app/lib
   "$fh/Documents/d.c" "$tmp/cwd/src/c.c" "$tmp/sysroot/usr/include/c.h"
 check "a source in the program's directory: that directory is mounted, and only once" "$fh/work/app" "$(plan "$fh/work/app/src/a.c" "$fh/work/app/src/a.c")"
 check "a directory inside another adds nothing" "$fh/work/app" "$(plan "$fh/work/app/src/a.c" "$fh/work/app/main.c")"
-check "a source in the current directory: that directory is mounted" "$tmp/cwd" "$(plan "$tmp/cwd/src/c.c")"
-check "sources in both: both" "$(printf '%s\n' "$tmp/cwd" "$fh/work/app")" "$(plan "$tmp/cwd/src/c.c" "$fh/work/app/lib/deep/b.c")"
-# The outer of the two, when one holds the other: a rebuild that removes the program's directory then
-# replaces a directory inside the mount, not the mount itself.
+# The deepest directory that holds a root's sources, never above the root, and for the program's
+# directory's root (when it is the root, the program's directory is what is mounted).
+check "a source in the current directory: the deepest directory that holds its sources" "$tmp/cwd/src" "$(plan "$tmp/cwd/src/c.c")"
+check "sources in both: one for each" "$(printf '%s\n' "$tmp/cwd/src" "$fh/work/app")" "$(plan "$tmp/cwd/src/c.c" "$fh/work/app/lib/deep/b.c")"
+# The program's directory's parent too, when the program's directory is inside the current one: a
+# rebuild that removes the program's directory then replaces a directory inside the mount, not the
+# mount itself.
 mkdir -p "$fh/work/app/build"
 touch "$fh/work/app/build/gen.c"
 check "the program's directory inside the current directory: the current directory" "$fh/work/app" \
@@ -962,6 +965,51 @@ check "a path with .. after a symbolic link, that names another file in its text
 check "a missing path with .. is skipped" "" "$(plan "$fh/work/app/src/../nothing/a.c" "$fh/work/app/nothing/../src/a.c")"
 check "the home directory as the current directory mounts no directory" "$fh/Documents/d.c" \
   "$(printf '%s\n' "$fh/Documents/d.c" | perl "$sources" "$fh" "$fh" "$fh")"
+# A wide current directory, as ~/Documents is, with other projects in it: only the project is mounted,
+# the deepest directory that holds the sources and the program's directory's parent.
+mkdir -p "$fh/Documents/proj/src" "$fh/Documents/proj/build/gen" "$fh/Documents/other-project"
+touch "$fh/Documents/proj/src/a.c" "$fh/Documents/proj/build/gen/g.c" "$fh/Documents/other-project/secret.c"
+check "a wide current directory: only the project" "$fh/Documents/proj" \
+  "$(printf '%s\n' "$fh/Documents/proj/src/a.c" | perl "$sources" "$fh" "$fh/Documents/proj/build" "$fh/Documents")"
+check "a wide current directory, sources in the build directory too: only the project" "$fh/Documents/proj" \
+  "$(printf '%s\n' "$fh/Documents/proj/src/a.c" "$fh/Documents/proj/build/gen/g.c" |
+    perl "$sources" "$fh" "$fh/Documents/proj/build" "$fh/Documents")"
+# The program at the project's top, run from the folder above: that folder is the program's
+# directory's parent, unless the program's directory holds .git (README says so).
+mkdir -p "$fh/Documents/top/src"
+touch "$fh/Documents/top/src/a.c"
+check "the program at the project's top, run from above: the folder above" "$fh/Documents" \
+  "$(printf '%s\n' "$fh/Documents/top/src/a.c" | perl "$sources" "$fh" "$fh/Documents/top" "$fh/Documents")"
+mkdir "$fh/Documents/top/.git"
+check "the program at the top of a git checkout, run from above: only its sources" "$fh/Documents/top/src" \
+  "$(printf '%s\n' "$fh/Documents/top/src/a.c" | perl "$sources" "$fh" "$fh/Documents/top" "$fh/Documents")"
+# Sources only in the build directory, the program in a directory of it: the build directory, which
+# rm -rf build replaces (README says so).
+mkdir -p "$fh/Documents/proj/build/bin"
+check "generated sources only: the build directory, above the program's" "$fh/Documents/proj/build" \
+  "$(printf '%s\n' "$fh/Documents/proj/build/gen/g.c" | perl "$sources" "$fh" "$fh/Documents/proj/build/bin" "$fh/Documents/proj")"
+# $TMPDIR itself holds every program's temporary files, and /Users/Shared every user's: never a root,
+# by the variable or by their pattern. With a home directory elsewhere, as it is on a Mac: the test's
+# is in $TMPDIR, an ancestor of a home directory isn't a root anyway.
+tmpdir="$(dirname "$tmp")"
+mkdir -p "$tmp/t/src"
+touch "$tmp/t/src/t.c"
+check "\$TMPDIR isn't a root" "$tmp/t/src/t.c" \
+  "$(printf '%s\n' "$tmp/t/src/t.c" | TMPDIR="$tmpdir/" perl "$sources" /Users/nobody-fake "$tmpdir" "$tmpdir")"
+check "\$TMPDIR isn't a root, by its pattern" "$tmp/t/src/t.c" \
+  "$(printf '%s\n' "$tmp/t/src/t.c" | env -u TMPDIR perl "$sources" /Users/nobody-fake "$tmpdir" "$tmpdir")"
+check "\$TMPDIR isn't a root, named without /private" "${tmp#/private}/t/src/t.c" \
+  "$(printf '%s\n' "${tmp#/private}/t/src/t.c" | env -u TMPDIR perl "$sources" /Users/nobody-fake "${tmpdir#/private}" "${tmpdir#/private}")"
+check "but a directory in it is" "$tmp/t" \
+  "$(printf '%s\n' "$tmp/t/src/t.c" | TMPDIR="$tmpdir/" perl "$sources" /Users/nobody-fake "$tmp/t" "$tmp/t")"
+if [[ -f /Users/Shared/.localized ]]; then
+  check "/Users/Shared isn't a root" /Users/Shared/.localized \
+    "$(printf '%s\n' /Users/Shared/.localized | perl "$sources" "$fh" /Users/Shared /Users/Shared)"
+  check "/Users isn't a root, even when the home directory is elsewhere" /Users/Shared/.localized \
+    "$(printf '%s\n' /Users/Shared/.localized | perl "$sources" "$fh" /Users/Shared /Users)"
+else
+  echo "skipped: /Users/Shared as a root (no /Users/Shared/.localized)"
+fi
 check "a missing source is skipped" "" "$(plan "$fh/missing.c" "/builds/workspace/x.c")"
 check "the target files aren't mounted again" "" "$(plan "$tmp/sysroot/usr/include/c.h")"
 check "system directories are left alone" "" "$(plan /usr/include/stdio.h /bin/ls)"

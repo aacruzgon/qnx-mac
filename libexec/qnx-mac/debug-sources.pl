@@ -1,14 +1,18 @@
 #!/usr/bin/perl
 # Decides what to mount read-only in the GDB container so that a program's sources are found at the
 # same absolute paths as on the Mac. Reads source file paths, one per line, on standard input (what
-# llvm-dwarfdump --show-sources prints) and prints the absolute paths to mount, one per line.
+# llvm-dwarfdump --show-sources prints) and prints the absolute paths to mount, one per line: a
+# directory is mounted as it is, a file as a copy (bin/qnx-mac's debug_mount_copy).
 #
 # The paths come from the program's debug information, which whoever built the program controls, so
 # they decide nothing on their own:
-#   - a source inside the program's directory or the current directory (the project) has the
-#     project's directory mounted whole, the outer of the two if one holds the other, rather than the
-#     source's own directory (see below), as long as that isn't the home directory, an ancestor of it,
-#     a volume (/Volumes/<name>) or a system directory;
+#   - the roots are the program's directory and the current directory, unless one is the home
+#     directory, a directory above it, a whole disk (/Volumes/<name>), /Users, /Users/Shared, the
+#     temporary directory itself ($TMPDIR, /tmp) or a system directory;
+#   - for the sources inside a root, the deepest directory that holds all of them and the program's
+#     directory's parent (when that is inside the root, and the program's directory doesn't hold
+#     .git) is mounted whole, never anything above the root (see below for why not each source's own
+#     directory);
 #   - any other source is mounted as that one file;
 #   - a path with . or .. in it counts as the path it resolves to in its text, and only when that is
 #     the same file on the Mac (a symbolic link on the way can lead elsewhere);
@@ -28,21 +32,29 @@ my ($home, $program_dir, $cwd, @skip) = @ARGV;
 s{/+\z}{} for $home, $program_dir, $cwd;
 my $max_files = 256;
 
+sub dirname { return File::Basename::dirname($_[0]) }
+
+my @tmpdirs = grep { $_ ne '' } map { (my $t = $_) =~ s{/+\z}{}; $t } grep { defined } $ENV{TMPDIR};
+
 # Directories the container's own files live in: a mount of a Mac directory with the same path would
 # hide them. /tmp and /var/folders are only containers for per-user directories below them.
 my @system = qw(/bin /boot /dev /etc /home /lib /lib32 /lib64 /proc /root /run /sbin /sys /usr);
 
 sub under {
     my ($path, $dir) = @_;
-    return $path eq $dir || index($path, "$dir/") == 0;
+    return $path eq $dir || index($path, $dir eq '/' ? '/' : "$dir/") == 0;
 }
 
 # May this exact path be a mount point?
 sub may_mount {
     my ($path) = @_;
     return 0 if $path eq '/' || $path eq '/tmp' || $path eq '/private' || $path eq '/private/tmp'
-        || $path eq '/var' || $path eq '/private/var' || $path eq '/var/folders'
-        || $path eq '/opt' || $path eq '/opt/qnx-mac' || $path eq '/opt/qnx-mac-debug';
+        || $path eq '/var' || $path eq '/private/var' || $path eq '/opt' || $path eq '/opt/qnx-mac'
+        || $path eq '/opt/qnx-mac-debug' || $path eq '/Users' || $path eq '/Users/Shared';
+    # /var/folders, and the per-user directories in it down to $TMPDIR itself (/var/folders/<x>/<y>/T):
+    # every program's temporary files.
+    return 0 if $path =~ m{\A(?:/private)?/var/folders(?:/[^/]+){0,3}\z};
+    return 0 if grep { $path eq $_ } @tmpdirs;
     return 0 if grep { under($path, $_) } @system;
     return 0 if under($path, '/var') && !under($path, '/var/folders');
     return 0 if under($path, '/opt/qnx-mac') || under($path, '/opt/qnx-mac-debug');
@@ -59,7 +71,7 @@ sub home_private {
     return index($path, "$home/.") == 0 || under(lc $path, lc "$home/Library");
 }
 
-# The directories that may be mounted whole, for the sources inside them: the project.
+# The directories whose sources may be mounted together: the project.
 my @roots = grep { $_ ne '' && may_mount($_) && !home_private("$_/x") } $program_dir, $cwd;
 sub in_project {
     my ($path) = @_;
@@ -70,7 +82,7 @@ sub in_project {
 sub private {
     my ($path) = @_;
     return 1 if home_private($path);
-    my $dir = File::Basename::dirname($path);
+    my $dir = dirname($path);
     my ($root) = sort { length($b) <=> length($a) } in_project($dir);
     my $below = defined $root ? substr($dir, length $root) : $dir;
     return $below =~ m{/\.} ? 1 : 0;
@@ -94,7 +106,19 @@ sub resolved {
     return @given && @found && $given[0] == $found[0] && $given[1] == $found[1] ? $plain : '';
 }
 
-my (%dirs, %files);
+# The deepest directory that holds all of these.
+sub common {
+    my @split = map { [ grep { $_ ne '' } split m{/} ] } @_;
+    my @common = @{ shift @split };
+    for my $parts (@split) {
+        my $n = 0;
+        $n++ while $n < @common && $n < @$parts && $common[$n] eq $parts->[$n];
+        $#common = $n - 1;
+    }
+    return '/' . join('/', @common);
+}
+
+my (%in_root, %files);
 while (my $path = <STDIN>) {
     chomp $path;
     next unless $path =~ m{^/} && -f $path;
@@ -102,34 +126,46 @@ while (my $path = <STDIN>) {
     next unless $path ne '' && -f $path;
     next if grep { under($path, $_) } @skip;
     next if private($path);
-    my $dir = File::Basename::dirname($path);
+    my $dir = dirname($path);
     if (in_project($dir) && may_mount($dir)) {
-        $dirs{$dir} = 1;
+        $in_root{$path} = 1;
     } elsif (may_mount($path)) {
         $files{$path} = 1;
     }
 }
 
-# A source directory in the project is mounted as the project's directory that holds it, the
-# outermost (the current directory, if the program's directory is inside it), never the source
-# directory itself: a rebuild can remove a directory and make it again (rm -rf and a build, for one
-# with the program in it), and OrbStack then gave a container that mounted that directory the
-# removed one, without the program mounted inside it. What a rebuild replaces inside a mounted
-# directory was always seen as it is now.
+# For each root with sources in it, the deepest directory that holds them and the program's
+# directory's parent, never above the root. Not each source's own directory: a rebuild can remove a
+# directory and make it again (rm -rf and a build, for one with the program in it), and OrbStack then
+# gave a container that mounted that directory the removed one, without the program mounted inside
+# it. What a rebuild replaces inside a mounted directory was always seen as it is now.
+# The program's directory's parent keeps the program's directory out of the mounts when it is inside
+# the root; when it is the root, it is the root that is mounted. Not when the program's directory
+# holds .git: the top of a checkout, which a rebuild doesn't remove (cd ~/Documents && qnx-mac debug
+# proj/prog would mount ~/Documents).
 my %tops;
-for my $dir (keys %dirs) {
-    my ($top) = sort { length($a) <=> length($b) } in_project($dir);
-    $tops{$top} = 1;
+for my $root (@roots) {
+    my @dirs = map { dirname($_) } grep { under($_, $root) } keys %in_root;
+    next unless @dirs;
+    push @dirs, dirname($program_dir) if under($program_dir, $root) && !-e "$program_dir/.git";
+    my $top = common(@dirs);
+    $top = $root unless under($top, $root);
+    $tops{$top} = 1 if may_mount($top) && !home_private("$top/x");
 }
 my @kept;
-for my $dir (sort keys %tops) {
+for my $dir (sort { length($a) <=> length($b) || $a cmp $b } keys %tops) {
     push @kept, $dir unless grep { under($dir, $_) } @kept;
 }
-my @mounts = @kept;
-my @single = grep { my $file = $_; !grep { under($file, $_) } @kept } sort keys %files;
+
+# A source inside a mounted directory needs nothing more. The others are mounted one at a time: those
+# outside the project, and those whose root had nothing mounted.
+sub seen {
+    my ($file) = @_;
+    return grep { under($file, $_) } @kept;
+}
+my @single = grep { !seen($_) && may_mount($_) } sort(keys %in_root, keys %files);
 if (@single > $max_files) {
     print STDERR "qnx-mac: warning: the program has more than $max_files source files outside its directory and the current directory; only the first $max_files are mounted. Run qnx-mac debug from the project's directory to mount its sources whole.\n";
     $#single = $max_files - 1;
 }
-push @mounts, @single;
-print "$_\n" for @mounts;
+print "$_\n" for (sort @kept), @single;

@@ -408,9 +408,14 @@ symbols: `info sharedlibrary` shows `Yes`. A library installed with `--file` res
 The source paths come from the program's debug information, which whoever built the program
 chooses, so qnx-mac doesn't trust them to say what to mount:
 
-- a source inside the program's directory or the current directory (the project) has that directory
-  mounted whole, the current directory if the program's directory is inside it, unless it is your
-  home directory, a folder above it or a whole disk (`/Volumes/<name>`);
+- the program's directory and the current directory are the project's roots, unless one is your
+  home directory, a folder above it, a whole disk (`/Volumes/<name>`), `/Users`, `/Users/Shared` or
+  the temporary folder itself (`$TMPDIR`, `/tmp`);
+- for the sources inside a root, the deepest folder that holds all of them, and the program's
+  directory's parent when that is inside the root, is mounted whole, never anything above the root:
+  `cd ~/Documents && qnx-mac debug proj/build/prog` mounts `~/Documents/proj`, not `~/Documents`.
+  The parent is left out when the program's directory holds `.git`, the top of a checkout, which a
+  rebuild doesn't remove;
 - any other source file is mounted alone, as that one file, up to 256 of them;
 - a source named with `..` in its path (a header included as `../common/util.h`, or `../src/main.c` in
   an out-of-tree build) counts as the path it leads to, if that is the same file on the Mac: a
@@ -421,13 +426,15 @@ chooses, so qnx-mac doesn't trust them to say what to mount:
   worktree in `.claude/worktrees` is, if that isn't one of your home directory's own.
 
 So run `qnx-mac debug` from the project's directory, or keep the program in it, to have the
-project's sources mounted whole. A source that GDB can't show is one of the excluded ones: move it
-out of the dot-folder, or copy it into the project, and build again. For VS Code the current
+project's sources mounted together. A source that GDB can't show is one of the excluded ones: move
+it out of the dot-folder, or copy it into the project, and build again. For VS Code the current
 directory is qnx-mac's `bin`, so sources outside the program's directory are mounted file by file.
 GDB's container sees the whole of the mounted project directory, read-only, dot-folders such as
-`.git` included, as it always did when a source was at the project's top.
+`.git` included, as it always did when a source was at the project's top. If the program sits at
+the top of a project that isn't a git checkout, its directory's parent is mounted when you run from
+there: `cd ~/Documents && qnx-mac debug proj/prog` mounts `~/Documents`, so run it from `proj`.
 
-The project's directory is mounted, not each source's own: a rebuild that removes a directory and
+The project's folder is mounted, not each source's own: a rebuild that removes a directory and
 makes it again (`rm -rf build`, with the program and sources it generated in it) replaces the
 mounted directory itself, and OrbStack then sometimes gave the next container the removed one,
 so that GDB said `<program>: No such file or directory`. What is replaced inside a mounted
@@ -436,8 +443,9 @@ directory was always seen as it is now. Measured after a 3-minute pause between 
 3 of 3 times with the program's own directory mounted, and passed 8 of 8 with the folder above it
 mounted (and 3 of 3 more as a second session). When the program and its sources are in the very
 directory a rebuild replaces, and you run `qnx-mac debug` from there or from outside the project,
-that directory is still the one mounted: if the first session after such a rebuild says the program
-is missing, start another, which saw the new directory every time it was measured.
+that directory is still the one mounted, and so is `build/` when the only sources are ones the build
+generated in it: if the first session after such a rebuild says the program is missing, start
+another, which saw the new directory every time it was measured.
 
 No file is mounted by itself: the program, `--file` files, a core file on the Mac and each source
 file mounted alone are copies the session makes in its own directory, mounted at the files' paths,
