@@ -56,6 +56,17 @@
 # debugger keeps one entry per group and showed "An item with the same key has already been added.
 # Key: i1" in red at every start. The repeat, for a group already started with that process and not
 # exited since, is dropped; an attach or a core reports it once.
+#
+# The threads of a running program (MI only): GDB reads nothing while the program runs, so an editor's
+# -thread-info waits for the next stop. VS Code's debugger learns the program's threads only from that
+# reply: it listed none while the program ran, and so never sent the pause that its Pause button asks
+# for. While the editor has been told that the program runs (^running or *running, and no *stopped
+# since), the request is answered here, with the threads that GDB reported (=thread-created, then
+# "[New pid P tid T]"; =thread-exited; GDB's own -thread-info replies), each "Thread T" (see below) with
+# state="running" and no frame, as GDB answers for a running thread where it can. GDB's own reply to
+# it, which comes after the next stop, is dropped. A request that GDB answers itself, with the program
+# stopped, passes as before; one that GDB hasn't answered when the program resumes, as when the editor
+# sends it just after a command that resumes the program, is answered at the resume's ^running.
 # Every other line passes unchanged.
 #
 # Arguments (DAP only): GDB's DAP launch request sets the program's arguments from its "args", and to
@@ -83,6 +94,10 @@ my $own = '4242424242';
 # closed.
 use constant INTERRUPT_GRACE => 5;
 use constant FATAL_GRACE => 3;
+# Seconds an answer to -thread-info, while the program runs, waits for GDB to name a thread it has
+# just reported created ("[New pid P tid T]" comes just after =thread-created); a thread still unnamed
+# then is left out of the answer, rather than given a QNX thread id that may not be its own.
+use constant NAME_GRACE => 1;
 # The commands that the recovery below repeats: a step goes on from where it was.
 my $step_command = qr/-exec-(?:next|step|next-instruction|step-instruction|finish|until)\b/;
 
@@ -95,6 +110,9 @@ pipe(my $inject_read, my $inject_write) or die "qnx-mac: pipe: $!\n";
 pipe(my $resumed_read, my $resumed_write) or die "qnx-mac: pipe: $!\n";
 # A byte for each request to end the session (MI), which the reply side signals GDB for if it must.
 pipe(my $exit_read, my $exit_write) or die "qnx-mac: pipe: $!\n";
+# Each -thread-info request (MI), with its token and the thread it names, written before GDB gets the
+# request, so that the reply side knows of it by the time GDB answers, and can answer it if GDB can't.
+pipe(my $info_read, my $info_write) or die "qnx-mac: pipe: $!\n";
 if (defined $gdb_output) {
     my $pid = fork() // die "qnx-mac: fork: $!\n";
     if ($pid == 0) {
@@ -105,8 +123,10 @@ if (defined $gdb_output) {
         close($inject_read);
         close($resumed_write);
         close($exit_write);
-        # Only MI's replies say whether the program runs.
+        close($info_write);
+        # Only MI's replies say whether the program runs, and only MI has -thread-info.
         undef $exit_read if $mode ne 'mi2';
+        undef $info_read if $mode ne 'mi2';
         $SIG{PIPE} = 'IGNORE';
         replies();
         exit 0;
@@ -119,21 +139,24 @@ close($asked_read);
 close($inject_write);
 close($resumed_read);
 close($exit_read);
+close($info_read);
 # Without the reply side, nobody reads the pipes.
 unless (defined $gdb_output && $mode eq 'mi2') {
     undef $asked_write unless defined $gdb_output;
     close($inject_read);
     close($resumed_write);
     close($exit_write);
+    close($info_write);
     undef $inject_read;
     undef $resumed_write;
     undef $exit_write;
+    undef $info_write;
 }
-# Never wait on the reply side: it reads this pipe when it needs to, and a lost line only makes the
-# recovery above continue rather than repeat a step.
-if ($resumed_write) {
-    my $flags = fcntl($resumed_write, F_GETFL, 0);
-    fcntl($resumed_write, F_SETFL, $flags | O_NONBLOCK);
+# Never wait on the reply side: it reads these pipes when it needs to. A lost line only makes the
+# recovery above continue rather than repeat a step, or leaves a -thread-info for GDB to answer.
+for my $pipe (grep { $_ } $resumed_write, $info_write) {
+    my $flags = fcntl($pipe, F_GETFL, 0);
+    fcntl($pipe, F_SETFL, $flags | O_NONBLOCK);
 }
 # GDB may be gone by the time an interrupt or a request is written: that is no error here.
 $SIG{PIPE} = 'IGNORE';
@@ -172,7 +195,7 @@ sub signal_gdb {
 sub replies {
     open(my $from_gdb, '<', $gdb_output) or exit 126;
     open(my $editor, '>&=', 3) or exit 126;
-    for my $pipe ($asked_read, $resumed_read) {
+    for my $pipe (grep { $_ } $asked_read, $resumed_read, $info_read) {
         my $flags = fcntl($pipe, F_GETFL, 0);
         fcntl($pipe, F_SETFL, $flags | O_NONBLOCK);
     }
@@ -231,11 +254,106 @@ sub replies {
         }
     };
     my $note = sub { '&"qnx-mac: ' . $_[0] . '\n"' . "\n" };
+    # The program's threads, as GDB reported them: GDB's id => the QNX thread id, '' until GDB names
+    # it; the thread group of each; and the ids still waiting for their "[New pid P tid T]", in order.
+    my (%tid, %group, @unnamed);
+    # Whether the editor has been told that the program runs: a ^running or *running record reached
+    # it, and no *stopped record since. And whether the last write to the editor ended a line.
+    my ($editor_running, $midline) = (0, 0);
+    # The -thread-info requests GDB hasn't answered and that aren't answered here yet: [token, thread
+    # ('' for all), when it came]; and, by token, how many of GDB's replies to drop, for requests
+    # answered here. GDB answers requests in order, so the first replies with a token are the ones.
+    my (@thread_requests, %answered);
+    my $info_buffer = '';
+    my $read_info = sub {
+        return unless $info_read;
+        while (1) {
+            my $n = sysread($info_read, my $bytes, 65536);
+            if ($n) {
+                $info_buffer .= $bytes;
+                next;
+            }
+            if (defined $n) {
+                close($info_read);
+                undef $info_read;
+            }
+            last;
+        }
+        while ($info_buffer =~ s/\A(\d*)\t(\d*)\n//) {
+            push @thread_requests, [$1, $2, time];
+        }
+    };
+    # Answers the requests that GDB can't while the program runs, and returns the replies, if the
+    # editor knows that the program runs. A request whose threads aren't all named yet waits for that,
+    # up to NAME_GRACE seconds.
+    my $answer_running = sub {
+        return '' unless $editor_running && @thread_requests;
+        my ($out, @waiting) = ('');
+        for my $request (@thread_requests) {
+            my ($token, $thread, $since) = @$request;
+            my @ids = sort { $a <=> $b } grep { $thread eq '' || $_ == $thread } keys %tid;
+            if (grep({ $tid{$_} eq '' } @ids) && time - $since < NAME_GRACE) {
+                push @waiting, $request;
+                next;
+            }
+            @ids = grep { $tid{$_} ne '' } @ids;
+            my $line = "$token^done,threads=[" . join(',', map { qq({id="$_",target-id="Thread $tid{$_}",state="running"}) } @ids) . ']';
+            if ($thread eq '' && @ids) {
+                my $current = defined $last_thread && grep({ $_ == $last_thread } @ids) ? $last_thread : $ids[0];
+                $line .= qq(,current-thread-id="$current");
+            }
+            $out .= "$line\n";
+            $answered{$token}++;
+        }
+        @thread_requests = @waiting;
+        return $out;
+    };
+    # A line of GDB's output, whole, for the threads above.
+    my $track_threads = sub {
+        my ($line) = @_;
+        if ($line =~ /\A=thread-created,id="(\d+)",group-id="([^"]*)"/) {
+            ($tid{$1}, $group{$1}) = ('', $2);
+            push @unnamed, $1;
+        } elsif ($line =~ /\A~"\[New pid \d+ tid (\d+)\]\\n"\n\z/) {
+            my $id = shift @unnamed;
+            $tid{$id} = $1 if defined $id;
+        } elsif ($line =~ /\A=thread-exited,id="(\d+)"/) {
+            my $id = $1;
+            delete $tid{$id};
+            delete $group{$id};
+            @unnamed = grep { $_ != $id } @unnamed;
+        } elsif ($line =~ /\A=thread-group-exited,id="([^"]*)"/) {
+            my $gone = $1;
+            for my $id (grep { $group{$_} eq $gone } keys %group) {
+                delete $tid{$id};
+                delete $group{$id};
+            }
+            @unnamed = grep { exists $tid{$_} } @unnamed;
+        } elsif ($line =~ /\A\d*\^done,threads=\[/) {
+            # GDB's own reply, with every thread it lists named: the names are GDB's word.
+            while ($line =~ /\{id="(\d+)",target-id="pid \d+ tid (\d+)"/g) {
+                $tid{$1} = $2;
+                $group{$1} //= '';
+            }
+            @unnamed = grep { $tid{$_} eq '' } @unnamed;
+        }
+    };
     # A stop that reaches the editor: the program is no longer being resumed.
     my $stop_seen = sub {
         $recoveries = 0;
+        $editor_running = 0;
         $last_thread = $1 if $_[0] =~ /thread-id="(\d+)"/;
         return $_[0];
+    };
+    # Writes to the editor; GDB's output has no reader any more if that fails.
+    my $to_editor = sub {
+        my ($out) = @_;
+        return if $out eq '';
+        if (!defined syswrite($editor, $out)) {
+            write_tail($tail);
+            exit 0;
+        }
+        $midline = substr($out, -1) ne "\n";
     };
     while (1) {
         # What is waited for: GDB's output, requests to end the session, and the time limits above.
@@ -243,6 +361,8 @@ sub replies {
         push @deadlines, $interrupt_pending_since + INTERRUPT_GRACE
             if defined $interrupt_pending_since && $exiting && $gdb_running && !$exit_signalled;
         push @deadlines, $fatal_at + FATAL_GRACE if defined $fatal_at && !$fatal_closed;
+        # A -thread-info that waits for GDB to name a thread; none is written in the middle of a line.
+        push @deadlines, $thread_requests[0][2] + NAME_GRACE if $editor_running && @thread_requests && !$midline;
         my $timeout;
         if (@deadlines) {
             my ($first) = sort { $a <=> $b } @deadlines;
@@ -252,6 +372,7 @@ sub replies {
         my $wanted = '';
         vec($wanted, fileno($from_gdb), 1) = 1;
         vec($wanted, fileno($exit_read), 1) = 1 if $exit_read;
+        vec($wanted, fileno($info_read), 1) = 1 if $info_read;
         my $ready = select(my $readable = $wanted, undef, undef, $timeout);
         if ($ready < 0) {
             next if $!{EINTR};
@@ -264,9 +385,16 @@ sub replies {
                 kill 'USR2', $request_side if getppid() == $request_side;
             }
             $end_if_running->();
+            $to_editor->($answer_running->()) unless $midline;
             next;
         }
         if (!vec($readable, fileno($from_gdb), 1)) {
+            if ($info_read && vec($readable, fileno($info_read), 1)) {
+                # A -thread-info request, with GDB's output read first whenever there is some.
+                $read_info->();
+                $to_editor->($answer_running->()) unless $midline;
+            }
+            next unless $exit_read && vec($readable, fileno($exit_read), 1);
             # A request to end the session, or the request side gone: the same at end-of-file.
             my $n = sysread($exit_read, my $bytes, 64);
             next if !defined $n && $!{EINTR};
@@ -301,6 +429,7 @@ sub replies {
             } elsif ($line =~ /\A\d*\^exit\b/) {
                 $exited = 1;
             }
+            $track_threads->($line);
             if (!defined $fatal_at && fatal_line($line, \$internal_error)) {
                 # GDB has crashed, but may stay until it reads its next line (README, "When GDB
                 # crashes"): a harmless command of qnx-mac's own now, and the end of its input later.
@@ -308,6 +437,8 @@ sub replies {
                 syswrite($inject_write, "${own}5-list-features\n");
             }
         }
+        # The -thread-info requests that this output may answer: each was written before GDB got it.
+        $read_info->();
         $buffer .= $chunk;
         my $out = '';
         while ($buffer =~ s/\A([^\n]*\n)//) {
@@ -335,6 +466,20 @@ sub replies {
                     $held = undef;
                 }
                 next;
+            }
+            if ($line =~ /\A(\d*)\^(done,threads=\[|error,)/ && ($1 ne '' || $2 ne 'error,')) {
+                # GDB's reply to -thread-info (an error only with a token, as another command's could
+                # be one): dropped if the request was answered here, else no longer waiting.
+                my $token = $1;
+                if ($answered{$token}) {
+                    delete $answered{$token} unless --$answered{$token};
+                    next;
+                }
+                for my $i (0 .. $#thread_requests) {
+                    next unless $thread_requests[$i][0] eq $token;
+                    splice(@thread_requests, $i, 1);
+                    last;
+                }
             }
             if ($line =~ /\A(\d*)\^running/) {
                 $read_resumed->();
@@ -376,18 +521,22 @@ sub replies {
                 $line = $stop_seen->($line);
             }
             $out .= $line;
+            if ($line =~ /\A\d*\^running/ || $line =~ /\A\*running,/) {
+                # The program runs: GDB answers nothing more until it stops.
+                $editor_running = 1;
+                $out .= $answer_running->();
+            }
         }
-        # A line without its end yet waits for it if it may be a *stopped record.
+        $out .= $answer_running->() if $out ne '' || !$midline;
+        # A line without its end yet waits for it if it may be a *stopped record, or a result record,
+        # which may be a reply to drop.
         (my $rest = $buffer) =~ s/\A\d*//;
-        if ($buffer ne '' && index('*stopped,', $rest) != 0 && index($rest, '*stopped,') != 0) {
+        if ($buffer ne '' && index('*stopped,', $rest) != 0 && index($rest, '*stopped,') != 0 && $rest !~ /\A\^/) {
             $out .= $buffer;
             $buffer = '';
         }
         $end_if_running->();
-        if ($out ne '' && !defined syswrite($editor, $out)) {
-            write_tail($tail);
-            exit 0;
-        }
+        $to_editor->($out);
     }
     syswrite($editor, $buffer) if $buffer ne '';
     write_tail($tail);
@@ -468,9 +617,32 @@ sub mi_rewrite {
         interrupt();
         return "$1-gdb-set confirm off\n";
     }
+    if ($info_write && $line =~ /^(\d*)-thread-info\b(.*)$/) {
+        my ($token, $thread) = ($1, thread_named($2));
+        syswrite($info_write, "$token\t$thread\n") if defined $thread;
+    }
     end_session() if $line =~ /^\d*-gdb-exit\b/;
     return $line;
 }
+
+# The thread a -thread-info request names, '' for all of them, or undef for arguments not understood
+# here (GDB answers those itself). MI's --thread and --frame options select, they don't filter.
+sub thread_named {
+    my @words = split ' ', $_[0];
+    my @rest;
+    while (@words) {
+        my $word = shift @words;
+        if ($word =~ /\A--(?:thread|frame)\z/) {
+            return undef unless @words && $words[0] =~ /\A\d+\z/;
+            shift @words;
+        } else {
+            push @rest, $word;
+        }
+    }
+    return '' unless @rest;
+    return @rest == 1 && $rest[0] =~ /\A[1-9]\d*\z/ ? $rest[0] : undef;
+}
+
 sub scan_mi {
     while ($buffer =~ s/^([^\n]*\n)//) {
         syswrite(STDOUT, mi_rewrite($1)) // exit 0;

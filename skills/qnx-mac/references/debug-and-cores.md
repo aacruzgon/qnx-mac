@@ -39,6 +39,9 @@ had deleted (or where a `finish` or `next` would have ended) and a `qnx-mac:` li
 already removed that breakpoint, two threads trapped at once and QNX reported the second late:
 send `continue`. With `--interpreter mi2` qnx-mac resumes the program itself. Everything the session started on QNX and in the
 container goes away when it ends, and the VM stays up; don't run `qnx-mac vm stop` during a session.
+With `--interpreter mi2`, `-thread-info` while the program
+runs gets an answer at once, listing its threads with `state="running"` and no frames (GDB itself
+can't answer until the program stops); interrupt it (`-exec-interrupt`) for frames.
 
 ## Crashes: core files
 

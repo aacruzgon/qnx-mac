@@ -613,10 +613,18 @@ GDB calls a QNX thread `pid P tid T`, a form the extension doesn't read and for 
 up ids (-2, -3, shown as `[4294967294]`), so `qnx-mac debug --interpreter mi2` names it `Thread T` in
 GDB's replies.
 
-The Pause button stops the program, and a breakpoint added while the program runs takes effect
-without leaving it stopped. (GDB reports a program it stopped as having received signal 0, because
-of how `pdebug` reports it; the extension would take that for a signal the program got, so
-`qnx-mac debug` reports it as `SIGINT`, the pause the extension asked for.)
+While the program runs, the Call Stack lists its threads as running, and the Pause button stops it.
+The extension learns the threads only from GDB's `-thread-info`, which GDB, unable to read input
+while the program runs on this target, answered only at the next stop: the Call Stack showed
+"Running" with no thread, and VS Code had no thread to pause. `qnx-mac debug --interpreter mi2`
+answers `-thread-info` itself while the program runs, from the threads GDB has reported starting
+and ending, with no frames, and drops GDB's late reply; once the program stops, GDB answers. GDB
+reports a program it stopped as having received signal 0, because of how `pdebug` reports it; the
+extension would take that for a signal the program got, so `qnx-mac debug` reports it as `SIGINT`,
+the pause the extension asked for.
+
+A breakpoint added while the program runs takes effect without leaving it stopped: the extension
+pauses the program, adds the breakpoint and resumes it, and the next stop is the breakpoint's.
 
 **Zed**: `qnx-mac editor --zed` writes `.zed/debug.json`, using Zed's GDB adapter. Replace `a.out` in
 `gdb_args` with your program's path; Zed has no prompt for that. Your program's arguments go after
