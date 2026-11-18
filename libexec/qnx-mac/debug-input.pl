@@ -23,7 +23,11 @@
 # sessions): the program runs on, and the editor waits for ever for a stop that doesn't come. While an
 # interrupt (the editor's, Ctrl-C to qnx-mac, or the one to end the session) hasn't been answered and
 # the program still runs, GDB gets the SIGINT again every RESEND seconds. Never once GDB has stopped
-# the program, read a command, or answered the exit or qnx-mac's kill: that is the crash above. An
+# the program, read a command, or answered the exit or qnx-mac's kill: that is the crash above. Nor
+# twice within RESEND seconds: VS Code's debugger asks for its own pause again 3 seconds after the
+# first, and when that request and qnx-mac's re-send reached GDB together (1 ms apart, on QNX), GDB
+# gave up the program, as if it had exited ("Quit"). So one process, the reply side, sends every SIGINT
+# of an MI session, and an interrupt asked for while one is on its way gets none of its own. An
 # interrupt asked for here is answered by the program's stop, or else by GDB's reply to a command of
 # qnx-mac's own that follows it (an interrupt asked for with the program stopped is never answered by
 # a stop; GDB reads that command once the program has stopped, and the commands after it).
@@ -211,10 +215,12 @@ $SIG{USR1} = sub {
 $SIG{USR2} = sub { exit 0 };
 
 # An interrupt asked for: GDB is signalled, and the command of qnx-mac's own that follows it (MI, with
-# the reply side; see "A lost interrupt") is returned, for GDB's input.
+# the reply side; see "A lost interrupt") is returned, for GDB's input. With MI and the reply side, the
+# reply side signals GDB, as it does for the end of the session and the re-sends: one process sends
+# every SIGINT, so that no two go to GDB at once (see "A lost interrupt").
 sub interrupt {
     syswrite($asked_write, 'i') if $asked_write;
-    signal_gdb();
+    signal_gdb() unless $exit_write;
     return $exit_write ? "${own}8-gdb-set confirm off\n" : '';
 }
 
@@ -271,7 +277,15 @@ sub replies {
             if ($n) {
                 $asked += $n;
                 $unanswered_interrupts += $n;
-                ($want_stop, $signalled_at) = (1, time);
+                # An interrupt while GDB was signalled less than RESEND seconds ago for one that no
+                # stop has answered yet is the same pause, asked again (VS Code's debugger asks again
+                # after 3 seconds, as qnx-mac does): the SIGINT on its way, or the next re-send, serves
+                # it. A second SIGINT just after the first makes GDB give up the program.
+                my $on_its_way = ($want_stop || $exit_signalled) && defined $signalled_at && time - $signalled_at < RESEND;
+                $want_stop = 1;
+                next if $on_its_way || $exited;
+                $signalled_at = time;
+                signal_gdb();
                 next;
             }
             if (defined $n) {

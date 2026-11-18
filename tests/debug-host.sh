@@ -108,7 +108,7 @@ case "$1" in
   kill)
     shift
     if [[ "$1" == -s ]]; then
-      echo "signal $2 $3" >> "$FAKE_DIR/docker-signals"
+      echo "signal $2 $3 $(perl -MTime::HiRes=time -e 'printf "%.3f", time')" >> "$FAKE_DIR/docker-signals"
     else
       touch "$FAKE_DIR/killed-$1"
     fi
@@ -1713,6 +1713,22 @@ threads_pump "g:$started2" r:$'7-exec-interrupt\n' s:6.5 "g:$stop0"$'\n'"${own}8
 check "a lost pause: signalled again every 3 seconds, and not after the stop" 3 "$(pump_signals)"
 check "a lost pause: the stop says SIGINT" "$stop_int" "$(grep -F '*stopped' "$tmp/out")"
 check "a lost pause: GDB gets qnx-mac's command, then the editor's" "${own}8-gdb-set confirm off|7-gdb-set confirm off|" "$(tr '\n' '|' <"$tmp/gdb-in")"
+# The editor's pause asked again while GDB's SIGINT for it is on its way (VS Code's debugger asks again
+# after 3 seconds, as qnx-mac sends it again): no SIGINT of its own. On QNX, the editor's request and
+# qnx-mac's re-send reached GDB 1 ms apart, and GDB gave up the program. Every SIGINT is at least 3
+# seconds after the one before, while no stop has come; a pause after a stop is signalled at once.
+pump_gaps() {  # the seconds between GDB's SIGINTs, in tenths (rounded down)
+  grep '^signal INT c13 ' "$tmp/docker-signals" 2>/dev/null | awk 'NR > 1 { printf "%s%d", sep, int(($4 - t) * 10); sep = " " } { t = $4 }'
+}
+threads_pump "g:$started2" r:$'7-exec-interrupt\n' s:0.8 r:$'8-exec-interrupt\n' s:2.4 r:$'9-exec-interrupt\n' s:0.5
+check "a pause asked again while its SIGINT is on its way: none of its own, the re-send 3 seconds after the first" \
+  "2 3" "$(pump_signals) $(pump_gaps | awk '{ print int($1 / 10 + 0.5) }')"
+check "a pause asked again: GDB gets qnx-mac's command and the editor's for each" \
+  "${own}8-gdb-set confirm off|7-gdb-set confirm off|${own}8-gdb-set confirm off|8-gdb-set confirm off|${own}8-gdb-set confirm off|9-gdb-set confirm off|" \
+  "$(tr '\n' '|' <"$tmp/gdb-in")"
+threads_pump "g:$started2" r:$'7-exec-interrupt\n' s:0.5 "g:$stop0"$'\n'"${own}8^done"$'\n7^done\n(gdb) \n' \
+  r:$'8-exec-continue\n' g:$'8^running\n*running,thread-id="all"\n(gdb) \n' r:$'9-exec-interrupt\n' s:0.5
+check "a pause after a stop and a resume: signalled at once" "2 1" "$(pump_signals) $(pump_gaps | awk '{ print int($1 / 10 + 0.5) }')"
 threads_pump "g:$started2" "g:$stop0"$'\n(gdb) \n' r:$'7-exec-interrupt\n' "g:${own}8^done"$'\n7^done\n(gdb) \n' \
   r:$'8-exec-continue\n' g:$'8^running\n*running,thread-id="all"\n(gdb) \n' s:4
 check "an interrupt asked for with the program stopped: no signal after a later resume" 1 "$(pump_signals)"

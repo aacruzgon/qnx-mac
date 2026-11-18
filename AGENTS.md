@@ -210,7 +210,9 @@ bug gets a case in the matching test script. Check that the case fails without t
   PID 1. With MI, a GDB that reported a fatal error gets a line of input and, if it is still there 3
   seconds later, the end of its input, so that the session ends by itself. A SIGINT that reaches GDB as it ends the session crashes it:
   `debug-input.pl` sends one only while the program runs and no interrupt is on its way (and again
-  every 3 seconds while an interrupt hasn't stopped the program: GDB loses one now and then), and never
+  every 3 seconds while an interrupt hasn't stopped the program: GDB loses one now and then; never two
+  within 3 seconds before a stop, whoever asked, since two at once make GDB give up the program, so the
+  reply side sends every SIGINT of an MI session), and never
   after GDB's reply to the `kill` it sends before the end of a session for a program GDB started (the
   SDP's GDB detaches from one at `-gdb-exit` or the end of its input): one that the editor's last
   command to start or attach started (`-exec-run`, `run`, `start`, `starti`), never one attached to
