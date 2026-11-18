@@ -118,7 +118,13 @@ resolve() {
 
 # This home's debug containers only (their label): another home's sessions may run meanwhile.
 containers() { docker ps -q --filter name=qnx-mac-debug --filter "label=qnx-mac.home=$(cd "${QNX_MAC_HOME:-$HOME/.qnx-mac}" && pwd -P)" 2>/dev/null | sort; }
-adapters() { pgrep -x OpenDebugAD7 | sort; }
+# This test's adapters only, by their working directory, the project's (and their children's): another
+# worker's adapters may run meanwhile, elsewhere.
+project_real="$(cd "$project" && pwd -P)"
+adapters() {
+  lsof -a -d cwd -c OpenDebugAD7 -Fpn 2>/dev/null |
+    perl -ne 'BEGIN { $dir = shift } $pid = $1 if /^p(\d+)$/; print "$pid\n" if /^n(.*)$/ && $1 eq $dir' "$project_real" | sort
+}
 before_containers="$(containers)" before_adapters="$(adapters)"
 
 # A session as VS Code runs it. Usage: session <name> <core answer> [<configuration>]; leaves
