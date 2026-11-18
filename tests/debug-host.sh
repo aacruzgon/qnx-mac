@@ -833,8 +833,8 @@ FAKE_GDB=stdin "$root/bin/qnx-mac" debug --interpreter mi2 "$program" </dev/null
 check "stdout closes when GDB exits" yes "$([[ $((SECONDS - start)) -lt 5 ]] && echo yes || echo no)"
 
 # GDB detaches from a program it started as the session ends, rather than kill it: with MI, qnx-mac
-# kills a program GDB started, before -gdb-exit or the end of GDB's input, and leaves an attached
-# process, a core and DAP's sessions to GDB.
+# kills a program GDB started (the editor's -exec-run), before -gdb-exit or the end of GDB's input, and
+# leaves an attached process, a core and DAP's sessions to GDB.
 end_session_with() {  # Usage: end_session_with <editor's input> <debug option...>: GDB's input, joined by |
   local input="$1"
   shift
@@ -842,14 +842,20 @@ end_session_with() {  # Usage: end_session_with <editor's input> <debug option..
   printf '%s' "$input" | FAKE_GDB=record "$root/bin/qnx-mac" debug "$@" >/dev/null 2>&1
   tr '\n' '|' < "$tmp/gdb-read" 2>/dev/null
 }
-check "a program GDB started: killed before -gdb-exit" "${own}6kill|5-gdb-exit|" \
-  "$(end_session_with $'5-gdb-exit\n' --interpreter mi2 "$program")"
-check "a program GDB started: killed at the end of the editor's input" "1-break-list|${own}6kill|" \
-  "$(end_session_with $'1-break-list\n' --interpreter mi2 "$program")"
-check "a program GDB started: killed once" "${own}6kill|5-gdb-exit|6-gdb-exit|" \
-  "$(end_session_with $'5-gdb-exit\n6-gdb-exit\n' --interpreter mi2 "$program")"
+check "a program GDB started: killed before -gdb-exit" "1-exec-run|${own}6kill|5-gdb-exit|" \
+  "$(end_session_with $'1-exec-run\n5-gdb-exit\n' --interpreter mi2 "$program")"
+check "a program GDB started: killed at the end of the editor's input" "1-exec-run|2-break-list|${own}6kill|" \
+  "$(end_session_with $'1-exec-run\n2-break-list\n' --interpreter mi2 "$program")"
+check "a program GDB started: killed once" "1-exec-run|${own}6kill|5-gdb-exit|6-gdb-exit|" \
+  "$(end_session_with $'1-exec-run\n5-gdb-exit\n6-gdb-exit\n' --interpreter mi2 "$program")"
+check "no program started: nothing to kill" "1-break-list|5-gdb-exit|" \
+  "$(end_session_with $'1-break-list\n5-gdb-exit\n' --interpreter mi2 "$program")"
+check "a process attached in a launch session: left to GDB" "1-target-attach 4321|5-gdb-exit|" \
+  "$(end_session_with $'1-target-attach 4321\n5-gdb-exit\n' --interpreter mi2 "$program")"
 check "an attached process: left to GDB, which detaches" "5-gdb-exit|" \
   "$(end_session_with $'5-gdb-exit\n' --interpreter mi2 --attach 12345 "$program")"
+check "an attached process that the editor then starts again: killed" "1-exec-run|${own}6kill|5-gdb-exit|" \
+  "$(end_session_with $'1-exec-run\n5-gdb-exit\n' --interpreter mi2 --attach 12345 "$program")"
 check "a core file: nothing to kill" "5-gdb-exit|" \
   "$(end_session_with $'5-gdb-exit\n' --interpreter mi2 --core "$tmp/core file" "$program")"
 dap_exit='{"seq":1,"command":"terminate"}'
@@ -1321,7 +1327,7 @@ check "lost thread: a step without --thread goes on from the thread of the last 
 recovery $'7-exec-finish --thread 2\n' "7^running"$'\n'"$lost" "$alive1,$dead2"
 check "lost thread: a step whose thread has ended becomes a continue" "${own}2-exec-continue --thread 1" "$(tail -1 "$tmp/gdb-in")"
 recovery $'8-exec-run\n' "8^running"$'\n'"$lost" "$dead,$alive2"
-check "lost thread: -exec-run isn't run again: a continue" "${own}2-exec-continue --thread 2" "$(tail -1 "$tmp/gdb-in")"
+check "lost thread: -exec-run isn't run again: a continue" "${own}2-exec-continue --thread 2" "$(grep -v "^${own}6kill" "$tmp/gdb-in" | tail -1)"
 recovery $'9-exec-continue\n' "9^running"$'\n'"$lost" "$dead,$dead2"
 check "lost thread: no thread alive: nothing more is sent" "${own}1-thread-info" "$(tail -1 "$tmp/gdb-in")"
 contains "lost thread: no thread alive: the editor is told" "no thread of the program is alive" "$tmp/out"
@@ -1414,10 +1420,10 @@ ending() {
   local rest="$3" split=$'\001'
   pump_reset
   rm -f "$tmp/req" "$tmp/gdb-out" "$tmp/tail" && mkfifo "$tmp/req" "$tmp/gdb-out"
-  QNX_MAC_DEBUG_TAIL="$tmp/tail" QNX_MAC_DEBUG_LAUNCHED="${ending_launched:-}" \
-    perl "$input_pump" mi2 c12 "$tmp/gdb-out" <"$tmp/req" >"$tmp/gdb-in" 3>"$tmp/out" &
+  QNX_MAC_DEBUG_TAIL="$tmp/tail" perl "$input_pump" mi2 c12 "$tmp/gdb-out" <"$tmp/req" >"$tmp/gdb-in" 3>"$tmp/out" &
   local pump=$!
   exec 5>"$tmp/req" 6>"$tmp/gdb-out"
+  printf '%s' "${ending_start:-}" >&5
   printf '%s' "$1" >&6
   sleep 0.3
   printf '%s' "$2" >&5
@@ -1501,25 +1507,42 @@ check "a crash's look-alikes: nothing for GDB" "5-thread-info" "$(cat "$tmp/gdb-
 ending "$at_break" '' $'&"Recursive internal problem.\\n"\n'
 check "a crash's look-alikes: no internal error before GDB's line" "" "$(cat "$tmp/gdb-in")"
 
-# The kill before the end of a session, for a program GDB started (QNX_MAC_DEBUG_LAUNCHED=1): GDB reads
-# it with the program stopped, as it reads -gdb-exit, so a running program still gets one SIGINT, and
-# no SIGINT goes to GDB once it has answered the kill (one landing as GDB kills or detaches crashes it).
-ending_launched=1
+# The kill before the end of a session, for a program GDB started: GDB reads it with the program
+# stopped, as it reads -gdb-exit, so a running program still gets one SIGINT, and no SIGINT goes to GDB
+# once it has answered the kill (one landing as GDB kills or detaches crashes it). ending_start is the
+# editor's command that started the program, sent before the requests.
+ending_start=$'1-exec-run\n'
 ending "$at_break" $'5-gdb-exit\n' "${own}6^done"$'\n(gdb) \n'"$gone"
-check "kill at the end, the program stopped: the kill, then -gdb-exit, and no signal" "${own}6kill|5-gdb-exit|0" \
+check "kill at the end, the program stopped: the kill, then -gdb-exit, and no signal" "1-exec-run|${own}6kill|5-gdb-exit|0" \
   "$(tr '\n' '|' <"$tmp/gdb-in")$ending_signals"
 lacks "kill at the end: the editor doesn't get the kill's reply" "${own}6" "$tmp/out"
 ending $'1^running\n*running,thread-id="all"\n(gdb) \n' $'5-gdb-exit\n' "$stop0"$'\n'"${own}6^done"$'\n'"$gone"
 check "kill at the end, the program running: one signal, at the request" "1 1" "$ending_before_eof $ending_signals"
-check "kill at the end, the program running: the kill goes before -gdb-exit" "${own}6kill|5-gdb-exit|" "$(tr '\n' '|' <"$tmp/gdb-in")"
+check "kill at the end, the program running: the kill goes before -gdb-exit" "1-exec-run|${own}6kill|5-gdb-exit|" "$(tr '\n' '|' <"$tmp/gdb-in")"
 ending $'*running,thread-id="all"\n' '' ''
-check "kill at the end of the input: the program running: one signal, and the kill" "1|${own}6kill|" "$ending_signals|$(tr '\n' '|' <"$tmp/gdb-in")"
+check "kill at the end of the input: the program running: one signal, and the kill" "1|1-exec-run|${own}6kill|" "$ending_signals|$(tr '\n' '|' <"$tmp/gdb-in")"
 # GDB said the program runs after it answered the kill: still no SIGINT.
 ending $'*running,thread-id="all"\n' $'5-gdb-exit\n' "$stop0"$'\n'"${own}6^done"$'\n*running,thread-id="all"\n'
 check "kill at the end: no signal after GDB's reply to the kill" "1 1" "$ending_before_eof $ending_signals"
-ending_launched=""
+# Each way to start a program, and each way to attach or detach after it: the last one decides.
+started_by() {  # Usage: started_by <editor's commands> <GDB's input expected after them at -gdb-exit>
+  ending_start="$1"$'\n'
+  ending "$at_break" $'5-gdb-exit\n' "$gone"
+  check "${3:-}: ${1//$'\n'/, then }" "$(printf '%s\n' "$1" | tr '\n' '|')$2" "$(tr '\n' '|' <"$tmp/gdb-in")"
+}
+for start in '1-exec-run' '1-exec-run --start' 'run' 'r' 'start' 'starti' '1run 7' \
+  '1-interpreter-exec console "run"' '1-interpreter-exec --thread 1 console "start"' '-interpreter-exec console "r 5"' \
+  $'1-target-attach 77\n2-exec-run'; do
+  started_by "$start" "${own}6kill|5-gdb-exit|" "kill at the end, started with"
+done
+for start in '1-target-attach 77' 'attach 77' 'at 77' '1-interpreter-exec console "attach 77"' \
+  $'1-exec-run\n2-target-attach 77' $'1-exec-run\n2-target-detach' $'run\ndetach' $'1-exec-run\n2-interpreter-exec console "detach"' \
+  '1-exec-running' '1-run' 'runner' '1-interpreter-exec console "print run"' '1-interpreter-exec mi "-exec-continue"'; do
+  started_by "$start" "5-gdb-exit|" "no kill at the end"
+done
+ending_start=""
 ending "$at_break" $'5-gdb-exit\n' "$gone"
-check "an attached process or a core: no kill" "5-gdb-exit|" "$(tr '\n' '|' <"$tmp/gdb-in")"
+check "no program started, an attached process or a core: no kill" "5-gdb-exit|" "$(tr '\n' '|' <"$tmp/gdb-in")"
 
 # -thread-info while the program runs: GDB answers it only after the next stop, and VS Code's debugger,
 # which learns the threads from that reply, listed none, so it never sent a pause. The pump answers it

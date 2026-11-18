@@ -428,11 +428,13 @@ killed at once, QNX is still cleaned up, and the next session removes what is le
 session cut short by `qnx-mac vm stop` or a QEMU crash leaves its directory in `/tmp` on QNX, which
 is on the VM's persistent disk, until the next `qnx-mac vm start`. The program that GDB started goes
 too: the SDP's GDB detaches from it when it exits, rather than kill it, so with `--interpreter mi2`
-(VS Code, the MCP server) qnx-mac has GDB kill it first, at `-gdb-exit` or the end of GDB's input;
-an attached process is left running. In a terminal, type `kill` before `quit` to end it under GDB;
-otherwise it runs on by itself for the moment until the session's teardown kills it. `qnx-mac debug`
-exits with GDB's status, 128 + the signal's number if GDB crashed ([below](#when-gdb-crashes)), or
-126 if it couldn't start the session.
+(VS Code, the MCP server) qnx-mac has GDB kill it first, at `-gdb-exit` or the end of GDB's input,
+when the editor's last command to start or attach started it (`-exec-run`, or `run`, `start` or
+`starti`, also through `-interpreter-exec console`). A process GDB attached to (`--attach`,
+`-target-attach` or `attach`), or detached from, is left running. In a terminal, type `kill` before
+`quit` to end it under GDB; otherwise it runs on by itself for the moment until the session's
+teardown kills it. `qnx-mac debug` exits with GDB's status, 128 + the signal's number if GDB crashed
+([below](#when-gdb-crashes)), or 126 if it couldn't start the session.
 
 From a script, feed GDB its commands on standard input. While the program runs, GDB reads no input,
 the end of input included, as plain GDB does; a program that never reaches a breakpoint keeps the

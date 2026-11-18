@@ -1332,7 +1332,8 @@ auto-load stays at its default safe path, so scripts in the program's directory 
    exits, even with `confirm off` (`[Inferior 1 (pid N) detached]`, 5 of 5 sessions on QNX), so
    qnx-mac's `debug-input.pl` puts a `kill` of its own before the `-gdb-exit` (or the end of input),
    which GDB reads once the program has stopped (`[Inferior 1 (pid N) killed]`), and sends GDB no
-   `SIGINT` once it has answered it.
+   `SIGINT` once it has answered it. It does that only after an `-exec-run` (the server's), never for
+   a process GDB attached to.
 3. `-gdb-exit`, then close standard input. qnx-mac's teardown kills the container, closes the SSH
    connection that tells QNX to kill the program and `pdebug` and remove the session directory, and
    removes its work directory.

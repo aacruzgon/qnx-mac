@@ -211,7 +211,9 @@ bug gets a case in the matching test script. Check that the case fails without t
   seconds later, the end of its input, so that the session ends by itself. A SIGINT that reaches GDB as it ends the session crashes it:
   `debug-input.pl` sends one only while the program runs and no interrupt is on its way, and never
   after GDB's reply to the `kill` it sends before the end of a session for a program GDB started (the
-  SDP's GDB detaches from one at `-gdb-exit` or the end of its input; `--attach` keeps detaching). It must leave
+  SDP's GDB detaches from one at `-gdb-exit` or the end of its input): one that the editor's last
+  command to start or attach started (`-exec-run`, `run`, `start`, `starti`), never one attached to
+  (`--attach`, `-target-attach`, `attach`) or detached from. It must leave
   nothing behind however it ends: the program and `pdebug` on QNX, the container and its ssh, while the VM stays up. Under `--interpreter`, standard output belongs to the protocol: no progress on it.
   `pdebug` gives the first client root on QNX, so its port is never opened on the Mac: GDB reaches it
   with `target qnx | ssh -W` from its own container, with the VM's key mounted read-only.

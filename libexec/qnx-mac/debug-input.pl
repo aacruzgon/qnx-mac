@@ -68,11 +68,14 @@
 # stopped, passes as before; one that GDB hasn't answered when the program resumes, as when the editor
 # sends it just after a command that resumes the program, is answered at the resume's ^running.
 #
-# Ending a program that qnx-mac started (MI, not --attach): at -gdb-exit, or the end of its input, the
-# SDP's GDB detaches from a program it started on the qnx target rather than kill it, and the program
-# ran on by itself until qnx-mac's teardown killed it. A kill of qnx-mac's own goes to GDB first, which
-# reads it once the program has stopped, as it reads the request to end; no SIGINT goes to GDB once GDB
-# has answered it, the same guard as for GDB's ^exit.
+# Ending a program that GDB started (MI): at -gdb-exit, or the end of its input, the SDP's GDB detaches
+# from a program it started on the qnx target rather than kill it, and the program ran on by itself
+# until qnx-mac's teardown killed it. A kill of qnx-mac's own goes to GDB first, which reads it once the
+# program has stopped, as it reads the request to end; no SIGINT goes to GDB once GDB has answered it,
+# the same guard as for GDB's ^exit. Only a program that the editor's last command to start or attach
+# started: -exec-run, or run, start or starti (also through -interpreter-exec console). A process that
+# GDB attached to (-target-attach, attach, or qnx-mac debug --attach), or that it detached from
+# (-target-detach, detach), is left running, as GDB leaves it.
 # Every other line passes unchanged.
 #
 # Arguments (DAP only): GDB's DAP launch request sets the program's arguments from its "args", and to
@@ -82,7 +85,6 @@
 # Usage: debug-input.pl <mi2|dap> <container> [<GDB's output> [-- <program argument>...]]
 #   standard input: the editor's requests; standard output: GDB's input;
 #   <GDB's output> (a FIFO): read and passed to descriptor 3, the editor's side.
-#   QNX_MAC_DEBUG_LAUNCHED=1: GDB started the program (not --attach or --core), so it is killed at the end.
 use strict;
 use warnings;
 use Fcntl qw(F_GETFL F_SETFL O_NONBLOCK);
@@ -165,9 +167,9 @@ for my $pipe (grep { $_ } $resumed_write, $info_write) {
     my $flags = fcntl($pipe, F_GETFL, 0);
     fcntl($pipe, F_SETFL, $flags | O_NONBLOCK);
 }
-# GDB started the program: the end of the session kills it (MI only, with the reply side's guard).
-my $launched = $exit_write && ($ENV{QNX_MAC_DEBUG_LAUNCHED} // '') eq '1';
-my $kill_sent = 0;
+# Whether GDB started the program it debugs, as the editor's commands say: the end of the session kills
+# it then (MI only, with the reply side's guard).
+my ($launched, $kill_sent) = (0, 0);
 # GDB may be gone by the time an interrupt or a request is written: that is no error here.
 $SIG{PIPE} = 'IGNORE';
 $SIG{USR1} = sub { interrupt() };
@@ -668,11 +670,32 @@ sub mi_rewrite {
         my ($token, $thread) = ($1, thread_named($2));
         syswrite($info_write, "$token\t$thread\n") if defined $thread;
     }
+    if ($exit_write) {
+        my $start = starts_or_attaches($line);
+        $launched = $start eq 'run' ? 1 : 0 if defined $start;
+    }
     if ($line =~ /^\d*-gdb-exit\b/) {
         end_session();
         return kill_program() . $line;
     }
     return $line;
+}
+
+# Whether an editor's MI line starts a program ('run'), attaches to a process or detaches from one
+# ('attach'), or neither (undef): GDB's MI commands, and the CLI commands as MI takes them, with or
+# without -interpreter-exec console. GDB takes a prefix of a CLI command's name too; these are the
+# names and the short forms its help gives (r, at, det).
+sub starts_or_attaches {
+    my ($line) = @_;
+    $line =~ s/\A\d*//;
+    return 'run' if $line =~ /\A-exec-run\b/;
+    return 'attach' if $line =~ /\A-target-(?:attach|detach)\b/;
+    my $cli = $line;
+    $cli = $1 if $line =~ /\A-interpreter-exec\s+(?:--\S+(?:\s+\d+)?\s+)*console\s+"((?:[^"\\]|\\.)*)"/;
+    return undef if $cli =~ /\A-/;
+    return 'run' if $cli =~ /\A\s*(?:r|run|start|starti)(?:\s|\z)/;
+    return 'attach' if $cli =~ /\A\s*(?:at|attach|det|detach)(?:\s|\z)/;
+    return undef;
 }
 
 # The thread a -thread-info request names, '' for all of them, or undef for arguments not understood
