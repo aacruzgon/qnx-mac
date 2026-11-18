@@ -1386,8 +1386,8 @@ check "late trap: a trap instruction of the program's own is the editor's" "$tra
 late_trap $'23-exec-continue\n' $'23^running\n*running,thread-id="all"\n'"$trap3"$'\n' '^error,msg="No symbol \"_siginfo\""' "$ldr"
 check "late trap: no siginfo to read: the stop is the editor's" "$trap3" "$(grep -F '*stopped' "$tmp/out")"
 late_trap $'23-exec-continue\n7-exec-interrupt\n' $'23^running\n*running,thread-id="all"\n7^done\n'"$trap3"$'\n' '^done,value="1"' "$ldr"
-check "late trap: a pause asked for is answered by the stop, which isn't held" "23-exec-continue|7-gdb-set confirm off|$trap3" \
-  "$(head -2 "$tmp/gdb-in" | tr '\n' '|')$(grep -F '*stopped' "$tmp/out")"
+check "late trap: a pause asked for is answered by the stop, which isn't held" "23-exec-continue|${own}8-gdb-set confirm off|7-gdb-set confirm off|$trap3" \
+  "$(head -3 "$tmp/gdb-in" | tr '\n' '|')$(grep -F '*stopped' "$tmp/out")"
 late_trap $'5-break-list\n' "$trap3"$'\n' '^done,value="1"' "$ldr"
 check "late trap: a SIGTRAP stop with the program not being resumed passes at once" "5-break-list|$trap3" \
   "$(tr '\n' '|' < "$tmp/gdb-in")$(grep -F '*stopped' "$tmp/out")"
@@ -1410,8 +1410,8 @@ check "MI: and the stop after it says SIGINT" "$stop_int" "$(cat "$tmp/out")"
 
 # Ending the session: GDB is signalled only while its program runs, as its replies say, never when it
 # will read the request anyway. A SIGINT that lands as GDB detaches at -gdb-exit crashes it (README).
-# Usage: ending <GDB's lines> <requests> <GDB's lines after them> [<seconds before the requests end>];
-# the requests' end comes before the end of GDB's output. A ^A in GDB's lines after the requests splits
+# Usage: ending <GDB's lines> <requests> <GDB's lines after them> [<seconds before the requests end>
+# [<seconds after it>]]; the requests' end comes before the end of GDB's output. A ^A in GDB's lines after the requests splits
 # them into separate writes. Leaves the number of signals in $ending_signals, and of those before the
 # requests' end-of-file, which is a request to end of its own and would hide a signal that came late or
 # not at all, in $ending_before_eof; GDB's input in $tmp/gdb-in, the editor's side in $tmp/out, and
@@ -1437,7 +1437,7 @@ ending() {
   sleep "${4:-0.3}"
   ending_before_eof="$(cat "$tmp/docker-signals" 2>/dev/null | grep -c '^signal INT c12')"
   exec 5>&-
-  sleep 0.5
+  sleep "${5:-0.5}"
   exec 6>&-
   wait "$pump"
   ending_signals="$(cat "$tmp/docker-signals" 2>/dev/null | grep -c '^signal INT c12')"
@@ -1474,11 +1474,24 @@ check "ending: the program resumed after the stop: a signal again" "2 2" "$endin
 ending $'*running,thread-id="all"\n' $'11-exec-interrupt\n12-gdb-exit\n' "$stop0"$'\n11^done\n12^exit\n'
 check "ending after -exec-interrupt: one signal, the interrupt's" "1 1" "$ending_before_eof $ending_signals"
 check "ending after -exec-interrupt: the stop says SIGINT" "$stop_int" "$(grep -F '*stopped' "$tmp/out")"
-check "ending after -exec-interrupt: both requests reach GDB" "11-gdb-set confirm off|12-gdb-exit|" "$(tr '\n' '|' <"$tmp/gdb-in")"
-# An interrupt asked for while the program was stopped is never answered by a stop: a request to end
-# while the program runs later waits for it a few seconds, then signals GDB.
-ending "$at_break" $'7-exec-interrupt\n3-exec-continue\n5-gdb-exit\n' $'7^done\n3^running\n*running,thread-id="all"\n' 6
-check "ending, an interrupt never answered: GDB is signalled after a few seconds" "2 2" "$ending_before_eof $ending_signals"
+check "ending after -exec-interrupt: both requests reach GDB, after qnx-mac's command" "${own}8-gdb-set confirm off|11-gdb-set confirm off|12-gdb-exit|" "$(tr '\n' '|' <"$tmp/gdb-in")"
+# An interrupt asked for while the program was stopped is never answered by a stop, but GDB answers the
+# command of qnx-mac's own after it: a request to end while the program runs later signals GDB at once.
+ending "$at_break" $'7-exec-interrupt\n3-exec-continue\n5-gdb-exit\n' "${own}8^done"$'\n7^done\n3^running\n*running,thread-id="all"\n'
+check "ending, an interrupt asked for with the program stopped: the end signals GDB at once" "2 2" "$ending_before_eof $ending_signals"
+lacks "an interrupt: the editor doesn't get the reply to qnx-mac's command" "${own}8" "$tmp/out"
+contains "an interrupt: the editor gets its own reply" "7^done" "$tmp/out"
+# GDB loses a SIGINT now and then (a program that starts and ends threads all the time): while the
+# program runs and the interrupt hasn't been answered, GDB is signalled again every 3 seconds; never
+# once it has stopped the program or read a command.
+ending $'1^running\n*running,thread-id="all"\n(gdb) \n' $'5-gdb-exit\n' '' 7
+check "ending, the interrupt lost: GDB signalled again every 3 seconds" "3 3" "$ending_before_eof $ending_signals"
+ending $'*running,thread-id="all"\n' '' '' 0.3 7
+check "end-of-file, the interrupt lost: GDB signalled again every 3 seconds" "3" "$ending_signals"
+ending $'1^running\n*running,thread-id="all"\n(gdb) \n' $'5-gdb-exit\n' "$stop0"$'\n(gdb) \n' 5
+check "ending, the stop came: no signal after it" "1 1" "$ending_before_eof $ending_signals"
+ending $'1^running\n*running,thread-id="all"\n(gdb) \n' $'5-gdb-exit\n' $'1019^done,reason="signal-received",signal-name="0",thread-id="1"\n(gdb) \n' 5
+check "ending, a stop in a command's reply: no signal after it" "1 1" "$ending_before_eof $ending_signals"
 ending $'*running,thread-id="all"\n'"$stop0"$'\n5^exit\n' '' $'*running,thread-id="all"\n'
 check "ending: never after GDB's ^exit" 0 "$ending_signals"
 # A stop that GDB reports in the reply to a command, with no *stopped record: GDB reads commands, so a
@@ -1658,10 +1671,26 @@ threads_pump "g:$started2" "g:${stop0/thread-id=\"1\"/thread-id=\"2\"}"$'\n(gdb)
   g:$'7^running\n*running,thread-id="all"\n(gdb) \n' r:$'8-thread-info\n'
 check "an ended thread: left out at the stop, with GDB's current thread that was it" "6^done,threads=[${real1//pid 77 tid /Thread }]" "$(grep '^6\^' "$tmp/out")"
 check "an ended thread: still left out while the program runs, and not the current thread" "8^done,threads=[$run1],current-thread-id=\"1\"" "$(grep '^8\^' "$tmp/out")"
+# A pause that GDB lost: signalled again every 3 seconds while the program runs, until it stops; an
+# interrupt asked for with the program stopped is no pause, once GDB has answered qnx-mac's command
+# after it; and an interrupt asked for with a resume, which GDB reads first, is one.
+pump_signals() { grep -c '^signal INT c13' "$tmp/docker-signals" 2>/dev/null; }
+# A stop that GDB reports in the reply to a command, with no *stopped record (see below).
+odd_stop='1019^done,reason="signal-received",signal-name="0",signal-meaning="Signal 0",frame={addr="0x0000000078050700",func="TimerTimeout",args=[]},thread-id="1"'
+threads_pump "g:$started2" r:$'7-exec-interrupt\n' s:6.5 "g:$stop0"$'\n'"${own}8^done"$'\n7^done\n(gdb) \n' s:4
+check "a lost pause: signalled again every 3 seconds, and not after the stop" 3 "$(pump_signals)"
+check "a lost pause: the stop says SIGINT" "$stop_int" "$(grep -F '*stopped' "$tmp/out")"
+check "a lost pause: GDB gets qnx-mac's command, then the editor's" "${own}8-gdb-set confirm off|7-gdb-set confirm off|" "$(tr '\n' '|' <"$tmp/gdb-in")"
+threads_pump "g:$started2" "g:$stop0"$'\n(gdb) \n' r:$'7-exec-interrupt\n' "g:${own}8^done"$'\n7^done\n(gdb) \n' \
+  r:$'8-exec-continue\n' g:$'8^running\n*running,thread-id="all"\n(gdb) \n' s:4
+check "an interrupt asked for with the program stopped: no signal after a later resume" 1 "$(pump_signals)"
+threads_pump "g:$started2" "g:$stop0"$'\n(gdb) \n' r:$'8-exec-continue\n7-exec-interrupt\n' g:$'8^running\n*running,thread-id="all"\n(gdb) \n' s:3.5
+check "an interrupt asked for with a resume, and lost: signalled again" 2 "$(pump_signals)"
+threads_pump "g:$started2" r:$'7-exec-interrupt\n' "g:${odd_stop/1019/1018}"$'\n(gdb) \n' s:4
+check "a pause answered by a stop in a command's reply: no signal after it" 1 "$(pump_signals)"
 # A stop that GDB reports in the reply to a command, with no *stopped record (seen on QNX after "Remote
 # exhausted 2 retries" as a pause stopped the program): GDB reads commands again, so it answers the
 # next -thread-info itself, with the frames VS Code's debugger needs to show the stop.
-odd_stop='1019^done,reason="signal-received",signal-name="0",signal-meaning="Signal 0",frame={addr="0x0000000078050700",func="TimerTimeout",args=[]},thread-id="1"'
 threads_pump "g:$started2" r:$'1019-exec-interrupt\n' "g:$odd_stop"$'\n(gdb) \n' r:$'1020-stack-info-frame\n' \
   g:$'1020^done,frame={level="0",addr="0x0000000078050700",func="TimerTimeout"}\n(gdb) \n' r:$'1021-thread-info\n' \
   "g:$(ti 1021)^done,threads=[$real1,$real2],current-thread-id=\"1\""$'\n(gdb) \n'

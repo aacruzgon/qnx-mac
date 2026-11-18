@@ -636,14 +636,16 @@ A thread that ended while the program ran is left out of the threads GDB lists a
 threads listed as running after it: GDB on QNX doesn't see a thread end until the program does (and
 warns `Thread ... already exists!` when QNX gives a new thread its id), can't read its registers,
 and the extension ended the session at that stop with "Error while trying to enter break state.
-Debugging will now stop." In a program that starts and ends threads many times
-a second, GDB sometimes misses the interrupt for a pause altogether, a fault of GDB's with `pdebug`
-(in 2 of 5 sessions of a program that started a thread every 50 ms through the extension's adapter,
-never in a program whose threads stay): the extension then waits for a stop that doesn't come, and
-answered neither the pause nor Stop. End the session in VS Code (not tried in VS Code itself, only
-with its adapter) and start it again; qnx-mac's teardown still removes everything it started.
-Sending a second interrupt for it could reach GDB as it ends the session, which crashes it (see
-[When GDB crashes](#when-gdb-crashes)).
+Debugging will now stop."
+
+In a program that starts and ends threads many times a second, GDB sometimes loses the interrupt
+for a pause, or for the end of the session, altogether, a fault of GDB's with `pdebug`: on QNX, a
+program that started a thread every 50 ms lost about one pause in three, and the interrupt for
+`-gdb-exit` in 3 of 8 sessions, after which the program ran on and the session never ended.
+`qnx-mac debug --interpreter mi2` sends GDB the interrupt again every 3 seconds while the program
+runs and no stop has come, so such a pause takes 3 to 9 seconds rather than a tenth of a second. It
+never sends one once GDB has stopped the program or read a command: a SIGINT that reaches GDB as it
+ends the session crashes it (see [When GDB crashes](#when-gdb-crashes)).
 
 **Zed**: `qnx-mac editor --zed` writes `.zed/debug.json`, using Zed's GDB adapter. Replace `a.out` in
 `gdb_args` with your program's path; Zed has no prompt for that. Your program's arguments go after

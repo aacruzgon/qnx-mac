@@ -18,6 +18,16 @@
 # by its ^running. With DAP, whose replies aren't followed here, and without the reply side, every
 # request to end is signalled.
 #
+# A lost interrupt (MI only): in a program that starts and ends threads all the time, GDB sometimes
+# loses a SIGINT altogether (on QNX, a pause in spin churn now and then, and the session's end in 3 of 8
+# sessions): the program runs on, and the editor waits for ever for a stop that doesn't come. While an
+# interrupt (the editor's, Ctrl-C to qnx-mac, or the one to end the session) hasn't been answered and
+# the program still runs, GDB gets the SIGINT again every RESEND seconds. Never once GDB has stopped
+# the program, read a command, or answered the exit or qnx-mac's kill: that is the crash above. An
+# interrupt asked for here is answered by the program's stop, or else by GDB's reply to a command of
+# qnx-mac's own that follows it (an interrupt asked for with the program stopped is never answered by
+# a stop; GDB reads that command once the program has stopped, and the commands after it).
+#
 # A crash of GDB (MI only): after a fatal signal, or an internal error it quits for, GDB may stay until
 # it reads another line. Seen in its replies, GDB gets a harmless command of qnx-mac's own, and if it is
 # still there FATAL_GRACE seconds later, the end of its input; it then ends with the crash's signal.
@@ -105,10 +115,13 @@ $| = 1;
 
 # Tokens of qnx-mac's own commands to GDB: digits, as MI tokens are, that an editor won't use.
 my $own = '4242424242';
-# Seconds a request to end the session waits for the stop of an interrupt on its way, before GDB is
-# signalled for it anyway; and seconds a GDB that reported a fatal error has to go before its input is
-# closed.
-use constant INTERRUPT_GRACE => 5;
+# Seconds between SIGINTs to GDB while an interrupt hasn't stopped the program. On QNX a SIGINT that
+# works stops the program within 0.1 seconds (40 to 100 ms in 18 pauses of spin churn), and one that
+# GDB lost never stopped it later, so three seconds is long enough never to send a second SIGINT for a
+# stop still on its way (GDB then stops the program again, unasked, after the next resume), and short
+# enough that a lost pause comes back while the editor still waits for it. And seconds a GDB that
+# reported a fatal error has to go before its input is closed.
+use constant RESEND => 3;
 use constant FATAL_GRACE => 3;
 # Seconds an answer to -thread-info, while the program runs, waits for GDB to name a thread it has
 # just reported created ("[New pid P tid T]" comes just after =thread-created); a thread still unnamed
@@ -179,13 +192,19 @@ for my $pipe (grep { $_ } $resumed_write, $info_write) {
 my ($launched, $kill_sent) = (0, 0);
 # GDB may be gone by the time an interrupt or a request is written: that is no error here.
 $SIG{PIPE} = 'IGNORE';
-$SIG{USR1} = sub { interrupt() };
+$SIG{USR1} = sub {
+    my $marker = interrupt();
+    syswrite(STDOUT, $marker) if $marker ne '';
+};
 # From the reply side, when GDB crashed and stayed: GDB's input ends, which makes it go.
 $SIG{USR2} = sub { exit 0 };
 
+# An interrupt asked for: GDB is signalled, and the command of qnx-mac's own that follows it (MI, with
+# the reply side; see "A lost interrupt") is returned, for GDB's input.
 sub interrupt {
     syswrite($asked_write, 'i') if $asked_write;
     signal_gdb();
+    return $exit_write ? "${own}8-gdb-set confirm off\n" : '';
 }
 
 # A request to end the session: the reply side decides whether GDB needs a SIGINT to read it.
@@ -231,26 +250,45 @@ sub replies {
     # GDB's output, whole lines only, for the state above: a line that the editor gets in pieces is
     # read here once it is whole.
     my $track = '';
-    # When a request to end the session found an interrupt still on its way (see below).
-    my $interrupt_pending_since;
+    # The interrupts asked for whose command of qnx-mac's own GDB hasn't answered; whether one of them
+    # waits for the program's stop; and when GDB was last signalled for it (see "A lost interrupt").
+    my ($unanswered_interrupts, $want_stop, $signalled_at) = (0, 0);
     my $read_asked = sub {
-        while (sysread($asked_read, my $bytes, 64)) {
-            $asked += length $bytes;
+        return unless $asked_read;
+        while (1) {
+            my $n = sysread($asked_read, my $bytes, 64);
+            if ($n) {
+                $asked += $n;
+                $unanswered_interrupts += $n;
+                ($want_stop, $signalled_at) = (1, time);
+                next;
+            }
+            if (defined $n) {
+                close($asked_read);
+                undef $asked_read;
+            }
+            last;
         }
+    };
+    # Whether GDB is to be signalled again, and when.
+    my $resend_at = sub {
+        return undef unless ($want_stop || $exit_signalled) && $gdb_running && !$exited && !defined $fatal_at && defined $signalled_at;
+        return $signalled_at + RESEND;
+    };
+    my $resend = sub {
+        my $at = $resend_at->();
+        return unless defined $at && time >= $at;
+        $signalled_at = time;
+        signal_gdb();
     };
     my $end_if_running = sub {
         return unless $exiting && $gdb_running && !$exit_signalled && !$exited && !defined $fatal_at;
         # An interrupt that the request side asked for (-exec-interrupt, or Ctrl-C to qnx-mac) and that no
-        # stop has answered yet is on its way: GDB stops the program for it and then reads the request.
-        # A second SIGINT would reach GDB as it ends the session, and crash it. Should that stop never
-        # come (an interrupt asked for while the program was already stopped is never answered), the
-        # SIGINT goes after INTERRUPT_GRACE seconds.
+        # stop has answered yet is on its way, and signalled again until the program stops: GDB then
+        # reads the request. A second SIGINT would reach GDB as it ends the session, and crash it.
         $read_asked->();
-        if ($asked > 0) {
-            $interrupt_pending_since //= time;
-            return if time - $interrupt_pending_since < INTERRUPT_GRACE;
-        }
-        $exit_signalled = 1;
+        return if $want_stop;
+        ($exit_signalled, $signalled_at) = (1, time);
         # The stop that follows is the pause asked for, as for an interrupt from the request side.
         $asked++;
         signal_gdb();
@@ -390,8 +428,8 @@ sub replies {
     while (1) {
         # What is waited for: GDB's output, requests to end the session, and the time limits above.
         my @deadlines;
-        push @deadlines, $interrupt_pending_since + INTERRUPT_GRACE
-            if defined $interrupt_pending_since && $exiting && $gdb_running && !$exit_signalled;
+        my $resend_deadline = $resend_at->();
+        push @deadlines, $resend_deadline if defined $resend_deadline;
         push @deadlines, $fatal_at + FATAL_GRACE if defined $fatal_at && !$fatal_closed;
         # A -thread-info that waits for GDB to name a thread; none is written in the middle of a line.
         my ($waiting) = $unanswered->();
@@ -406,6 +444,7 @@ sub replies {
         vec($wanted, fileno($from_gdb), 1) = 1;
         vec($wanted, fileno($exit_read), 1) = 1 if $exit_read;
         vec($wanted, fileno($info_read), 1) = 1 if $info_read;
+        vec($wanted, fileno($asked_read), 1) = 1 if $asked_read;
         my $ready = select(my $readable = $wanted, undef, undef, $timeout);
         if ($ready < 0) {
             next if $!{EINTR};
@@ -418,10 +457,13 @@ sub replies {
                 kill 'USR2', $request_side if getppid() == $request_side;
             }
             $end_if_running->();
+            $resend->();
             $to_editor->($answer_running->()) unless $midline;
             next;
         }
         if (!vec($readable, fileno($from_gdb), 1)) {
+            # An interrupt asked for: when GDB was signalled for it.
+            $read_asked->() if $asked_read && vec($readable, fileno($asked_read), 1);
             if ($info_read && vec($readable, fileno($info_read), 1)) {
                 # A -thread-info request, with GDB's output read first whenever there is some.
                 $read_info->();
@@ -451,6 +493,8 @@ sub replies {
             syswrite($editor, $chunk) // exit 0;
             next;
         }
+        # An interrupt asked for before this output: a stop in it answers it.
+        $read_asked->();
         $track .= $chunk;
         while ($track =~ s/\A([^\n]*\n)//) {
             my $line = $1;
@@ -461,7 +505,8 @@ sub replies {
                 # one it answered says the program is stopped, also when no *stopped record said so
                 # (a stop GDB reported in the reply to a command, after "Remote exhausted 2 retries").
                 ($gdb_running, $exit_signalled) = (0, 0);
-                $interrupt_pending_since = undef;
+                # Every interrupt on its way has its stop.
+                $want_stop = 0 if $line =~ /\A\d*\*stopped,/;
                 # GDB's ^exit, or its reply to the kill before it (see kill_program).
                 $exited = 1 if $line =~ /\A\d*\^exit\b/ || $line =~ /\A${own}6\^/;
             }
@@ -497,6 +542,12 @@ sub replies {
                 if ($step eq '1' && $recovering) {
                     $out .= resume_live($rest, $recovering, $note);
                     $recovering = undef;
+                } elsif ($step eq '8') {
+                    # GDB read past an interrupt asked for: its stop has come, or never will (it was
+                    # asked for with the program stopped), and the stops after it are no pause's.
+                    $unanswered_interrupts-- if $unanswered_interrupts > 0;
+                    $asked = $unanswered_interrupts if $asked > $unanswered_interrupts;
+                    $want_stop = 0 unless $unanswered_interrupts;
                 } elsif ($step eq '2' && $class eq 'error') {
                     $out .= $note->('the program could not be resumed; end the session');
                 } elsif ($step eq '3' && $held) {
@@ -571,6 +622,7 @@ sub replies {
             $buffer = '';
         }
         $end_if_running->();
+        $resend->();
         $to_editor->($out);
     }
     syswrite($editor, $buffer) if $buffer ne '';
@@ -695,8 +747,7 @@ sub mi_rewrite {
         syswrite($resumed_write, "$1\t$2\n");
     }
     if ($line =~ /^(\d*)-exec-interrupt\b/) {
-        interrupt();
-        return "$1-gdb-set confirm off\n";
+        return interrupt() . "$1-gdb-set confirm off\n";
     }
     if ($info_write && $line =~ /^(\d*)-thread-info\b(.*)$/) {
         # Under a token of qnx-mac's own, which holds the editor's (see editor_token).

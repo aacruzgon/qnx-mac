@@ -1092,7 +1092,9 @@ solves the hard part of driving GDB on this target: GDB can't read input while t
 `qnx` target is synchronous), so it turns `-exec-interrupt` into a `SIGINT` to the container,
 answers it with `^done` under the same token, rewrites the resulting `signal-name="0"` stop to
 `SIGINT`, and interrupts on `-gdb-exit` and at end of input, sending GDB a `kill` first for a
-program it started. It answers `-thread-info` itself while the program runs (GDB would answer it
+program it started; GDB on QNX loses a SIGINT now and then, so it sends it again every 3 seconds
+while the program runs and no stop has come (a lost `qnx_debug_interrupt` then stops the program
+within its `wait_seconds`, and a stop within `STOP_INTERRUPT_WAIT`). It answers `-thread-info` itself while the program runs (GDB would answer it
 only at the next stop), and leaves threads that have ended out of GDB's own replies; the server
 sends `-thread-info` only with the program stopped, so it gets GDB's replies. It also resumes the
 program when GDB leaves it stopped for something that isn't a stop of the program's: a thread that
