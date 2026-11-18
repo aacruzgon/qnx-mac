@@ -714,7 +714,7 @@ setup() {
     trap 'exit 130' INT TERM
     local mounts=(--name "$setup_container" -e "QNX_MODE=$mode" -e "QNX_PACKAGES=$packages")
     if [[ -n "$installer" ]]; then
-      # The container gets a copy, in a directory of this setup's own (a clone on APFS), not the file
+      # The container gets a copy, in a directory of this setup's own (see debug_copy), not the file
       # itself: an installer downloaded again under the same name is a new file, and the container
       # runtime can mount the one removed in its place (see debug_mount_copy).
       setup_copy="$(mktemp -d "$QNX_MAC_HOME/setup.XXXXXX")" || die "couldn't make a directory in $QNX_MAC_HOME"
@@ -3072,7 +3072,10 @@ debug_mount() {
   DEBUG_MOUNTS+=(--mount "$(bind_mount "$1" "$1" readonly)")
 }
 
-# Copies a file, as a clone where the file system can (APFS), so that a large one costs no space.
+# Copies a file: a clone, which costs no space, when both are on the same APFS volume; otherwise a
+# full copy, which takes the file's size until the session's directory goes. macOS 27's cp -c makes
+# that full copy by itself (man cp); the plain cp stays for older releases, not checked, whose
+# cp -c may fail instead.
 # Usage: debug_copy <file> <copy>
 debug_copy() {
   cp -c "$1" "$2" 2>/dev/null || cp "$1" "$2"
@@ -3082,9 +3085,13 @@ debug_copy() {
 # the file's path or at <path>. A file mounted by itself can be replaced on the Mac just before the
 # session: a rebuild writes a new program at the same path, vm start a new known_hosts after vm stop
 # removed the old one, an editor saves a source file as a new file. The first container to mount
-# such a path afterwards can get the file that was removed, missing in the container ("No such file
-# or directory"): OrbStack 2.2.5 did, in GDB's container. A copy's path is new to the container
-# runtime, so it can't have seen an older file there. Sets DEBUG_COPY to the copy's path. A copy that
+# such a path afterwards can get the file as it was before, in one of two ways (OrbStack 2.2.5 did
+# both, mostly after a pause of minutes between vm stop and vm start): the removed file, shown as
+# deleted in the container (ls: -?????????, /proc/self/mountinfo: //deleted; GDB: "No such file or
+# directory", ssh: "No ED25519 host key is known"), or no file, and docker refuses the mount ("bind
+# source path does not exist") while the Mac has the new one. A copy's path is new to the container
+# runtime, so it can't have seen an older file there. Copies take space only off the home's APFS
+# volume (debug_copy). Sets DEBUG_COPY to the copy's path. A copy that
 # fails ends the session, unless the file is a source file (--source): then a warning says so and GDB
 # goes without it (it says so too, when it needs the file), as it did when the file was mounted.
 # Usage: debug_mount_copy [--source] <file> [<path>]

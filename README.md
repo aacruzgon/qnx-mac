@@ -422,12 +422,21 @@ out of the dot-folder, or copy it into the project, and build again. For VS Code
 directory is qnx-mac's `bin`, so sources outside the program's directory are mounted file by file.
 
 No file is mounted by itself: the program, `--file` files, a core file on the Mac and each source
-file mounted alone are copies the session makes in its own directory (clones on APFS, which take no
-space), mounted at the files' paths, and removed with the session. A file mounted by itself may be
-one that was replaced just before, by a rebuild or an editor's save, and the container runtime can
-then give the container the file that was removed: OrbStack did, and GDB said `No such file or
-directory` for a program built again a moment before. So a session debugs the program as it was when
-the session started, the copy that runs on QNX; to debug a new build, start a new session.
+file mounted alone are copies the session makes in its own directory, mounted at the files' paths,
+and removed with the session. That holds with `--attach` and `--core` too, which copy the program
+(and a core on the Mac). A copy is an APFS clone, which takes no space, when the file is on the same
+APFS volume as `QNX_MAC_HOME` (`~/.qnx-mac`); from another volume, such as a project on an external
+disk, it is a full copy, which takes the file's size on the home's disk for as long as the session
+lasts. A source file that can't be copied (one you can't read) is left out with a warning.
+
+Why copies: a file mounted by itself may be one that was replaced just before, by a rebuild, an
+editor's save, or `vm start`'s new `known_hosts`, and OrbStack then sometimes gave the container
+the file as it was before, in one of two ways. Either the container saw the removed file, shown as
+deleted (`ls` gives `-?????????`; GDB says `No such file or directory` for a program built again a
+moment before, ssh `No ED25519 host key is known`), or docker refused to start the container, with
+`bind source path does not exist`, while the file was there on the Mac. It happened mostly after a
+pause of a few minutes between `vm stop` and `vm start`. So a session debugs the program as it was
+when the session started, the copy that runs on QNX; to debug a new build, start a new session.
 
 The session owns what it starts: a directory in `/tmp` on QNX, `pdebug` on a free port, and a
 container, so two sessions at once work. The container is named `qnx-mac-debug-<pid>-<random>`
@@ -456,9 +465,9 @@ opened on the Mac, where any local process could connect to it before GDB. GDB c
 mounted read-only from a directory of the session's own that only you can read (they are never put
 in the image), and goes to the VM's SSH port on the Mac. Copies, because `qnx-mac vm stop` removes
 the VM's `known_hosts` and `vm start` writes a new one: the first session after a restart, given the
-file itself, could get the removed one from the container runtime, and ssh said `Host key
-verification failed`. It finds the
-Mac at `host.docker.internal`, which OrbStack and Docker Desktop forward to ports bound to
+file itself, could get the removed one from the container runtime (ssh: `No ED25519 host key is
+known`, `Host key verification failed`), or none (docker: `bind source path does not exist`). It
+finds the Mac at `host.docker.internal`, which OrbStack and Docker Desktop forward to ports bound to
 `127.0.0.1` (tested with OrbStack); `host.lima.internal` is tried next for Colima and Lima. If neither
 works, set `QNX_MAC_DEBUG_HOST` to a name or address that reaches the Mac from a container. If GDB
 can't connect to `pdebug`, the session ends with 126 and says so.
