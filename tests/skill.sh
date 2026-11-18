@@ -222,6 +222,19 @@ verdict "install: a skills folder that is a link is followed, not replaced"
 
 # ---------------------------------------------------------------------------------------- uninstall
 
+# One target at a time: the other link stays.
+skill_cmd one-target install
+skill_cmd one-target uninstall --claude --json
+home="$case/home"
+[[ $status == 0 && "$(json "[t['target'] for t in d['targets']]")" == "['claude']" ]] &&
+  [[ ! -L "$home/.claude/skills/qnx-mac" ]] && linked_here "$home/.agents/skills/qnx-mac"
+verdict "uninstall --claude: removes only Claude Code's link"
+skill_cmd one-target install --claude
+skill_cmd one-target uninstall --codex --json
+[[ $status == 0 && "$(json "[t['target'] for t in d['targets']]")" == "['agents']" ]] &&
+  [[ ! -L "$home/.agents/skills/qnx-mac" ]] && linked_here "$home/.claude/skills/qnx-mac"
+verdict "uninstall --codex: removes only the Agent Skills link"
+
 skill_cmd fresh uninstall --json
 home="$case/home"
 [[ $status == 0 && "$(target claude changed)" == True && "$(target agents changed)" == True ]] &&
@@ -268,8 +281,18 @@ skill_cmd parent uninstall --codex --json
 [[ $status == 1 && "$(target agents ok)" == False ]] && [[ "$(target agents error)" == *"remove that link yourself"* ]] &&
   [[ -f "$root/skills/qnx-mac/SKILL.md" ]]
 verdict "uninstall: never removes the checkout's own skill folder"
+[[ -L "$work/parent/home/.agents/skills" && "$(readlink "$work/parent/home/.agents/skills")" == "$root/skills" ]]
+verdict "uninstall: leaves the person's own link above the skill (~/.agents/skills) in place"
 
 # ------------------------------------------------------------------------------------------- status
+
+skill_cmd status-empty status --json
+[[ $status == 0 && "$(target claude state)" == absent && "$(target agents state)" == absent ]] &&
+  [[ -z "$(ls -A "$case/home")" ]]
+verdict "status: in an empty home, reports absent and creates nothing"
+skill_cmd status-empty status --json
+[[ -z "$(ls -A "$case/home")" ]]
+verdict "status: run twice, still creates nothing"
 
 mkdir -p "$work/mixed/home/.claude/skills" "$work/mixed/home/.agents/skills"
 ln -s "$work/nowhere" "$work/mixed/home/.claude/skills/qnx-mac"
@@ -281,6 +304,15 @@ verdict "status: reports a broken link and a file, and changes nothing"
 skill_cmd fresh status
 [[ $status == 0 ]] && grep -q 'not installed: ~/.claude/skills/qnx-mac' "$out"
 verdict "status: says what isn't installed"
+
+# A path it can't look at (a skills folder it may not read): unknown, ok false, exit 1.
+mkdir -p "$work/unreadable/home/.claude/skills"
+chmod 000 "$work/unreadable/home/.claude/skills"
+skill_cmd unreadable status --json
+chmod 755 "$work/unreadable/home/.claude/skills"
+[[ $status == 1 && "$(target claude state)" == unknown && "$(target claude ok)" == False ]] &&
+  [[ "$(target claude error)" == *"Permission denied"* && "$(target agents state)" == absent ]]
+verdict "status: a path it can't look at is unknown, and exits 1"
 
 # ---------------------------------------------------------------------------------------------- zip
 

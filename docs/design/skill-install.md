@@ -163,13 +163,20 @@ error, like `vm forward` and `log`.
 `tests/skill.sh` (a few seconds) runs every case with `HOME` set to a scratch directory and a plain
 environment, and checks at its end that the person's `~/.claude/skills`, `~/.agents/skills` and
 `~/.codex/skills` list the same entries as at its start. It checks the frontmatter against the
-specification (name, 1024 characters, no angle brackets, the allowed keys, valid YAML with Ruby when
-present), that `SKILL.md` stays under 500 lines, names every reference, and that every link in the
-skill resolves; then each row of the table above, a skills folder that can't be made, one that is a
-link, the zip's layout and contents (unzipped and compared with the skill), its idempotence and
-refusals, usage errors, and a `HOME` that isn't a directory. Run against `main`, 44 of its 51 cases
-fail (the 7 others are guards, such as the person's folders being unchanged); two mutations of the helper (uninstall removing other links, `--force` replacing a directory)
-each fail a case.
+specification (name, 1024 characters, no angle brackets, the allowed keys, valid YAML with Python's
+PyYAML, else Ruby's, else a check of its own), the triggers the description must name, that
+`SKILL.md` stays under 500 lines, names every reference, and that every link in the skill resolves;
+then each row of the table above, `uninstall` of one target keeping the other, a link above the skill
+kept, `status` creating nothing and reporting `unknown`, a skills folder that can't be made, one that
+is a link, the zip's layout and contents (unzipped and compared with the skill and with what git
+tracks), its short description (at most 200 characters, valid YAML) while the links keep the full
+one, its idempotence and refusals (an unrelated zip, another `qnx-mac` zip with other files or
+another name, a symbolic link, a path inside the skill), a copy of the skill with `.DS_Store`,
+backups and a zip in it, usage errors, and a `HOME` that is unset, relative, missing or a file, each
+run under the test's own folder. Run against `main`, 44 of the first version's 51 cases failed (the
+7 others are guards, such as the person's folders being unchanged). Each of 17 mutations of the
+helper, `bin/qnx-mac` and the description (among them the audit's M5, M7, M9, M11, M12 and M19)
+fails at least one case.
 
 ## Not verified
 
