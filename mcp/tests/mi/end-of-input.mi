@@ -1,8 +1,8 @@
 < =thread-group-added,id="i1"
 < ~"Reading symbols from /repo/build/mcp-e2e/threads...\n"
 < =cmd-param-changed,param="confirm",value="off"
-< =cmd-param-changed,param="nto-cwd",value="/tmp/qnx-mac-1833662626b825ab"
-< =cmd-param-changed,param="nto-executable",value="/tmp/qnx-mac-1833662626b825ab/threads"
+< =cmd-param-changed,param="nto-cwd",value="/tmp/qnx-mac-1a53cae5c2b5e7c8"
+< =cmd-param-changed,param="nto-executable",value="/tmp/qnx-mac-1a53cae5c2b5e7c8/threads"
 < ~"Remote target is little-endian\n"
 < (gdb) 
 > 1-interpreter-exec console "python exec(\"class QnxMacRefused(gdb.Function):\\n    def __init__(self, name):\\n        super().__init__(name)\\n        self.refused = name\\n    def invoke(self, *args):\\n        raise gdb.GdbError(\\\"$\\\" + self.refused + \\\" is turned off by qnx-mac's MCP server\\\")\\nQnxMacRefused(\\\"_shell\\\")\\n\")"
@@ -17,15 +17,14 @@
 > 4-gdb-set max-value-size 1048576
 < 4^done
 < (gdb) 
-> 5-break-insert -t -f "main"
+> 5-break-insert -t -f -- "main"
 < 5^done,bkpt={number="1",type="breakpoint",disp="del",enabled="y",addr="0x00000000000027a8",func="main(int, char**)",file="/repo/tests/debug/threads.cpp",fullname="/repo/tests/debug/threads.cpp",line="40",thread-groups=["i1"],times="0",original-location="main"}
 < (gdb) 
 > 6-exec-run
-< ~"Remote: /tmp/qnx-mac-1833662626b825ab/threads\n"
-< =thread-group-started,id="i1",pid="2891798"
-< =thread-group-started,id="i1",pid="2891798"
+< ~"Remote: /tmp/qnx-mac-1a53cae5c2b5e7c8/threads\n"
+< =thread-group-started,id="i1",pid="6242335"
 < =thread-created,id="1",group-id="i1"
-< ~"[New pid 2891798 tid 1]\n"
+< ~"[New pid 6242335 tid 1]\n"
 < =breakpoint-modified,bkpt={number="1",type="breakpoint",disp="del",enabled="y",addr="0x00000000100c27a8",func="main(int, char**)",file="/repo/tests/debug/threads.cpp",fullname="/repo/tests/debug/threads.cpp",line="40",thread-groups=["i1"],times="0",original-location="main"}
 < =library-loaded,id="/usr/lib/ldqnx-64.so.2",target-name="/usr/lib/ldqnx-64.so.2",host-name="/home/qnxdev/qnx800/target/qnx/aarch64le/usr/lib/ldqnx-64.so.2",symbols-loaded="0",thread-group="i1",ranges=[{from="0x0000000001000000",to="0x000000000103cba8"}]
 < 6^running
@@ -44,9 +43,8 @@
 < *stopped,reason="breakpoint-hit",disp="del",bkptno="1",frame={addr="0x00000000100c27a8",func="main",args=[{name="argc",value="1"},{name="argv",value="0x81ce8"}],file="/repo/tests/debug/threads.cpp",fullname="/repo/tests/debug/threads.cpp",line="40",arch="aarch64"},thread-id="1",stopped-threads="all"
 < =breakpoint-deleted,id="1"
 < (gdb) 
-< &"Quit\n"
-< (gdb) 
-< ~"Detaching from program: /repo/build/mcp-e2e/threads 2891798\n"
+< &"kill\n"
 < =thread-exited,id="1",group-id="i1"
 < =thread-group-exited,id="i1"
-< ~"[Inferior 1 (pid 2891798) detached]\n"
+< ~"[Inferior 1 (pid 6242335) killed]\n"
+< (gdb) 

@@ -1,8 +1,8 @@
 < =thread-group-added,id="i1"
 < ~"Reading symbols from /repo/build/mcp-e2e/threads...\n"
 < =cmd-param-changed,param="confirm",value="off"
-< =cmd-param-changed,param="nto-cwd",value="/tmp/qnx-mac-942478e60c875632"
-< =cmd-param-changed,param="nto-executable",value="/tmp/qnx-mac-942478e60c875632/threads"
+< =cmd-param-changed,param="nto-cwd",value="/tmp/qnx-mac-a83e039aa888e180"
+< =cmd-param-changed,param="nto-executable",value="/tmp/qnx-mac-a83e039aa888e180/threads"
 < ~"Remote target is little-endian\n"
 < =cmd-param-changed,param="args",value="\"wait\""
 < (gdb) 
@@ -18,15 +18,14 @@
 > 4-gdb-set max-value-size 1048576
 < 4^done
 < (gdb) 
-> 5-break-insert -t -f "main"
+> 5-break-insert -t -f -- "main"
 < 5^done,bkpt={number="1",type="breakpoint",disp="del",enabled="y",addr="0x00000000000027a8",func="main(int, char**)",file="/repo/tests/debug/threads.cpp",fullname="/repo/tests/debug/threads.cpp",line="40",thread-groups=["i1"],times="0",original-location="main"}
 < (gdb) 
 > 6-exec-run
-< ~"Remote: /tmp/qnx-mac-942478e60c875632/threads\n"
-< =thread-group-started,id="i1",pid="1429526"
-< =thread-group-started,id="i1",pid="1429526"
+< ~"Remote: /tmp/qnx-mac-a83e039aa888e180/threads\n"
+< =thread-group-started,id="i1",pid="4214815"
 < =thread-created,id="1",group-id="i1"
-< ~"[New pid 1429526 tid 1]\n"
+< ~"[New pid 4214815 tid 1]\n"
 < =breakpoint-modified,bkpt={number="1",type="breakpoint",disp="del",enabled="y",addr="0x00000000100c27a8",func="main(int, char**)",file="/repo/tests/debug/threads.cpp",fullname="/repo/tests/debug/threads.cpp",line="40",thread-groups=["i1"],times="0",original-location="main"}
 < =library-loaded,id="/usr/lib/ldqnx-64.so.2",target-name="/usr/lib/ldqnx-64.so.2",host-name="/home/qnxdev/qnx800/target/qnx/aarch64le/usr/lib/ldqnx-64.so.2",symbols-loaded="0",thread-group="i1",ranges=[{from="0x0000000001000000",to="0x000000000103cba8"}]
 < 6^running
@@ -49,7 +48,7 @@
 < 7^running
 < *running,thread-id="all"
 < (gdb) 
-< @"waiting pid=1429526\r\n"
+< @"waiting pid=4214815\r\n"
 > 8-exec-interrupt
 < ~"\nProgram"
 < ~" stopped.\n"
@@ -57,12 +56,13 @@
 < &"warning: 7\t/builds/workspace/QNXOS_805/build_aarch64/lib/c/kercalls/aarch64/TimerTimeout.S: No such file or directory\n"
 < *stopped,reason="signal-received",signal-name="SIGINT",signal-meaning="Interrupt",frame={addr="0x00000000781ce700",func="TimerTimeout",args=[],file="/builds/workspace/QNXOS_805/build_aarch64/lib/c/kercalls/aarch64/TimerTimeout.S",fullname="/builds/workspace/QNXOS_805/build_aarch64/lib/c/kercalls/aarch64/TimerTimeout.S",line="7",arch="aarch64"},thread-id="1",stopped-threads="all"
 < (gdb) 
+< (gdb) 
 < 8^done
 < (gdb) 
 > 9-gdb-exit
-< &"Quit\n"
-< (gdb) 
-< 9^exit
+< &"kill\n"
 < =thread-exited,id="1",group-id="i1"
 < =thread-group-exited,id="i1"
-< ~"[Inferior 1 (pid 1429526) detached]\n"
+< ~"[Inferior 1 (pid 4214815) killed]\n"
+< (gdb) 
+< 9^exit
