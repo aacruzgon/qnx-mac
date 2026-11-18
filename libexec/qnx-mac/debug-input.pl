@@ -7,7 +7,8 @@
 # It does the same on SIGUSR1, which qnx-mac sends when it gets a SIGINT.
 #
 # Ending the session (-gdb-exit, or end-of-file) with MI: the SIGINT goes only to a GDB whose program is
-# running, as GDB's replies show (^running or *running, until *stopped), and never after GDB's ^exit.
+# running, as GDB's replies show (^running or *running, until *stopped or another result record), and
+# never after GDB's ^exit.
 # A SIGINT that GDB gets while it ends the session, as it detaches from or kills the program, ends GDB
 # with "terminate called after throwing an instance of 'gdb_exception_quit'" (a bug in the SDP's GDB),
 # and docker delivers it when it can, so it is never sent to a GDB that will read the request anyway:
@@ -60,8 +61,9 @@
 # The threads of a running program (MI only): GDB reads nothing while the program runs, so an editor's
 # -thread-info waits for the next stop. VS Code's debugger learns the program's threads only from that
 # reply: it listed none while the program ran, and so never sent the pause that its Pause button asks
-# for. While the editor has been told that the program runs (^running or *running, and no *stopped
-# since), the request is answered here, with the threads that GDB reported (=thread-created, then
+# for. While the editor has been told that the program runs (^running or *running, and since then no
+# *stopped record and no other result record, which GDB writes only once it reads commands again), the
+# request is answered here, with the threads that GDB reported (=thread-created, then
 # "[New pid P tid T]"; =thread-exited; GDB's own -thread-info replies), each "Thread T" (see below) with
 # state="running" and no frame, as GDB answers for a running thread where it can. GDB's own reply to
 # it, which comes after the next stop, is dropped. A request that GDB answers itself, with the program
@@ -435,12 +437,14 @@ sub replies {
             my $line = $1;
             if ($line =~ /\A\d*(?:\^running|\*running,)/) {
                 $gdb_running = 1;
-            } elsif ($line =~ /\A\d*\*stopped,/) {
+            } elsif ($line =~ /\A\d*(?:\*stopped,|\^)/) {
+                # A stop, or any other result record: GDB reads no command while the program runs, so
+                # one it answered says the program is stopped, also when no *stopped record said so
+                # (a stop GDB reported in the reply to a command, after "Remote exhausted 2 retries").
                 ($gdb_running, $exit_signalled) = (0, 0);
                 $interrupt_pending_since = undef;
-            } elsif ($line =~ /\A\d*\^exit\b/ || $line =~ /\A${own}6\^/) {
                 # GDB's ^exit, or its reply to the kill before it (see kill_program).
-                $exited = 1;
+                $exited = 1 if $line =~ /\A\d*\^exit\b/ || $line =~ /\A${own}6\^/;
             }
             $track_threads->($line);
             if (!defined $fatal_at && fatal_line($line, \$internal_error)) {
@@ -456,6 +460,9 @@ sub replies {
         my $out = '';
         while ($buffer =~ s/\A([^\n]*\n)//) {
             my $line = $1;
+            # A result record other than ^running: GDB has read a command, so it answers the next ones
+            # itself (see $gdb_running above).
+            $editor_running = 0 if $line =~ /\A\d*\^(?!running)/;
             if ($line =~ /\A$own(\d+)\^(\w+)(.*)/) {
                 # A reply to qnx-mac's own command, for the recovery.
                 my ($step, $class, $rest) = ($1, $2, $3);

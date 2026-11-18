@@ -1481,6 +1481,12 @@ ending "$at_break" $'7-exec-interrupt\n3-exec-continue\n5-gdb-exit\n' $'7^done\n
 check "ending, an interrupt never answered: GDB is signalled after a few seconds" "2 2" "$ending_before_eof $ending_signals"
 ending $'*running,thread-id="all"\n'"$stop0"$'\n5^exit\n' '' $'*running,thread-id="all"\n'
 check "ending: never after GDB's ^exit" 0 "$ending_signals"
+# A stop that GDB reports in the reply to a command, with no *stopped record: GDB reads commands, so a
+# request to end needs no signal, which would reach GDB as it ends the session.
+ending $'1^running\n*running,thread-id="all"\n(gdb) \n1019^done,reason="signal-received",signal-name="0",thread-id="1"\n(gdb) \n' $'5-gdb-exit\n' "$gone"
+check "ending after a stop in a command's reply: no signal" 0 "$ending_signals"
+ending $'1^running\n*running,thread-id="all"\n(gdb) \n1020^error,msg="Process 77 has no active threads!"\n(gdb) \n' '' ''
+check "end-of-file after an error reply while running: no signal" 0 "$ending_signals"
 # GDB writes its crash message in pieces: the lines kept for qnx-mac's message are read whole, GDB's
 # lines about the crash first, then its last 6 lines.
 ending $'&"/x/infrun.c:6265: internal-error: finish_step_over: Assertion failed.\\n"\n(gdb) \n&"Fatal s' '' \
@@ -1617,6 +1623,16 @@ threads_pump "g:$started2" g:$'=thread-created,id="3",group-id="i1"\n'"$stop0"$'
   g:$'=thread-group-exited,id="i1",exit-code="0"\n' r:$'13-thread-info\n'
 check "a thread named in GDB's own reply" "11^done,threads=[$run1,$run2,{id=\"3\",target-id=\"Thread 4\",state=\"running\"}],current-thread-id=\"1\"" "$(grep '^11\^' "$tmp/out")"
 check "the program's end: no threads" "13^done,threads=[]" "$(grep '^13\^' "$tmp/out")"
+# A stop that GDB reports in the reply to a command, with no *stopped record (seen on QNX after "Remote
+# exhausted 2 retries" as a pause stopped the program): GDB reads commands again, so it answers the
+# next -thread-info itself, with the frames VS Code's debugger needs to show the stop.
+odd_stop='1019^done,reason="signal-received",signal-name="0",signal-meaning="Signal 0",frame={addr="0x0000000078050700",func="TimerTimeout",args=[]},thread-id="1"'
+threads_pump "g:$started2" r:$'1019-exec-interrupt\n' "g:$odd_stop"$'\n(gdb) \n' r:$'1020-stack-info-frame\n' \
+  g:$'1020^done,frame={level="0",addr="0x0000000078050700",func="TimerTimeout"}\n(gdb) \n' r:$'1021-thread-info\n' \
+  "g:1021^done,threads=[$real1,$real2],current-thread-id=\"1\""$'\n(gdb) \n'
+check "a stop in a command's reply: GDB answers the next -thread-info, with frames" \
+  "1021^done,threads=[${real1//pid 77 tid /Thread },${real2//pid 77 tid /Thread }],current-thread-id=\"1\"" "$(grep '^1021\^' "$tmp/out")"
+lacks "a stop in a command's reply: no answer here says running" 'state="running"' "$tmp/out"
 # The program's output in pieces: no answer goes in the middle of its line.
 threads_pump "g:$started2" g:'@"partial' r:$'3-thread-info\n' g:$' output"\n'
 check "no answer in the middle of a line" "@\"partial output\"|3^done,threads=[$run1,$run2],current-thread-id=\"1\"" \
