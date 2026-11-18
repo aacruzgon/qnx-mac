@@ -1551,6 +1551,13 @@ threads_pump "g:$started2" g:'@"partial' r:$'3-thread-info\n' g:$' output"\n'
 check "no answer in the middle of a line" "@\"partial output\"|3^done,threads=[$run1,$run2],current-thread-id=\"1\"" \
   "$(grep -E '^@|^3\^' "$tmp/out" | tr '\n' '|' | sed 's/|$//')"
 
+# A thread that ended without GDB seeing it end (QNX gave its id to a new one): GDB lists it with no
+# address, which made VS Code's debugger end the session at the stop. It is left out of GDB's reply.
+ended='{id="2",target-id="pid 77 tid 5",details="STOPPED",frame={level="0",addr="<unavailable>",func="??",args=[],arch="aarch64"},state="stopped"}'
+quoted='{id="3",target-id="pid 77 tid 6",frame={level="0",addr="0x10",func="f",args=[{name="s",value="0x2 \"}]{\\\\\""}],arch="aarch64"},state="stopped"}'
+replies mi2 '' "$(lines "1015^done,threads=[$real1,$ended,$quoted],current-thread-id=\"1\"" "16^done,threads=[$ended]")"$'\n'
+check "an ended thread is left out of GDB's reply; the others are whole" \
+  "$(lines "1015^done,threads=[${real1//pid 77 tid /Thread },${quoted//pid 77 tid /Thread }],current-thread-id=\"1\"" "16^done,threads=[]")" "$(cat "$tmp/out")"
 
 # ------------------------------------------------------------------------- debug-tests.sh's flake retry
 # debug-tests.sh runs a session once more only after GDB's internal error as threads step, which qnx-mac

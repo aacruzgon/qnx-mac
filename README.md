@@ -626,6 +626,18 @@ the pause the extension asked for.
 A breakpoint added while the program runs takes effect without leaving it stopped: the extension
 pauses the program, adds the breakpoint and resumes it, and the next stop is the breakpoint's.
 
+A thread that ended while GDB didn't see it end (QNX gives a new thread the id of one that ended,
+and GDB warns `Thread ... already exists!`) is left out of the threads GDB lists at a stop: GDB
+can't read its registers, and the extension ended the session at that stop with "Error while trying
+to enter break state. Debugging will now stop." In a program that starts and ends threads many times
+a second, GDB sometimes misses the interrupt for a pause altogether, a fault of GDB's with `pdebug`
+(in 2 of 5 sessions of a program that started a thread every 50 ms through the extension's adapter,
+never in a program whose threads stay): the extension then waits for a stop that doesn't come, and
+answered neither the pause nor Stop. End the session in VS Code (not tried in VS Code itself, only
+with its adapter) and start it again; qnx-mac's teardown still removes everything it started.
+Sending a second interrupt for it could reach GDB as it ends the session, which crashes it (see
+[When GDB crashes](#when-gdb-crashes)).
+
 **Zed**: `qnx-mac editor --zed` writes `.zed/debug.json`, using Zed's GDB adapter. Replace `a.out` in
 `gdb_args` with your program's path; Zed has no prompt for that. Your program's arguments go after
 it in `gdb_args`, for example `["-i=dap", "$ZED_WORKTREE_ROOT/build/app", "one", "two words"]`; an

@@ -504,6 +504,7 @@ sub replies {
             if ($line =~ /\A\d*\^done,/ && $line =~ /target-id="pid \d+ tid \d+"/) {
                 $line =~ s/target-id="pid \d+ tid (\d+)"/target-id="Thread $1"/g;
             }
+            $line = without_ended_threads($line) if $line =~ /\A\d*\^done,threads=\[/ && index($line, 'addr="<unavailable>"') >= 0;
             if ($line =~ /\A\d*\*stopped,/) {
                 my $was_running = $running;
                 $running = 0;
@@ -577,6 +578,41 @@ sub write_tail {
         print $out substr($line, 0, 300), "\n";
     }
     close($out) and rename("$file.new", $file);
+}
+
+# A -thread-info reply without the threads that have ended (MI only): GDB still lists a QNX thread that
+# ended without GDB seeing it end, as when QNX gave its id to a new thread ("Thread ... already
+# exists!"), and can't read its registers, so its frame has addr="<unavailable>". VS Code's debugger
+# can't read that address, and ended the session at the stop: "Error while trying to enter break
+# state. Debugging will now stop." The thread is gone on QNX, so the editor isn't told of it.
+sub without_ended_threads {
+    my ($line) = @_;
+    my ($head, $list) = $line =~ /\A(\d*\^done,threads=\[)(.*)\z/s or return $line;
+    # The list's entries, each {...} with its nested frame and arguments, up to the list's ].
+    my (@kept, $entry, $depth, $quoted, $escaped);
+    ($entry, $depth, $quoted, $escaped) = ('', 0, 0, 0);
+    my $end;
+    for my $i (0 .. length($list) - 1) {
+        my $c = substr($list, $i, 1);
+        if ($quoted) {
+            $entry .= $c;
+            if ($escaped) { $escaped = 0 } elsif ($c eq '\\') { $escaped = 1 } elsif ($c eq '"') { $quoted = 0 }
+            next;
+        }
+        if ($depth == 0) {
+            if ($c eq ']') { $end = $i; last }
+            next if $c eq ',';
+        }
+        $entry .= $c;
+        if ($c eq '"') { $quoted = 1 }
+        elsif ($c eq '{') { $depth++ }
+        elsif ($c eq '}' && --$depth == 0) {
+            push @kept, $entry unless $entry =~ /\A\{id="\d+",[^{]*?frame=\{level="\d+",addr="<unavailable>"/;
+            $entry = '';
+        }
+    }
+    return $line unless defined $end && $depth == 0 && $entry eq '';
+    return $head . join(',', @kept) . substr($list, $end);
 }
 
 # The second step of the recovery, given GDB's -thread-info reply: resumes the program from a thread
