@@ -118,13 +118,39 @@ resolve() {
 
 # This home's debug containers only (their label): another home's sessions may run meanwhile.
 containers() { docker ps -q --filter name=qnx-mac-debug --filter "label=qnx-mac.home=$(cd "${QNX_MAC_HOME:-$HOME/.qnx-mac}" && pwd -P)" 2>/dev/null | sort; }
-# This test's adapters only, by their working directory, the project's (and their children's): another
-# worker's adapters may run meanwhile, elsewhere.
+# This test's adapters only: the processes named OpenDebugAD7 whose working directory is the project's,
+# where the test starts each one (an adapter that one of them started would keep that directory too).
+# Another worker's adapters may run meanwhile, elsewhere.
 project_real="$(cd "$project" && pwd -P)"
 adapters() {
   lsof -a -d cwd -c OpenDebugAD7 -Fpn 2>/dev/null |
     perl -ne 'BEGIN { $dir = shift } $pid = $1 if /^p(\d+)$/; print "$pid\n" if /^n(.*)$/ && $1 eq $dir' "$project_real" | sort
 }
+# The filter itself, with stand-ins named OpenDebugAD7 (a program that sleeps; a copy of macOS's own
+# sleep is killed when it starts): one in another directory, as another worker's adapter is, isn't
+# counted, and one in the project's is.
+mkdir -p "$out/stand-in/elsewhere"
+printf '#include <stdlib.h>\n#include <unistd.h>\nint main(int argc, char **argv) { sleep(atoi(argv[1])); return 0; }\n' |
+  cc -x c - -o "$out/stand-in/OpenDebugAD7" 2>"$out/stand-in/cc.err"
+if [[ -x "$out/stand-in/OpenDebugAD7" ]]; then
+  (cd "$out/stand-in/elsewhere" && exec "$out/stand-in/OpenDebugAD7" 30) &
+  elsewhere_pid=$!
+  (cd "$project" && exec "$out/stand-in/OpenDebugAD7" 30) &
+  project_pid=$!
+  for _ in $(seq 1 50); do
+    counted="$(lsof -a -d cwd -c OpenDebugAD7 -Fp 2>/dev/null)"
+    [[ "$counted" == *"p$elsewhere_pid"* && "$counted" == *"p$project_pid"* ]] && break
+    sleep 0.1
+  done
+  counted="$(adapters)"
+  kill "$elsewhere_pid" "$project_pid" 2>/dev/null
+  wait "$elsewhere_pid" "$project_pid" 2>/dev/null
+  check "the adapters counted: not one in another directory" no "$([[ $'\n'"$counted"$'\n' == *$'\n'"$elsewhere_pid"$'\n'* ]] && echo yes || echo no)"
+  check "the adapters counted: one in the project's directory" yes "$([[ $'\n'"$counted"$'\n' == *$'\n'"$project_pid"$'\n'* ]] && echo yes || echo no)"
+else
+  echo "FAIL: couldn't build a stand-in adapter with cc: $(cat "$out/stand-in/cc.err")"
+  failures=$((failures + 1))
+fi
 before_containers="$(containers)" before_adapters="$(adapters)"
 
 # A session as VS Code runs it. Usage: session <name> <core answer> [<configuration>]; leaves
