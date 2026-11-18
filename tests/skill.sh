@@ -71,6 +71,15 @@ echo "description: $length characters" >"$out"
 [[ -n "$description" && $length -le 1024 && "$description" != *[\<\>]* ]]
 verdict "SKILL.md: the description has 1 to 1024 characters and no angle brackets"
 
+# What people ask for in their own words: each of these is what someone might say.
+missing=""
+for trigger in natively qnx-ar "\`run --log\`" 'kernel event traces' "\`qnx-mac trace\`" UBSan; do
+  [[ "$description" == *"$trigger"* ]] || missing="$missing $trigger"
+done
+echo "missing:$missing" >"$out"
+[[ -z "$missing" ]]
+verdict "SKILL.md: the description names natively, qnx-ar, run --log and kernel event traces"
+
 compatibility="$(field compatibility)"
 [[ $(printf '%s' "$compatibility" | perl -CS -ne 'print length') -le 500 ]]
 verdict "SKILL.md: compatibility has at most 500 characters"
@@ -80,13 +89,22 @@ verdict "SKILL.md: compatibility has at most 500 characters"
 grep -Ev '^(name|description|license|compatibility|allowed-tools|metadata):|^  ' "$frontmatter" >"$out"
 [[ ! -s "$out" ]]
 verdict "SKILL.md: the frontmatter has only the specification's keys"
-if command -v ruby >/dev/null; then
-  ruby -ryaml -e 'd = YAML.safe_load(File.read(ARGV[0])); exit(d.is_a?(Hash) && d["name"] == "qnx-mac" && d["description"].is_a?(String) ? 0 : 1)' \
-    "$frontmatter" >"$out" 2>&1
-  verdict "SKILL.md: the frontmatter is valid YAML"
-else
-  echo "skip SKILL.md: the frontmatter is valid YAML (no ruby)"
-fi
+# yaml_check <frontmatter file> <description>: a strict YAML parser reads the frontmatter, with
+# name qnx-mac and that description. Python's yaml.safe_load if PyYAML is there, else Ruby's
+# YAML.safe_load, else a check of our own that each line is a plain "key: value" whose value YAML
+# reads as that text (no ": ", no " #", no indicator first).
+yaml_check() {
+  if python3 -c 'import yaml' 2>/dev/null; then
+    python3 -c 'import sys, yaml; d = yaml.safe_load(open(sys.argv[1])); sys.exit(0 if isinstance(d, dict) and d.get("name") == "qnx-mac" and d.get("description") == sys.argv[2] else 1)' "$1" "$2"
+  elif command -v ruby >/dev/null; then
+    ruby -ryaml -e 'd = YAML.safe_load(File.read(ARGV[0])); exit(d.is_a?(Hash) && d["name"] == "qnx-mac" && d["description"] == ARGV[1] ? 0 : 1)' "$1" "$2"
+  else
+    perl -ne 'next if /^  /; exit 1 unless /^[a-z-]+: (.*)$/ && $1 !~ /: | #|^[-?:,\[\]{}#&*!|>\x27"%@`]/' "$1" &&
+      grep -qxF "description: $2" "$1"
+  fi
+}
+yaml_check "$frontmatter" "$description" >"$out" 2>&1
+verdict "SKILL.md: the frontmatter is valid YAML"
 
 lines="$(wc -l <"$skill/SKILL.md" | tr -d ' ')"
 echo "SKILL.md: $lines lines" >"$out"
@@ -124,6 +142,10 @@ home="$case/home"
   [[ "$(target claude state)" == linked && "$(target claude changed)" == True ]] &&
   [[ "$(target agents state)" == linked && "$(target agents changed)" == True ]]
 verdict "install: by default, links both skills folders, which it creates, to the checkout's skill"
+
+grep -qxF "description: $description" "$home/.claude/skills/qnx-mac/SKILL.md" &&
+  grep -qxF "description: $description" "$home/.agents/skills/qnx-mac/SKILL.md" && [[ $length -gt 200 ]]
+verdict "install: the linked skill has the full description, not the zip's short one"
 
 skill_cmd fresh install --json
 [[ $status == 0 ]] && [[ "$(target claude changed)" == False && "$(target agents changed)" == False ]] &&
@@ -277,18 +299,49 @@ unzip -Z1 "$zip" >"$out"
 verdict "install --zip: the skill's folder is at the zip's top, with SKILL.md and every reference"
 
 mkdir -p "$work/unzipped"
-(cd "$work/unzipped" && unzip -q "$zip") && diff -r "$skill" "$work/unzipped/qnx-mac" >"$out"
-verdict "install --zip: the zip holds the skill exactly"
+# Each zipped file but SKILL.md is the skill's, byte for byte (which files: the git check below).
+(cd "$work/unzipped" && unzip -q "$zip") && (cd "$work/unzipped/qnx-mac" && find . -type f ! -name SKILL.md) >"$work/zipped" &&
+  [[ -s "$work/zipped" ]] && while read -r file; do
+    cmp "$skill/$file" "$work/unzipped/qnx-mac/$file" || echo "differs: $file"
+  done <"$work/zipped" >"$out" && [[ ! -s "$out" ]]
+verdict "install --zip: the zip holds the skill's references exactly"
+
+# The zip's SKILL.md is the skill's with the short description (Claude's upload asks for at most 200
+# characters), kept outside the skill's folder so that it is neither zipped nor loaded with the skill.
+short="$(cat "$root/share/qnx-mac/skill-zip-description.txt")"
+zipped_md="$work/unzipped/qnx-mac/SKILL.md"
+awk 'NR == 1 && $0 == "---" { inside = 1; next } inside && $0 == "---" { exit } inside { print }' "$zipped_md" >"$work/zip-frontmatter"
+zip_description="$(sed -n 's/^description: //p' "$work/zip-frontmatter")"
+zip_length="$(printf '%s' "$zip_description" | perl -CS -ne 'print length')"
+echo "zip's description: $zip_length characters: $zip_description" >"$out"
+[[ "$zip_description" == "$short" && $zip_length -ge 1 && $zip_length -le 200 && "$zip_description" != *[\<\>]* ]]
+verdict "install --zip: the zip's description is the short one, at most 200 characters, no angle brackets"
+yaml_check "$work/zip-frontmatter" "$short" >"$out" 2>&1
+verdict "install --zip: the zip's frontmatter is valid YAML, named qnx-mac, with the short description"
+diff <(grep -v '^description: ' "$skill/SKILL.md") <(grep -v '^description: ' "$zipped_md") >"$out" &&
+  [[ "$(grep -c '^description: ' "$zipped_md")" == 1 ]]
+verdict "install --zip: the zip's SKILL.md differs from the skill's only in its description"
+grep -qxF "description: $description" "$skill/SKILL.md"
+verdict "install --zip: the skill's own SKILL.md keeps the full description"
+
+# The zip holds the skill's own files, those git tracks, and nothing else.
+if tracked="$(git -C "$root" ls-files -- skills/qnx-mac 2>/dev/null)" && [[ -n "$tracked" ]]; then
+  diff <(printf '%s\n' "$tracked" | sed 's|^skills/||' | sort) <(unzip -Z1 "$zip" | grep -v '/$' | sort) >"$out"
+  verdict "install --zip: the zip holds exactly the skill's files that git tracks"
+else
+  echo "skip install --zip: the zip holds exactly the skill's tracked files (no git checkout)"
+fi
 
 skill_cmd zip install --zip out/qnx-mac.zip --json
 [[ $status == 0 && "$(target zip changed)" == False ]]
 verdict "install --zip: running it again changes nothing"
 
 # A zip of the skill that differs (an older one) is replaced without --force.
+cp "$zipped_md" "$work/zip-skill.md"
 (cd "$work/unzipped" && echo old >>qnx-mac/SKILL.md && rm -f "$zip" && zip -q -r "$zip" qnx-mac)
 skill_cmd zip install --zip "$work/zip/out/" --json
 [[ $status == 0 && "$(target zip changed)" == True && "$(target zip replaced)" == True ]] &&
-  [[ "$(unzip -p "$zip" qnx-mac/SKILL.md)" == "$(cat "$skill/SKILL.md")" ]]
+  unzip -p "$zip" qnx-mac/SKILL.md | cmp -s - "$work/zip-skill.md"
 verdict "install --zip: replaces an older zip of the skill, given an absolute directory path"
 
 echo "my notes" >"$work/zip/out/notes.zip"
@@ -299,6 +352,74 @@ verdict "install --zip: another file at that path is left alone without --force"
 skill_cmd zip install --zip out/notes.zip --force --json
 [[ $status == 0 && "$(target zip replaced)" == True ]] && unzip -Z1 "$work/zip/out/notes.zip" | grep -qx qnx-mac/SKILL.md
 verdict "install --zip --force: replaces it"
+
+# Other zips: only a zip of this skill as --zip writes it (the same entries, a SKILL.md named
+# qnx-mac) is replaced without --force. zip_case <name> <setup>: builds $work/zips/<name>/qnx-mac.zip
+# from the files the setup makes in a folder of its own, and checks that it is left alone.
+zip_case() {
+  local dir="$work/zips/$1"
+  mkdir -p "$dir/src"
+  (cd "$dir/src" && eval "$2" && /usr/bin/zip -q -r "$dir/qnx-mac.zip" . -x '.')
+  cp "$dir/qnx-mac.zip" "$dir/before.zip"
+  skill_cmd "zips/$1" install --zip qnx-mac.zip --json
+  [[ $status == 1 && "$(target zip ok)" == False && "$(target zip error)" == *"--force"* ]] &&
+    cmp -s "$dir/qnx-mac.zip" "$dir/before.zip"
+}
+zip_case unrelated 'mkdir -p photos && echo jpeg >photos/beach.jpg'
+verdict "install --zip: an unrelated zip at that path is left alone without --force"
+zip_case other-files "mkdir qnx-mac && printf -- '---\nname: qnx-mac\ndescription: mine\n---\n' >qnx-mac/SKILL.md && echo mine >qnx-mac/mine.txt"
+verdict "install --zip: another qnx-mac skill's zip, with other files, is left alone without --force"
+zip_case other-name "cp -R '$skill' qnx-mac && sed -i '' 's/^name: qnx-mac\$/name: not-qnx-mac/' qnx-mac/SKILL.md"
+verdict "install --zip: a zip with the skill's files but another name is left alone without --force"
+[[ "$(target zip error)" == *"isn't a zip of the qnx-mac skill"* ]]
+verdict "install --zip: the refusal says it isn't a zip of the qnx-mac skill"
+
+# A copy of the checkout with what a skill's folder gathers, the helper run on it as bin/qnx-mac runs
+# it. copy_root <name>: makes $work/copy-<name>, a root with the skill and the zip's description.
+# copy_cmd <name> [args...]: runs the helper there, HOME=$work/copy-<name>/home; sets $status.
+copy_root() {
+  rm -rf "$work/copy-$1"
+  mkdir -p "$work/copy-$1/skills" "$work/copy-$1/share/qnx-mac" "$work/copy-$1/home"
+  cp -R "$skill" "$work/copy-$1/skills/qnx-mac"
+  cp "$root/share/qnx-mac/skill-zip-description.txt" "$work/copy-$1/share/qnx-mac/"
+}
+copy_cmd() {
+  local name="$1"
+  shift
+  (cd "$work/copy-$name" && env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$work/copy-$name/home" \
+    perl "$root/libexec/qnx-mac/skill-install.pl" "$work/copy-$name" "$@") >"$out" 2>&1
+  status=$?
+}
+
+copy_root hidden
+copied="$work/copy-hidden/skills/qnx-mac"
+echo finder >"$copied/.DS_Store"
+echo finder >"$copied/references/.DS_Store"
+echo hidden >"$copied/references/.notes.md"
+echo backup >"$copied/SKILL.md~"
+echo backup >"$copied/references/rust.md.orig"
+mkdir -p "$copied/.git" && echo git >"$copied/.git/HEAD"
+cp "$zip" "$copied/qnx-mac.zip"
+copy_cmd hidden install --zip out.zip --json
+[[ $status == 0 ]] && diff <(unzip -Z1 "$zip") <(unzip -Z1 "$work/copy-hidden/out.zip") >"$out"
+verdict "install --zip: hidden files (.DS_Store), backups and a zip in the skill's folder stay out of the zip"
+
+copy_root symlink
+echo secret >"$work/outside.txt"
+ln -s "$work/outside.txt" "$work/copy-symlink/skills/qnx-mac/references/linked.md"
+copy_cmd symlink install --zip out.zip --json
+[[ $status == 1 && "$(target zip ok)" == False ]] && [[ "$(target zip error)" == *"symbolic link, references/linked.md"* ]] &&
+  [[ ! -e "$work/copy-symlink/out.zip" ]]
+verdict "install --zip: a symbolic link in the skill's folder is refused, and no zip is written"
+
+copy_root inside
+copy_cmd inside install --zip skills/qnx-mac/ --json
+[[ $status == 1 && "$(target zip error)" == *"inside the skill's own folder"* ]] &&
+  [[ ! -e "$work/copy-inside/skills/qnx-mac/qnx-mac.zip" ]]
+verdict "install --zip: a path inside the skill's folder is refused"
+copy_cmd inside install --zip skills/qnx-mac/references/x.zip --force
+[[ $status == 1 ]] && grep -q "inside the skill's own folder" "$out" && [[ ! -e "$work/copy-inside/skills/qnx-mac/references/x.zip" ]]
+verdict "install --zip --force: still refused inside the skill's folder"
 
 skill_cmd zip install --zip no/such/dir/qnx-mac.zip --json
 [[ $status == 1 && "$(target zip error)" == *"no folder"* ]] && [[ ! -e "$case/no" ]]

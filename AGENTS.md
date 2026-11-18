@@ -52,7 +52,7 @@ runs QNX.
 | `tests/cmake/` | The project `tests/cmake.sh` builds with the toolchain file |
 | `share/qnx-mac/templates/` | The `qnx-mac new` templates (0BSD, so generated projects take any license), and `common/`, the files every project gets; their `README.md` explains placeholders and manifests |
 | `libexec/qnx-mac/new-project.pl` | `qnx-mac new`: checks the name, writes a template's files with its placeholders replaced, configures with CMake, runs `qnx-mac editor`, prints the result |
-| `libexec/qnx-mac/skill-install.pl` | `qnx-mac skill install\|uninstall\|status`: links `skills/qnx-mac` into `~/.claude/skills` and `~/.agents/skills`, or zips it for Claude Desktop and claude.ai |
+| `libexec/qnx-mac/skill-install.pl` | `qnx-mac skill install\|uninstall\|status`: links `skills/qnx-mac` into `~/.claude/skills` and `~/.agents/skills`, or zips it for Claude Desktop and claude.ai, with the zip's short description from `share/qnx-mac/skill-zip-description.txt` |
 | `examples/hello/` | A small program and Makefile |
 | `skills/qnx-mac/` | The Agent Skill for using qnx-mac: `SKILL.md` (finding the CLI, the setup check, build, run and the JSON, exit statuses, a map of the references) and `references/<topic>.md`, one per feature; `.claude/skills/` and `.agents/skills/` link to it, and `qnx-mac skill install` links it into the user's skills folders or zips it |
 | `tests/skill.sh` | The skill's frontmatter against the Agent Skills specification, and its links; `qnx-mac skill` in scratch home directories |
@@ -317,9 +317,13 @@ bug gets a case in the matching test script. Check that the case fails without t
 - `qnx-mac skill install` links the user's skills folders (`~/.claude/skills/qnx-mac`,
   `~/.agents/skills/qnx-mac`) to this checkout's `skills/qnx-mac`: it makes a link only where nothing
   is, replaces a link that leads elsewhere only with `--force`, and never removes or replaces a
-  directory or file; `uninstall` removes only a link that leads to this checkout's skill. `skill`
-  runs before `config.sh`, so that it reports a missing `HOME` itself. Its tests run with a scratch
-  `HOME`, never the person's.
+  directory or file; `uninstall` removes only a link that leads to this checkout's skill. `--zip`
+  writes only `SKILL.md` and `references/*.md`, refuses a symbolic link in the skill's folder and a
+  path inside it, replaces without `--force` only a zip of the skill with the same entries, and puts
+  in the zipped `SKILL.md` the description of `share/qnx-mac/skill-zip-description.txt` (at most 200
+  characters, for Claude's upload; kept outside the skill's folder, so the links keep the full one,
+  at most 1024). `skill` runs before `config.sh`, so that it reports a missing `HOME` itself. Its
+  tests run with a scratch `HOME`, never the person's.
 - `qnx-mac editor` takes the compile flags from `qnx-clang --print-compile-flags`, so a flag added to
   the driver reaches editors without other changes; users run `qnx-mac editor --force` again to
   pick it up. Keep that mode printing every flag the driver compiles with.

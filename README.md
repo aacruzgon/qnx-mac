@@ -1098,7 +1098,7 @@ it in your own projects, install it for your user:
 ```sh
 qnx-mac skill install                 # Claude Code and Codex: links in ~/.claude/skills and ~/.agents/skills
 qnx-mac skill install --claude        # only Claude Code (--codex: only Codex and other Agent Skills tools)
-qnx-mac skill install --zip ~/Downloads   # ~/Downloads/qnx-mac.zip, for Claude Desktop or claude.ai
+qnx-mac skill install --zip ~/Downloads   # ~/Downloads/qnx-mac.zip, to upload in Claude Desktop or claude.ai
 qnx-mac skill status                  # what is installed where
 qnx-mac skill uninstall               # removes the links that lead to this checkout
 ```
@@ -1115,10 +1115,14 @@ prints one result: `ok`, and per target its `path`, `state` (`linked`, `absent`,
 
 Claude Desktop and claude.ai don't read a skills folder: upload the zip in **Customize → Skills**
 (**+**, **Create skill**, **Upload a skill**; skills need code execution turned on). It holds the
-`qnx-mac` folder at its top, as the upload asks. The zip is a copy: it doesn't follow the checkout,
-so write and upload it again after you update qnx-mac (`--zip` replaces an earlier zip of the skill,
-and any other file only with `--force`). Claude runs an uploaded skill in its own sandbox, not on
-your Mac, so there it builds and runs QNX programs through [the MCP server](#the-mcp-server)
+`qnx-mac` folder at its top, as the upload asks, with only the skill's own files (`SKILL.md` and
+`references/*.md`; a symbolic link in the skill's folder is refused). Its `SKILL.md` carries a
+description of at most 200 characters, as Claude's upload asks, from
+`share/qnx-mac/skill-zip-description.txt`; the links keep the full one. The zip is a copy: it doesn't
+follow the checkout, so write and upload it again after you update qnx-mac (`--zip` replaces a zip
+of this skill that holds the same files, and any other file, an older qnx-mac's zip with other
+references included, only with `--force`). Claude runs an uploaded skill in its own sandbox, not on
+your Mac. In Claude Desktop it builds and runs QNX programs through [the MCP server](#the-mcp-server)
 (`qnx-mac mcp install --client claude-desktop --root <your project>`), whose tools the skill
 describes. The design is in
 [docs/design/skill-install.md](docs/design/skill-install.md).

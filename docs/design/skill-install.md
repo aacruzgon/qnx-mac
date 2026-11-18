@@ -50,9 +50,13 @@ only ones not found verbatim are the three cross-references ("see ... below") th
 specification's 1024, and its `` `qnx-mac new`: resource manager`` holds a `: ` that makes a strict
 YAML parser (Ruby's) reject the frontmatter, though Claude Code's accepts it. The description now has
 1020 characters, without `: `; it gained the crash, heap-checker and UBSan triggers and lost
-`qnx-ar`, "natively" and `run --log` (`qnx-mac log` stays). Claude's help page gives 200 characters
-as the description's maximum **[docs]**; the specification and Claude's own skill validator say
-1024, and an upload of this zip to claude.ai wasn't tried.
+`qnx-ar`, "natively" and `run --log` (`qnx-mac log` stays), which a later change added back, with
+"kernel event traces", still at 1020 characters. Claude's help page gives 200 characters as the
+description's maximum **[docs]**; the specification and Claude's own skill validator say 1024, and an
+upload of this zip to claude.ai wasn't tried. So the zip carries a description of its own, 179
+characters, in `share/qnx-mac/skill-zip-description.txt`: outside the skill's folder, so that it is
+neither zipped as a file nor read as part of the skill, and written into the zipped `SKILL.md` only.
+Claude Code and Codex, which read the folder through the links, keep the full description.
 
 ## Where agents read user skills
 
@@ -103,13 +107,25 @@ A skills folder that is itself a link (to a dotfiles repository) is used through
 replaced. If it leads to this checkout's `skills/`, the skill counts as installed, and `uninstall`
 says to remove that link by hand rather than touch the checkout.
 
-**The zip.** `--zip <file>` writes the skill's folder with `zip -r -X` from the folder above it, so
-every entry starts with `qnx-mac/`; hidden files (`.DS_Store`) and macOS's extended attributes stay
-out. A directory gets `qnx-mac.zip`; a missing folder is an error, not created. It is written to a
-temporary file beside the target and renamed over it, so an interrupted run leaves the old file. An
-existing zip of the skill (every entry in `qnx-mac/`, with `qnx-mac/SKILL.md`) is replaced; one with
-the same bytes is left as it is (`changed` false); any other file needs `--force`. The result's
-`note` says that the zip is a copy that doesn't update itself.
+**The zip.** `--zip <file>` holds only the skill's own files, `SKILL.md` and `references/*.md`,
+named one by one: whatever else gathers in the folder (`.DS_Store`, an editor's backup, a zip
+written there) stays out. That list rather than `git ls-files`, because it works the same in a copy
+without `.git` (a release, the Homebrew layout) and takes a reference being written before it is
+committed; `tests/skill.sh` checks that it equals what git tracks, so a new kind of file in the skill
+fails a test rather than being left out silently. A symbolic link anywhere in the skill's folder is
+refused, since the zip would hold what it leads to, and so is a path inside the folder, where the
+zip would become part of the skill. The files are copied into a temporary folder, `SKILL.md` with the
+short description in place of its own, each keeping its source's time so that the same skill gives
+the same bytes, and zipped from there with `zip -X` (no extended attributes; `ZIPOPT` unset), so
+every entry starts with `qnx-mac/`. A directory gets `qnx-mac.zip`; a missing folder is an error,
+not created. It is written to a temporary file beside the target and renamed over it, so an
+interrupted run leaves the old file. An existing zip of this skill, with exactly the entries `--zip`
+would write and a `SKILL.md` named `qnx-mac`, is replaced (its text may be older); one with the same
+bytes is left as it is (`changed` false); any other file needs `--force`, an older qnx-mac's zip
+with other references and another skill's zip of a `qnx-mac/` folder included, as a directory at a
+link's path is never replaced. `--zip` takes no value that starts with `-`, so that
+`--zip --json` can't write a file named `--json`. The result's `note` says that the zip is a copy
+that doesn't update itself.
 
 **Errors.** `skill` runs before `config.sh`, whose `QNX_MAC_HOME` needs `HOME`, so that an unset
 `HOME` gets the helper's own error (as JSON with `--json`); a relative `HOME`, one that doesn't

@@ -11,7 +11,9 @@
 # checkout's skills/qnx-mac, so that the skill follows the checkout. A link is made only where nothing
 # is; one that leads elsewhere is replaced only with --force; a directory or file of that name is never
 # touched; uninstall removes only a link that leads to this checkout's skill. The zip, for Claude
-# Desktop and claude.ai, is a copy with the skill's folder at its top. See docs/design/skill-install.md.
+# Desktop and claude.ai, is a copy with the skill's folder at its top, holding SKILL.md (with the short
+# description of share/qnx-mac/skill-zip-description.txt) and references/*.md. See
+# docs/design/skill-install.md.
 #
 # Exit status: 0; 1 when a target was refused or failed (the others are still done); 2 for a usage
 # error. Only modules that come with macOS's Perl.
@@ -21,7 +23,10 @@ use Cwd qw(abs_path getcwd);
 use Errno qw(ENOENT ENOTDIR EEXIST);
 use File::Basename qw(dirname basename);
 use File::Compare ();
+use File::Copy ();
+use File::Find ();
 use File::Path ();
+use File::Temp ();
 use JSON::PP ();
 
 my $root = shift @ARGV;
@@ -257,32 +262,111 @@ sub do_link {
     return \%r;
 }
 
-# The entries of a zip file, or undef if it isn't one.
-sub zip_entries {
-    my $file = shift;
+# A command's standard output, with its standard error dropped, or undef if it failed.
+# Usage: output(<command>, <args>...)
+sub output {
+    my @command = @_;
     my $pid = open(my $pipe, '-|');
     return undef unless defined $pid;
     if (!$pid) {
         open(STDERR, '>', '/dev/null');
-        exec('/usr/bin/unzip', '-Z1', $file) or exit 127;
+        exec(@command) or exit 127;
     }
-    my @entries = map { chomp; $_ } <$pipe>;
+    my $text = do { local $/; <$pipe> } // '';
     close $pipe;
-    return $? == 0 ? \@entries : undef;
+    return $? == 0 ? $text : undef;
 }
 
-# A zip that holds a qnx-mac skill, as this command writes: every entry in qnx-mac/, with its SKILL.md.
-sub skill_zip {
-    my $entries = zip_entries(shift);
-    return $entries && @$entries && !grep({ !m{\Aqnx-mac/} } @$entries) && grep({ $_ eq 'qnx-mac/SKILL.md' } @$entries);
+# The entries of a zip file, or undef if it isn't one.
+sub zip_entries {
+    my $text = output('/usr/bin/unzip', '-Z1', shift);
+    return defined $text ? [split /\n/, $text] : undef;
 }
 
-my $zip_temporary;
-$SIG{INT} = sub { unlink $zip_temporary if defined $zip_temporary; exit 130 };
-$SIG{TERM} = sub { unlink $zip_temporary if defined $zip_temporary; exit 143 };
-$SIG{HUP} = sub { unlink $zip_temporary if defined $zip_temporary; exit 129 };
+# The files the zip holds, relative to the skill's folder: SKILL.md and references/*.md, the skill's
+# own files, never whatever else lies in the folder (an editor's backup, .DS_Store, a zip written
+# there). A symbolic link anywhere in the folder is refused: the zip is a copy, which would hold what
+# the link leads to. Returns (\@files) or (undef, <error>).
+sub skill_files {
+    my @symlinks;
+    File::Find::find({ no_chdir => 1, wanted => sub { push @symlinks, $File::Find::name if -l $File::Find::name } }, $skill);
+    if (@symlinks) {
+        my $first = substr($symlinks[0], length($skill) + 1);
+        return (undef, "the skill's folder holds a symbolic link, $first" . (@symlinks > 1 ? ' (and ' . (@symlinks - 1) . ' more)' : '')
+            . ', and the zip is a copy of the skill\'s own files, so qnx-mac doesn\'t follow it: put the file itself there, or remove the link');
+    }
+    my @files = ('SKILL.md');
+    if (opendir(my $d, "$skill/references")) {
+        push @files, map { "references/$_" } sort grep { /\A[^.].*\.md\z/ && -f "$skill/references/$_" } readdir $d;
+        closedir $d;
+    }
+    return (\@files);
+}
 
-# Writes the zip: the skill's folder, named qnx-mac, at the top, as Claude's upload asks.
+# The entries --zip writes for those files, in its order: the folders, then the files in each.
+sub zip_entry_list {
+    my $files = shift;
+    my @top = grep { !m{/} } @$files;
+    my @references = grep { m{\Areferences/} } @$files;
+    return ('qnx-mac/', (map { "qnx-mac/$_" } @top), (@references ? 'qnx-mac/references/' : ()), map { "qnx-mac/$_" } @references);
+}
+
+# The short description the zip's SKILL.md carries, kept outside the skill's folder so that it is
+# neither zipped nor read as part of the skill. Claude's upload asks for at most 200 characters;
+# Claude Code and Codex read the full description through the links.
+my $ZIP_DESCRIPTION = "$root/share/qnx-mac/skill-zip-description.txt";
+
+# The zip's SKILL.md: the skill's, with the short description in place of its own.
+# Returns (<text>) or (undef, <error>).
+sub zip_skill_md {
+    open(my $fh, '<:raw', $ZIP_DESCRIPTION) or return (undef, "couldn't read the zip's description, $ZIP_DESCRIPTION: $!");
+    my $short = do { local $/; <$fh> } // '';
+    close $fh;
+    $short =~ s/\n\z//;
+    my $text = $short;
+    my $chars = utf8::decode($text) ? length $text : undef;
+    # A plain YAML value: no ": " or " #", no indicator first, and the specification's no < or >.
+    return (undef, "$ZIP_DESCRIPTION must be one line of 1 to 200 characters of UTF-8, a plain YAML value with no ': ', ' #', < or >")
+        unless defined $chars && $chars >= 1 && $chars <= 200 && $short !~ /[\n<>]|: | #|:\z|\s\z/
+            && $short !~ m{\A[-?:,\[\]{}#&*!|>'"%@`\s]};
+    open($fh, '<:raw', "$skill/SKILL.md") or return (undef, "couldn't read $skill/SKILL.md: $!");
+    my @lines = <$fh>;
+    close $fh;
+    my ($end) = grep { $lines[$_] eq "---\n" } 1 .. $#lines;
+    my @at = defined $end ? grep { $lines[$_] =~ /\Adescription: / } 1 .. $end - 1 : ();
+    return (undef, "$skill/SKILL.md has no frontmatter with one description line to put the zip's short one in")
+        unless @lines && $lines[0] eq "---\n" && @at == 1;
+    $lines[$at[0]] = "description: $short\n";
+    return (join '', @lines);
+}
+
+# Why --zip won't replace an existing file without --force, or undef when it may: only a zip of this
+# skill as --zip writes it, with the same entries and a SKILL.md named qnx-mac (an older one, whose
+# text differs), is replaced; another skill's zip, or one with other files, is the person's.
+sub zip_refusal {
+    my ($file, $files) = @_;
+    my $not = ' exists and isn\'t a zip of the qnx-mac skill';
+    my $entries = -f $file && !-l $file ? zip_entries($file) : undef;
+    return $not unless $entries && @$entries;
+    my $md = output('/usr/bin/unzip', '-p', $file, 'qnx-mac/SKILL.md');
+    return $not unless defined $md && $md =~ /\A---\n(.*?\n)---\n/s && $1 =~ /^name: qnx-mac$/m;
+    return ' is a zip of a qnx-mac skill whose files aren\'t this one\'s (an older qnx-mac\'s, or a changed copy)'
+        unless join("\0", sort @$entries) eq join("\0", sort(zip_entry_list($files)));
+    return undef;
+}
+
+my ($zip_temporary, $zip_staging);
+sub zip_cleanup {
+    unlink $zip_temporary if defined $zip_temporary;
+    File::Path::remove_tree($zip_staging) if defined $zip_staging;
+    ($zip_temporary, $zip_staging) = (undef, undef);
+}
+$SIG{INT} = sub { zip_cleanup(); exit 130 };
+$SIG{TERM} = sub { zip_cleanup(); exit 143 };
+$SIG{HUP} = sub { zip_cleanup(); exit 129 };
+
+# Writes the zip: the skill's folder, named qnx-mac, at the top, as Claude's upload asks, holding the
+# skill's own files with the short description in SKILL.md.
 sub do_zip {
     my %r = (target => 'zip', path => undef, ok => JSON::PP::false, changed => JSON::PP::false, state => 'absent',
              replaced => JSON::PP::false, bytes => undef, files => undef, error => undef,
@@ -300,17 +384,30 @@ sub do_zip {
         return \%r;
     }
     $path = abs_path($dir) . '/' . basename($path);
+    $dir = dirname($path);
     $r{path} = $path;
+    if (index($path, "$skill/") == 0) {
+        $r{error} = tilde($path) . ' is inside the skill\'s own folder, where the zip would become part of the skill; '
+            . 'write it somewhere else, such as ~/Downloads';
+        return \%r;
+    }
     my $existing = -e $path || -l $path;
     if ($existing && -d $path) {
         $r{error} = tilde($path) . ' is a directory';
         return \%r;
     }
-    if ($existing && !$force && !(-f $path && !-l $path && skill_zip($path))) {
-        $r{error} = tilde($path) . ' exists and isn\'t a zip of the qnx-mac skill; qnx-mac doesn\'t overwrite it '
-            . 'unless you pass --force (or give another file)';
-        $r{state} = 'other';
+    my ($files, $why) = skill_files();
+    unless ($files) {
+        $r{error} = $why;
         return \%r;
+    }
+    if ($existing && !$force) {
+        my $refusal = zip_refusal($path, $files);
+        if (defined $refusal) {
+            $r{error} = tilde($path) . "$refusal; qnx-mac doesn't overwrite it unless you pass --force (or give another file)";
+            $r{state} = 'other';
+            return \%r;
+        }
     }
     unless (-x '/usr/bin/zip') {
         $r{error} = 'writing the zip needs /usr/bin/zip, which macOS provides';
@@ -320,32 +417,79 @@ sub do_zip {
         $r{error} = "the skill's folder is named " . basename($skill) . ', and Claude wants it named after the skill, qnx-mac';
         return \%r;
     }
-    $zip_temporary = "$dir/.qnx-mac-skill-$$.zip";
-    unlink $zip_temporary;
-    # zip runs in the folder above the skill, so that each entry starts with qnx-mac/; -X leaves out
-    # macOS's extended attributes, and hidden files (.DS_Store) stay out.
-    my $parent = dirname($skill);
-    my $pid = fork;
-    if (defined $pid && !$pid) {
-        chdir $parent or exit 126;
-        open(STDOUT, '>', '/dev/null');
-        exec('/usr/bin/zip', '-q', '-r', '-X', $zip_temporary, basename($skill), '-x', '*/.*') or exit 127;
-    }
-    waitpid($pid, 0) if defined $pid;
-    if (!defined $pid || $? != 0) {
-        unlink $zip_temporary;
-        $zip_temporary = undef;
-        $r{error} = 'zip couldn\'t write the skill\'s zip in ' . tilde($dir) . ' (exit status ' . (($? >> 8) || $?) . ')';
+    my ($skill_md, $md_error) = zip_skill_md();
+    unless (defined $skill_md) {
+        $r{error} = $md_error;
         return \%r;
     }
-    my $entries = zip_entries($zip_temporary) // [];
-    $r{files} = scalar grep { !m{/\z} } @$entries;
+
+    # The copy to zip, in a folder of its own: SKILL.md rewritten, the references copied. Each file
+    # keeps its source's time (SKILL.md the later of its own and the short description's), and each
+    # folder the newest of its files', so that the same skill gives the same bytes.
+    $zip_staging = File::Temp::tempdir('qnx-mac-skill-XXXXXX', TMPDIR => 1);
+    my $top = "$zip_staging/qnx-mac";
+    my $copy_error;
+    for my $folder ($top, grep({ m{\Areferences/} } @$files) ? "$top/references" : ()) {
+        mkdir($folder, 0755) or $copy_error //= "couldn't make $folder: $!";
+    }
+    my %newest;
+    for my $f (@$files) {
+        last if defined $copy_error;
+        my $mtime = (stat "$skill/$f")[9];
+        if ($f eq 'SKILL.md') {
+            my $described = (stat $ZIP_DESCRIPTION)[9];
+            $mtime = $described if $described > $mtime;
+            if (open(my $out, '>:raw', "$top/$f")) {
+                print $out $skill_md;
+                close($out) or $copy_error = "couldn't write $top/$f: $!";
+            } else {
+                $copy_error = "couldn't write $top/$f: $!";
+            }
+        } else {
+            File::Copy::copy("$skill/$f", "$top/$f") or $copy_error = "couldn't copy $skill/$f: $!";
+        }
+        chmod 0644, "$top/$f";
+        utime $mtime, $mtime, "$top/$f";
+        my $folder = dirname("$top/$f");
+        $newest{$folder} = $mtime if !defined $newest{$folder} || $mtime > $newest{$folder};
+    }
+    $newest{$top} = $newest{"$top/references"} if defined $newest{"$top/references"}
+        && (!defined $newest{$top} || $newest{"$top/references"} > $newest{$top});
+    utime $newest{$_}, $newest{$_}, $_ for keys %newest;
+    if (defined $copy_error) {
+        zip_cleanup();
+        $r{error} = $copy_error;
+        return \%r;
+    }
+
+    $zip_temporary = "$dir/.qnx-mac-skill-$$.zip";
+    unlink $zip_temporary;
+    # zip runs in the copy's folder, so that each entry starts with qnx-mac/, and is given each entry
+    # (no -r): only those go in. -X leaves out macOS's extended attributes and other extra fields;
+    # ZIPOPT, which would add options of the person's own, is unset.
+    my @entries = zip_entry_list($files);
+    my $pid = fork;
+    if (defined $pid && !$pid) {
+        chdir $zip_staging or exit 126;
+        delete @ENV{qw(ZIPOPT ZIP)};
+        open(STDOUT, '>', '/dev/null');
+        exec('/usr/bin/zip', '-q', '-X', $zip_temporary, @entries) or exit 127;
+    }
+    waitpid($pid, 0) if defined $pid;
+    my $zip_status = $?;
+    File::Path::remove_tree($zip_staging);
+    $zip_staging = undef;
+    if (!defined $pid || $zip_status != 0) {
+        zip_cleanup();
+        $r{error} = 'zip couldn\'t write the skill\'s zip in ' . tilde($dir) . ' (exit status ' . (($zip_status >> 8) || $zip_status) . ')';
+        return \%r;
+    }
+    $r{files} = scalar @$files;
     if ($existing && -f $path && File::Compare::compare($zip_temporary, $path) == 0) {
         unlink $zip_temporary;
     } elsif (!rename($zip_temporary, $path)) {
         $r{error} = "couldn't write " . tilde($path) . ": $!";
-        unlink $zip_temporary;
-        $zip_temporary = undef;
+        zip_cleanup();
         return \%r;
     } else {
         $r{changed} = JSON::PP::true;

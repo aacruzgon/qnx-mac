@@ -361,9 +361,12 @@ Usage:
       --codex, --agents            Link ~/.agents/skills/qnx-mac, for Codex and other tools that
                                    read the Agent Skills user folder
       --zip <file>                 Write the skill as a zip to upload in Claude Desktop or claude.ai
-                                   (Customize, Skills): a copy, which doesn't update itself. A
-                                   directory gets qnx-mac.zip; an earlier zip of the skill is
-                                   replaced, another file only with --force
+                                   (Customize, Skills): a copy, which doesn't update itself, of
+                                   SKILL.md and references/*.md only, with a description of at most
+                                   200 characters for the upload (the links keep the full one). A
+                                   directory gets qnx-mac.zip; a zip of this skill with the same
+                                   files is replaced, any other file only with --force; a path in
+                                   the skill's folder, or a symbolic link there, is refused
       --force                      Replace a link to another skill or checkout (or a dangling one),
                                    or an existing file at --zip's path
       --json                       Print one JSON result: ok, command, skill, and per target its
