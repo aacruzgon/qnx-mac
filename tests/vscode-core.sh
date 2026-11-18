@@ -116,7 +116,8 @@ resolve() {
   ' "$1" "$project/.vscode/launch.json" "$project" qnxProgram="$2" qnxCore="$3" >"$4"
 }
 
-containers() { docker ps -q --filter name=qnx-mac-debug 2>/dev/null | sort; }
+# This home's debug containers only (their label): another home's sessions may run meanwhile.
+containers() { docker ps -q --filter name=qnx-mac-debug --filter "label=qnx-mac.home=$(cd "${QNX_MAC_HOME:-$HOME/.qnx-mac}" && pwd -P)" 2>/dev/null | sort; }
 adapters() { pgrep -x OpenDebugAD7 | sort; }
 before_containers="$(containers)" before_adapters="$(adapters)"
 

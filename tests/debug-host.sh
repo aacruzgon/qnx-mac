@@ -377,6 +377,9 @@ check "that directory is the one mount GDB may write to" "/gdb" \
   "$(grep '^type=bind' "$run_args" | grep -v ',readonly$' | sed -n 's/.*\(\/gdb\)",.*/\1/p')"
 lacks "not a terminal: no docker -t" "-t" <(grep -x -- '-t' "$run_args")
 contains "the container's name" "--name" "$run_args"
+# The label that tells this home's sessions from another's (the tests count only their own containers).
+check "the container is labelled with its QNX_MAC_HOME, resolved" "qnx-mac.home=$(cd "$home" && pwd -P)" \
+  "$(sed -n '/^--label$/{n;p;}' "$run_args")"
 contains "never looks for the image online" "--pull" "$run_args"
 contains "the host name is added for runtimes that lack it" "--add-host=host.docker.internal:host-gateway" "$run_args"
 contains "the program is mounted at its own path, read-only" ",\"dst=$program\",readonly" "$run_args"

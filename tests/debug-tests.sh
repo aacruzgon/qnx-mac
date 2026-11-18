@@ -80,10 +80,13 @@ key_listeners() {
 # Waits for a session to have nothing left: no pdebug, no deploy directory, no container, and no
 # ssh with the VM's key on the Mac. The watchdog after a kill -9 takes a moment to notice.
 nothing_left() {  # Usage: nothing_left <name>
-  local i left="" containers="" ssh=""
+  local i left="" containers="" ssh="" own_home
+  # This home's debug containers only, by their label: another home's sessions (another checkout's
+  # tests, say) may run at the same time.
+  own_home="$(cd "${QNX_MAC_HOME:-$HOME/.qnx-mac}" && pwd -P)"
   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
     left="$(vm_quiet 'pidin -F "%a %A" | grep -E "[p]debug|/tmp/[q]nx-mac-"; ls /tmp | grep qnx-mac-' || true)"
-    containers="$(docker ps -a --format '{{.Names}}' | grep qnx-mac-debug || true)"
+    containers="$(docker ps -a --filter "label=qnx-mac.home=$own_home" --format '{{.Names}}' | grep qnx-mac-debug || true)"
     ssh="$(key_users)"
     [[ -z "$left$containers$ssh" ]] && break
     sleep 1

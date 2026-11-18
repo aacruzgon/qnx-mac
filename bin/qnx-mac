@@ -3499,8 +3499,11 @@ debug_command() {
   debug_write_session
   chmod 644 "$DEBUG_WORK/session/"*.gdb
 
+  # The label says whose session the container is (QNX_MAC_HOME, resolved), so that a test, or the
+  # person, can tell it from another home's: docker ps --filter label=qnx-mac.home=<home>.
   local docker_args=(
     --name "$DEBUG_CONTAINER" --detach-keys ctrl-@ -w /tmp
+    --label "qnx-mac.home=$(cd "$QNX_MAC_HOME" && pwd -P)"
     --add-host=host.docker.internal:host-gateway
     -e "QNX_MAC_DEBUG_GUEST_PORT=$DEBUG_GUEST_PORT"
     -e "QNX_MAC_DEBUG_SSH_PORT=$(state_get ssh_port)"

@@ -430,10 +430,12 @@ directory` for a program built again a moment before. So a session debugs the pr
 the session started, the copy that runs on QNX; to debug a new build, start a new session.
 
 The session owns what it starts: a directory in `/tmp` on QNX, `pdebug` on a free port, and a
-container, so two sessions at once work. They all go away when GDB exits, whether it quits, the
-terminal closes or qnx-mac is killed outright; the VM stays up. If qnx-mac's whole process group is
-killed at once, QNX is still cleaned up, and the next session removes what is left on the Mac. A
-session cut short by `qnx-mac vm stop` or a QEMU crash leaves its directory in `/tmp` on QNX, which
+container, so two sessions at once work. The container is named `qnx-mac-debug-<pid>-<random>`
+and labelled with its `QNX_MAC_HOME`, resolved (`docker ps --filter label=qnx-mac.home=<home>`
+lists one home's). They all go away when GDB exits, whether it quits, the terminal closes or
+qnx-mac is killed outright; the VM stays up. If qnx-mac's whole process group is killed at once,
+QNX is still cleaned up, and the next session removes what is left on the Mac. A session cut short
+by `qnx-mac vm stop` or a QEMU crash leaves its directory in `/tmp` on QNX, which
 is on the VM's persistent disk, until the next `qnx-mac vm start`. `qnx-mac debug` exits with GDB's
 status, 128 + the signal's number if GDB crashed ([below](#when-gdb-crashes)), or 126 if it couldn't
 start the session.
