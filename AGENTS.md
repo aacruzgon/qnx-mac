@@ -140,7 +140,7 @@ drivers, `qnx-mac run`, the container or the image:
 /bin/bash tests/vm-tests.sh      # the persistent VM on real QNX: deploys, timeouts, vm shell, qnx-mac log, serial ports; a few minutes
 /bin/bash tests/trace-tests.sh   # qnx-mac trace on real QNX, in a VM of its own: threads, priorities, --max-mb, --ring, --seconds; a few minutes
 /bin/bash tests/debug-tests.sh   # qnx-mac debug on real QNX: GDB, attach, core, MI and DAP, cleanup; a few minutes
-/bin/bash tests/debug-restart.sh # qnx-mac debug right after vm stop and vm start, and after a rebuild, on real QNX; a few minutes
+/bin/bash tests/debug-restart.sh # qnx-mac debug after vm stop, a pause and vm start, and after a rebuild, on real QNX; about ten minutes
 /bin/bash tests/debug-stress.sh  # optional, with a VM up: how often the SDP's GDB crashes in concurrent MI sessions under load
 /bin/bash tests/vscode-core.sh   # VS Code's core and debug configurations through the C/C++ extension's adapter; skipped without it
 make -C examples/hello && bin/qnx-mac run examples/hello/hello
@@ -220,8 +220,11 @@ bug gets a case in the matching test script. Check that the case fails without t
   shown as deleted inside (`ls`: `-?????????`; ssh: "No ED25519 host key is known"), or none, and
   docker refuses the mount ("bind source path does not exist"). Mount a copy in a directory new to
   the runtime (`debug_mount_copy` and `debug_mirror_sources`, the session's directory, removed with
-  it), or a directory that is never replaced (qnx-mac's `container/`, the target files, the Rust
-  toolchain's).
+  it), or a directory that is never replaced itself: qnx-mac's `container/`, the target files, the
+  Rust toolchain's, one-shot `run`'s `$QNX_MAC_HOME/vm` (its `payload` inside is made anew for each
+  run) and `qnx-mac container`'s `$PWD`. What was replaced inside a mounted directory was always
+  seen as it is now: 0 of 12 one-shot runs with a rebuilt program, 0 of 7 containers, after pauses of
+  up to four minutes.
 - The MCP server's tool names, parameters and output fields are an interface, like `--json`: add
   rather than rename or remove, and update [docs/mcp.md](docs/mcp.md) in the same change. The server
   reads `bin/qnx-mac`'s `--json` output, so a change to that output updates the golden files in
