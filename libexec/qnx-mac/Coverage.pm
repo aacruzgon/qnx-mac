@@ -585,15 +585,10 @@ sub builds_of {
 }
 
 # The binaries a directory's runs recorded, for llvm-cov: the copy of each program's latest build
-# (<dir>/binaries/<build ID>/<name>), and files directly in <dir>/binaries, used as they are (a
-# directory written by hand).
+# (<dir>/binaries/<build ID>/<name>).
 sub binaries_in {
     my ($dir) = @_;
     my @binaries;
-    if (opendir(my $d, "$dir/binaries")) {
-        push @binaries, map { "$dir/binaries/$_" } sort grep { !/\A\./ && -f "$dir/binaries/$_" && !-l "$dir/binaries/$_" } readdir $d;
-        closedir $d;
-    }
     my ($current) = builds_of($dir);
     for my $b (sort { $a->{name} cmp $b->{name} || $a->{id} cmp $b->{id} } values %$current) {
         my $copy = "$dir/binaries/$b->{id}/$b->{name}";
@@ -619,9 +614,9 @@ sub merge {
     return (undef, "there are no profiles in $dir", \%notes) unless @profiles;
     my $info = profile_infos($dir, $llvm, @profiles);
     my ($current, $earlier) = builds_of($dir);
-    # Binaries that are there whatever the builds file says: files directly in binaries/, --object's.
+    # Binaries that are there whatever the builds file says: --object's.
     my %present;
-    for my $binary ((grep { File::Basename::dirname($_) eq "$dir/binaries" } binaries_in($dir)), @objects) {
+    for my $binary (@objects) {
         my $id = build_id($binary, $llvm);
         $present{$id} = 1 if $id ne '';
     }
@@ -837,22 +832,6 @@ sub keep_binary {
     open(my $lock, '>>', "$dir/$builds_file") or die "qnx-mac: can't write $dir/$builds_file: $!\n";
     flock($lock, Fcntl::LOCK_EX()) or die "qnx-mac: can't lock $dir/$builds_file: $!\n";
     my ($previous) = grep { $_->{path} eq $path } reverse @{ read_builds($dir) };
-    # A copy from before binaries were kept by build ID (binaries/<name>), when the directory held one
-    # program of each name: this path's earlier build, unless it is this one. It goes, and is recorded
-    # as such, so that its profiles are left out and said rather than counted as the latest build's.
-    my $flat = "$dir/binaries/$name";
-    if (-f $flat && !-l $flat) {
-        my $old = build_id($flat, $llvm);
-        if (!$previous && $old ne '' && $old ne $id) {
-            (my $escaped = $path) =~ s/([\\\t\n])/$1 eq "\t" ? '\\t' : $1 eq "\n" ? '\\n' : '\\\\'/ge;
-            seek($lock, 0, 2);
-            print $lock join("\t", $old, 'mapped', $name, $escaped, (stat $flat)[9] // time) . "\n"
-                or die "qnx-mac: can't write $dir/$builds_file: $!\n";
-            $lock->flush;
-            $previous = { id => $old, kind => 'mapped', name => $name, path => $path };
-        }
-        unlink $flat;
-    }
     if ($mapped) {
         my $to = "$dir/binaries/$id/$name";
         if (!-f $to || -s $to != -s $path) {

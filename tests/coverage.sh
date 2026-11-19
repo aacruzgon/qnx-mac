@@ -286,7 +286,16 @@ if ! (cd "$rep/qnx" && "$root/bin/qnx-clang" "${same[@]}" -fPIC -c "$programs/co
   echo "FAIL: building covspike for the report's checks"
   exit 1
 fi
-cp "$rep/qnx/covspike" "$rep/qnx/libcovlib.so" "$rep/qnx-coverage/binaries/"
+# The binaries as a run keeps them: a copy of each in binaries/<build ID>/, and the builds file's line
+# for each program's path.
+build_id() { "$llvm/bin/llvm-readelf" -n "$1" 2>/dev/null | sed -n 's/^ *Build ID: //p'; }
+for b in covspike libcovlib.so; do
+  id="$(build_id "$rep/qnx/$b")"
+  mkdir -p "$rep/qnx-coverage/binaries/$id"
+  cp "$rep/qnx/$b" "$rep/qnx-coverage/binaries/$id/$b"
+  printf '%s\tmapped\t%s\t%s\t%s\n' "$id" "$b" "$rep/qnx/$b" "$(date +%s)" >> "$rep/qnx-coverage/.qnx-coverage-builds"
+done
+lib_copy="$rep/qnx-coverage/binaries/$(build_id "$rep/qnx/libcovlib.so")/libcovlib.so"
 cp "$rep/mac"/*.profraw "$rep/qnx-coverage/"
 echo "llvm=$version" > "$rep/qnx-coverage/.qnx-coverage"
 # Usage: report <name> <coverage report arguments...>; the output is $work/<name>.out.
@@ -324,10 +333,10 @@ report output --output "$work/report.txt"
 check "report: --output writes the file" "0 yes" "$(cat "$work/output.status") $(grep -q '^TOTAL ' "$work/report.txt" && echo yes)"
 report ignore --format json --ignore 'covlib\.c$'
 check "report: --ignore leaves the file out" "1 covspike.c" "$(q "$work/ignore.out" 'scalar(@{ $r->{files} }) . " " . ($r->{files}[0]{path} =~ s{.*/}{}r)')"
-mv "$rep/qnx-coverage/binaries/libcovlib.so" "$rep/libcovlib.so"
+mv "$lib_copy" "$rep/libcovlib.so"
 report object --format json --object "$rep/libcovlib.so"
 check "report: --object adds a binary" "2" "$(q "$work/object.out" 'scalar @{ $r->{files} }')"
-mv "$rep/libcovlib.so" "$rep/qnx-coverage/binaries/libcovlib.so"
+mv "$rep/libcovlib.so" "$lib_copy"
 (cd "$work" && QNX_MAC_COVERAGE="$rep/qnx-coverage" "$qnx_mac" coverage report --format json > "$work/env.out" 2>/dev/null)
 check "report: QNX_MAC_COVERAGE names the directory" "true" "$(q "$work/env.out" '$r->{ok} ? "true" : "false"')"
 check "report: the SDP's headers and Rust's library are left out by default" "yes no no yes" \
@@ -346,8 +355,8 @@ check "report: profiles that can't be read are left out, the rest reported, and 
 report unreadable-text
 check "report: in text too, on standard error" "0 yes" \
   "$(cat "$work/unreadable-text.status") $(grep -q '^qnx-mac: coverage: warning: .*old-llvm\.profraw' "$work/unreadable-text.err" && echo yes)"
-mkdir -p "$rep/only-bad/binaries"
-cp "$rep/qnx-coverage/binaries"/* "$rep/only-bad/binaries/"
+mkdir -p "$rep/only-bad"
+cp -R "$rep/qnx-coverage/binaries" "$rep/qnx-coverage/.qnx-coverage-builds" "$rep/only-bad/"
 mv "$rep/qnx-coverage/old-llvm.profraw" "$rep/qnx-coverage/cut.profraw" "$rep/only-bad/"
 cp "$rep/qnx-coverage/.qnx-coverage" "$rep/only-bad/"
 report only-bad only-bad --format json

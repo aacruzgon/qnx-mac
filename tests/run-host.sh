@@ -1354,15 +1354,6 @@ coverage_oneshot_checks() {
   check "coverage report, a rebuilt program: 0, the latest build's counts, the warning" "0 1 yes" \
     "$? $(perl -MJSON::PP -e 'local $/; my $r = decode_json(<STDIN>); my ($f) = grep { $_->{name} eq "main" } map { @{ $_->{functions} } } @{ $r->{files} }; print $f->{count}, " ", ($r->{warning} =~ /2 profiles from an earlier build of prog were left out/ ? "yes" : $r->{warning} // "null")' < "$tmp/cov-rebuilt.json")"
   QNX_MAC_HOME="$home" "$root/bin/qnx-mac" coverage clean "$tmp/cov-rebuilt" > /dev/null 2>&1
-  # A directory from before binaries were kept by build ID: its binaries/prog is the program's earlier
-  # build, so its profile is left out and said, and the copy goes.
-  mkdir -p "$tmp/cov-old/binaries"
-  cp "$tmp/cov/same/a/prog" "$tmp/cov-old/binaries/prog"
-  cp "$tmp/cov/same/a/prog.profraw" "$tmp/cov-old/prog-1795000000-1.profraw"
-  echo "llvm=$("$llvm_bin/llvm-profdata" --version | sed -n 's/.*LLVM version \([^ ]*\).*/\1/p')" > "$tmp/cov-old/.qnx-coverage"
-  FAKE_COVERAGE_PROFILE="$tmp/cov/rebuilt/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-old" "$tmp/cov/rebuilt/prog"
-  check "one-shot --coverage into a directory of the old layout: its copy is the earlier build, left out, said" "yes no 1" \
-    "$(cov '$c->{warning} =~ /\A1 profile from an earlier build of prog was left out; qnx-mac coverage clean removes them\z/ ? "yes" : $c->{warning}') $([[ -e "$tmp/cov-old/binaries/prog" ]] && echo yes || echo no) $("$llvm_bin/llvm-profdata" show --function=main "$tmp/cov-old/coverage.profdata" | sed -n 's/^ *Function count: //p')"
   # A binary missing from binaries/: the report fails, naming it; --object stands in for it.
   FAKE_COVERAGE_PROFILE="$tmp/cov/rebuilt/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-rebuilt" "$tmp/cov/rebuilt/prog"
   rm "$tmp/cov-rebuilt/binaries/$(build_id "$tmp/cov/rebuilt/prog")/prog"
