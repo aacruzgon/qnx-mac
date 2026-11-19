@@ -1209,6 +1209,34 @@ pump_reset
 message='{"seq":9,"command":"terminate"}'
 { printf 'Content-Length: %d\r\n' "${#message}"; sleep 0.2; printf '\r\n%s' "$message"; } | perl "$input_pump" dap c5 > "$tmp/out"
 check "DAP: a message split across reads" 2 "$(grep -c '^signal INT c5' "$tmp/docker-signals")"
+# With GDB's output read too, as qnx-mac debug always runs it, one SIGINT for each request to end the
+# session and one at the end of the input: only one process signals GDB. Both did, at once, for every
+# disconnect and terminate (two SIGINTs together make GDB give up the program or crash).
+dap_pump() {  # Usage: dap_pump <requests>: leaves the signals before the requests' end in $dap_before, and all in $dap_signals
+  pump_reset
+  rm -f "$tmp/req" "$tmp/gdb-out" && mkfifo "$tmp/req" "$tmp/gdb-out"
+  perl "$input_pump" dap c14 "$tmp/gdb-out" <"$tmp/req" >"$tmp/gdb-in" 3>"$tmp/out" &
+  local pump=$!
+  exec 5>"$tmp/req" 6>"$tmp/gdb-out"
+  printf '%s' '{"seq":1,"type":"event","event":"initialized"}' >&6
+  printf '%s' "$1" >&5
+  sleep 0.5
+  dap_before="$(cat "$tmp/docker-signals" 2>/dev/null | grep -c '^signal INT c14')"
+  exec 5>&-
+  sleep 0.5
+  exec 6>&-
+  wait "$pump"
+  dap_signals="$(cat "$tmp/docker-signals" 2>/dev/null | grep -c '^signal INT c14')"
+}
+dap_pump "$(dap '{"seq":1,"command":"initialize"}'; dap '{"seq":2,"command":"disconnect"}')"
+check "DAP with GDB's output: one signal for a disconnect, one at end-of-file" "1 2" "$dap_before $dap_signals"
+check "DAP with GDB's output: GDB's output passes unchanged" '{"seq":1,"type":"event","event":"initialized"}' "$(cat "$tmp/out")"
+dap_pump "$(dap '{"seq":3,"command":"terminate"}')"
+check "DAP with GDB's output: one signal for a terminate" "1 2" "$dap_before $dap_signals"
+dap_pump "$(dap '{"seq":3,"command":"terminate"}'; dap '{"seq":4,"command":"disconnect"}')"
+check "DAP with GDB's output: one signal for each request to end" "2 3" "$dap_before $dap_signals"
+dap_pump "$(dap '{"seq":1,"command":"pause"}')"
+check "DAP with GDB's output: pause is left to GDB" "0 1" "$dap_before $dap_signals"
 
 # GDB's replies: after an interrupt asked for, the stop that GDB reports as signal 0 says SIGINT, which
 # VS Code's debugger takes for the pause it asked for. Other lines, and other stops, are unchanged.

@@ -168,7 +168,9 @@ if (defined $gdb_output) {
         close($resumed_write);
         close($exit_write);
         close($info_write);
-        # Only MI's replies say whether the program runs, and only MI has -thread-info.
+        # Only MI's replies say whether the program runs, and only MI has -thread-info. With DAP, the
+        # request side signals GDB itself: one process only, or two SIGINTs reach GDB at once.
+        undef $asked_read if $mode ne 'mi2';
         undef $exit_read if $mode ne 'mi2';
         undef $info_read if $mode ne 'mi2';
         $SIG{PIPE} = 'IGNORE';
@@ -184,9 +186,9 @@ close($inject_write);
 close($resumed_read);
 close($exit_read);
 close($info_read);
-# Without the reply side, nobody reads the pipes.
+# Without the reply side, or with DAP, nobody reads the pipes.
 unless (defined $gdb_output && $mode eq 'mi2') {
-    undef $asked_write unless defined $gdb_output;
+    undef $asked_write;
     close($inject_read);
     close($resumed_write);
     close($exit_write);
