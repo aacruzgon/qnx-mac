@@ -410,8 +410,10 @@ chooses, so qnx-mac doesn't trust them to say what to mount:
 
 - the program's directory and the current directory are the project's roots, unless one is your
   home directory, a folder above it, a whole disk (`/Volumes/<name>`, `/System/Volumes/Data`),
-  `/Users`, `/Users/Shared` or the temporary folder itself (`$TMPDIR`, `/tmp`), by its path or by its
-  real one (`cd "/Volumes/Macintosh HD/Users/me"` is your home directory);
+  `/Users`, `/Users/Shared`, `/private` or the temporary folder itself (`$TMPDIR`, `/tmp`), by its
+  path, by its real one (`cd "/Volumes/Macintosh HD/Users/me"` is your home directory), or by its
+  device and inode, which catch the names neither gives (`/System/Volumes/Data/Users/Shared` is
+  `/Users/Shared`; the top of any disk, whatever its name, is a whole disk);
 - for the sources inside a root, the deepest folder that holds all of them, and the program's
   directory's parent when that is inside the root, is mounted whole, never anything above the root:
   `cd ~/Documents && qnx-mac debug proj/build/prog` mounts `~/Documents/proj`, not `~/Documents`.

@@ -9,8 +9,10 @@
 # they decide nothing on their own:
 #   - the roots are the program's directory and the current directory, unless one is the home
 #     directory, a directory above it, a whole disk (/Volumes/<name>, /System/Volumes/Data), /Users,
-#     /Users/Shared, the temporary directory itself ($TMPDIR, /tmp) or a system directory, by its path
-#     or by its real one (with symbolic links followed, and the same directory reached another way);
+#     /Users/Shared, /private or the temporary directory itself ($TMPDIR, /tmp, /var/folders/<x>/<y>/T),
+#     by its path, by its real one (with symbolic links followed) or by its device and inode (the same
+#     directory under another name, /System/Volumes/Data/private; the top of any disk), or a system
+#     directory, by its path or its real one;
 #   - for the sources inside a root, the deepest directory that holds all of them and the program's
 #     directory's parent (when that is inside the root, and the program's directory doesn't hold
 #     .git) is mounted whole, never anything above the root (see below for why not each source's own
@@ -109,13 +111,39 @@ sub may_mount_text {
     return 1;
 }
 
+# The directories never mounted whole, by identity too: the same directory has other names that
+# neither the text nor the real path gives (/System/Volumes/Data/private is /private,
+# /System/Volumes/Data/Volumes/<name> a whole disk).
+my %refused;
+for my $dir (qw(/ /Users /Users/Shared /Volumes /System /System/Volumes /System/Volumes/Data /private
+    /private/tmp /private/var /opt), @tmpdirs) {
+    $refused{id_of($dir)} = 1 if id_of($dir) ne '';
+}
+my $folders_id = id_of('/private/var/folders');
+sub refused_id {
+    my ($path) = @_;
+    return 0 if id_of($path) eq '' || !-d $path;
+    return 1 if $refused{id_of($path)};
+    # The top of a disk, under any name: its parent is on another device.
+    my @here = stat $path;
+    my @parent = stat "$path/..";
+    return 1 if @here && @parent && $here[0] != $parent[0];
+    # /var/folders and the per-user directories in it, down to $TMPDIR itself (/var/folders/<x>/<y>/T),
+    # whatever the name: the parent, the one above it, or the one above that is /var/folders.
+    for my $up ("$path/..", "$path/../..", "$path/../../..") {
+        return 1 if $folders_id ne '' && id_of($up) eq $folders_id;
+    }
+    return 0;
+}
+
 # May this path be a mount point: by its text, by its real path (also as the container would name
 # it, without macOS's /private: /etc is /private/etc), and as long as it isn't the home directory or
-# a directory above it reached another way?
+# a directory above it, or another directory never mounted whole, reached another way?
 sub may_mount {
     my ($path) = @_;
     return 0 unless may_mount_text($path);
     return 0 if id_of($path) ne '' && $home_or_above{id_of($path)};
+    return 0 if refused_id($path);
     my $real = real($path);
     (my $outside = $real) =~ s{\A/private(?=/)}{};
     return $real eq $path || (may_mount_text($real) && may_mount_text($outside));

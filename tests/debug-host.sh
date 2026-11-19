@@ -1085,6 +1085,32 @@ if [[ -f /Users/Shared/.localized ]]; then
 else
   echo "skipped: /Users/Shared as a root (no /Users/Shared/.localized)"
 fi
+# The same directories through the data volume, which neither the text nor the real path gives as
+# them: by identity. $TMPDIR (by the variable, and as the third directory below /var/folders), /private
+# and /Users/Shared; and a whole disk, the one that holds the tests' checkout, if that is in /Volumes.
+if [[ -f "$data$tmp/t/src/t.c" ]]; then
+  check "\$TMPDIR through the data volume isn't a root" "$data$tmp" \
+    "$(printf '%s\n' "$data$tmp/t/src/t.c" | TMPDIR="$tmpdir/" perl "$sources" /Users/nobody-fake "$data$tmp" "$data$tmpdir")"
+  check "\$TMPDIR through the data volume isn't a root, below /var/folders" "$data$tmp" \
+    "$(printf '%s\n' "$data$tmp/t/src/t.c" | env -u TMPDIR perl "$sources" /Users/nobody-fake "$data$tmp" "$data$tmpdir")"
+  if [[ "$tmp" == /private/* && -f /private/etc/hosts ]]; then
+    check "/private through the data volume isn't a root" "$(printf '%s\n' "$data/private/etc/hosts" "$data$tmp/t/src/t.c")" \
+      "$(printf '%s\n' "$data/private/etc/hosts" "$data$tmp/t/src/t.c" | perl "$sources" /Users/nobody-fake "$data/private" "$data/private")"
+  fi
+  if [[ -f /Users/Shared/.localized ]]; then
+    check "/Users/Shared through the data volume isn't a root" "$data/Users/Shared/.localized" \
+      "$(printf '%s\n' "$data/Users/Shared/.localized" | perl "$sources" "$fh" "$data/Users/Shared" "$data/Users/Shared")"
+  fi
+  if [[ "$root" =~ ^(/Volumes/[^/]+)/([^/]+)/ && -f "$data$root/README.md" ]]; then
+    disk="${BASH_REMATCH[1]}" below="${BASH_REMATCH[2]}"
+    check "a whole disk through the data volume isn't a root" "$data$disk/$below" \
+      "$(printf '%s\n' "$data$root/README.md" | perl "$sources" /Users/nobody-fake "$data$disk/$below" "$data$disk")"
+  else
+    echo "skipped: a whole disk through the data volume (the checkout isn't on a disk in /Volumes)"
+  fi
+else
+  echo "skipped: \$TMPDIR, /private, /Users/Shared and a disk through $data (no such path to the test's files)"
+fi
 # A source reached through a symbolic link to a directory outside the project (vendor -> elsewhere):
 # the container sees the link, not what it leads to, so the file is mounted alone at its path, and
 # the link doesn't widen the mount. A link to ~/.ssh: nothing.
