@@ -87,7 +87,7 @@ pub struct CargoCoverage {
     /// Why there is no summary.
     #[serde(default)]
     pub error: Option<String>,
-    /// What else to know, as a run's `warning`.
+    /// What else to know: each run's `warning`, after its program's name, then the directory's.
     #[serde(default)]
     pub warning: Option<String>,
 }

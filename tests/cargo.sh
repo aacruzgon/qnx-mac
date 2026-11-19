@@ -134,7 +134,7 @@ if [[ "$*" == *--message-format=json-render-diagnostics* ]]; then
     echo "   Doc-tests prog" >&2
     # FAKE_MEMCHECK=1: the runs were checked with --memcheck, and the first had findings.
     if [[ "${FAKE_COVERAGE:-0}" == 1 ]]; then
-      perl -pi -e 's/\}$/,"coverage":{"dir":"\/c","profiles":["\/c\/a.profraw"],"complete":true,"continuous":false,"error":null,"summary":null}}/' "$results/run.1"
+      perl -pi -e 's/\}$/,"coverage":{"dir":"\/c","profiles":["\/c\/a.profraw"],"complete":true,"continuous":false,"error":null,"warning":"2 profiles from an earlier build of prog were left out","summary":null}}/' "$results/run.1"
       perl -pi -e 's/\}$/,"coverage":{"dir":"\/c","profiles":[],"complete":false,"continuous":false,"error":"the program was killed at the timeout","summary":null}}/' "$results/run.2"
     fi
     if [[ "${FAKE_MEMCHECK:-0}" == 1 ]]; then
@@ -386,6 +386,8 @@ check "--coverage-continuous is refused, saying why" "126 yes" "$status $(grep -
 QNX_MAC_COVERAGE_RUNTIME="$tmp/libclang_rt.profile.a" FAKE_RUNS=1 FAKE_COVERAGE=1 FAKE_CARGO_STATUS=101 fcargo --json --coverage test
 check "--json --coverage: the runs' profiles, one without, not complete" "2 1 /c/a.profraw 1 $tmp/crashed false" \
   "$(json "$tmp/out" coverage/runs) $(json "$tmp/out" coverage/profiles) $(json "$tmp/out" coverage/profiles/0) $(json "$tmp/out" coverage/programs_without_profile) $(json "$tmp/out" coverage/programs_without_profile/0) $(json "$tmp/out" coverage/complete)"
+check "--json --coverage: the runs' warnings, with their programs' names" "prog-test: 2 profiles from an earlier build of prog were left out" \
+  "$(json "$tmp/out" coverage/warning)"
 check "--json --coverage, no profile in the directory: said, from the first run that has an error" "$tmp/qnx-coverage yes" \
   "$(json "$tmp/out" coverage/dir) $(json "$tmp/out" coverage/error | grep -q '^no run brought a profile back: the program was killed at the timeout$' && echo yes)"
 FAKE_RUNS=1 fcargo --json test

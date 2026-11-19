@@ -161,15 +161,25 @@ if ($coverage_dir ne '' && ($command eq 'run' || $command eq 'test' || $command 
     programs_without_profile => [map { $_->{program} } grep { !@{ $_->{coverage}{profiles} // [] } } @covered],
     complete => (@covered && !grep { !$_->{coverage}{complete} } @covered) ? JSON::PP::true : JSON::PP::false,
     profdata => undef, summary => undef, error => undef, warning => undef);
+  # The warning: each run's, with its program's name, then the directory's summary's; each once.
+  my (@warnings, %said);
+  for my $run (@covered) {
+    my $w = $run->{coverage}{warning};
+    next unless defined $w && $w ne '';
+    my $named = (defined $run->{program} ? File::Basename::basename($run->{program}) . ': ' : '') . $w;
+    push @warnings, $named unless $said{$named}++;
+  }
   if (Coverage::profiles_in($coverage_dir)) {
     my ($s, $why, $profdata, $warning) = Coverage::dir_summary($coverage_dir, $ENV{QNX_MAC_LLVM} || '/opt/homebrew/opt/llvm',
       Coverage::system_regex($ENV{QNX_MAC_SYSROOT} // ''));
-    @c{qw(summary profdata error warning)} = ($s, $profdata, $why, $warning);
+    @c{qw(summary profdata error)} = ($s, $profdata, $why);
+    push @warnings, $warning if defined $warning && !$said{$warning}++;
   } else {
     my ($first) = map { $_->{coverage}{error} // () } @covered;
     $c{error} = !@runs ? 'cargo ran no program on QNX'
       : 'no run brought a profile back: ' . ($first // "see each run's coverage");
   }
+  $c{warning} = @warnings ? join('; ', @warnings) : undef;
   $summary{coverage} = \%c;
 } elsif ($command eq 'run' || $command eq 'test' || $command eq 'bench') {
   $summary{coverage} = undef;

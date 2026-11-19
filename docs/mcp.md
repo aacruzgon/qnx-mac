@@ -930,7 +930,8 @@ boots QNX.
   and `ubsan` included), `memcheck` (with `memcheck`: `runs`, `error_count`, `leak_count`,
   `leaked_bytes` over all of them and `programs_with_findings`; null otherwise), `coverage` (with
   `coverage`: `dir`, `runs`, `profiles`, `programs_without_profile`, `complete`, `profdata`,
-  `summary`, `error`, `warning`; null otherwise; each run's own is in `runs`) and `output`
+  `summary`, `error`, `warning` (each run's, after its program's name, then the directory's); null
+  otherwise; each run's own is in `runs`) and `output`
   (rustdoc's doctest report).
 - A failed test is a normal result (`exit_code` 101, `ok` false). Errors as for `qnx_cargo_build`.
 - The runs go into the persistent VM beside `qnx_run`'s, outside `--max-runs`; without a VM they
