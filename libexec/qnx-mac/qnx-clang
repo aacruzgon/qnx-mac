@@ -169,11 +169,11 @@ run() {
   "$@"
 }
 
-# Options whose value is the next argument. -z and -e go to the linker; the rest go to the compiler.
-# Call it only for options: a function call in bash 3.2 copies all the positional parameters.
+# Options whose value is the next argument. -z, -e and -rpath go to the linker; the rest go to the
+# compiler. Call it only for options: a function call in bash 3.2 copies all the positional parameters.
 takes_value() {
   case "$1" in
-    -o | -x | -l | -L | -u | -T | -z | -e | -Xlinker | \
+    -o | -x | -l | -L | -u | -T | -z | -e | -rpath | -Xlinker | \
       -I | -D | -U | -A | -B | -include | -imacros | -isystem | -iquote | -idirafter | -iprefix | \
       -iwithprefix | -iwithprefixbefore | -isysroot | --sysroot | -imultilib | -include-pch | \
       -ivfsoverlay | -MF | -MT | -MQ | -MJ | -Xclang | -Xpreprocessor | -Xassembler | -mllvm | \
@@ -417,7 +417,9 @@ while [[ $# -gt 0 ]]; do
     -lpthread | -lrt | -ldl)
       # QNX's libc provides POSIX threads, real-time and dynamic loading; these libraries don't exist.
       [[ "$verbose" != 0 ]] && echo "$name: ignoring $arg, QNX's libc provides it" >&2 ;;
-    -l | -L | -u | -T | -z | -e)
+    # -rpath <dir>, as Clang's and GCC's drivers pass it to the linker: the directory is its value,
+    # not an input file, and the argument after it is the command line's own.
+    -l | -L | -u | -T | -z | -e | -rpath)
       link_items+=("$arg" "${2:?$arg needs a value}"); shift ;;
     -undef) compile_args+=("$arg") ;;
     -l* | -L* | -u* | -T*) link_items+=("$arg") ;;

@@ -123,6 +123,21 @@ int main(void) { return 0; }
 EOF
 check "-undef goes to the compiler" links undef -undef undef.c
 
+# -rpath <dir> goes to the linker with its directory, which is no input file, and the argument after
+# it stays the command line's own (here a -D the source needs).
+cat > "$work/rpath.c" <<'EOF'
+#ifndef AFTER_RPATH
+#error the argument after -rpath <dir> did not reach the compiler
+#endif
+int main(void) { return 0; }
+EOF
+rpath_link() {
+  local dynamic
+  links rpath rpath.c -rpath /opt/qnx-mac-rpath -DAFTER_RPATH &&
+    dynamic="$("$bin/qnx-readelf" -d rpath)" && grep -q 'RUNPATH.*\[/opt/qnx-mac-rpath\]' <<< "$dynamic"
+}
+check "-rpath <dir> goes to the linker, and the next argument stays" rpath_link
+
 # Compiling without linking doesn't need lld.
 check "-c works without lld" env QNX_MAC_LLD=/nonexistent "$bin/qnx-clang" -c b.c -o no-lld.o
 
