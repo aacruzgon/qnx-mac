@@ -238,8 +238,10 @@ and `qnx-mac skill install` to link it for Claude Code and Codex or zip it for C
 
 Whether a QNX program built by qnx-mac can report which lines and functions its run reached, as
 text, lcov and HTML on the Mac. Spiked on 2026-11-15 against QNX 8.0.0 in one-shot runs and a
-persistent VM under a scratch `QNX_MAC_HOME`; not built. The spike's programs and the script that
-reproduces its results (`reproduce.sh --vm --rust`) are in [spikes/coverage/](spikes/coverage/).
+persistent VM under a scratch `QNX_MAC_HOME`; built on 2026-11-19 (`run --coverage`, `qnx-mac coverage`,
+`cargo --coverage`, a CMake preset, MCP; README, "Code coverage"), with the differences its last
+section lists. The spike's script that reproduces its results (`reproduce.sh --vm --rust`) is in
+[spikes/coverage/](spikes/coverage/); its programs moved to `tests/coverage/`.
 
 | Document | Feature | Size |
 | --- | --- | --- |

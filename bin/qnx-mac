@@ -451,7 +451,11 @@ QNX_MAC_IMAGE, QNX_MAC_VOLUME, QNX_MAC_VERBOSE, QNX_MAC_DEBUG_HOST, QNX_MAC_MCP_
 QNX_MAC_MCP_LOG, QNX_MAC_RUST_TOOLCHAIN, QNX_MAC_CORE_STORE (where cores are kept, default
 $QNX_MAC_HOME/cores), QNX_MAC_CORE_KEEP (cores kept, default 20),
 QNX_MAC_CORE_MAX_MB (their megabytes in all, default 1024), QNX_MAC_CORE_CONSOLE_MAX (the largest
-core a one-shot run carries back, in gzipped megabytes, default 16).
+core a one-shot run carries back, in gzipped megabytes, default 16), QNX_MAC_COVERAGE (run's
+coverage directory; set, it turns --coverage on), QNX_MAC_COVERAGE_CONSOLE_MAX (the most profiles,
+in gzipped megabytes, a one-shot run carries back, default 16), QNX_MAC_COVERAGE_SOURCES (an
+llvm-project checkout to build the profile runtime from, instead of fetching one),
+QNX_MAC_COVERAGE_RUNTIME (a profile runtime archive to use instead of building one).
 EOF
 }
 

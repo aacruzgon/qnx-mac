@@ -1,8 +1,11 @@
 # Code coverage for QNX programs
 
-Status: **design**, not built. Size: **medium** (a runtime built on the person's Mac in two seconds,
-the driver linking it, `run --coverage` bringing the profiles back in both kinds of run, a `coverage
-report` command around Homebrew's `llvm-cov`, `cargo --coverage`, the MCP fields).
+Status: **built** on 2026-11-19, with the owner's seven decisions; where the build differs from this
+design, and what it settled, is in [What the build changed](#what-the-build-changed). Size:
+**medium** (a runtime built on the person's Mac in two seconds, the driver linking it, `run
+--coverage` bringing the profiles back in both kinds of run, a `coverage report` command around
+Homebrew's `llvm-cov`, `cargo --coverage`, the MCP fields). README's "Code coverage" is the user's
+guide.
 
 **Yes, it can be done, and done well.** Clang's source-based coverage works on QNX 8.0 with
 compiler-rt's profile runtime built by `qnx-clang` from the llvm-project sources at Homebrew's
@@ -42,6 +45,7 @@ after it).
 - [Risks](#risks)
 - [Decisions for the owner](#decisions-for-the-owner)
 - [Not verified](#not-verified)
+- [What the build changed](#what-the-build-changed)
 
 ## Sources and labels
 
@@ -575,3 +579,83 @@ files, and that the runtime and profiles never go in the repository.
 - MC/DC (`-fcoverage-mcdc`), and branch counts beyond `llvm-cov report`'s columns.
 - Whether racing counters can make a derived count 0 for a line that ran.
 - Timing on real hardware: the numbers are QEMU's.
+
+## What the build changed
+
+Built on `main` after `3992834` (2026-11-19), against llvm-project `llvmorg-23.1.5` and QNX 8.0.0 in
+QEMU, in both kinds of run. Each difference from the design above, and why:
+
+- **The patch is the owner's upstream version**, not the spike's: the C hunks of the change offered
+  to LLVM, byte for byte (`share/qnx-mac/coverage/qnx-profile-runtime.patch`, 19 lines in, 2 out;
+  `NT_GNU_BUILD_ID` accepted as QNX's enumerator rather than defined). Its two CMake hunks are left
+  out, since the build passes the checks' results itself; the runtime's own check is that
+  `InstrProfilingUtil.o` calls `fcntl()`, without which `%m`'s merging silently takes no lock. A tag
+  that already has the change (`git apply --reverse --check`) is built as it is. The C files compile
+  in Clang's default GNU mode, where QNX declares `fcntl()`.
+- **Sources** come from compiler-rt's `PROFILE_SOURCES` lists in its `CMakeLists.txt` (20 files),
+  not a glob. **The archive's key** (the patch, the build script, qnx-clang, Clang's version, the
+  SDP's) rebuilds it when one changes, in the same `runtime/<version>` directory. Two settings were
+  added: `QNX_MAC_COVERAGE_RUNTIME`, an archive to use as it is (for an LLVM that isn't a release,
+  and for tests), and the driver links the runtime for `-fprofile-generate` and
+  `-fcs-profile-generate` too, which need the same one.
+- **`LLVM_PROFILE_FILE` is `%m.profraw`** (`%c%m.profraw` in continuous mode), not `%m-%p`: one file
+  per module, the processes of each merged on QNX under the runtime's `fcntl()` lock, so a forking
+  test brings back as many files as it has modules. 16 processes merging at once lost nothing in 9
+  rounds [tested: `covspike merge 16`, `tests/coverage.sh --target`, 6 rounds in the persistent VM,
+  3 in one-shot runs]. A user's `--env LLVM_PROFILE_FILE` that is a file name alone (`%p.profraw`)
+  goes in the run's directory and still comes back.
+- **The directory on QNX** is next to the run's (`/tmp/<token>.coverage`) in the persistent VM, and
+  `/tmp/.qnx-mac-coverage` in a one-shot boot, as `--memcheck`'s events are; continuous mode's `mmap`
+  worked in both [tested].
+- **One transport for both kinds of run**: each file gzipped and in base64 between `<token>
+  coverage-file` and `coverage-file-end`, over SSH too rather than `tar`, so that one reader checks
+  every file (the raw profile's magic number, its announced sizes, a name of letters, digits and
+  `._%+-`, no links, a cap: 16 MB over the console, `QNX_MAC_COVERAGE_CONSOLE_MAX` in megabytes,
+  256 MB over SSH).
+- **One merged file per directory**, `coverage.profdata`, not `<program>.profdata`: `ctest` runs
+  several programs into one directory, and `coverage report` reports on all of them; the run's
+  summary is the directory's. The directory gets a `.qnx-coverage` marker (with the LLVM version),
+  without which `coverage clean` removes nothing.
+- **Continuous mode needs the build**: QNX's runtime, given `%c` for a binary built without
+  `-fprofile-continuous`, says "Neither `__llvm_profile_counter_bias` nor
+  `__llvm_profile_bitmap_bias` is defined" and writes nothing at all, even at a normal exit [tested].
+  `run --coverage-continuous` reads whether each binary was built for it (its default profile name
+  starts with `%c`) and runs one that wasn't in plain mode, with a warning; it implies `--coverage`.
+- **A timeout in a one-shot run keeps nothing**, continuous mode or not: the watcher ends QEMU, and
+  the console has no way back to QNX to send the file first, as with `--memcheck`'s events. In the
+  persistent VM continuous mode keeps a timed-out program's counts [tested].
+- **Before the run**, `run` reads each binary (counters, mapping, runtime, continuous build) without
+  dumping it: a Rust test binary of 21 MB took more than half an hour through `llvm-objdump -s` and a
+  regular expression, and takes a fraction of a second read from its sections [tested: `cargo.sh`].
+  A program with no counters gets `error` and nothing is collected; one linked without the runtime
+  too.
+- **The JSON** adds `warning` to `run --json`'s `coverage` (a profile left out, a rebuilt binary,
+  llvm-cov's "functions have mismatched data", plain mode instead of continuous), and `profiles`
+  and `warning` to `coverage report --format json`'s. `complete` is true for a continuous run's
+  timeout, whose counts are whole up to the kill. `coverage report` adds `--all-files` (the SDP's
+  headers and Rust's library are left out by default, in the run's summary too); its regular
+  expressions are POSIX extended ones, which is what `llvm-cov` reads.
+- **`cargo --coverage`** puts the wrapper in cargo's configuration (`build.rustc-workspace-wrapper`,
+  `libexec/qnx-mac/coverage-rustc`, which adds `-C instrument-coverage` only for crates built for
+  QNX): it instrumented the crate's own sources and not std's [tested]. `build-std-features` is
+  cargo's default set (`panic-unwind`, `backtrace`, `default`) and `profiler`. Rust has no continuous
+  mode here (refused). The refusal of another LLVM names the installed toolchains whose LLVM would
+  do, from `rustc -vV`. `--json`'s `coverage` adds `runs` and `programs_without_profile`.
+- **MCP**: `qnx_run` also takes `coverage_continuous` and `coverage_dir` (a root's path; by default
+  `qnx-coverage` next to the program, since qnx-mac's default would be the server's working
+  directory); `qnx_coverage_report` returns each file's `functions_not_run` too, and takes
+  `include_system`; it isn't read-only, since it writes the merged profile.
+- **doctor** has a `coverage-runtime` check, always `ok` (it is optional): built, or built on first
+  use.
+- **Found on the way**, fixed in `qnx-clang` first, each with a test: a bare `-rpath <dir>`, `-dumpdir
+  <prefix>` in a link, and a one-step build's auxiliary files (`.dwo`, `-ftime-trace`, gcov's notes),
+  which went to the driver's temporary directory and were removed (now `-dumpdir <output>-`, as
+  Clang does).
+
+What the build settled from [Not verified](#not-verified): a one-shot run brings the profiles back
+through its own script after the program; `cargo test` through the wrapper, run on QNX, gave every
+marked line's count (`even` 520, `odd-three` 175, `other` 345, `unused` 0); the `qnx-coverage`
+preset configures and builds (`tests/cmake.sh`). Still not verified: profiles of more than a few
+kilobytes, a Rust toolchain with another LLVM (refused), MC/DC, racing counters making a derived
+count 0, real hardware.
+

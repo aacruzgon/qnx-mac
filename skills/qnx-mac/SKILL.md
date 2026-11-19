@@ -1,6 +1,6 @@
 ---
 name: qnx-mac
-description: Build C, C++ and Rust programs for QNX 8.0 (aarch64le) natively on an Apple Silicon Mac and run them on QNX in QEMU with qnx-mac's CLI and JSON results. Use to write, port, compile, link, test or debug a QNX program on a Mac; when a project uses qnx-clang, qnx-clang++, qnx-ar, `qnx-mac run` or `qnx-mac cargo` (Rust's aarch64-unknown-qnx); when checking that code works on QNX (message passing, pulses, resource managers, threads, POSIX on QNX Neutrino); for a QNX program that crashed, corrupts memory or leaks (core files, heap checker, UBSan); for a serial board on the Mac, or its recording (`qnx-mac vm serial`); for a new project from a template (`qnx-mac new`, resource manager, pulse timer, serial sensor); for why threads block, at which priority (kernel event traces, `qnx-mac trace`); to reach a QNX HTTP or WebSocket server from the Mac (`qnx-mac vm forward`); for what a driver or program wrote to QNX's system log, slog2 (`qnx-mac log`, `run --log`). Not for installing the QNX SDP (the person does that).
+description: Build C, C++ and Rust programs for QNX 8.0 (aarch64le) natively on an Apple Silicon Mac and run them on QNX in QEMU with qnx-mac's CLI and JSON. Use to write, port, build, test or debug a QNX program on a Mac; when a project uses qnx-clang, qnx-clang++, qnx-ar, `qnx-mac run` or `qnx-mac cargo` (Rust's aarch64-unknown-qnx); when checking that code works on QNX (message passing, pulses, resource managers, threads, POSIX); for a QNX program that crashed, corrupts memory or leaks (core files, heap checker, UBSan); for which lines tests reach (code coverage); for a serial board on the Mac or its recording (`qnx-mac vm serial`); for a new project from a template (`qnx-mac new`, resource manager, timer, sensor); for why threads block, at which priority (kernel event traces, `qnx-mac trace`); to reach a QNX HTTP or WebSocket server from the Mac (`qnx-mac vm forward`); for what a driver or program wrote to QNX's system log, slog2 (`qnx-mac log`, `run --log`). Not for installing the SDP (the person does that).
 license: Apache-2.0
 compatibility: macOS on Apple Silicon with qnx-mac set up (QNX SDP 8.0 installed under the person's license), Homebrew LLVM and lld, QEMU and a Docker-compatible container runtime.
 ---
@@ -129,7 +129,8 @@ rather than writing the boilerplate: [references/cmake-and-templates.md](referen
 
 ```sh
 qnx-mac run --json [--file <file>]... [--env <NAME>=<value>]... [--timeout <seconds>] [--max-output <bytes>] [--no-core]
-  [--memcheck[=report|leaks|abort]] [--memcheck-stacks] [--memcheck-status <n>] [--log] <program> [args...]
+  [--memcheck[=report|leaks|abort]] [--memcheck-stacks] [--memcheck-status <n>] [--log]
+  [--coverage[=<dir>]] [--coverage-continuous] <program> [args...]
 qnx-mac vm start|stop|status [--json]   # optional: a VM that stays running makes runs fast
 qnx-mac vm shell [-- <command> [args...]]
 ```
@@ -157,6 +158,7 @@ same status as `exit_code`, so `$?` works in scripts too.
 | `console_tail` | Only when QNX didn't finish booting: its last console lines, to see how far it got |
 | `memcheck` | With `--memcheck`: QNX's heap checker's findings; null without it. See [references/memcheck.md](references/memcheck.md) |
 | `log` | With `--log`: what the program and its children wrote to QNX's system log during the run; null without it. See [references/log.md](references/log.md) |
+| `coverage` | With `--coverage`, for a program built with `-fprofile-instr-generate -fcoverage-mapping`: the profiles it brought back into the coverage directory, `complete`, `error`, and `summary` (lines, functions, regions, branches); null without it. See [references/coverage.md](references/coverage.md) |
 | `ubsan` | UBSan's runtime reports, for a program (or `--file` library) that needs `libubsan.so.1`, built with `-fsanitize=undefined`: `file`, `line`, `column`, `message`; null when there were none |
 | `output_omitted_bytes`, `stdout_omitted_bytes`, `stderr_omitted_bytes` | Only with `--max-output <bytes>` (at least 256): the bytes left out of each field. A longer field keeps its first quarter and last three quarters, with a line `[… <n> bytes left out by qnx-mac run --max-output …]` where the rest was, in at most that many bytes. Use it for a program that may print a lot |
 
@@ -222,6 +224,7 @@ Read a reference when the task needs it; each is short and stands on its own.
 | [rust.md](references/rust.md) | The project is Rust (cargo): `qnx-mac cargo` build, run and test on QNX, its JSON, Rust tests under the heap checker |
 | [debug-and-cores.md](references/debug-and-cores.md) | Stepping through a program with GDB (`qnx-mac debug`), attaching to one, or a run that crashed (`core` in the result, `qnx-mac core show`) |
 | [memcheck.md](references/memcheck.md) | Memory corruption, a crash in `malloc` or `free`, leaks, or undefined behaviour: `run --memcheck`, UBSan |
+| [coverage.md](references/coverage.md) | Which lines and functions the tests reach, or which are never run: `run --coverage`, `qnx-mac coverage report`, `cargo --coverage`, the CMake preset; when to use `--coverage-continuous` |
 | [log.md](references/log.md) | A driver, resource manager or service failed or misbehaved without saying why on stderr: QNX's system log, `run --log`, `qnx-mac log` |
 | [trace.md](references/trace.md) | A program is slow, hangs, misses its period, or threads block or run at the wrong priority: `qnx-mac trace` |
 | [forward.md](references/forward.md) | A QNX program serves TCP (HTTP, WebSocket) that must be reached from the Mac: `qnx-mac vm forward` |

@@ -45,6 +45,12 @@ runs QNX.
 | `libexec/qnx-mac/Slog.pm` | QNX's system log for `qnx-mac log` and `run --log`: parsing what `qnx-mac-slog` prints, the filters, the text with control characters escaped, the JSON, and the capture of a run's entries (the reader's listing of the buffer sets before it, then the packets of the sets that weren't there) that both `run` back ends put in the run's script |
 | `libexec/qnx-mac/VmKit.pm` | What the persistent VM keeps on its disk (UBSan's runtime, the log's reader), one directory per version: the QNX shell text that installs one, marks it used and removes the versions unused for 30 days, under a `mkdir` lock; shared by `vm-run.pl` and `log.pl` |
 | `libexec/qnx-mac/log.pl` | `qnx-mac log`: one SSH call to the persistent VM (`qnx-mac-slog`, installed there the first time), and for `--follow` and `--wait` `qnx-mac-slog -w`, which the remote shell kills when the connection's input ends; old entries that `-w` prints again are skipped |
+| `libexec/qnx-mac/coverage-runtime` | Builds compiler-rt's profile runtime for QNX with qnx-clang (no CMake) from the llvm-project sources at the tag of Homebrew's Clang, a sparse, shallow clone fetched once per version (or `QNX_MAC_COVERAGE_SOURCES`), with `share/qnx-mac/coverage/qnx-profile-runtime.patch` unless the tag has it, into `$QNX_MAC_HOME/coverage/runtime/<version>` with compiler-rt's license; `QNX_MAC_COVERAGE_RUNTIME` names an archive to use instead. qnx-clang runs it at a link with `-fprofile-instr-generate`; `qnx-mac coverage runtime` and `cargo --coverage` too |
+| `share/qnx-mac/coverage/qnx-profile-runtime.patch` | The C hunks, byte for byte, of the change to compiler-rt's profile runtime that the owner offers to LLVM (QNX as an ELF platform, its ELF headers and build-ID note, `posix_madvise()`); its CMake hunks are left out, and its header says why |
+| `libexec/qnx-mac/Coverage.pm` | `run --coverage` for both back ends and `qnx-mac coverage`: what a binary holds of coverage (counters, mapping, runtime, a continuous build), the run's plan (`LLVM_PROFILE_FILE`, a user's that wins), the QNX shell text that sends the profiles back and the reader of it, the coverage directory (profiles, `binaries/`, `coverage.profdata`, the `.qnx-coverage` marker), the summary and report from Homebrew's `llvm-cov` |
+| `libexec/qnx-mac/coverage.pl` | `qnx-mac coverage report` (text, functions, lcov, html, json, `--uncovered`) and `clean` |
+| `libexec/qnx-mac/coverage-rustc` | The rustc wrapper `cargo --coverage` gives cargo as `build.rustc-workspace-wrapper`: `-C instrument-coverage` for the workspace's crates built for QNX |
+| `tests/coverage/` | Code coverage's test programs: `covspike.c` and `covlib.c` (lines with `count:` comments: the count each must have), `check-counts.pl`, which compares llvm-cov's lcov with them, and `rust/`, a crate `tests/cargo.sh` tests with `--coverage` |
 | `libexec/qnx-mac/memcheck.pl` | Prints `Memcheck.pm`'s result for an events file, for `tests/memcheck.sh` |
 | `tests/log-host.sh`, `tests/log/`, `tests/log-probe.c`, `tests/log-compare.pl`, `tests/log-shim.c` | `qnx-mac log` with fake ssh and `qnx-mac-slog` on what the reader printed in the VM of QNX's services and `log-probe.c`, which writes slog2 entries at every severity, on several lines, with control characters, through `syslog()` and from a child, with `--daemon` children that leave its process group, `--flood` more than a one-shot run brings back, `--children` short-lived processes, `--names` buffer sets whose names hold newlines, tabs and dots, and `--forge` messages that try to pass for other processes' entries; `vm-tests.sh` and `target-tests.sh` run it on QNX, `log-compare.pl` checks the entries against `slog2info -n` there, and `log-shim.c`, preloaded into the reader there, stands in for libslog2parse with packets and failures that slogger2 can't be made to give |
 | `tests/mcp-golden.sh`, `tests/mcp-cli.sh` | Write `mcp/tests/golden/` from the real `bin/qnx-mac` with fakes; test `qnx-mac mcp` with a fake cargo |
@@ -93,13 +99,16 @@ Run these before you finish a change. All take a few seconds except `target-test
 
 ```sh
 shellcheck bin/qnx-mac libexec/qnx-mac/qnx-clang libexec/qnx-mac/qnx-llvm-tool libexec/qnx-mac/qnx-gdb \
-  libexec/qnx-mac/cargo-runner libexec/qnx-mac/config.sh container/*.sh tests/*.sh mcp/tests/clients/*.sh
+  libexec/qnx-mac/cargo-runner libexec/qnx-mac/config.sh libexec/qnx-mac/coverage-runtime \
+  libexec/qnx-mac/coverage-rustc container/*.sh tests/*.sh mcp/tests/clients/*.sh
 perl -c libexec/qnx-mac/watch-console.pl
 perl -c libexec/qnx-mac/vm-run.pl
 perl -c libexec/qnx-mac/debug-sources.pl
 perl -c libexec/qnx-mac/debug-input.pl
 perl -c libexec/qnx-mac/cargo-summary.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/memcheck.pl
+perl -Ilibexec/qnx-mac -c libexec/qnx-mac/coverage.pl
+perl -c tests/coverage/check-counts.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/trace-json.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/core-store.pl
 perl -c libexec/qnx-mac/new-project.pl
@@ -118,6 +127,8 @@ perl -c tests/vscode-dap.pl
 /bin/bash tests/trace-json.sh    # qnx-mac trace's converter on a hand-written traceprinter fixture
 /bin/bash tests/log-host.sh      # qnx-mac log with fake ssh and qnx-mac-slog on recorded output; ten seconds
 /bin/bash tests/memcheck.sh      # run --memcheck's reading of librcheck's events, recorded; needs LLVM and the target files
+/bin/bash tests/coverage.sh      # the coverage runtime (with QNX_MAC_COVERAGE_SOURCES, an llvm-project checkout; skipped
+                                 # without it), the driver's link of it, coverage report and clean; needs LLVM and the target files
 /bin/bash tests/run-host.sh      # qnx-mac run and vm with fake docker, QEMU, ssh and scp
 /bin/bash tests/editor.sh        # qnx-mac editor: clangd --check finds no errors; needs the target files
 /bin/bash tests/debug-host.sh    # qnx-mac debug with fake docker, QEMU and ssh; needs LLVM and the target files
@@ -136,7 +147,9 @@ drivers, `qnx-mac run`, the container or the image:
 
 ```sh
 /bin/bash tests/abi-check.sh     # every ABI macro matches qcc's, for C and C++
-/bin/bash tests/target-tests.sh  # the gonogo programs, sockets, run --log, --memcheck and UBSan (tests/memcheck.sh --target) pass on QNX in QEMU, with or without a persistent VM
+/bin/bash tests/target-tests.sh  # the gonogo programs, sockets, run --log, --memcheck and UBSan (tests/memcheck.sh --target),
+                                 # run --coverage's counts (tests/coverage.sh --target, with QNX_MAC_COVERAGE_SOURCES) pass on
+                                 # QNX in QEMU, with or without a persistent VM: run coverage.sh --target in both kinds
 /bin/bash tests/vm-tests.sh      # the persistent VM on real QNX: deploys, timeouts, vm shell, qnx-mac log, serial ports; a few minutes
 /bin/bash tests/trace-tests.sh   # qnx-mac trace on real QNX, in a VM of its own: threads, priorities, --max-mb, --ring, --seconds; a few minutes
 /bin/bash tests/debug-tests.sh   # qnx-mac debug on real QNX: GDB, attach, core, MI and DAP, cleanup; a few minutes
@@ -300,6 +313,22 @@ bug gets a case in the matching test script. Check that the case fails without t
   only once it has gone unused for 30 days, as the reader's are); it never goes into the repository.
   The parser's fixtures hold only librcheck's event text recorded from `tests/memerr.c`: addresses,
   sizes and QNX library paths.
+- `run --coverage` brings back the profiles of Clang's source-based coverage (`Coverage.pm`):
+  `coverage` in `run --json` and `cargo --json`, and `qnx-mac coverage report --format json`, are
+  interfaces like the rest. The exit status stays the program's. The program alone gets
+  `LLVM_PROFILE_FILE`, in a directory of the run's own on QNX (`%m`, or `%c%m` for
+  `--coverage-continuous`, which a binary built without `-fprofile-continuous` doesn't get: QNX's
+  runtime would write nothing), removed however the run ends; a user's `--env LLVM_PROFILE_FILE`
+  wins. The profiles come back after the program in both kinds of run (and after a timeout in the
+  persistent VM), checked (magic number, sizes, names, no links, a cap), into the person's coverage
+  directory, never overwriting one. The runtime and the profiles never go in the repository:
+  the runtime is built from the target files into `$QNX_MAC_HOME/coverage`, and profiles hold
+  counts, build IDs and function names (`qnx-coverage/`, `*.profraw` and `*.profdata` are ignored).
+  Tests build their runtime in a home of their own from `QNX_MAC_COVERAGE_SOURCES` (no network),
+  never in the person's. `qnx-clang` refuses gcov-style coverage (`--coverage`, `-fprofile-arcs`,
+  `-ftest-coverage`), as the owner decided. `cargo --coverage` refuses a toolchain whose LLVM major
+  version isn't Homebrew's. `qnx-mac coverage` exits 0, 1 (nothing to report, a directory qnx-mac
+  didn't write), 2 (usage) or 126 (no runtime could be built).
 - `qnx-clang` takes UBSan's checks and refuses the sanitizers QNX has no runtime for, each with its
   reason; `-fsanitize=undefined` leaves out `function`, which GCC 12's `libubsan` can't serve. A check
   is accepted only once it has been run on QNX in both modes. The MCP server lists `memcheck` in part
