@@ -1109,7 +1109,9 @@ $ qnx-mac coverage report --format html    # qnx-coverage/html/index.html
   coming (it ends after 60 seconds with nothing new, `QNX_MAC_COVERAGE_SSH_IDLE`, or an hour), files
   of at most 1 MB first; if it stops, the files that came whole are kept, and the run says the rest
   were lost. A real profile is mostly zeros, which gzip shrinks to a small part of its size. They
-  go into `<dir>` (default `./qnx-coverage`, or `QNX_MAC_COVERAGE`), never overwriting one, with a
+  go into `<dir>` (default `./qnx-coverage`, or `QNX_MAC_COVERAGE`: set, it turns `--coverage` on
+  for every `qnx-mac run` that inherits it, which is what CMake's `ctest` preset wants and a shell
+  that exported it may not; the MCP server removes it), never overwriting one, with a
   copy of each binary under its build ID (`binaries/<build ID>/<name>`), so that two programs of one
   name from two directories (`ctest`'s) are both kept. The profiles of each program's latest build
   are merged into `coverage.profdata`, so the runs of a build accumulate, as `ctest` and `cargo test`

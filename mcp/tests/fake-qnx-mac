@@ -79,6 +79,8 @@ sub append {
 sub touch { append($_[0], '') }
 
 append('calls', $json->encode([@ARGV]) . "\n");
+# Whether QNX_MAC_COVERAGE reached it (the server removes it), a line per call.
+append('coverage-env', ($ENV{QNX_MAC_COVERAGE} // '(unset)') . "\n");
 my $command = shift(@ARGV) // '';
 
 sub vm_running { -e "$dir/vm-state" }

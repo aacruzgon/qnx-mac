@@ -12,7 +12,9 @@ qnx-mac coverage report --uncovered                       # file:first-last for 
 ```
 
 - Use `-fprofile-update=atomic` for a threaded program: plain counters race and lose counts.
-- `--coverage=<dir>` (or `QNX_MAC_COVERAGE`) picks the directory. Runs into one directory
+- `--coverage=<dir>` (or `QNX_MAC_COVERAGE`) picks the directory. `QNX_MAC_COVERAGE`, once
+  exported, turns coverage on for every `qnx-mac run` from that shell (not for the MCP server's,
+  which removes it): `unset QNX_MAC_COVERAGE` when the person is done. Runs into one directory
   accumulate, for each program's latest build: run each test, then report once. Programs of one name
   from different directories are kept apart (by build ID). After a rebuild, the earlier build's
   profiles are left out, never added to the new counts, and `warning` says how many: run the tests

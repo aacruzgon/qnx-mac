@@ -783,7 +783,9 @@ QNX.
   `coverage_continuous` (bool: `--coverage-continuous`, which implies `coverage`) for a program
   built with `-fprofile-continuous` too, whose counts survive a crash or a timeout. A
   `coverage_dir` without either is refused. qnx-mac's `--coverage` without a directory would use
-  the server's working directory, so the server always names one.
+  the server's working directory, so the server always names one. The server removes
+  `QNX_MAC_COVERAGE` from the environment of every `qnx-mac` it runs: left exported in the shell that
+  started it, it would turn coverage on for every run, and a tool call that wants coverage asks.
 - **Output**: a job reply; `result` has `run --json`'s fields: `ok`, `exit_code`, `signal`,
   `signal_source` (`core` when a core file confirms the signal, `status` when it is inferred from
   the status, `memcheck` for a crash librcheck caught), `vm` (`one-shot` or `persistent`), `boot_seconds`, `run_seconds`, `deploy_seconds?`,

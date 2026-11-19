@@ -685,6 +685,39 @@ async fn a_trace_is_a_job_and_its_file_can_be_queried() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_exported_qnx_mac_coverage_never_reaches_qnx_mac() {
+    let fixture = fixture();
+    let server = fixture
+        .start(&[], &[("QNX_MAC_COVERAGE", "/somewhere/qnx-coverage")])
+        .await;
+    let ran = server.call("qnx_run", json!({"program": "prog"})).await;
+    assert!(!is_error(&ran), "{}", text(&ran));
+    let covered = server
+        .call("qnx_run", json!({"program": "prog", "coverage": true}))
+        .await;
+    assert!(!is_error(&covered), "{}", text(&covered));
+    let seen = read(&fixture.fake_dir.join("coverage-env"));
+    assert!(
+        !seen.is_empty() && seen.lines().all(|line| line == "(unset)"),
+        "{seen}"
+    );
+    let runs: Vec<Vec<String>> = fixture
+        .calls()
+        .into_iter()
+        .filter(|call| call[0] == "run")
+        .collect();
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert!(
+        !runs[0].iter().any(|arg| arg.starts_with("--coverage")),
+        "{runs:?}"
+    );
+    assert!(
+        runs[1].iter().any(|arg| arg.starts_with("--coverage=")),
+        "{runs:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn env_reaches_qnx_mac_as_env_options_and_bad_names_are_refused() {
     let fixture = fixture();
     let server = fixture.start(&[], &[]).await;
