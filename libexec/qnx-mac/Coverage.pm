@@ -882,8 +882,8 @@ sub finish_in {
     my $not_continuous = grep { /Neither __llvm_profile_counter_bias nor __llvm_profile_bitmap_bias is defined/ } @messages;
 
     if ($s->{collect}) {
-        File::Path::make_path("$dir/binaries");
-        -d "$dir/binaries" or die "qnx-mac: can't make $dir/binaries\n";
+        File::Path::make_path("$dir/binaries", { error => \my $made });
+        -d "$dir/binaries" && -w "$dir/binaries" or die "qnx-mac: can't write in $dir/binaries\n";
         # The marker, with the LLVM that made its profiles; profiles from another LLVM may not merge.
         my $version = llvm_version($llvm);
         if (open(my $m, '<', "$dir/$marker")) {

@@ -1273,6 +1273,16 @@ coverage_oneshot_checks() {
   FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-user2" --env 'LLVM_PROFILE_FILE=/data/mine/%m.profraw' "$tmp/cov/prog"
   check "one-shot --coverage --env LLVM_PROFILE_FILE=<path>: theirs, and said that none comes back" "/data/mine/%m.profraw 0 yes" \
     "$(cat "$tmp/coverage-env") $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{error} =~ /brings back only those in its own directory/ ? "yes" : $c->{error}')"
+  # A coverage directory, or its binaries/, that can't be written: refused before the VM boots.
+  mkdir -p "$tmp/cov-ro" "$tmp/cov-ro-bin/binaries"
+  chmod 555 "$tmp/cov-ro" "$tmp/cov-ro-bin/binaries"
+  FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-ro" "$tmp/cov/prog"
+  check "one-shot --coverage into a directory that can't be written: 126 before the boot, why" "126 yes no" \
+    "$status $(json_field error | grep -q "can't write in the coverage directory $tmp/cov-ro: the profiles and the binaries they need go there" && echo yes) $([[ -e "$tmp/qemu-pid" ]] && echo yes || echo no)"
+  FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-ro-bin" "$tmp/cov/prog"
+  check "one-shot --coverage, its binaries/ can't be written: 126 before the boot, why" "126 yes no" \
+    "$status $(json_field error | grep -q "can't write in the coverage directory $tmp/cov-ro-bin (its binaries directory)" && echo yes) $([[ -e "$tmp/qemu-pid" ]] && echo yes || echo no)"
+  chmod 755 "$tmp/cov-ro" "$tmp/cov-ro-bin/binaries"
   # What isn't a profile, or can't come back, is left out, and said.
   FAKE_QEMU=script FAKE_PROG=coverage:junk run --json --coverage="$tmp/cov-junk" "$tmp/cov/prog"
   check "one-shot --coverage: a file that isn't a profile is left out, the counts still complete" "1 true yes" \

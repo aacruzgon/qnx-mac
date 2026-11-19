@@ -1502,6 +1502,14 @@ coverage_directory() {
   [[ "$dir" == /* ]] || dir="$PWD/$dir"
   [[ ! -e "$dir" || -d "$dir" ]] || run_fail "the coverage directory $dir is a file"
   mkdir -p "$dir" 2>/dev/null || run_fail "can't make the coverage directory $dir"
+  # Before the VM boots: the profiles and copies of the binaries go here after the program.
+  local probe sub
+  for sub in "" /binaries; do
+    [[ -z "$sub" || -e "$dir$sub" ]] || continue
+    probe="$(mktemp "$dir$sub/.qnx-mac-probe.XXXXXX" 2>/dev/null)" ||
+      run_fail "can't write in the coverage directory $dir${sub:+ (its ${sub#/} directory)}: the profiles and the binaries they need go there"
+    rm -f "$probe"
+  done
   coverage_dir="$(cd "$dir" && pwd)"
 }
 
