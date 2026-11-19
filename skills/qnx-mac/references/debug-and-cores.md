@@ -46,9 +46,12 @@ as long as it lasts: free clones when they are on the same APFS volume as `QNX_M
 from another disk. A source file that can't be read is left out with a warning. Run `qnx-mac debug`
 from the project's directory: GDB's container mounts, read-only, the deepest folder of it that holds
 the sources and the program's directory's parent (a path such as `../common/util.h` included; never
-above the current directory or the program's, never the home directory, `$TMPDIR` or
-`/Users/Shared`), rather than each source's own directory, which a rebuild can replace. A source
-reached through a symbolic link to a folder outside the project is mounted as that one file. If the first session after a rebuild that removed the program's directory says
+above the current directory or the program's, never the home directory, a whole disk, `/private`,
+`$TMPDIR` or `/Users/Shared`, under any name), rather than each source's own directory, which a
+rebuild can replace; a program at a project's top (`.git`, `CMakeLists.txt`, `Cargo.toml`, not a
+`Makefile`) doesn't widen it to the folder above. Sources reached through a symbolic link to a folder
+outside the project (`vendor -> ../vendorlib`) have the folder that holds them mounted, or a lone one
+its own copy; a source in a dot-folder or `~/Library` never is. If the first session after a rebuild that removed the program's directory says
 `<program>: No such file or directory`, start another one.
 
 ## Crashes: core files
