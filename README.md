@@ -1115,8 +1115,14 @@ $ qnx-mac coverage report --format html    # qnx-coverage/html/index.html
   copy of each binary under its build ID (`binaries/<build ID>/<name>`), so that two programs of one
   name from two directories (`ctest`'s) are both kept. The profiles of each program's latest build
   are merged into `coverage.profdata`, so the runs of a build accumulate, as `ctest` and `cargo test`
-  need. A program is the path it ran from: rebuilt, its earlier build's profiles are kept but left
-  out of the counts, never added to the new build's, and the run and the report say how many.
+  need. A program is its file's real path (run through a link, it is the same program): rebuilt, its
+  earlier build's profiles are kept but left out of the counts, never added to the new build's, and
+  the run and the report say how many. So are the profiles of a program whose file has changed since
+  it last ran, until it runs again: rebuilt and not run (`make` rebuilt three tests and `ctest -R`
+  ran one: "`<path>` was rebuilt since it last ran: run it again"), or older than one of its sources
+  (after an edit of a library, `cargo test --lib` rebuilds only the unit tests: "`<path>` is older
+  than its source `<file>`: build it and run it again"). A program whose file is gone keeps its last
+  build's counts.
   `qnx-mac coverage clean` removes the profiles to start over. Functions of one name and the same
   structure in two programs (two tests' `main`, say) share one count in the report: LLVM's profiles
   know a function by its name and structure. A profile that Homebrew's `llvm-profdata` can't read (written by another
@@ -1185,7 +1191,7 @@ names, and stay in your coverage directory.
 | `continuous` | Whether the program ran in continuous mode |
 | `complete` | Whether this run's counts are whole: false after a crash or a timeout without continuous mode, when a profile couldn't come back, or when there is none |
 | `error` | Why there is no profile: a program not built with coverage, a crash in plain mode, `_exit()` |
-| `warning` | What else to know: a profile left out (one that can't be read, and why; one of an earlier build of a program), a binary missing from `binaries/`, plain mode instead of continuous |
+| `warning` | What else to know: a profile left out (one that can't be read, and why; one of an earlier build of a program, or of a program rebuilt or older than its sources since it ran), a binary missing from `binaries/`, plain mode instead of continuous |
 | `summary` | `lines`, `functions`, `regions` and `branches` over every profile in the directory, each `{count, covered, percent}`; null when there is none |
 
 ## Tracing

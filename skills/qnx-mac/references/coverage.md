@@ -16,9 +16,13 @@ qnx-mac coverage report --uncovered                       # file:first-last for 
   exported, turns coverage on for every `qnx-mac run` from that shell (not for the MCP server's,
   which removes it): `unset QNX_MAC_COVERAGE` when the person is done. Runs into one directory
   accumulate, for each program's latest build: run each test, then report once. Programs of one name
-  from different directories are kept apart (by build ID). After a rebuild, the earlier build's
-  profiles are left out, never added to the new counts, and `warning` says how many: run the tests
-  again for the whole picture, and `qnx-mac coverage clean [<dir>]` removes the old ones.
+  from different directories are kept apart (by build ID); one run through a link is the program it
+  leads to. After a rebuild, the earlier build's profiles are left out, never added to the new
+  counts, and `warning` says how many: run the tests again for the whole picture, and `qnx-mac
+  coverage clean [<dir>]` removes the old ones. A test rebuilt but not run again ("`<path>` was
+  rebuilt since it last ran: run it again"), or older than an edited source ("`<path>` is older than
+  its source `<file>`: build it and run it again", such as an integration test after `cargo test
+  --lib`), counts for nothing until it runs again: build and run all the tests before the report.
 - Read `coverage` in the run's JSON: `complete` (false: the counts aren't whole), `error` (why there
   is no profile), `warning` (such as a profile left out because it can't be read: one from another
   LLVM's runtime means the program must be built again), and `summary.lines.percent`. The exit status stays the program's.

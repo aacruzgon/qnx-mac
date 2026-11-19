@@ -378,7 +378,7 @@ check "report: an --object that isn't there: 1" "1" "$(cat "$work/bad-object.sta
 # clean: the profiles go, the binaries stay; only in a directory that qnx-mac run wrote.
 (cd "$rep" && "$qnx_mac" coverage clean --json > "$work/clean.out" 2>&1)
 check "clean: the profiles and the merged file go, the binaries stay" "0 2 0 no 2" \
-  "$? $(q "$work/clean.out" '$r->{removed}') $(find "$rep/qnx-coverage" -maxdepth 1 -name '*.profraw' | wc -l | tr -d ' ') $([[ -e "$rep/qnx-coverage/coverage.profdata" ]] && echo yes || echo no) $(find "$rep/qnx-coverage/binaries" -type f | wc -l | tr -d ' ')"
+  "$? $(q "$work/clean.out" '$r->{removed}') $(find "$rep/qnx-coverage" -maxdepth 1 -name '*.profraw' | wc -l | tr -d ' ') $([[ -e "$rep/qnx-coverage/coverage.profdata" ]] && echo yes || echo no) $(find "$rep/qnx-coverage/binaries" -type f ! -name ".*" | wc -l | tr -d ' ')"
 touch "$rep/empty/kept.profraw"
 (cd "$rep" && "$qnx_mac" coverage clean empty > "$work/clean-other.out" 2>&1)
 check "clean: a directory qnx-mac didn't write is left alone: 1" "1 yes" "$? $([[ -e "$rep/empty/kept.profraw" ]] && echo yes)"
@@ -591,6 +591,23 @@ elif [[ "$run_on_qnx" == true ]]; then
   "$qnx_mac" coverage report "$work/ct-cov" --format lcov > "$work/ct.lcov" 2>/dev/null
   check "QNX: two programs named unit_tests into one directory: both kept, both counted, no warning" "2 FNDA:11,fa FNDA:13,fb null" \
     "$(find "$work/ct-cov/binaries" -type f -name unit_tests | wc -l | tr -d ' ') $(grep -E '^FNDA:[0-9]+,f[ab]$' "$work/ct.lcov" | sort | tr '\n' ' ' | sed 's/ $//') $(q "$work/ctB.json" '$r->{coverage}{warning}')"
+  # Both rebuilt with a loop's bound changed (the structure, and so the hash, the same), and only ctA
+  # run (ctest -R): ctB's file is another build than the one that ran, so its counts are left out,
+  # said with its path, until it runs again.
+  sed -i '' 's/i < 11/i < 21/' "$qnx/ctA/test_a.c"
+  sed -i '' 's/i < 13/i < 23/' "$qnx/ctB/test_b.c"
+  if ! (cd "$qnx/ctA" && "$root/bin/qnx-clang" "${cov[@]}" test_a.c -o unit_tests && cd "$qnx/ctB" && "$root/bin/qnx-clang" "${cov[@]}" test_b.c -o unit_tests); then
+    echo "FAIL: rebuilding the unit_tests programs"
+    exit 1
+  fi
+  (cd "$qnx/ctA" && QNX_MAC_HOME="$caller_home" "$qnx_mac" run --json --no-core --coverage="$work/ct-cov" ./unit_tests > "$work/ctA2.json" 2>/dev/null)
+  "$qnx_mac" coverage report "$work/ct-cov" --format lcov > "$work/ct2.lcov" 2>/dev/null
+  check "QNX: both rebuilt, one run: the other's earlier counts left out, said with its path" "FNDA:21,fa yes" \
+    "$(grep -E '^FNDA:[0-9]+,f[ab]$' "$work/ct2.lcov" | sort | tr '\n' ' ' | sed 's/ $//') $(q "$work/ctA2.json" '$r->{coverage}{warning} =~ m{/ctB/unit_tests was rebuilt since it last ran: run it again \(or qnx-mac coverage clean\); its 1 profile was left out} ? "yes" : $r->{coverage}{warning}')"
+  (cd "$qnx/ctB" && QNX_MAC_HOME="$caller_home" "$qnx_mac" run --json --no-core --coverage="$work/ct-cov" ./unit_tests > "$work/ctB2.json" 2>/dev/null)
+  "$qnx_mac" coverage report "$work/ct-cov" --format lcov > "$work/ct3.lcov" 2>/dev/null
+  check "QNX: the other run too: both new builds counted, nothing said of them changing" "FNDA:21,fa FNDA:23,fb no" \
+    "$(grep -E '^FNDA:[0-9]+,f[ab]$' "$work/ct3.lcov" | sort | tr '\n' ' ' | sed 's/ $//') $(q "$work/ctB2.json" '($r->{coverage}{warning} // "") =~ /rebuilt since it last ran|is older than/ ? "yes" : "no"')"
   # One binary missing from binaries/: the report fails, naming it.
   rm -f "$(find "$work/ct-cov/binaries" -type f -name unit_tests | head -1)"
   "$qnx_mac" coverage report "$work/ct-cov" --format json > "$work/ct-missing.json" 2>/dev/null

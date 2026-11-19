@@ -564,8 +564,9 @@ else
     check "coverage: the runtime for the cargo checks" "0 yes" "$? $([[ -f "$cov_runtime" ]] && echo yes)"
   fi
   if [[ -n "${QNX_MAC_COVERAGE_SOURCES:-}" && "${rust_llvm%%.*}" == "$brew_major" && -f "${cov_runtime:-}" ]]; then
-    ccargo() {  # Runs qnx-mac cargo --coverage in tests/coverage/rust. Leaves $status, $out/out, $out/err.
-      (cd "$cov_project" && QNX_MAC_COVERAGE_RUNTIME="$cov_runtime" CARGO_TARGET_DIR="$out/coverage-target" "$qnx_mac" cargo "$@") >"$out/out" 2>"$out/err"
+    ccargo() {  # Runs qnx-mac cargo --coverage in tests/coverage/rust (or $cov_here). Leaves $status, $out/out, $out/err.
+      (cd "${cov_here:-$cov_project}" && QNX_MAC_COVERAGE_RUNTIME="$cov_runtime" CARGO_TARGET_DIR="${cov_target:-$out/coverage-target}" \
+        "$qnx_mac" cargo "$@") >"$out/out" 2>"$out/err"
       status=$?
     }
     ccargo --json --coverage="$out/coverage-build" test --locked --no-run
@@ -595,6 +596,26 @@ else
       perl "$root/tests/coverage/check-counts.pl" "$out/coverage.lcov" "$cov_project/src/lib.rs" > "$out/coverage.counts"
       check "on QNX: cargo test --coverage: every marked line's count, both binaries merged" "0 even=520 odd-three=175 other=345 unused=0" \
         "$? $(awk '{ printf "%s=%s ", $2, $8 }' "$out/coverage.counts" | sed 's/ $//')"
+      # An edit of the library, then cargo test --lib: the unit tests' binary is rebuilt and run, and
+      # the integration test's isn't rebuilt, so it is older than src/lib.rs. Its counts, of the
+      # library before the edit, are left out and said; the unit tests' are reported alone.
+      cov_here="$out/coverage-edited"
+      cov_target="$out/coverage-edited-target"
+      rm -rf "${cov_here:?}" "$out/coverage-edit"
+      cp -R "$cov_project" "$cov_here"
+      ccargo --json --coverage="$out/coverage-edit" test --locked
+      check "on QNX: cargo test --coverage in a copy: both test binaries' profiles" "0 2" "$status $(json "$out/out" coverage/profiles)"
+      threads_binary="$(perl -MJSON::PP -e 'local $/; print map { "$_->{path}\n" } grep { $_->{kind} eq "test" && $_->{name} eq "threads" } @{ JSON::PP->new->decode(<STDIN>)->{artifacts} }' < "$out/out")"
+      printf '\n// An edit, after which the integration test is older than this file.\n' >> "$cov_here/src/lib.rs"
+      ccargo --json --coverage="$out/coverage-edit" test --locked --lib
+      check "on QNX: an edit, then cargo test --coverage --lib: the integration test is older than src/lib.rs, left out, said" "0 1 yes" \
+        "$status $(json "$out/out" coverage/runs) $(perl -MJSON::PP -e 'local $/; my $w = JSON::PP->new->decode(<STDIN>)->{coverage}{warning} // "null";
+          my @said = $w =~ /\Q$ARGV[0]\E is older than its source \S*src\/lib\.rs: build it and run it again \(or qnx-mac coverage clean\); its 1 profile was left out/g;
+          print @said >= 1 ? "yes" : $w' "$threads_binary" < "$out/out")"
+      "$qnx_mac" coverage report "$out/coverage-edit" --format lcov > "$out/coverage-edit.lcov" 2>/dev/null
+      check "on QNX: an edit, then cargo test --coverage --lib: the unit tests' counts alone" "0 even=500 odd-three=167 other=333 unused=0" \
+        "$(perl "$root/tests/coverage/check-counts.pl" "$out/coverage-edit.lcov" --expect even=500 --expect odd-three=167 --expect other=333 "$cov_here/src/lib.rs" > "$out/coverage-edit.counts"; echo $?) $(awk '{ printf "%s=%s ", $2, $8 }' "$out/coverage-edit.counts" | sed 's/ $//')"
+      unset cov_here cov_target
     fi
   fi
 

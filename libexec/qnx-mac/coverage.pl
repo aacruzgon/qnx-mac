@@ -76,11 +76,9 @@ if ($command eq 'clean') {
     for my $path (@gone) { unlink $path or fail("can't remove $path: $!") }
     unlink "$dir/coverage.profdata", "$dir/$Coverage::profiles_cache";
     # The copies of builds that are no program's latest: no profile needs them now.
-    my ($current) = Coverage::builds_of($dir);
+    my ($current) = Coverage::builds_of($dir, $llvm);
     for my $b (@{ Coverage::read_builds($dir) }) {
-        next if $current->{ $b->{id} };
-        unlink "$dir/binaries/$b->{id}/$b->{name}";
-        rmdir "$dir/binaries/$b->{id}";
+        Coverage::remove_copy($dir, $b) unless $current->{ $b->{id} };
     }
     File::Path::remove_tree("$dir/html") if -d "$dir/html" && -f "$dir/html/index.html";
     if ($json_out) {
@@ -126,10 +124,11 @@ $dir = directory($dir);
 for my $object (@objects) {
     fail("--object $object: no such file") unless -f $object;
 }
-my @binaries = (Coverage::binaries_in($dir), map { File::Spec->rel2abs($_) } @objects);
+my @binaries = (Coverage::binaries_in($dir, $llvm), map { File::Spec->rel2abs($_) } @objects);
 fail("there are no profiles in $dir: run a program built with -fprofile-instr-generate -fcoverage-mapping with qnx-mac run --coverage")
     unless Coverage::profiles_in($dir);
-fail(Coverage::missing_why($dir, $llvm) // "$dir has no binaries with a coverage mapping (qnx-mac run --coverage copies them into $dir/binaries); name them with --object")
+fail(Coverage::no_binaries_why($dir, (Coverage::merge($dir, $llvm))[2],
+    "$dir has no binaries with a coverage mapping (qnx-mac run --coverage copies them into $dir/binaries); name them with --object"))
     unless @binaries;
 my $ignore = join('|', ($all_files ? () : Coverage::system_regex($ENV{QNX_MAC_SYSROOT} // '')), map { "($_)" } @ignore);
 

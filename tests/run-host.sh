@@ -1349,11 +1349,77 @@ coverage_oneshot_checks() {
   check "one-shot --coverage, a rebuilt program: the earlier build's profiles left out, said, kept" "yes 3 1" \
     "$(cov '$c->{warning} =~ /\A2 profiles from an earlier build of prog were left out; qnx-mac coverage clean removes them\z/ ? "yes" : $c->{warning}') $(find "$tmp/cov-rebuilt" -maxdepth 1 -name '*.profraw' | wc -l | tr -d ' ') $("$llvm_bin/llvm-profdata" show --function=main "$tmp/cov-rebuilt/coverage.profdata" | sed -n 's/^ *Function count: //p')"
   check "one-shot --coverage, a rebuilt program: only the latest build's copy is kept" "$(build_id "$tmp/cov/rebuilt/prog")" \
-    "$(cd "$tmp/cov-rebuilt/binaries" && find . -type f | sed 's|^\./||; s|/prog$||')"
+    "$(cd "$tmp/cov-rebuilt/binaries" && find . -type f ! -name '.*' | sed 's|^\./||; s|/prog$||')"
   QNX_MAC_HOME="$home" "$root/bin/qnx-mac" coverage report "$tmp/cov-rebuilt" --format json > "$tmp/cov-rebuilt.json" 2>/dev/null
   check "coverage report, a rebuilt program: 0, the latest build's counts, the warning" "0 1 yes" \
     "$? $(perl -MJSON::PP -e 'local $/; my $r = decode_json(<STDIN>); my ($f) = grep { $_->{name} eq "main" } map { @{ $_->{functions} } } @{ $r->{files} }; print $f->{count}, " ", ($r->{warning} =~ /2 profiles from an earlier build of prog were left out/ ? "yes" : $r->{warning} // "null")' < "$tmp/cov-rebuilt.json")"
   QNX_MAC_HOME="$home" "$root/bin/qnx-mac" coverage clean "$tmp/cov-rebuilt" > /dev/null 2>&1
+  # A program rebuilt and not run since (ctest -R running one of three tests): its file is another
+  # build than the one that last ran, so its profiles are left out, and said with its path, until it
+  # runs again. Three programs of one structure (main's hash is the same) run, are all rebuilt with a
+  # condition changed, and only the first runs: main's count is the first's new build's alone.
+  real_tmp="$(cd "$tmp" && pwd -P)"
+  n=0
+  for t in a b c; do
+    mkdir -p "$tmp/cov/ct/$t"
+    sed "s/argc > 5/argc > 1$n/" "$tmp/cov/cov.c" > "$tmp/cov/ct/$t/test.c"
+    n=$((n + 1))
+    cov_build "$tmp/cov/ct/$t" "$tmp/cov/ct/$t/test.c" || exit 1
+    FAKE_COVERAGE_PROFILE="$tmp/cov/ct/$t/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-ct" "$tmp/cov/ct/$t/prog"
+  done
+  for t in a b c; do
+    sed -i '' 's/argc > 1\([0-9]\)/argc > 2\1/' "$tmp/cov/ct/$t/test.c"
+    cov_build "$tmp/cov/ct/$t" "$tmp/cov/ct/$t/test.c" || exit 1
+  done
+  FAKE_COVERAGE_PROFILE="$tmp/cov/ct/a/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-ct" "$tmp/cov/ct/a/prog"
+  check "one-shot --coverage, two programs rebuilt and not run since: their profiles left out, each said with its path" "yes yes yes 1" \
+    "$(cov '$c->{warning} =~ /\A1 profile from an earlier build of prog was left out; qnx-mac coverage clean removes them; / ? "yes" : $c->{warning}') $(for t in b c; do cov '$c->{warning} =~ m{\Q'"$real_tmp/cov/ct/$t/prog"'\E was rebuilt since it last ran: run it again \(or qnx-mac coverage clean\); its 1 profile was left out} ? "yes" : $c->{warning}'; printf ' '; done)$("$llvm_bin/llvm-profdata" show --function=main "$tmp/cov-ct/coverage.profdata" | sed -n 's/^ *Function count: //p')"
+  QNX_MAC_HOME="$home" "$root/bin/qnx-mac" coverage report "$tmp/cov-ct" --format json > "$tmp/cov-ct.json" 2>/dev/null
+  check "coverage report, programs rebuilt and not run since: 0, the run program's counts, said" "0 1 yes" \
+    "$? $(perl -MJSON::PP -e 'local $/; my $r = decode_json(<STDIN>); my ($f) = grep { $_->{name} eq "main" } map { @{ $_->{functions} } } @{ $r->{files} }; print $f->{count}, " ", ($r->{warning} =~ /ct\/b\/prog was rebuilt since it last ran/ && $r->{warning} =~ /ct\/c\/prog was rebuilt since it last ran/ ? "yes" : $r->{warning} // "null")' < "$tmp/cov-ct.json")"
+  # Run again, the rebuilt programs' new builds count, and nothing is said.
+  for t in b c; do
+    FAKE_COVERAGE_PROFILE="$tmp/cov/ct/$t/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-ct" "$tmp/cov/ct/$t/prog"
+  done
+  check "one-shot --coverage, the rebuilt programs run again: their new builds counted" "3" \
+    "$("$llvm_bin/llvm-profdata" show --function=main "$tmp/cov-ct/coverage.profdata" | sed -n 's/^ *Function count: //p')"
+  # A program whose file is gone keeps its latest build's counts.
+  mv "$tmp/cov/ct/b/prog" "$tmp/cov/ct/b/prog.moved"
+  FAKE_COVERAGE_PROFILE="$tmp/cov/ct/a/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-ct" "$tmp/cov/ct/a/prog"
+  check "one-shot --coverage, a program whose file is gone: its latest build still counts, nothing said" "4 1 null" \
+    "$("$llvm_bin/llvm-profdata" show --function=main "$tmp/cov-ct/coverage.profdata" | sed -n 's/^ *Function count: //p') $(cov '$c->{warning} =~ /\A3 profiles from an earlier build of prog were left out; qnx-mac coverage clean removes them\z/ ? 1 : $c->{warning}') $(cov '$c->{warning} =~ m{ct/b/prog (?:was rebuilt|is older)} ? $c->{warning} : undef')"
+  mv "$tmp/cov/ct/b/prog.moved" "$tmp/cov/ct/b/prog"
+  # One binary run through a link and by its real path is one program: after a rebuild, the run
+  # through the link is its earlier build, left out.
+  mkdir -p "$tmp/cov/sym/real" "$tmp/cov/sym/link"
+  cp "$tmp/cov/cov.c" "$tmp/cov/sym/real/sym.c"
+  cov_build "$tmp/cov/sym/real" "$tmp/cov/sym/real/sym.c" || exit 1
+  ln -s ../real/prog "$tmp/cov/sym/link/prog"
+  FAKE_COVERAGE_PROFILE="$tmp/cov/sym/real/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-sym" "$tmp/cov/sym/link/prog"
+  sed -i '' 's/argc > 5/argc > 9/' "$tmp/cov/sym/real/sym.c"
+  cov_build "$tmp/cov/sym/real" "$tmp/cov/sym/real/sym.c" || exit 1
+  FAKE_COVERAGE_PROFILE="$tmp/cov/sym/real/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-sym" "$tmp/cov/sym/real/prog"
+  check "one-shot --coverage, a program run through a link, then rebuilt and run by its path: one program, its earlier build left out" "yes 1 1" \
+    "$(cov '$c->{warning} =~ /\A1 profile from an earlier build of prog was left out; qnx-mac coverage clean removes them\z/ ? "yes" : $c->{warning}') $("$llvm_bin/llvm-profdata" show --function=main "$tmp/cov-sym/coverage.profdata" | sed -n 's/^ *Function count: //p') $(cut -f4 "$tmp/cov-sym/.qnx-coverage-builds" | sort -u | wc -l | tr -d ' ')"
+  # Two programs built from one source, which is then edited, and only the first rebuilt and run: the
+  # second is older than its source, so its counts are of code that is gone; they are left out, and
+  # said, until it is built and run again.
+  mkdir -p "$tmp/cov/shared/a" "$tmp/cov/shared/b"
+  cp "$tmp/cov/cov.c" "$tmp/cov/shared/shared.c"
+  for t in a b; do
+    cov_build "$tmp/cov/shared/$t" "$tmp/cov/shared/shared.c" || exit 1
+    FAKE_COVERAGE_PROFILE="$tmp/cov/shared/$t/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-shared" "$tmp/cov/shared/$t/prog"
+  done
+  sed -i '' 's/argc > 5/argc > 8/' "$tmp/cov/shared/shared.c"
+  cov_build "$tmp/cov/shared/a" "$tmp/cov/shared/shared.c" || exit 1
+  FAKE_COVERAGE_PROFILE="$tmp/cov/shared/a/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-shared" "$tmp/cov/shared/a/prog"
+  check "one-shot --coverage, a program older than its edited source: its profiles left out, said" "yes 1" \
+    "$(cov '$c->{warning} =~ m{\Q'"$real_tmp/cov/shared/b/prog"'\E is older than its source \S*shared/shared\.c: build it and run it again \(or qnx-mac coverage clean\); its 1 profile was left out} ? "yes" : $c->{warning}') $("$llvm_bin/llvm-profdata" show --function=main "$tmp/cov-shared/coverage.profdata" | sed -n 's/^ *Function count: //p')"
+  # The run's own program older than its source: its profile is left out, and the run says why.
+  sed -i '' 's/argc > 8/argc > 7/' "$tmp/cov/shared/shared.c"
+  FAKE_COVERAGE_PROFILE="$tmp/cov/shared/a/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-shared" "$tmp/cov/shared/a/prog"
+  check "one-shot --coverage, the program older than its source: not complete, no summary, why" "0 false null yes" \
+    "$status $(cov '$c->{complete}') $(cov '$c->{summary}') $(cov '$c->{error} =~ /shared\/a\/prog is older than its source \S*shared\.c: build it and run it again/ ? "yes" : $c->{error}')"
   # A binary missing from binaries/: the report fails, naming it; --object stands in for it.
   FAKE_COVERAGE_PROFILE="$tmp/cov/rebuilt/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-rebuilt" "$tmp/cov/rebuilt/prog"
   rm "$tmp/cov-rebuilt/binaries/$(build_id "$tmp/cov/rebuilt/prog")/prog"

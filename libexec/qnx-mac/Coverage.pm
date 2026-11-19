@@ -12,9 +12,10 @@
 # and removes the directory. On the Mac, finish() writes them into the coverage directory
 # (./qnx-coverage by default), copies the binaries that hold the coverage mapping into its binaries/
 # directory, one directory per build ID (binaries/<build ID>/<name>), records which build each
-# program's path had (.qnx-coverage-builds), merges the profiles of each program's latest build into
-# coverage.profdata (the runs of a build accumulate; an earlier build's profiles are kept, left out
-# and said, so that old and new counts never add up) and summarises them with Homebrew's llvm-cov.
+# program (its file's real path) had (.qnx-coverage-builds), merges the profiles of each program's
+# latest build into coverage.profdata (the runs of a build accumulate; an earlier build's profiles,
+# and those of a program whose file changed since it ran, are kept, left out and said, so that old
+# and new counts never add up) and summarises them with Homebrew's llvm-cov.
 # Each raw profile names its module's build ID. Profiles hold counts, build IDs and function names:
 # they are the user's data, kept in their directory, never in qnx-mac's.
 package Coverage;
@@ -29,6 +30,7 @@ use Digest::SHA ();
 use Fcntl ();
 use JSON::PP ();
 use POSIX ();
+use Time::HiRes ();
 use MIME::Base64 ();
 use IO::Uncompress::Gunzip ();
 use RunResult qw(json_string);
@@ -268,6 +270,13 @@ sub profile_name_problem {
     return undef;
 }
 
+# The real path of a program's file (links resolved, the file's own too), which says which program a
+# build is of: one binary run through a link and by its own path is one program.
+sub program_path {
+    my ($path) = @_;
+    return Cwd::realpath($path) // File::Spec->rel2abs($path);
+}
+
 # Plans a run's coverage, for bin/qnx-mac's coverage_setup: which binaries hold a coverage mapping,
 # what LLVM_PROFILE_FILE the program gets, and what the run's helper reads. Prints NUL-separated
 # NAME=value lines: PROFILE_FILE (empty: none is set), WARNING (said before the run), and the
@@ -285,9 +294,7 @@ sub plan {
         next unless $info->{instrumented};
         my $name = File::Basename::basename($path);
         push @instrumented, $name;
-        # The path the program is run from, which says which program a build is of: absolute.
-        my $where = Cwd::realpath(File::Basename::dirname($path));
-        my $absolute = defined $where ? "$where/$name" : File::Spec->rel2abs($path);
+        my $absolute = program_path($path);
         if ($info->{mapping}) { push @binaries, $absolute } else { push @no_mapping, $name; push @unmapped, $absolute }
         push @no_runtime, $name if defined $info->{runtime} && !$info->{runtime};
         push @not_continuous, $name unless $info->{continuous};
@@ -535,11 +542,18 @@ sub llvm_version {
     return $text =~ /LLVM version (\S+)/ ? $1 : 'unknown';
 }
 
-# A binary's build ID, or ''.
+# A binary's build ID, or '' (none, or not a binary). Kept for the file as it is (by inode, size and
+# time), since a merge reads every recorded program's.
+my %build_id_of;
 sub build_id {
     my ($path, $llvm) = @_;
+    my @st = Time::HiRes::stat($path);
+    my $key = @st ? join(':', $path, @st[0, 1, 7, 9]) : undef;
+    return $build_id_of{$key} if defined $key && exists $build_id_of{$key};
     my $notes = tool_output("$llvm/bin/llvm-readelf", '-n', $path) // '';
-    return $notes =~ /Build ID: ([0-9a-f]+)/ ? $1 : '';
+    my $id = $notes =~ /Build ID: ([0-9a-f]+)/ ? $1 : '';
+    $build_id_of{$key} = $id if defined $key;
+    return $id;
 }
 
 # The profiles in a coverage directory, oldest first.
@@ -573,23 +587,91 @@ sub read_builds {
 }
 
 # The directory's builds: the latest of each path (current) and the others (earlier), each
-# { <build ID> => build }. A build that is a path's latest is current, whatever other paths had.
+# { <build ID> => build }, and with <llvm>, the paths whose file has changed since their latest build
+# ran (out of date): { <path> => { build, why, source } } (out_of_date). An out-of-date path's build
+# is no longer current: its profiles are left out, and said, until the program runs again. A build
+# that is the latest of a path that is up to date is current, whatever other paths had; a path whose
+# file is gone keeps its latest build. Usage: builds_of(<dir>[, <llvm>])
 sub builds_of {
-    my ($dir) = @_;
+    my ($dir, $llvm) = @_;
     my $builds = read_builds($dir);
-    my (%latest, %current, %earlier);
+    my (%latest, %current, %earlier, %stale);
     $latest{ $_->{path} } = $_ for @$builds;
-    $current{ $_->{id} } = $_ for values %latest;
-    for my $b (@$builds) { $earlier{ $b->{id} } //= $b unless $current{ $b->{id} } }
-    return (\%current, \%earlier);
+    for my $path (sort keys %latest) {
+        my $b = $latest{$path};
+        my $why = defined $llvm ? out_of_date($dir, $b, $llvm) : undef;
+        if ($why) { $stale{$path} = { %$why, build => $b } } else { $current{ $b->{id} } = $b }
+    }
+    my %stale_id = map { $_->{build}{id} => 1 } values %stale;
+    for my $b (@$builds) { $earlier{ $b->{id} } //= $b unless $current{ $b->{id} } || $stale_id{ $b->{id} } }
+    return (\%current, \%earlier, \%stale);
+}
+
+# Whether the file at a build's path has changed since that build ran: undef when it hasn't (or is
+# gone), else { why => 'rebuilt' } when it is another build (its build ID differs), or { why =>
+# 'sources', source => <path> } when it is older than one of the sources it was built from (edited
+# since, and not built and run again; make's rule): either way, its profiles' counts are of code that
+# is no longer the program's, and adding them to the new build's would mix the two. A binary without
+# a build ID is checked only by its sources (keep_binary says that its builds' counts add up).
+sub out_of_date {
+    my ($dir, $b, $llvm) = @_;
+    my $path = $b->{path};
+    return undef unless -f $path;
+    my $built = (Time::HiRes::stat($path))[9] // return undef;
+    return { why => 'rebuilt' } if $b->{id} !~ /\Asha-/ && build_id($path, $llvm) ne $b->{id};
+    return undef unless $b->{kind} eq 'mapped';
+    for my $source (@{ build_sources($dir, $b, $llvm) }) {
+        my $changed = (Time::HiRes::stat($source))[9];
+        return { why => 'sources', source => $source } if defined $changed && $changed > $built;
+    }
+    return undef;
+}
+
+# The source files of a mapped build, from its copy's coverage mapping (llvm-cov export with an empty
+# profile), kept in <dir>/binaries/<build ID>/.sources (one per line, \\ and \n escaped), since a
+# build's sources don't change: [paths], or [] when its copy is gone or can't be read.
+my %sources_of;
+sub build_sources {
+    my ($dir, $b, $llvm) = @_;
+    my $cache = "$dir/binaries/$b->{id}/.sources";
+    return $sources_of{$cache} if $sources_of{$cache};
+    my @sources;
+    if (open(my $f, '<', $cache)) {
+        while (my $line = <$f>) {
+            chomp $line;
+            $line =~ s/\\(.)/$1 eq 'n' ? "\n" : $1/ge;
+            push @sources, $line;
+        }
+        close $f;
+        return $sources_of{$cache} = \@sources;
+    }
+    my $copy = "$dir/binaries/$b->{id}/$b->{name}";
+    return [] unless -f $copy;
+    my $text = tool_output("$llvm/bin/llvm-cov", 'export', '-summary-only', '-empty-profile', $copy) // return [];
+    my $data = eval { JSON::PP->new->decode($text) } or return [];
+    @sources = sort map { $_->{filename} } @{ $data->{data}[0]{files} // [] };
+    my $tmp = "$cache.$$";
+    if (open(my $f, '>', $tmp)) {
+        print $f map { (my $l = $_) =~ s/([\\\n])/$1 eq "\n" ? '\\n' : '\\\\'/ge; "$l\n" } @sources;
+        close $f ? rename($tmp, $cache) : unlink $tmp;
+    }
+    return $sources_of{$cache} = \@sources;
+}
+
+# Removes the copy of a build from <dir>/binaries, with what is kept beside it.
+sub remove_copy {
+    my ($dir, $b) = @_;
+    unlink "$dir/binaries/$b->{id}/$b->{name}", "$dir/binaries/$b->{id}/.sources";
+    rmdir "$dir/binaries/$b->{id}";
 }
 
 # The binaries a directory's runs recorded, for llvm-cov: the copy of each program's latest build
-# (<dir>/binaries/<build ID>/<name>).
+# (<dir>/binaries/<build ID>/<name>), unless the program's file has changed since it ran.
+# Usage: binaries_in(<dir>, <llvm>)
 sub binaries_in {
-    my ($dir) = @_;
+    my ($dir, $llvm) = @_;
     my @binaries;
-    my ($current) = builds_of($dir);
+    my ($current) = builds_of($dir, $llvm);
     for my $b (sort { $a->{name} cmp $b->{name} || $a->{id} cmp $b->{id} } values %$current) {
         my $copy = "$dir/binaries/$b->{id}/$b->{name}";
         push @binaries, $copy if $b->{kind} eq 'mapped' && -f $copy && !-l $copy;
@@ -599,21 +681,33 @@ sub binaries_in {
 
 # Merges the profiles in <dir> that Homebrew's llvm-profdata can read into <dir>/coverage.profdata,
 # of each program's latest build only. Returns (path, undef, notes) or (undef, why, notes); notes is
-# { unreadable => [{ path, why, detail }], earlier => { <name> => count }, missing => [{ id, name,
-# profiles }], warnings => [what to say] }. A profile that can't be read (another LLVM's raw format, a
-# damaged file: profile_info, or one llvm-profdata warns about as it merges) is left out, and so is
-# one of an earlier build of a program (a path whose build changed since): each is said. A profile
+# { unreadable => [{ path, why, detail }], earlier => { <name> => count }, stale => [{ path,
+# why, source, profiles }], left_out => [profiles], missing => [{ id, name, profiles }], warnings =>
+# [what to say] }. A profile that can't be read (another LLVM's raw format, a damaged file:
+# profile_info, or one llvm-profdata warns about as it merges) is left out, and so is one of an
+# earlier build of a program (a path whose build changed since), or of a program whose file has
+# changed since it ran (builds_of's out of date): each is said. A profile
 # whose binary the directory doesn't have (missing) is merged; the caller says so (missing_text):
 # a run warns, a report fails.
 # <objects> are binaries the person names too (--object), whose profiles aren't missing.
 # Usage: merge(<dir>, <llvm>, <objects>...)
 sub merge {
     my ($dir, $llvm, @objects) = @_;
-    my %notes = (unreadable => [], earlier => {}, missing => [], warnings => []);
+    my %notes = (unreadable => [], earlier => {}, stale => [], left_out => [], missing => [], warnings => []);
+    my ($current, $earlier, $stale) = builds_of($dir, $llvm);
+    my %stale_path = map { $stale->{$_}{build}{id} => $_ } grep { !$current->{ $stale->{$_}{build}{id} } } sort keys %$stale;
+    my %stale_profiles;
+    my $stale_notes = sub {
+        $notes{stale} = [map { { path => $_, why => $stale->{$_}{why}, source => $stale->{$_}{source}, profiles => $stale_profiles{$_} // 0 } }
+            grep { $stale->{$_}{build}{kind} eq 'mapped' || $stale_profiles{$_} } sort keys %$stale];
+        push @{ $notes{warnings} }, map { stale_text($_) } @{ $notes{stale} };
+    };
     my @profiles = profiles_in($dir);
-    return (undef, "there are no profiles in $dir", \%notes) unless @profiles;
+    if (!@profiles) {
+        $stale_notes->();
+        return (undef, "there are no profiles in $dir", \%notes);
+    }
     my $info = profile_infos($dir, $llvm, @profiles);
-    my ($current, $earlier) = builds_of($dir);
     # Binaries that are there whatever the builds file says: --object's.
     my %present;
     for my $binary (@objects) {
@@ -637,8 +731,12 @@ sub merge {
                 $missing{$id}{profiles}++;
             }
             push @use, $path;
+        } elsif (my ($changed) = grep { $stale_path{$_} } @ids) {
+            $stale_profiles{ $stale_path{$changed} }++;
+            push @{ $notes{left_out} }, $path;
         } elsif (my ($old) = grep { $earlier->{$_} } @ids) {
             $notes{earlier}{ $earlier->{$old}{name} }++;
+            push @{ $notes{left_out} }, $path;
         } else {
             $missing{ $ids[0] }{profiles}++;
             push @use, $path;
@@ -650,6 +748,7 @@ sub merge {
         push @{ $notes{warnings} }, "$n profile" . ($n == 1 ? '' : 's') . " from an earlier build of $name " . ($n == 1 ? 'was' : 'were')
             . ' left out; qnx-mac coverage clean removes them';
     }
+    $stale_notes->();
 
     my $out = "$dir/coverage.profdata";
     if (@use) {
@@ -676,9 +775,20 @@ sub merge {
     push @{ $notes{warnings} }, unreadable_warning($dir, $notes{unreadable}) if @{ $notes{unreadable} };
     if (!@use) {
         unlink $out;
-        return (undef, "none of the profiles in $dir can be read: qnx-mac coverage clean removes them", \%notes);
+        return (undef, @{ $notes{unreadable} } ? "none of the profiles in $dir can be read: qnx-mac coverage clean removes them"
+            : "none of the profiles in $dir is of a program as it is now: the warning says why", \%notes);
     }
     return ($out, undef, \%notes);
+}
+
+# What to say about a program whose file has changed since it ran (merge's stale).
+sub stale_text {
+    my ($s) = @_;
+    my $text = $s->{why} eq 'rebuilt'
+        ? "$s->{path} was rebuilt since it last ran: run it again (or qnx-mac coverage clean)"
+        : "$s->{path} is older than its source $s->{source}: build it and run it again (or qnx-mac coverage clean)";
+    my $n = $s->{profiles};
+    return $text . ($n ? "; its $n profile" . ($n == 1 ? ' was' : 's were') . ' left out' : '');
 }
 
 # What to say about profiles whose binary <dir>/binaries doesn't have.
@@ -690,12 +800,13 @@ sub missing_text {
         . '; run the program with qnx-mac run --coverage into it again, name the binary with --object, or start over with qnx-mac coverage clean';
 }
 
-# Why a directory has no binary to report on, when its profiles need binaries it no longer has:
-# missing_text, or undef.
-sub missing_why {
-    my ($dir, $llvm) = @_;
-    my (undef, undef, $notes) = merge($dir, $llvm);
-    return @{ $notes->{missing} } ? missing_text($dir, $notes->{missing}) : undef;
+# Why a directory has no binary to report on, from merge's notes: its profiles need binaries it no
+# longer has (missing_text), or its programs have changed since they ran (stale_text), else the
+# generic <otherwise>.
+sub no_binaries_why {
+    my ($dir, $notes, $otherwise) = @_;
+    return missing_text($dir, $notes->{missing}) if @{ $notes->{missing} };
+    return @{ $notes->{stale} } ? join('; ', map { stale_text($_) } @{ $notes->{stale} }) : $otherwise;
 }
 
 # What to say about the profiles of a directory that were left out because they can't be read.
@@ -781,9 +892,9 @@ sub export_json {
 # mismatches), notes merge's.
 sub dir_summary {
     my ($dir, $llvm, $ignore, @extra_objects) = @_;
-    my @binaries = (binaries_in($dir), @extra_objects);
-    return (undef, missing_why($dir, $llvm) // "$dir has no binaries with a coverage mapping") unless @binaries;
+    my @binaries = (binaries_in($dir, $llvm), @extra_objects);
     my ($profdata, $why, $notes) = merge($dir, $llvm, @extra_objects);
+    return (undef, no_binaries_why($dir, $notes, "$dir has no binaries with a coverage mapping"), undef, undef, $notes) unless @binaries;
     my @warnings = @{ $notes->{warnings} };
     push @warnings, missing_text($dir, $notes->{missing}) if @{ $notes->{missing} };
     my $warning = sub { return @warnings ? join('; ', @warnings) : undef };
@@ -849,10 +960,7 @@ sub keep_binary {
         $lock->flush;
         if ($previous && $previous->{id} ne $id && $previous->{kind} eq 'mapped') {
             my ($current) = builds_of($dir);
-            if (!$current->{ $previous->{id} }) {
-                unlink "$dir/binaries/$previous->{id}/$previous->{name}";
-                rmdir "$dir/binaries/$previous->{id}";
-            }
+            remove_copy($dir, $previous) if !$current->{ $previous->{id} };
         }
     }
     close $lock;
@@ -972,16 +1080,16 @@ sub finish_in {
                 . ' before it could write its own profile: these counts are its children\'s, or what it wrote itself';
         }
     }
-    my @binaries = binaries_in($dir);
-    if (@binaries && profiles_in($dir)) {
+    if (profiles_in($dir)) {
         my ($summary, $why, $profdata, $said, $notes) = dir_summary($dir, $llvm, system_regex($s->{sysroot}));
         $r->{summary} = $summary;
         $r->{profdata} = $profdata;
         push @$warnings, $said if defined $said;
         $r->{error} //= $why if !$summary;
-        # A profile of this run's own that can't be read: its counts are missing.
+        # A profile of this run's own that can't be read, or was left out (its program changed during
+        # the run): its counts are missing.
         my %own = map { $_ => 1 } @{ $r->{profiles} };
-        $r->{complete} = 0 if $notes && grep { $own{ $_->{path} } } @{ $notes->{unreadable} };
+        $r->{complete} = 0 if $notes && grep { $own{$_} } (map { $_->{path} } @{ $notes->{unreadable} }), @{ $notes->{left_out} };
     }
 }
 
@@ -1077,9 +1185,10 @@ sub uncovered_ranges {
 # { summary, files => [{ path, summary, uncovered, functions }] }, or (undef, why).
 sub dir_report {
     my ($dir, $llvm, $ignore, @extra_objects) = @_;
-    my @binaries = (binaries_in($dir), @extra_objects);
-    return (undef, "$dir has no binaries with a coverage mapping (qnx-mac run --coverage copies them into $dir/binaries)") unless @binaries;
+    my @binaries = (binaries_in($dir, $llvm), @extra_objects);
     my ($profdata, $why, $notes) = merge($dir, $llvm, @extra_objects);
+    return (undef, no_binaries_why($dir, $notes, "$dir has no binaries with a coverage mapping (qnx-mac run --coverage copies them into $dir/binaries)"))
+        unless @binaries;
     my @warnings = @{ $notes->{warnings} };
     return (undef, $why, \@warnings) unless defined $profdata;
     return (undef, missing_text($dir, $notes->{missing}), \@warnings) if @{ $notes->{missing} };

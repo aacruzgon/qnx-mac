@@ -702,6 +702,22 @@ both kinds of run; `tests/run-host.sh`, `tests/cargo.sh`, `tests/driver-args.sh`
 - **The MCP server** removes `QNX_MAC_COVERAGE` from the environment of each `qnx-mac` it runs:
   exported, it turned coverage on for every `qnx_run`.
 
+**After the re-audit** (2026-11-19, at `7ca090d`), what changed again, and why [tested: the same
+suites, and `tests/cargo.sh --target`]:
+
+- **A program's latest build is the file on disk**, not the last build that ran. At each merge (a
+  run's, `coverage report`), each recorded program whose file is still there is read: another build
+  ID than its latest recorded one (rebuilt, not run again: `make` rebuilt three tests that share a
+  source and `ctest -R` ran one, whose shared function counted 10 new and 50 old), or older than one
+  of its build's sources (`binaries/<build ID>/.sources`, from the copy's mapping: after an edit of
+  the library, `cargo test --lib` rebuilds only the unit tests, and the integration test, not
+  rebuilt, kept the old library's counts), leaves its profiles out, named with its path ("`<path>` was
+  rebuilt since it last ran: run it again (or `qnx-mac coverage clean`)", "`<path>` is older than its
+  source `<file>`: build it and run it again"), until it runs again. The owner chose the build-ID rule;
+  the build ID alone can't see the Rust case, whose binary is the one that ran, so the sources' times
+  are read too (make's rule). A program whose file is gone keeps its latest build. A program is its
+  file's real path, links resolved: one binary run through a link and by its own path counted as two.
+
 What the build settled from [Not verified](#not-verified): a one-shot run brings the profiles back
 through its own script after the program; `cargo test` through the wrapper, run on QNX, gave every
 marked line's count (`even` 520, `odd-three` 175, `other` 345, `unused` 0); the `qnx-coverage`
