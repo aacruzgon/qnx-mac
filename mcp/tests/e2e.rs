@@ -422,6 +422,8 @@ async fn on_real_qnx() {
     // Code coverage: covspike (tests/coverage) built with coverage, run with it, and reported. The
     // runtime is built in the scratch home from QNX_MAC_COVERAGE_SOURCES; without it, skipped.
     if std::env::var_os("QNX_MAC_COVERAGE_SOURCES").is_some() {
+        // A directory of this run's own: an earlier run's build of covspike is another program build.
+        let _gone = std::fs::remove_dir_all(repository().join("build/mcp-e2e/qnx-coverage"));
         let built = server
             .call(
                 "qnx_build",
