@@ -118,6 +118,7 @@ impl Server {
             + Self::serial_tools()
             + Self::forward_tools()
             + Self::log_tools()
+            + Self::coverage_tools()
             + Self::project_tools();
         if context.serial == OptIn::Disabled {
             for tool in SERIAL_TOOLS {
@@ -404,6 +405,7 @@ mod tests {
         ("qnx_status", true, false, true),
         ("qnx_vm_processes", true, false, true),
         ("qnx_log", true, false, true),
+        ("qnx_coverage_report", false, false, true),
         ("qnx_job_wait", true, false, true),
         ("qnx_vm_start", false, false, true),
         ("qnx_vm_stop", false, true, true),
@@ -547,15 +549,15 @@ mod tests {
             assert!(all.contains(&tool.to_owned()));
             assert!(!default.contains(&tool.to_owned()));
         }
-        // The design's counts: 32 by default, 42 with the opt-in tools (two, and eight serial ones).
-        assert_eq!((default.len(), all.len()), (32, 42));
+        // The design's counts: 33 by default, 43 with the opt-in tools (two, and eight serial ones).
+        assert_eq!((default.len(), all.len()), (33, 43));
         let serial_only: Vec<String> =
             Server::new(context(OptIn::Disabled, OptIn::Disabled, OptIn::Enabled))
                 .tools()
                 .into_iter()
                 .map(|t| t.name.into_owned())
                 .collect();
-        assert_eq!(serial_only.len(), 40);
+        assert_eq!(serial_only.len(), 41);
         assert!(
             SERIAL_TOOLS
                 .iter()

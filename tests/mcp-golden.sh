@@ -491,6 +491,12 @@ FAKE_PROG=coverage qm run --json --coverage="$tmp/coverage" "$tmp/cov/prog"
 write run-persistent-coverage "$tmp/out"
 FAKE_PROG=coverage qm run --json --coverage="$tmp/coverage-plain" "$tmp/prog"
 write run-persistent-coverage-refused "$tmp/out"
+# qnx-mac coverage report on what the coverage run brought back, and on a directory without profiles.
+qm coverage report --format json "$tmp/coverage"
+write coverage-report "$tmp/out"
+mkdir -p "$tmp/coverage-empty"
+qm coverage report --format json "$tmp/coverage-empty"
+write coverage-report-refused "$tmp/out"
 # qnx-mac log and run --log: the system log's entries, as the recordings give them.
 mkdir -p "$tmp/shmem/slogger2"
 touch "$tmp/shmem/slogger2/console.16387"

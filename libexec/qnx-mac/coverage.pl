@@ -15,6 +15,7 @@ use File::Basename ();
 use lib File::Basename::dirname(__FILE__);
 use Cwd ();
 use File::Path ();
+use File::Spec ();
 use JSON::PP ();
 use Coverage ();
 
@@ -46,8 +47,10 @@ sub fail {
 sub directory {
     my ($given) = @_;
     my $dir = $given // (($ENV{QNX_MAC_COVERAGE} // '') ne '' ? $ENV{QNX_MAC_COVERAGE} : 'qnx-coverage');
-    my $abs = Cwd::abs_path($dir);
-    fail("no coverage directory at $dir: qnx-mac run --coverage" . (defined $given ? "=$given" : '') . ' makes it') unless defined $abs && -d $abs;
+    # Absolute, as given: not through links (macOS's /var is /private/var), as run --coverage names it.
+    my $abs = File::Spec->rel2abs($dir);
+    $abs =~ s{(?<=.)/+\z}{};
+    fail("no coverage directory at $dir: qnx-mac run --coverage" . (defined $given ? "=$given" : '') . ' makes it') unless -d $abs;
     return $abs;
 }
 
@@ -110,7 +113,7 @@ $dir = directory($dir);
 for my $object (@objects) {
     fail("--object $object: no such file") unless -f $object;
 }
-my @binaries = (Coverage::binaries_in($dir), map { Cwd::abs_path($_) } @objects);
+my @binaries = (Coverage::binaries_in($dir), map { File::Spec->rel2abs($_) } @objects);
 fail("there are no profiles in $dir: run a program built with -fprofile-instr-generate -fcoverage-mapping with qnx-mac run --coverage")
     unless Coverage::profiles_in($dir);
 fail("$dir has no binaries with a coverage mapping (qnx-mac run --coverage copies them into $dir/binaries); name them with --object")
@@ -118,7 +121,7 @@ fail("$dir has no binaries with a coverage mapping (qnx-mac run --coverage copie
 my $ignore = join('|', ($all_files ? () : Coverage::system_regex($ENV{QNX_MAC_SYSROOT} // '')), map { "($_)" } @ignore);
 
 if ($format eq 'json' || $uncovered) {
-    my ($report, $why) = Coverage::dir_report($dir, $llvm, $ignore, map { Cwd::abs_path($_) } @objects);
+    my ($report, $why) = Coverage::dir_report($dir, $llvm, $ignore, map { File::Spec->rel2abs($_) } @objects);
     fail($why) unless $report;
     my $text;
     if ($format eq 'json') {
@@ -144,7 +147,7 @@ if ($format eq 'html') {
     my ($text, $error) = Coverage::llvm_cov($llvm, 'show', '-format=html', "-output-dir=$to", '-show-branches=count',
         '-show-line-counts-or-regions', @common);
     fail("couldn't write the HTML report: $error") unless defined $text;
-    print "qnx-mac: the report is in " . Cwd::abs_path($to) . "/index.html\n";
+    print "qnx-mac: the report is in " . File::Spec->rel2abs($to) . "/index.html\n";
     exit 0;
 }
 my @args;

@@ -134,6 +134,10 @@ fn reserialized(name: &str, bytes: &[u8]) -> Value {
             )),
             other => panic!("{name}: no type reads vm forward {other}; add one to this test"),
         }
+    } else if name.starts_with("coverage-report") {
+        to_value(serde_json::to_value(
+            qnx_mac_mcp::coverage::parse("coverage report", bytes).unwrap(),
+        ))
     } else if name.starts_with("log-") {
         to_value(serde_json::to_value(log_json::parse("log", bytes).unwrap()))
     } else if name.starts_with("new-list") {

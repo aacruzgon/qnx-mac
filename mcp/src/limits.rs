@@ -230,3 +230,10 @@ pub const RUN_LOG_ENTRIES_MAX: usize = 50;
 /// The most bytes of JSON a run's `log` entries take, escapes included, as
 /// [`LOG_JSON_MAX_BYTES`]: with the streams' 48 KiB, under Claude Code's 25,000-token default.
 pub const RUN_LOG_JSON_MAX_BYTES: usize = 16 * 1024;
+
+/// The source files `qnx_coverage_report` lists, those with the most lines never run first.
+pub const COVERAGE_FILES_MAX: usize = 16;
+/// The uncovered line ranges, and the functions never run, listed per file.
+pub const COVERAGE_RANGES_MAX: usize = 32;
+/// How long `qnx-mac coverage report` may take: llvm-profdata and llvm-cov on the Mac.
+pub const COVERAGE_REPORT_TIMEOUT: Duration = Duration::from_secs(120);
