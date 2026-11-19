@@ -722,6 +722,18 @@ check "-fsanitize=implicit-conversion is refused, as not tried" refused_with "ta
 check "-fsanitize-minimal-runtime is refused" refused_with "minimal UBSan runtime" -fsanitize=undefined -fsanitize-minimal-runtime a.c b.c -o t
 check "-fsanitize-coverage= is refused" refused -fsanitize-coverage=trace-pc a.c b.c -o t
 check "an empty -fsanitize= is refused" refused_with "needs a sanitizer" -fsanitize= a.c b.c -o t
+# gcov-style coverage is refused, naming the source-based coverage that qnx-mac offers instead; a
+# one-step build leaves no notes file.
+gcov="Compile and link with -fprofile-instr-generate -fcoverage-mapping instead"
+check "--coverage is refused, naming the flags to use" refused_with "$gcov" --coverage a.c b.c -o t
+check "-c --coverage is refused" refused_with "--coverage (gcov-style coverage) isn't supported for QNX" -c --coverage b.c -o t.o
+check "-fprofile-arcs is refused" refused_with "$gcov" -fprofile-arcs a.c b.c -o t
+check "-c -ftest-coverage is refused" refused_with "$gcov" -c -ftest-coverage b.c -o t.o
+no_notes() {
+  mkdir -p gcov-one-step && ! (cd gcov-one-step && "$bin/qnx-clang" --coverage ../a.c ../b.c -o prog 2>/dev/null) &&
+    [[ -z "$(ls -A gcov-one-step)" ]]
+}
+check "a one-step --coverage build is refused, writing nothing" no_notes
 print_flags_plain() {
   local flags
   flags="$("$bin/qnx-clang" --print-compile-flags)" || return 1

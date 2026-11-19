@@ -131,6 +131,53 @@ check "coverage runtime: an unknown option is a usage error" 2 "$?"
 "$qnx_mac" coverage >/dev/null 2>&1
 check "coverage: no command is a usage error" 2 "$?"
 
+# ---------------------------------------------------------------------------------------------- driver
+# A link with -fprofile-instr-generate gets the runtime, and -u __llvm_profile_runtime, which keeps
+# the part that writes the profile at exit; one without it, neither.
+programs="$root/tests/coverage"
+cov=(-g -fprofile-instr-generate -fcoverage-mapping)
+# Whether a binary has the runtime's writer (defined) and the counters (sections).
+has_runtime() {
+  local symbols sections
+  symbols="$("$llvm/bin/llvm-nm" "$1" 2>/dev/null)"
+  sections="$("$llvm/bin/llvm-readelf" -S "$1" 2>/dev/null)"
+  printf '%s %s' "$(grep -qE ' [Tt] __llvm_profile_write_file$' <<< "$symbols" && echo runtime || echo no-runtime)" \
+    "$(grep -q '__llvm_prf_cnts' <<< "$sections" && grep -q '__llvm_covfun' <<< "$sections" && echo counters || echo no-counters)"
+}
+if [[ -n "$runtime" ]]; then
+  mkdir -p "$work/driver/one" "$work/driver/two"
+  (cd "$work/driver/one" && QNX_MAC_VERBOSE=1 "$root/bin/qnx-clang" "${cov[@]}" -I "$programs" "$programs/covspike.c" "$programs/covlib.c" -o covspike 2> link.log)
+  check "driver: a one-step build with -fprofile-instr-generate links the runtime" "0 runtime counters" "$? $(has_runtime "$work/driver/one/covspike")"
+  check "driver: the link names the archive, with -u __llvm_profile_runtime" "yes" \
+    "$(grep -F -- "-u __llvm_profile_runtime $runtime" "$work/driver/one/link.log" >/dev/null && echo yes)"
+  (cd "$work/driver/two" && "$root/bin/qnx-clang" "${cov[@]}" -I "$programs" -c "$programs/covspike.c" -o covspike.o &&
+    "$root/bin/qnx-clang" "${cov[@]}" -c "$programs/covlib.c" -o covlib.o &&
+    "$root/bin/qnx-clang" -fprofile-instr-generate covspike.o covlib.o -o covspike)
+  check "driver: compiled, then linked with -fprofile-instr-generate" "0 runtime counters" "$? $(has_runtime "$work/driver/two/covspike")"
+  # A one-step build loses nothing: the coverage mapping is in the binary, with no file beside it, and
+  # llvm-cov reads the same functions and lines from it as from a two-step build's.
+  printf 'covspike.c:never_called\n0\n1\n0\n' > "$work/driver/empty.proftext"
+  "$llvm/bin/llvm-profdata" merge -o "$work/driver/empty.profdata" "$work/driver/empty.proftext" 2>/dev/null
+  mapping() { "$llvm/bin/llvm-cov" export -summary-only "$1" -instr-profile="$work/driver/empty.profdata" 2>/dev/null |
+    perl -MJSON::PP -e 'local $/; my $t = decode_json(<STDIN>)->{data}[0]{totals}; print "$t->{functions}{count} functions, $t->{lines}{count} lines"'; }
+  check "driver: a one-step build loses nothing: the same mapping as a two-step one" "$(mapping "$work/driver/two/covspike")" \
+    "$(mapping "$work/driver/one/covspike")"
+  check "driver: a one-step build leaves only the program" "./covspike ./link.log" "$(cd "$work/driver/one" && find . -mindepth 1 | sort | tr '\n' ' ' | sed 's/ $//')"
+  (cd "$work/driver" && "$root/bin/qnx-clang" "${cov[@]}" -fPIC -shared "$programs/covlib.c" -o libcovlib.so)
+  check "driver: a shared library gets its own copy of the runtime" "0 runtime counters" "$? $(has_runtime "$work/driver/libcovlib.so")"
+  (cd "$work/driver" && "$root/bin/qnx-clang" -g -I "$programs" "$programs/covspike.c" "$programs/covlib.c" -o plain)
+  check "driver: a link without -fprofile-instr-generate gets no runtime" "0 no-runtime no-counters" "$? $(has_runtime "$work/driver/plain")"
+  (cd "$work/driver" && "$root/bin/qnx-clang" "${cov[@]}" -fno-profile-instr-generate -I "$programs" "$programs/covspike.c" "$programs/covlib.c" -o off 2>/dev/null)
+  check "driver: -fno-profile-instr-generate after it: no runtime" "no-runtime" "$(has_runtime "$work/driver/off" | cut -d' ' -f1)"
+  "$root/bin/qnx-clang" --print-compile-flags > "$work/driver/flags"
+  check "driver: --print-compile-flags has no coverage flag" "" "$(grep -E '^-f.*(profile|coverage)' "$work/driver/flags")"
+fi
+# A runtime that can't be built (no sources, no network) fails the link, saying why.
+(cd "$work" && env -u QNX_MAC_COVERAGE_SOURCES QNX_MAC_HOME="$work/home-offline" PATH="$work/fake-bin:$PATH" \
+  "$root/bin/qnx-clang" "${cov[@]}" -I "$programs" "$programs/covspike.c" "$programs/covlib.c" -o no-runtime > no-runtime.log 2>&1)
+check "driver: no runtime: the link fails, with the reason" "1 yes no" \
+  "$? $(grep -q "needs compiler-rt's profile runtime for QNX, which couldn't be built" "$work/no-runtime.log" && grep -q 'Could not resolve host' "$work/no-runtime.log" && echo yes) $([[ -e "$work/no-runtime" ]] && echo yes || echo no)"
+
 if [[ $failures -gt 0 ]]; then
   echo "coverage: $failures FAILED"
   exit 1

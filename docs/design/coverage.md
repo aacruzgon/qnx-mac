@@ -59,12 +59,12 @@ after it).
 Nothing from QNX was disassembled or decompiled. The QNX headers were only searched for the names
 the runtime needs (`madvise`, `elf.h`, `ElfW`, `NT_GNU_BUILD_ID`); no header text is copied here.
 
-The spike: [covspike.c](spikes/coverage/covspike.c) (branches, the library, four threads, `fork()`,
+The spike: [covspike.c](../../tests/coverage/covspike.c) (branches, the library, four threads, `fork()`,
 and modes that crash, abort, `_exit`, hang, flush, or print their own profile),
-[covlib.c](spikes/coverage/covlib.c) (a shared library), [rust/](spikes/coverage/rust) (a crate
+[covlib.c](../../tests/coverage/covlib.c) (a shared library), [rust/](../../tests/coverage/rust) (a crate
 with a unit test and an integration test with threads), [build-runtime.sh](spikes/coverage/build-runtime.sh)
 and [qnx-profile-runtime.patch](spikes/coverage/qnx-profile-runtime.patch) (the runtime),
-[check-counts.pl](spikes/coverage/check-counts.pl) (compares llvm-cov's lcov with the `count:`
+[check-counts.pl](../../tests/coverage/check-counts.pl) (compares llvm-cov's lcov with the `count:`
 comments in the sources) and [gcov-lcov.pl](spikes/coverage/gcov-lcov.pl).
 
 ## Results at a glance

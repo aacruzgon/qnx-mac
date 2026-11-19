@@ -1,4 +1,4 @@
-/* A shared library of the coverage spike's own (docs/design/coverage.md). */
+/* The shared library of code coverage's test program (tests/coverage.sh, covspike.c). */
 #ifndef COVLIB_H
 #define COVLIB_H
 

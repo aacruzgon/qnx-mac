@@ -1,5 +1,6 @@
-/* The coverage spike's program (docs/design/coverage.md): branches with known counts, a shared
- * library of its own, threads, fork(), and the ways a program can end without returning from main.
+/* The test program of code coverage (tests/coverage.sh; first written for docs/design/coverage.md's
+ * spike): branches with known counts, a shared library of its own, threads, fork(), and the ways a
+ * program can end without returning from main.
  *
  * Usage: covspike <mode> [<file>]
  *   all       branches, the library, 4 threads and a forked child, then returns from main
@@ -13,6 +14,9 @@
  *   flush     the branches, then __llvm_profile_write_file() (a program that never ends can
  *             flush its profile itself), then hangs
  *   bench <n> n rounds of the branches, for the cost measurement
+ *   merge <n> n children that each run the branches once, then exit at the same moment, so that
+ *             their profiles are merged into one file at once (LLVM_PROFILE_FILE's %m) under the
+ *             runtime's file lock: the branches count n times, and the parent's lines once
  *
  * The comments that start with "count:" give the count each line must have after `covspike all`;
  * check-counts.pl reads them. */
@@ -114,6 +118,40 @@ int main(int argc, char **argv) {
     }
     printf("covspike: bench %ld rounds: %ld\n", rounds, total);
     return 0;
+  }
+  if (strcmp(mode, "merge") == 0) {
+    int n = argc > 2 ? atoi(argv[2]) : 16;
+    int gate[2];
+    if (pipe(gate) != 0) {
+      perror("pipe");
+      return 1;
+    }
+    for (int i = 0; i < n; i++) {
+      pid_t pid = fork();
+      if (pid < 0) {
+        perror("fork");
+        return 1;
+      }
+      if (pid == 0) {
+        char byte;
+        close(gate[1]);
+        sink += branches();
+        /* Every child waits here until the parent has started them all, then exits with the others. */
+        (void)read(gate[0], &byte, 1);
+        exit(0);
+      }
+    }
+    close(gate[0]);
+    close(gate[1]);
+    int failed = 0;
+    for (int i = 0; i < n; i++) {
+      int status;
+      if (wait(&status) < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        failed++;
+      }
+    }
+    printf("covspike: merge: %d children, %d failed\n", n, failed);
+    return failed != 0;
   }
   if (strcmp(mode, "threads") == 0) {
     threads();

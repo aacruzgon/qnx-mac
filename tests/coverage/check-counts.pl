@@ -1,7 +1,7 @@
 #!/usr/bin/perl
 # Compares the line counts in an lcov file (llvm-cov export -format=lcov, or gcov-lcov.pl's) with the
-# "count: <name> <n>" comments in the spike's sources: the count each line has when every process's
-# profile is counted once.
+# "count: <name> <n>" comments in the test programs (tests/coverage/): the count each line has
+# when every process's profile is counted once.
 #
 # Usage: check-counts.pl <lcov file> [--only <name>,...] [--expect <name>=<n>|any ...] <source>...
 #   --only      check only these marked lines

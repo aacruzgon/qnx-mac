@@ -1,4 +1,4 @@
-/* A shared library of the coverage spike's own (docs/design/coverage.md). The comments that start
+/* The shared library of code coverage's test program (tests/coverage.sh, covspike.c). The comments that start
  * with "count:" give the count each line must have after `covspike all`; check-counts.pl reads them. */
 #include "covlib.h"
 

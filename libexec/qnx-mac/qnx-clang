@@ -270,12 +270,20 @@ words_without() {
 sanitize_on=""
 sanitize_trap=""
 sanitize_undefined=false
+# Code coverage: Clang's source-based coverage, whose profile runtime qnx-mac builds for QNX
+# (libexec/qnx-mac/coverage-runtime). gcov-style coverage isn't offered: it needs .gcno files beside
+# the objects and .gcda files written at the objects' paths on the Mac, reports only as .gcov text,
+# and keeps nothing after a crash. Usage: coverage_refusal <option>
+coverage_refusal() {
+  die "$1 (gcov-style coverage) isn't supported for QNX: qnx-mac offers Clang's source-based coverage, which gives every report format, and keeps a crashed program's counts with qnx-mac run --coverage-continuous. Compile and link with -fprofile-instr-generate -fcoverage-mapping instead, run with qnx-mac run --coverage, and report with qnx-mac coverage report"
+}
 
 # Look for -shared and for the options that stop before linking, and take out the user's -isystem
 # directories. Skip option values: in `-Xlinker -E`, -E is for the linker, not a request to
 # preprocess.
 compile_only=false
 shared=false
+profile_runtime=false
 skip=false
 user_isystem=()
 isystem_value=false
@@ -301,6 +309,12 @@ for arg in "$@"; do
     case "$arg" in
       -c | -S | -E | -M | -MM | -fsyntax-only) compile_only=true ;;
       -shared) shared=true; continue ;;
+      --coverage | -coverage | -fprofile-arcs | -ftest-coverage) coverage_refusal "$arg" ;;
+      # A link with the instrumentation's flag gets its runtime (below), as Clang's driver adds it
+      # for Linux; the last of the flag and its -fno- form wins, as in Clang.
+      -fprofile-instr-generate | -fprofile-instr-generate=* | -fprofile-generate | -fprofile-generate=* | \
+        -fcs-profile-generate | -fcs-profile-generate=*) profile_runtime=true ;;
+      -fno-profile-instr-generate | -fno-profile-generate) profile_runtime=false ;;
       -fpic | -fpie) pic_level=1 ;;
       -fPIC | -fPIE) pic_level=2 ;;
       -fno-pic | -fno-PIC | -fno-pie | -fno-PIE) pic_level=0 ;;
@@ -499,6 +513,17 @@ if [[ ${#dep_parts[@]} -gt 0 ]]; then
   cat "${dep_parts[@]}" > "$dep_file"
 fi
 
+# The profile runtime, built for this LLVM on first use: a static archive, as compiler-rt builds it
+# everywhere, so that each module (the program, each shared library) finds its own counters between
+# its own section bounds and writes its own profile. -u keeps the part that writes the profile at
+# exit, which nothing calls.
+profile=()
+if [[ "$profile_runtime" == true ]]; then
+  runtime="$("$prefix/libexec/qnx-mac/coverage-runtime")" ||
+    die "a link with -fprofile-instr-generate needs compiler-rt's profile runtime for QNX, which couldn't be built (above)"
+  profile=(-u __llvm_profile_runtime "$runtime")
+fi
+
 begin=()
 end=()
 if [[ "$start_files" == true ]]; then
@@ -538,6 +563,7 @@ run "$lld" \
   --sysroot="$arch" \
   ${begin[@]+"${begin[@]}"} \
   "${link_inputs[@]}" \
+  ${profile[@]+"${profile[@]}"} \
   -o "$output" \
   -L "$gcc" -L "$arch/lib/gcc/12.2.0" -L "$arch/lib" -L "$arch/usr/lib" \
   -rpath-link "$arch/lib:$arch/usr/lib:$arch/lib/gcc/12.2.0" \

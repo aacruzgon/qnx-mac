@@ -1,4 +1,4 @@
-//! The coverage spike's Rust crate (docs/design/coverage.md). The comments that start with
+//! The Rust crate of code coverage's tests (tests/cargo.sh). The comments that start with
 //! "count:" give the count each line must have after `cargo test`, both test binaries' profiles merged; check-counts.pl reads them.
 
 /// Sorts a number into one of three kinds.

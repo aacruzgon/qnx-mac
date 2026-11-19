@@ -20,6 +20,8 @@ set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../../.." && pwd)"
+# The programs, which tests/coverage.sh uses too.
+programs="$root/tests/coverage"
 work="$root/build/coverage"
 llvm="${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin"
 qnx_mac="$root/bin/qnx-mac"
@@ -57,9 +59,9 @@ build() {
   mkdir -p "$dir"
   (
     cd "$dir"
-    "$root/bin/qnx-clang" "$@" -fPIC -c "$here/covlib.c" -o covlib.o
+    "$root/bin/qnx-clang" "$@" -fPIC -c "$programs/covlib.c" -o covlib.o
     "$root/bin/qnx-clang" -shared covlib.o -o libcovlib.so ${link[@]+"${link[@]}"}
-    "$root/bin/qnx-clang" "$@" -I "$here" -c "$here/covspike.c" -o covspike.o
+    "$root/bin/qnx-clang" "$@" -I "$programs" -c "$programs/covspike.c" -o covspike.o
     "$root/bin/qnx-clang" covspike.o -o covspike -L. -lcovlib ${link[@]+"${link[@]}"}
   )
 }
@@ -91,7 +93,7 @@ check_profile() {
   "$llvm/llvm-profdata" merge -o "$out/$name.profdata" "${files[@]}"
   "$llvm/llvm-cov" export -format=lcov "$dir/covspike" -object "$dir/libcovlib.so" \
     -instr-profile="$out/$name.profdata" > "$out/$name.lcov"
-  perl "$here/check-counts.pl" "$out/$name.lcov" "$@" "$here/covspike.c" "$here/covlib.c" || fail "$name: counts"
+  perl "$programs/check-counts.pl" "$out/$name.lcov" "$@" "$programs/covspike.c" "$programs/covlib.c" || fail "$name: counts"
 }
 # The same for gcov's .gcda files, read with the .gcno files from the build.
 check_gcov() {
@@ -105,9 +107,9 @@ check_gcov() {
   rm -rf "$out/$name.gcov"
   mkdir "$out/$name.gcov"
   cp "$work/gcov"/*.gcno "${files[@]}" "$out/$name.gcov/"
-  (cd "$out/$name.gcov" && "$llvm/llvm-cov" gcov -o . "$here/covspike.c" "$here/covlib.c" > summary.txt)
+  (cd "$out/$name.gcov" && "$llvm/llvm-cov" gcov -o . "$programs/covspike.c" "$programs/covlib.c" > summary.txt)
   perl "$here/gcov-lcov.pl" "$out/$name.gcov"/*.gcov > "$out/$name.lcov"
-  perl "$here/check-counts.pl" "$out/$name.lcov" "$@" "$here/covspike.c" "$here/covlib.c" || fail "$name: counts"
+  perl "$programs/check-counts.pl" "$out/$name.lcov" "$@" "$programs/covspike.c" "$programs/covlib.c" || fail "$name: counts"
 }
 # Checks that a case left no file. The runtime makes the directory as the program starts, so it may
 # be there, empty. Usage: check_none <case>
@@ -182,7 +184,7 @@ if [[ "$vm" == true ]]; then
     note "Rust: cargo test with -C instrument-coverage"
     rust_work="$work/rust"
     rm -rf "$rust_work"
-    cp -R "$here/rust" "$rust_work"
+    cp -R "$programs/rust" "$rust_work"
     mkdir -p "$rust_work/.cargo"
     # qnx-mac cargo's settings, with profiler_builtins added to build-std, and coverage for this
     # package only (in RUSTFLAGS it would reach core, which can't be instrumented).
@@ -242,7 +244,7 @@ profile-rustflags = true/' > "$rust_work/.cargo/config.toml"
     for binary in "${binaries[@]:1}"; do objects+=(-object "$binary"); done
     "$llvm/llvm-cov" export -format=lcov "${binaries[0]}" ${objects[@]+"${objects[@]}"} \
       -instr-profile="$work/results/rust.profdata" > "$work/results/rust.lcov"
-    perl "$here/check-counts.pl" "$work/results/rust.lcov" "$here/rust/src/lib.rs" || fail "rust: counts"
+    perl "$programs/check-counts.pl" "$work/results/rust.lcov" "$programs/rust/src/lib.rs" || fail "rust: counts"
   fi
 fi
 
