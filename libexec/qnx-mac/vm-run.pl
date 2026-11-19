@@ -155,6 +155,8 @@ sub own_group {
 # Runs a command with a deadline and standard error collected. Returns its exit status, or undef
 # if it had to be killed. Unless <interruptible> is 0, a signal or the parent's death cuts it short.
 our $stdout_to;    # a file for run_until's command's standard output, instead of /dev/null
+our $while_growing; # with $stdout_to: the time limit moves to this many seconds after the file last grew,
+our $growing_cap;   # but never past this time
 sub run_until {
     my ($limit, $err_ref, $interruptible, @command) = @_;
     pipe(my $r, my $w) or die "qnx-mac: pipe: $!\n";
@@ -170,7 +172,15 @@ sub run_until {
     close $w;
     my $select = IO::Select->new($r);
     my $text = '';
+    my $size = 0;
     while ($select->count) {
+        if ($while_growing && defined $stdout_to) {
+            my $now = -s $stdout_to // 0;
+            if ($now > $size) {
+                ($size, $limit) = ($now, time + $while_growing);
+                $limit = $growing_cap if defined $growing_cap && $limit > $growing_cap;
+            }
+        }
         my $left = $limit - time;
         last if $left <= 0 || ($interruptible && stopping());
         my @ready = $select->can_read($left < 0.1 ? $left : 0.1);
@@ -632,17 +642,24 @@ sub fetch_memcheck {
 
 # After the program, with --coverage: sends the profiles back from QNX (Coverage.pm's collect_script,
 # which removes them there) and reads them. A program killed at the timeout still has the counts of
-# continuous mode. Sets $coverage_in, or leaves it undef when they didn't come.
+# continuous mode. The copy goes on as long as its data keeps coming: it ends when nothing has come
+# for QNX_MAC_COVERAGE_SSH_IDLE seconds (60 by default), or after an hour in all, so that a large
+# profile has the time its size needs. Sets $coverage_in (with the files that came whole when the
+# copy stopped), or leaves it undef when none came; returns why the copy stopped, or undef.
 sub fetch_coverage {
     my $local = "$run_dir/coverage.text";
     my $err = '';
     my $max = Coverage::settings()->{max};
+    my $idle = ($ENV{QNX_MAC_COVERAGE_SSH_IDLE} // '') =~ /\A([1-9][0-9]{0,3})\z/ ? $1 : 60;
+    my $started = time;
     my $code = do {
         local $stdout_to = $local;
-        run_until(time + 120, \$err, 1, ssh_argv(Coverage::collect_script($token, $coverage_dir, $max)));
+        local $while_growing = $idle;
+        local $growing_cap = time + 3600;
+        run_until(time + $idle, \$err, 1, ssh_argv(Coverage::collect_script($token, $coverage_dir, $max)));
     };
     my $receiver = Coverage::Receiver->new($token, $max);
-    if (defined $code && $code == 0 && open(my $f, '<:raw', $local)) {
+    if (open(my $f, '<:raw', $local)) {
         while (my $line = <$f>) {
             chomp $line;
             $receiver->line($line);
@@ -654,7 +671,10 @@ sub fetch_coverage {
         run_until(time + 10, undef, 0, ssh_argv("rm -rf '$coverage_dir'"));
         if (stopping()) { interrupted_failure(); return }
         $err =~ s/\s+\z//;
-        return "couldn't copy the profiles from the VM" . (!defined $code ? ' within 120s' : $err ne '' ? ": $err" : '');
+        $coverage_in = $receiver if @{ $receiver->{files} };
+        my $took = int(time - $started + 0.5);
+        return "couldn't copy the profiles from the VM" . (!defined $code ? ($took >= 3600 ? ' within an hour' : " (nothing came for ${idle}s, after ${took}s)")
+            : $err ne '' ? ": $err" : '');
     }
     $coverage_in = $receiver;
     return undef;

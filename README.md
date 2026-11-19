@@ -1102,8 +1102,13 @@ $ qnx-mac coverage report --format html    # qnx-coverage/html/index.html
   crash.
 - **Running.** `--coverage[=<dir>]` gives the program `LLVM_PROFILE_FILE` in a directory of the run's
   own on QNX (`%m`: one profile per module, the processes of each merged under a file lock), and once
-  the program has ended, however it ended, brings the profiles back (over SSH, or the console in a
-  one-shot run, at most 16 MB gzipped, `QNX_MAC_COVERAGE_CONSOLE_MAX`) and removes them from QNX. They
+  the program has ended, however it ended, brings the profiles back and removes them from QNX: over
+  the console in a one-shot run, at most 16 MB gzipped (`QNX_MAC_COVERAGE_CONSOLE_MAX`), about 90
+  seconds' worth; over SSH in the persistent VM, at most 256 MB gzipped, at about 0.4 MB a second
+  (QNX's `base64`), so the most takes about 11 minutes. The copy goes on as long as data keeps
+  coming (it ends after 60 seconds with nothing new, `QNX_MAC_COVERAGE_SSH_IDLE`, or an hour), files
+  of at most 1 MB first; if it stops, the files that came whole are kept, and the run says the rest
+  were lost. A real profile is mostly zeros, which gzip shrinks to a small part of its size. They
   go into `<dir>` (default `./qnx-coverage`, or `QNX_MAC_COVERAGE`), never overwriting one, with a
   copy of each binary under its build ID (`binaries/<build ID>/<name>`), so that two programs of one
   name from two directories (`ctest`'s) are both kept. The profiles of each program's latest build

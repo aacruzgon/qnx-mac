@@ -345,7 +345,8 @@ sub plan {
 # bytes> <name>", its gzipped bytes in base64, each line starting with ":", and "<t>
 # coverage-file-end"; a file that would take the gzipped total over <max> is announced as "<t>
 # coverage-skipped <bytes> too-large <name>" instead. The end is "<t> coverage-end", or "<t>
-# coverage-none" when there is no directory: the program never started its runtime. Names with characters other than letters,
+# coverage-none" when there is no directory: the program never started its runtime. Files of at most
+# 1 MB go first, so that a large one that can't come back in time doesn't take the others with it. Names with characters other than letters,
 # digits and ._%+- are skipped (only the runtime's and the user's file names are expected). Each
 # file is gzipped twice, once to count its size and once to send it, so that nothing is written on
 # QNX: a temporary file would be one that the program, or a process it left, could have put a link
@@ -358,10 +359,12 @@ n=\$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \\n')
 echo "$token coverage-begin \$n"
 if [ -d '$dir' ]; then
   t=0
+  for pass in small large; do
   for f in '$dir'/*; do
     [ -f "\$f" ] && [ ! -h "\$f" ] || continue
     m=\${f##*/}
     b=\$((\$(wc -c <"\$f")))
+    if [ \$pass = small ]; then [ \$b -le 1048576 ] || continue; else [ \$b -gt 1048576 ] || continue; fi
     case "\$m" in
       *[!A-Za-z0-9._%+-]*) echo "$token.\$n coverage-skipped \$b bad-name -"; continue ;;
     esac
@@ -377,6 +380,7 @@ if [ -d '$dir' ]; then
     else
       echo "$token.\$n coverage-skipped \$b gzip-failed \$m"
     fi
+  done
   done
   rm -rf '$dir'
   echo "$token.\$n coverage-end"
@@ -920,8 +924,18 @@ sub finish_in {
         push @$warnings, "$other file" . ($other == 1 ? '' : 's') . " in the run's profile directory on QNX "
             . ($other == 1 ? "wasn't a profile" : "weren't profiles") . ' and ' . ($other == 1 ? 'was' : 'were') . ' left out' if $other;
         my $why;
+        # The profiles stopped coming (the copy's time ran out, the connection went): the files that
+        # came whole are kept, and the rest are said to be lost.
+        my $partial = $receiver && !$receiver->{forged} && !$receiver->done && @{ $r->{profiles} };
+        if ($partial) {
+            my $n = @{ $r->{profiles} };
+            push @$warnings, "only $n of the run's profiles came back before the copy stopped ("
+                . ($a{why} // "the profiles didn't come back from QNX") . '); the rest were lost';
+        }
         if ($receiver && $receiver->{forged}) {
             $why = 'the profiles were left out: a process the program left running printed coverage markers of its own';
+        } elsif ($partial) {
+            # The files that came are kept, and the warning above says the rest were lost.
         } elsif (!$receiver || !$receiver->done) {
             $why = $a{why} // "the profiles didn't come back from QNX";
         } elsif (!@{ $r->{profiles} }) {
@@ -937,7 +951,7 @@ sub finish_in {
         $r->{error} //= $why;
         # A timeout in continuous mode keeps the counts up to the kill, as a crash does.
         my $cut_short = defined $a{failure} && $a{failure} ne 'timeout';
-        $r->{complete} = (@{ $r->{profiles} } && !$lost && !$too_large && !$damaged && !@other_llvm && !$cut_short
+        $r->{complete} = (@{ $r->{profiles} } && !$lost && !$too_large && !$damaged && !@other_llvm && !$cut_short && !$partial
             && !($receiver && $receiver->{forged})) ? 1 : 0;
         if ($lost && @{ $r->{profiles} }) {
             # A profile came back in plain mode after a crash: a child's, or one the program wrote itself.

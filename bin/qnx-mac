@@ -453,7 +453,9 @@ $QNX_MAC_HOME/cores), QNX_MAC_CORE_KEEP (cores kept, default 20),
 QNX_MAC_CORE_MAX_MB (their megabytes in all, default 1024), QNX_MAC_CORE_CONSOLE_MAX (the largest
 core a one-shot run carries back, in gzipped megabytes, default 16), QNX_MAC_COVERAGE (run's
 coverage directory; set, it turns --coverage on), QNX_MAC_COVERAGE_CONSOLE_MAX (the most profiles,
-in gzipped megabytes, a one-shot run carries back, default 16), QNX_MAC_COVERAGE_SOURCES (an
+in gzipped megabytes, a one-shot run carries back, default 16), QNX_MAC_COVERAGE_SSH_IDLE (the
+seconds with nothing new that end the copy of a run's profiles from the persistent VM, default 60),
+QNX_MAC_COVERAGE_SOURCES (an
 llvm-project checkout to build the profile runtime from, instead of fetching one),
 QNX_MAC_COVERAGE_RUNTIME (a profile runtime archive to use instead of building one).
 EOF
@@ -1471,8 +1473,10 @@ EOS
 
 # The most of a run's coverage profiles, gzipped, that come back: over the console in a one-shot run
 # (QNX_MAC_COVERAGE_CONSOLE_MAX megabytes, 16 by default, about 90 seconds at the console's 190
-# KB/s), over SSH in the persistent VM (256 MB). A profile is 72 bytes per function and 8 per
-# counter, mostly zeros that gzip shrinks: far less for most programs.
+# KB/s), over SSH in the persistent VM (256 MB, about 11 minutes: QNX's base64 sends about 0.4 MB of
+# gzipped data a second; the copy lasts as long as data keeps coming, vm-run.pl's fetch_coverage). A
+# profile is 72 bytes per function and 8 per counter, mostly zeros that gzip shrinks: far less for
+# most programs.
 COVERAGE_SSH_MAX=268435456
 coverage_console_max() {
   local mb="${QNX_MAC_COVERAGE_CONSOLE_MAX:-16}"

@@ -252,6 +252,11 @@ if [[ "${FAKE_COVERAGE_COPY:-}" == fail && "$remote" == *"coverage-file-end"* ]]
   echo "Connection to 127.0.0.1 closed by remote host." >&2
   exit 255
 fi
+# FAKE_COVERAGE_PACE=<stall>,<pause>: the copy of the profiles stops for <stall> seconds after its
+# first file, and for <pause> seconds after every 5,000 lines (the test's pace.pl).
+if [[ -n "${FAKE_COVERAGE_PACE:-}" && "$remote" == *"coverage-file-end"* ]]; then
+  remote="($remote) | perl '$FAKE_DIR/pace.pl'"
+fi
 # The remote command runs in a session of its own, as under sshd. Like ssh, the fake can be killed
 # without that stopping the remote command, and when the VM (QEMU) stops, the session goes with it
 # and the connection closes.
@@ -315,7 +320,8 @@ case "${FAKE_PROG:-exit:0}" in
   # (crash makes the directory, as the runtime does at start); junk also writes a file that isn't a
   # profile, badname one whose name has a space, link a link; big also writes 3 MB that gzip can't
   # shrink; continuous-error says what the runtime says about %c in a binary not built for it; hang
-  # writes one and waits to be killed; otherllvm writes one in raw profile format version 10, as a
+  # writes one and waits to be killed; bigsmall one and 3 MB that gzip can't shrink; otherllvm
+  # writes one in raw profile format version 10, as a
   # runtime of another LLVM would, badheader one whose header's version is nonsense, and cut one cut
   # short after its header, as a program killed as it wrote it would leave; zlink one, and links
   # to $FAKE_DIR/victim where a temporary file of the collection might go.
@@ -326,7 +332,7 @@ case "${FAKE_PROG:-exit:0}" in
     dir="${target%/*}" name="${target##*/}"
     name="${name//%c/}" name="${name//%m/4711_0}" name="${name//%p/$$}"
     case "$mode" in
-      ok | two | junk | badname | link | big | hang | zlink) mkdir -p "$dir"; cp "$FAKE_COVERAGE_PROFILE" "$dir/$name" ;;
+      ok | two | junk | badname | link | big | hang | zlink | bigsmall) mkdir -p "$dir"; cp "$FAKE_COVERAGE_PROFILE" "$dir/$name" ;;
       crash) mkdir -p "$dir"; exit 139 ;;
       continuous-error) echo "LLVM Profile Error: Neither __llvm_profile_counter_bias nor __llvm_profile_bitmap_bias is defined" >&2 ;;
       cut) mkdir -p "$dir"; head -c 200 "$FAKE_COVERAGE_PROFILE" > "$dir/$name" ;;
@@ -340,7 +346,7 @@ case "${FAKE_PROG:-exit:0}" in
       badname) cp "$FAKE_COVERAGE_PROFILE" "$dir/bad name.profraw" ;;
       link) ln -s "$FAKE_COVERAGE_PROFILE" "$dir/linked.profraw" ;;
       zlink) for z in "$dir/.qnx-mac-z" "$dir.z" "$dir/.z" "$dir.gz"; do ln -s "$FAKE_DIR/victim" "$z"; done ;;
-      big) head -c 3000000 /dev/urandom > "$dir/big.profraw" ;;
+      big | bigsmall) head -c 3000000 /dev/urandom > "$dir/0big.profraw" ;;
       hang) echo "$$" > "$FAKE_DIR/fake-prog-pid"; sleep 120 ;;
     esac ;;
   args) for a in "$@"; do printf '[%s]\n' "$a"; done ;;
@@ -2083,6 +2089,19 @@ coverage_persistent_checks() {
   sleep 0.5
   check "persistent --coverage, Ctrl-C: 130, one result, no profile" "130 valid 0" "$status $(valid_json "$tmp/out") $(cov 'scalar @{ $c->{profiles} // [] }')"
   check "persistent --coverage, Ctrl-C: nothing left on QNX, the profiles included" "" "$(memcheck_left)"
+  # The copy's time: it goes on while its data keeps coming, so that a large profile has the time it
+  # needs (QNX_MAC_COVERAGE_SSH_IDLE: the seconds with nothing new that end it), and when it stops, the
+  # files that came whole (those of at most 1 MB come first) are kept.
+  printf '%s\n' '$| = 1;' 'my ($stall, $pause) = split /,/, $ENV{FAKE_COVERAGE_PACE};' 'my ($n, $stalled) = (0, 0);' \
+    'while (my $line = <STDIN>) {' '  print $line;' '  select(undef, undef, undef, $pause) if $pause > 0 && ++$n % 5000 == 0;' \
+    '  if ($stall > 0 && !$stalled && $line =~ /coverage-file-end/) { $stalled = 1; sleep $stall }' '}' > "$tmp/pace.pl"
+  QNX_MAC_COVERAGE_SSH_IDLE=1 FAKE_COVERAGE_PACE=0,0.4 FAKE_PROG=coverage:bigsmall run --json --coverage="$tmp/pcov-slow" "$tmp/cov/prog"
+  check "persistent --coverage, a copy longer than the idle time, its data coming: every file" "0 1 yes" \
+    "$status $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{warning} =~ /\A1 file in the run.s profile directory on QNX wasn.t a profile/ ? "yes" : $c->{warning}')"
+  QNX_MAC_COVERAGE_SSH_IDLE=2 FAKE_COVERAGE_PACE=8,0 FAKE_PROG=coverage:bigsmall run --json --coverage="$tmp/pcov-stall" "$tmp/cov/prog"
+  check "persistent --coverage, a copy that stops coming: the small profile kept, said, not complete" "0 1 false yes yes" \
+    "$status $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{complete}') $(cov '$c->{warning} =~ /only 1 of the run.s profiles came back before the copy stopped \(couldn.t copy the profiles from the VM \(nothing came for 2s, after \d+s\)\); the rest were lost/ ? "yes" : $c->{warning}') $(cmp -s "$(cov '$c->{profiles}[0]')" "$FAKE_COVERAGE_PROFILE" && echo yes)"
+  check "persistent --coverage, a copy that stops coming: nothing left on QNX" "" "$(memcheck_left)"
   # The copy fails: said, not fatal, and the profiles are removed from QNX all the same.
   FAKE_COVERAGE_COPY=fail FAKE_PROG=coverage:ok run --json --coverage="$tmp/pcov-fail" "$tmp/cov/prog"
   check "persistent --coverage, the copy fails: said, the program's status" "0 yes" \
