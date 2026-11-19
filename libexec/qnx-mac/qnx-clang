@@ -177,7 +177,7 @@ takes_value() {
       -I | -D | -U | -A | -B | -include | -imacros | -isystem | -iquote | -idirafter | -iprefix | \
       -iwithprefix | -iwithprefixbefore | -isysroot | --sysroot | -imultilib | -include-pch | \
       -ivfsoverlay | -MF | -MT | -MQ | -MJ | -Xclang | -Xpreprocessor | -Xassembler | -mllvm | \
-      --param)
+      --param | -dumpdir)
       return 0 ;;
   esac
   return 1

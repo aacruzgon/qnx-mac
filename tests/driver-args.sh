@@ -138,6 +138,12 @@ rpath_link() {
 }
 check "-rpath <dir> goes to the linker, and the next argument stays" rpath_link
 
+# -dumpdir <prefix>, which build tools pass for the compiler's auxiliary files, takes a value: in a
+# link, the prefix is no input file, and -dumpdir doesn't take the next argument (here -c, which made
+# Clang link for the bare-metal target with macOS's ld).
+check "-dumpdir <dir> in a link" links dumpdir a.c b.c -dumpdir ./
+check "-dumpdir before an argument that looks like an option" links dumpdir-dash a.c b.c -dumpdir -c
+
 # Compiling without linking doesn't need lld.
 check "-c works without lld" env QNX_MAC_LLD=/nonexistent "$bin/qnx-clang" -c b.c -o no-lld.o
 
