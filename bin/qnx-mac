@@ -3066,10 +3066,11 @@ debug_start_pdebug() {
   return 1
 }
 
-# The docker --mount options that show a Mac path in the container at the same path, read-only.
-# Usage: debug_mount <path>
+# The docker --mount options that show a Mac path in the container at the same path, or at <path in
+# the container>, read-only.
+# Usage: debug_mount <path> [<path in the container>]
 debug_mount() {
-  DEBUG_MOUNTS+=(--mount "$(bind_mount "$1" "$1" readonly)")
+  DEBUG_MOUNTS+=(--mount "$(bind_mount "$1" "${2:-$1}" readonly)")
 }
 
 # Copies a file: a clone, which costs no space, when both are on the same APFS volume; otherwise a
@@ -3132,7 +3133,12 @@ debug_prepare_mounts() {
   [[ "$sysroot_real" == "$sysroot" ]] || debug_mount "$sysroot_real"
   local found_source=false
   while IFS= read -r line; do
-    if [[ -d "$line" ]]; then
+    if [[ "$line" == *$'\t'* ]]; then
+      # A directory outside the project that sources reach through a link (vendor -> ../vendorlib): its
+      # real path, mounted at the path the link gives it, which docker places where the link leads.
+      debug_mount "${line%%$'\t'*}" "${line#*$'\t'}"
+      found_source=true
+    elif [[ -d "$line" ]]; then
       debug_mount "$line"
       found_source=true
     elif [[ -n "$line" ]]; then

@@ -2,7 +2,8 @@
 # Decides what to mount read-only in the GDB container so that a program's sources are found at the
 # same absolute paths as on the Mac. Reads source file paths, one per line, on standard input (what
 # llvm-dwarfdump --show-sources prints) and prints the absolute paths to mount, one per line: a
-# directory is mounted as it is, a file as a copy (bin/qnx-mac's debug_mount_copy).
+# directory is mounted as it is, a file as a copy (bin/qnx-mac's debug_mount_copy), and a directory
+# reached through a link as its real path, a tab, and the path to mount it at.
 #
 # The paths come from the program's debug information, which whoever built the program controls, so
 # they decide nothing on their own:
@@ -17,6 +18,9 @@
 #   - any other source is mounted as that one file, and so is a source inside a root whose real path
 #     leads out of it (through a symbolic link to a directory elsewhere): the container sees the link,
 #     not what it leads to, and the copy goes where the link leads in the container;
+#   - but two or more sources through the same link to a directory (vendor -> ../vendorlib) have the
+#     deepest directory that holds them mounted instead, from its real path, at the path the link
+#     gives it, when that real path may be a root (the rules above); otherwise they stay files;
 #   - a path with . or .. in it counts as the path it resolves to in its text, and only when that is
 #     the same file on the Mac (a symbolic link on the way can lead elsewhere);
 #   - no source is chosen that is inside the home directory's own dot-directories (~/.ssh, ~/.config)
@@ -189,7 +193,23 @@ sub common {
     return '/' . join('/', @common);
 }
 
-my (%in_root, %files);
+# The symbolic link to a directory through which a source in a root leads out of it (vendor ->
+# ../vendorlib), as the path names it: the first directory below the root whose real path is outside
+# the root's. Only if the rest of the path names the same files below the link's real path (no other
+# link on the way). Otherwise '': a link to the file itself, say.
+sub link_out {
+    my ($path, $root) = @_;
+    my $dir = dirname($path);
+    my $link = $root;
+    for my $part (grep { $_ ne '' } split m{/}, substr($dir, length $root)) {
+        $link = $link eq '/' ? "/$part" : "$link/$part";
+        next if under(real($link), $root_real{$root});
+        return real($path) eq real($link) . substr($path, length $link) ? $link : '';
+    }
+    return '';
+}
+
+my (%in_root, %files, %linked);
 while (my $path = <STDIN>) {
     chomp $path;
     $path =~ s{//+}{/}g;
@@ -205,7 +225,31 @@ while (my $path = <STDIN>) {
         $in_root{$path} = 1;
     } elsif (may_mount($path)) {
         $files{$path} = 1;
+        # Through a link to a directory outside the project: kept with the others through that link.
+        my ($root) = sort { length($b) <=> length($a) } @holders;
+        my $link = defined $root ? link_out($path, $root) : '';
+        push @{ $linked{$link} }, $path if $link ne '';
     }
+}
+
+# For the sources through one link to a directory out of the project, two or more of them: the
+# deepest directory that holds them, by its real path, mounted from there at the path the link gives
+# it (docker places it where the link leads in the container), once that real path passes the rules
+# for a root: never the home directory or above, a private directory, a system directory, a whole
+# disk, /Users/Shared, $TMPDIR. Then a vendor directory with many sources needs no copy for each.
+# One source alone through a link stays a copy, and so do the sources of a directory the rules refuse.
+my %linked_dirs;
+for my $link (sort keys %linked) {
+    my @paths = @{ $linked{$link} };
+    next if @paths < 2;
+    my $real_top = common(map { dirname(real($_)) } @paths);
+    next unless under($real_top, real($link));
+    my $named = $link . substr($real_top, length real($link));
+    next if "$real_top$named" =~ /\t/;
+    next unless may_mount($named) && may_mount($real_top) && !private("$named/x") && !private("$real_top/x");
+    next if grep { under($_, $real_top) || under($real_top, $_) } @skip;
+    $linked_dirs{$named} = $real_top;
+    delete @files{@paths};
 }
 
 # For each root with sources in it, the deepest directory that holds them and the program's
@@ -245,4 +289,6 @@ if (@single > $max_files) {
     print STDERR "qnx-mac: warning: the program has more than $max_files source files outside its directory and the current directory; only the first $max_files are mounted. Run qnx-mac debug from the project's directory to mount its sources whole.\n";
     $#single = $max_files - 1;
 }
-print "$_\n" for (sort @kept), @single;
+print "$_\n" for sort @kept;
+print "$linked_dirs{$_}\t$_\n" for sort keys %linked_dirs;
+print "$_\n" for @single;

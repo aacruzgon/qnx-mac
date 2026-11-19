@@ -418,7 +418,10 @@ chooses, so qnx-mac doesn't trust them to say what to mount:
   The parent is left out when the program's directory holds `.git`, the top of a checkout, which a
   rebuild doesn't remove;
 - any other source file is mounted alone, as that one file, up to 256 of them, and so is a source in
-  the project reached through a symbolic link to a folder outside it (`vendor -> ../vendorlib`);
+  the project reached through a symbolic link to a folder outside it; two or more sources through the
+  same link (`vendor -> ../vendorlib`) have instead the deepest folder that holds them mounted, from
+  where the link leads, when that folder passes the rules for a root, so that a vendored library with
+  hundreds of sources loses none;
 - a source named with `..` in its path (a header included as `../common/util.h`, or `../src/main.c` in
   an out-of-tree build) counts as the path it leads to, if that is the same file on the Mac: a
   symbolic link on the way can lead elsewhere, and then the source isn't mounted;

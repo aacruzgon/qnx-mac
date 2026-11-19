@@ -101,6 +101,10 @@ ln -s "$crafted_home/.ssh" "$tmp/linked/keys"
 printf 'int vend(void);\n#line 1 "%s"\nint k(void) { return 1; }\n#line 5 "%s"\nint main(void) { return vend() + k(); }\n' \
   "$tmp/linked/keys/known_hosts" "$tmp/linked/src/main.c" > "$tmp/linked/src/main.c"
 (cd "$tmp/linked" && "$root/bin/qnx-clang" -g src/main.c vendor/v.c -o prog) || exit 1
+# And one with two sources through that link: the vendor directory is mounted, not two copies.
+printf 'int wend(void) { return 8; }\n' > "$tmp/vendorlib/w.c"
+printf 'int vend(void);\nint wend(void);\nint main(void) { return vend() + wend(); }\n' > "$tmp/linked/src/two.c"
+(cd "$tmp/linked" && "$root/bin/qnx-clang" -g src/two.c vendor/v.c vendor/w.c -o two) || exit 1
 # A program that names Rust's pretty-printers in .debug_gdb_scripts, as rustc's programs do.
 printf '__asm__(".pushsection .debug_gdb_scripts, \\"MS\\",@progbits,1\\n.byte 1\\n.asciz \\"gdb_load_rust_pretty_printers.py\\"\\n.popsection");\nint main(void) { return 0; }\n' \
   > "$tmp/project/src/rusty.c"
@@ -1097,6 +1101,43 @@ check "a source through a link to ~/.ssh: nothing" "$tmp/vl/src" \
 ln -s src "$tmp/vl/same"
 check "a source through a link inside the project: seen in the mount, nothing more" "$tmp/vl" \
   "$(printf '%s\n' "$tmp/vl/src/main.c" "$tmp/vl/same/main.c" | perl "$sources" "$fh" "$fh/work/app" "$tmp/vl")"
+# Two or more sources through one link to a directory: the deepest directory that holds them, by its
+# real path, mounted at the path the link gives it (a tab between the two), so that a vendor directory
+# with more sources than single files may have loses none (the audit's: 300 sources, the last 44 lost).
+tab=$'\t'
+mkdir -p "$tmp/many/sub" "$tmp/fl/src"
+touch "$tmp/fl/src/main.c"
+ln -s ../many "$tmp/fl/manyl"
+manyl=("$tmp/fl/src/main.c")
+for i in $(seq 1 300); do
+  touch "$tmp/many/sub/f$i.c"
+  manyl+=("$tmp/fl/manyl/sub/f$i.c")
+done
+check "300 sources through a link: the directory that holds them, from its real path, at the link's" \
+  "$(printf '%s\n' "$tmp/fl" "$tmp/many/sub$tab$tmp/fl/manyl/sub")" \
+  "$(printf '%s\n' "${manyl[@]}" | perl "$sources" "$fh" "$tmp/fl" "$tmp/fl" 2>"$tmp/err")"
+check "300 sources through a link: no warning" "" "$(cat "$tmp/err")"
+touch "$tmp/vendorlib/w.c"
+check "two sources through a link, the project not mounted whole: the directory" \
+  "$(printf '%s\n' "$tmp/vl/src" "$tmp/vendorlib$tab$tmp/vl/vendor")" \
+  "$(printf '%s\n' "$tmp/vl/src/main.c" "$tmp/vl/vendor/v.c" "$tmp/vl/vendor/w.c" | perl "$sources" "$fh" "$fh/work/app" "$tmp/vl")"
+# The deepest directory is checked as a root is: a link to the home directory, or one whose sources
+# are spread over $TMPDIR, has its sources mounted one at a time; a link to ~/.ssh, none.
+ln -s "$fh" "$tmp/vl/h"
+check "sources through a link to the home directory: files, not the home directory" \
+  "$(printf '%s\n' "$tmp/vl/h/Documents/d.c" "$tmp/vl/h/top.c")" \
+  "$(printf '%s\n' "$tmp/vl/h/top.c" "$tmp/vl/h/Documents/d.c" | perl "$sources" "$fh" "$fh/work/app" "$tmp/vl")"
+check "sources through a link to the home directory, deeper: their directory" "$tmp/vl$(printf '\n%s' "$fh/other/lib$tab$tmp/vl/h/other/lib")" \
+  "$(printf '%s\n' "$tmp/vl/src/main.c" "$tmp/vl/h/other/lib/x.c" "$tmp/vl/h/other/lib/y.c" | perl "$sources" "$fh" "$tmp/vl" "$tmp/vl")"
+ln -s "$tmpdir" "$tmp/vl/td"
+touch "$tmp/many/m.c"
+check "sources through a link, spread over \$TMPDIR: files, not \$TMPDIR" \
+  "$(printf '%s\n' "$tmp/vl/td/$(basename "$tmp")/fl/src/main.c" "$tmp/vl/td/$(basename "$tmp")/many/m.c")" \
+  "$(printf '%s\n' "$tmp/vl/td/$(basename "$tmp")/many/m.c" "$tmp/vl/td/$(basename "$tmp")/fl/src/main.c" |
+    perl "$sources" "$fh" "$fh/work/app" "$tmp/vl")"
+touch "$fh/.ssh/config"
+check "sources through a link to ~/.ssh: none, nor the directory" "$tmp/vl/src" \
+  "$(printf '%s\n' "$tmp/vl/src/main.c" "$tmp/vl/link-ssh/known_hosts" "$tmp/vl/link-ssh/config" | perl "$sources" "$fh" "$fh/work/app" "$tmp/vl")"
 check "a missing source is skipped" "" "$(plan "$fh/missing.c" "/builds/workspace/x.c")"
 check "the target files aren't mounted again" "" "$(plan "$tmp/sysroot/usr/include/c.h")"
 check "system directories are left alone" "" "$(plan /usr/include/stdio.h /bin/ls)"
@@ -1840,6 +1881,13 @@ check "copies: a source through a link out of the project: its copy, at the path
   "$(stat -f %Lp "$tmp/vendorlib/v.c") $(sum "$tmp/vendorlib/v.c") $tmp/linked/vendor/v.c" "$(mounted_line "$tmp/linked/vendor/v.c")"
 lacks "copies: a source through a link to ~/.ssh: not mounted" "$tmp/linked/keys" "$tmp/docker-run"
 lacks "copies: a source through a link to ~/.ssh: not copied" "$(sum "$crafted_home/.ssh/known_hosts")" "$tmp/mounted"
+# Two sources through the link: the directory they are in, from its real path, at the link's path.
+cd "$tmp/linked" && HOME="$crafted_home" FAKE_GDB=exit:0 debug "$tmp/linked/two"
+cd "$root" || exit 1
+check "two sources through a link out of the project: a session" 0 "$status"
+contains "two sources through a link out of the project: their directory, at the link's path" \
+  "type=bind,\"src=$tmp/vendorlib\",\"dst=$tmp/linked/vendor\",readonly" "$tmp/docker-run"
+check "two sources through a link out of the project: no copy of them" "" "$(mount_source "$tmp/linked/vendor/w.c")"
 # A source file that can't be read: a warning, and GDB goes without it, as it did when the file
 # itself was mounted (the audit's). The program, a --file file and a core can't be skipped: 126.
 chmod 000 "$shared"
