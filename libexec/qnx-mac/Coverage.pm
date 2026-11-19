@@ -338,11 +338,14 @@ sub plan {
 # ------------------------------------------------------------------------------------------- on QNX
 
 # The QNX shell text that sends the profiles in <qnx dir> once the program has ended, and removes
-# the directory: for each regular file, "<token> coverage-file <bytes> <gzipped bytes> <name>",
-# its gzipped bytes in base64, each line starting with ":", and "<token> coverage-file-end"; a file
-# that would take the gzipped total over <max> is announced as "<token> coverage-skipped <bytes>
-# too-large <name>" instead. The end is "<token> coverage-end", or "<token> coverage-none" when there
-# is no directory: the program never started its runtime. Names with characters other than letters,
+# the directory. It first makes a nonce, which no process the program left behind (one that called
+# setsid() survives the kill of the program's group, and can read the run's script) can know, since
+# it is only in this shell, and says "<token> coverage-begin <nonce>"; each marker after it starts
+# with "<token>.<nonce>" (<t> below): for each regular file, "<t> coverage-file <bytes> <gzipped
+# bytes> <name>", its gzipped bytes in base64, each line starting with ":", and "<t>
+# coverage-file-end"; a file that would take the gzipped total over <max> is announced as "<t>
+# coverage-skipped <bytes> too-large <name>" instead. The end is "<t> coverage-end", or "<t>
+# coverage-none" when there is no directory: the program never started its runtime. Names with characters other than letters,
 # digits and ._%+- are skipped (only the runtime's and the user's file names are expected). Each
 # file is gzipped twice, once to count its size and once to send it, so that nothing is written on
 # QNX: a temporary file would be one that the program, or a process it left, could have put a link
@@ -350,32 +353,35 @@ sub plan {
 sub collect_script {
     my ($token, $dir, $max) = @_;
     return <<EOS;
+n=\$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \\n')
+[ -n "\$n" ] || n=\$(date +%s)\$\$\$RANDOM
+echo "$token coverage-begin \$n"
 if [ -d '$dir' ]; then
   t=0
   for f in '$dir'/*; do
     [ -f "\$f" ] && [ ! -h "\$f" ] || continue
-    n=\${f##*/}
+    m=\${f##*/}
     b=\$((\$(wc -c <"\$f")))
-    case "\$n" in
-      *[!A-Za-z0-9._%+-]*) echo "$token coverage-skipped \$b bad-name -"; continue ;;
+    case "\$m" in
+      *[!A-Za-z0-9._%+-]*) echo "$token.\$n coverage-skipped \$b bad-name -"; continue ;;
     esac
     if z=\$(gzip -1 -c "\$f" | wc -c) && z=\$((z)) && [ \$z -gt 0 ]; then
       if [ \$((t + z)) -gt $max ]; then
-        echo "$token coverage-skipped \$b too-large \$n"
+        echo "$token.\$n coverage-skipped \$b too-large \$m"
       else
         t=\$((t + z))
-        echo "$token coverage-file \$b \$z \$n"
+        echo "$token.\$n coverage-file \$b \$z \$m"
         gzip -1 -c "\$f" | base64 | sed 's/^/:/'
-        echo "$token coverage-file-end"
+        echo "$token.\$n coverage-file-end"
       fi
     else
-      echo "$token coverage-skipped \$b gzip-failed \$n"
+      echo "$token.\$n coverage-skipped \$b gzip-failed \$m"
     fi
   done
   rm -rf '$dir'
-  echo "$token coverage-end"
+  echo "$token.\$n coverage-end"
 else
-  echo "$token coverage-none"
+  echo "$token.\$n coverage-none"
 fi
 EOS
 }
@@ -383,15 +389,17 @@ EOS
 # ------------------------------------------------------------------------------------------ receiving
 
 # Reads collect_script's lines: give it each line after the program's end (line() says whether it
-# was one of them). A program can print the markers too (it can read the run's script), so what
-# arrives is checked: gzip data of the size announced, a raw profile of the size announced, in the
+# was one of them). A program can print the markers too (it can read the run's script): only those
+# with the nonce of the first coverage-begin count, and a second coverage-begin with another nonce
+# (one a process the program left behind printed, before or after the real one) makes the whole
+# collection untrusted (forged), since which is real can't be told. What arrives is checked: gzip data of the size announced, a raw profile of the size announced, in the
 # raw format Homebrew's LLVM reads, at most the cap in all.
 package Coverage::Receiver;
 
 sub new {
     my ($class, $token, $max) = @_;
     return bless { token => $token, max => $max // Coverage::settings()->{max}, llvm => Coverage::settings()->{llvm}, files => [], skipped => [],
-        current => undef, done => 0, none => 0, gzipped => 0, damaged => 0 }, $class;
+        current => undef, done => 0, none => 0, gzipped => 0, damaged => 0, nonce => undef, forged => 0 }, $class;
 }
 
 sub receiving { return defined $_[0]{current} }
@@ -399,8 +407,18 @@ sub done { return $_[0]{done} }
 
 sub line {
     my ($self, $line) = @_;
-    my $token = $self->{token};
     $line =~ s/\r+\z//;
+    if ((my $at = index($line, "$self->{token} coverage-begin ")) >= 0) {
+        my ($nonce) = substr($line, $at + length("$self->{token} coverage-begin ")) =~ /\A([A-Za-z0-9]{8,64})\z/;
+        if (!defined $self->{nonce}) {
+            $self->{nonce} = $nonce // '';
+        } elsif (($nonce // '') ne $self->{nonce}) {
+            $self->{forged} = 1;
+        }
+        return 1;
+    }
+    return 0 unless defined $self->{nonce} && $self->{nonce} ne '';
+    my $token = "$self->{token}.$self->{nonce}";
     if (my $c = $self->{current}) {
         if ($line =~ m{\A:([A-Za-z0-9+/=]*)\z}) {
             $c->{base64} .= $1 unless $c->{discard};
@@ -873,6 +891,12 @@ sub finish_in {
         }
         if (open(my $m, '>', "$dir/$marker")) { print $m "llvm=$version\n"; close $m }
 
+        # Markers from a process the program left behind: none of what came can be trusted.
+        if ($receiver && $receiver->{forged}) {
+            $receiver->{files} = [];
+            push @$warnings, 'a process that the program left running (one that called setsid()) printed coverage markers too, so what came back '
+                . 'can\'t be told from what it made up, and was left out';
+        }
         my $base = sprintf('%s-%d-%d', $s->{program}, time, $$);
         my $n = 0;
         for my $file (@{ $receiver ? $receiver->{files} : [] }) {
@@ -896,7 +920,9 @@ sub finish_in {
         push @$warnings, "$other file" . ($other == 1 ? '' : 's') . " in the run's profile directory on QNX "
             . ($other == 1 ? "wasn't a profile" : "weren't profiles") . ' and ' . ($other == 1 ? 'was' : 'were') . ' left out' if $other;
         my $why;
-        if (!$receiver || !$receiver->done) {
+        if ($receiver && $receiver->{forged}) {
+            $why = 'the profiles were left out: a process the program left running printed coverage markers of its own';
+        } elsif (!$receiver || !$receiver->done) {
             $why = $a{why} // "the profiles didn't come back from QNX";
         } elsif (!@{ $r->{profiles} }) {
             $why = $not_continuous
@@ -911,7 +937,8 @@ sub finish_in {
         $r->{error} //= $why;
         # A timeout in continuous mode keeps the counts up to the kill, as a crash does.
         my $cut_short = defined $a{failure} && $a{failure} ne 'timeout';
-        $r->{complete} = (@{ $r->{profiles} } && !$lost && !$too_large && !$damaged && !@other_llvm && !$cut_short) ? 1 : 0;
+        $r->{complete} = (@{ $r->{profiles} } && !$lost && !$too_large && !$damaged && !@other_llvm && !$cut_short
+            && !($receiver && $receiver->{forged})) ? 1 : 0;
         if ($lost && @{ $r->{profiles} }) {
             # A profile came back in plain mode after a crash: a child's, or one the program wrote itself.
             push @$warnings, (defined $signal ? "the program was killed by $signal" : 'the program was killed at the timeout')

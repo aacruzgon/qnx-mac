@@ -360,6 +360,42 @@ check "clean: a directory qnx-mac didn't write is left alone: 1" "1 yes" "$? $([
 report after-clean
 check "report: after clean, no profiles: 1" 1 "$(cat "$work/after-clean.status")"
 
+# ------------------------------------------------------------------------------------------ receiving
+# What reads collect_script's lines on the Mac (Coverage::Receiver), given lines as a process the
+# program left behind might print them: markers without the nonce of the script's coverage-begin
+# aren't coverage, and a second coverage-begin makes the whole collection untrusted.
+# Usage: receive <profile> <lines before the script's...> -- <lines after its begin...>; prints
+# "<files received> <done> <forged>". In the lines, F is the profile's file record (header, base64,
+# end) with the prefix given before it: "F:<prefix>".
+receive() {
+  QNX_MAC_LLVM="$llvm" perl -I"$root/libexec/qnx-mac" -MCoverage -MIO::Compress::Gzip=gzip -MMIME::Base64 -e '
+    my $profile = shift;
+    open(my $f, "<:raw", $profile) or die; my $data = do { local $/; <$f> }; close $f;
+    gzip(\$data => \my $z) or die;
+    my $r = Coverage::Receiver->new("qnx-mac-tok", 1 << 20);
+    for my $line (@ARGV) {
+      next if $line eq "--";
+      if ($line =~ /\AF:(.*)\z/) {
+        $r->line("$1 coverage-file " . length($data) . " " . length($z) . " p.profraw");
+        $r->line(":$_") for grep { $_ ne "" } split /\n/, encode_base64($z);
+        $r->line("$1 coverage-file-end");
+      } else { $r->line($line) }
+    }
+    print scalar(@{ $r->{files} }), " ", ($r->done ? 1 : 0), " ", $r->{forged}, "\n"' "$@"
+}
+rec_profile="$(find "$rep/mac" -name '*.profraw' | sort | head -1)"
+check "receiving: the script's file, with its nonce" "1 1 0" \
+  "$(receive "$rec_profile" 'qnx-mac-tok coverage-begin 00112233aabbccdd' 'F:qnx-mac-tok.00112233aabbccdd' 'qnx-mac-tok.00112233aabbccdd coverage-end')"
+check "receiving: markers without the nonce aren't coverage" "1 1 0" \
+  "$(receive "$rec_profile" 'qnx-mac-tok coverage-end' 'F:qnx-mac-tok' 'qnx-mac-tok coverage-begin 00112233aabbccdd' 'qnx-mac-tok coverage-end' \
+    'F:qnx-mac-tok.00112233aabbccdd' 'qnx-mac-tok coverage-none' 'qnx-mac-tok.00112233aabbccdd coverage-end')"
+check "receiving: a second coverage-begin, after the script's: forged" "1" \
+  "$(receive "$rec_profile" 'qnx-mac-tok coverage-begin 00112233aabbccdd' 'F:qnx-mac-tok.00112233aabbccdd' 'qnx-mac-tok coverage-begin ffeeddccbbaa9988' \
+    'qnx-mac-tok.00112233aabbccdd coverage-end' | cut -d' ' -f3)"
+check "receiving: a coverage-begin before the script's: forged" "1" \
+  "$(receive "$rec_profile" 'qnx-mac-tok coverage-begin ffeeddccbbaa9988' 'qnx-mac-tok coverage-begin 00112233aabbccdd' 'F:qnx-mac-tok.00112233aabbccdd' \
+    'qnx-mac-tok.00112233aabbccdd coverage-end' | cut -d' ' -f3)"
+
 # ------------------------------------------------------------------------------------------ planning
 # What run --coverage reads from a binary before the run (Coverage.pm's module_info), on one the size
 # of a Rust test binary: 6,000 functions with debug information, read in seconds, not minutes, and
