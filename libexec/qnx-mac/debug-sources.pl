@@ -33,13 +33,23 @@
 #   - nor the container's own system directories;
 #   - directories inside the Mac's copy of the target files are skipped: they are mounted already.
 #
-# Usage: debug-sources.pl <home directory> <program's directory> <current directory> [<directory to skip>...]
+# Usage: debug-sources.pl <home directory, or '' for the user database's> <program's directory> <current directory> [<directory to skip>...]
 use strict;
 use warnings;
 use Cwd ();
 use File::Basename ();
 
 my ($home, $program_dir, $cwd, @skip) = @ARGV;
+# Without a home directory (HOME empty or unset, as under launchd or in CI), every rule that keeps the
+# home directory out would keep nothing out: the user database's, then, and without one, nothing is
+# mounted.
+if ($home !~ m{\A/}) {
+    $home = (getpwuid $<)[7] // '';
+    if ($home !~ m{\A/}) {
+        print STDERR "qnx-mac: warning: HOME is empty and the user database gives no home directory, so no source file is mounted for GDB\n";
+        exit 0;
+    }
+}
 for ($home, $program_dir, $cwd) {
     s{//+}{/}g;
     s{(?<=.)/\z}{};

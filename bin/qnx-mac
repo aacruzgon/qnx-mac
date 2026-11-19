@@ -3150,7 +3150,7 @@ debug_prepare_mounts() {
     for elf in "$DEBUG_PROGRAM" ${files[@]+"${files[@]}"}; do
       "$QNX_MAC_LLVM/bin/llvm-dwarfdump" --show-sources "$(debug_deployed "$elf")" 2>/dev/null || true
     done | LC_ALL=C sort -u |
-      perl "$root/libexec/qnx-mac/debug-sources.pl" "$HOME" "$(dirname "$DEBUG_PROGRAM")" "$PWD" "$sysroot" "$sysroot_real"
+      perl "$root/libexec/qnx-mac/debug-sources.pl" "${HOME:-}" "$(dirname "$DEBUG_PROGRAM")" "$PWD" "$sysroot" "$sysroot_real"
   )
   [[ "$found_source" == true ]] ||
     debug_say "warning: no source files found for $DEBUG_PROGRAM; build it with -g to see sources and variables"

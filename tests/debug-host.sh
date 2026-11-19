@@ -581,6 +581,15 @@ contains "crafted debug information: a source outside the project is mounted alo
   ",\"dst=$crafted_home/elsewhere/lib/shared.c\",readonly" "$run_args"
 lacks "crafted debug information: not its directory" "\"src=$crafted_home/elsewhere/lib\"" "$run_args"
 contains "crafted debug information: the program's own sources still are" "\"src=$tmp/project\"," "$run_args"
+# HOME unset, as under launchd: the planner takes the user database's home directory, and the
+# sources are mounted (the fake home is then a folder like any other, so the current directory, which
+# holds it and the project, is the deepest that holds the sources).
+(cd "$tmp" && unset HOME && FAKE_GDB=exit:0 debug "$tmp/project/crafted"; echo "$status" > "$tmp/status-nohome")
+cd "$root" || exit 1
+check "HOME unset: a session" 0 "$(cat "$tmp/status-nohome" 2>/dev/null)"
+contains "HOME unset: the program's sources are mounted" "type=bind,\"src=$tmp\",\"dst=$tmp\",readonly" "$run_args"
+lacks "HOME unset: not 'no source files found'" "no source files found" "$tmp/err"
+lacks "HOME unset: no error" "unbound variable" "$tmp/err"
 
 # Sources named with .. (the audit's): GDB runs, and opens them by those paths, through the
 # directories mounted on the way.
@@ -1022,6 +1031,24 @@ check "a path with .. after a symbolic link, that names another file in its text
 check "a missing path with .. is skipped" "" "$(plan "$fh/work/app/src/../nothing/a.c" "$fh/work/app/nothing/../src/a.c")"
 check "the home directory as the current directory mounts no directory" "$fh/Documents/d.c" \
   "$(printf '%s\n' "$fh/Documents/d.c" | perl "$sources" "$fh" "$fh" "$fh")"
+# HOME empty (or unset: qnx-mac passes it empty): the user database's home directory, which a module
+# loaded first stands in for here (getpwuid giving the fake home, or nothing at all).
+mkdir -p "$tmp/pw"
+cat > "$tmp/pw/FakePw.pm" <<'PERL'
+package FakePw;
+BEGIN { *CORE::GLOBAL::getpwuid = sub { return $ENV{FAKE_PW_HOME} eq '' ? () : ('me', 'x', $<, 20, '', '', 'Me', $ENV{FAKE_PW_HOME}, '/bin/zsh') } }
+1;
+PERL
+check "HOME empty: the user database's home directory isn't a root" "$fh/Documents/d.c" \
+  "$(printf '%s\n' "$fh/Documents/d.c" "$fh/Library/Keychains/login.keychain-db" "$fh/.ssh/known_hosts" |
+    FAKE_PW_HOME="$fh" perl -I"$tmp/pw" -MFakePw "$sources" "" "$fh" "$fh")"
+check "HOME relative: the same" "$fh/Documents/d.c" \
+  "$(printf '%s\n' "$fh/Documents/d.c" "$fh/Library/Keychains/login.keychain-db" |
+    FAKE_PW_HOME="$fh" perl -I"$tmp/pw" -MFakePw "$sources" "home" "$fh" "$fh")"
+check "HOME empty and no home directory in the user database: nothing" "" \
+  "$(printf '%s\n' "$fh/Documents/d.c" | FAKE_PW_HOME="" perl -I"$tmp/pw" -MFakePw "$sources" "" "$fh" "$fh" 2>"$tmp/err")"
+contains "HOME empty and no home directory in the user database: says why" \
+  "qnx-mac: warning: HOME is empty and the user database gives no home directory, so no source file is mounted for GDB" "$tmp/err"
 # A wide current directory, as ~/Documents is, with other projects in it: only the project is mounted,
 # the deepest directory that holds the sources and the program's directory's parent.
 mkdir -p "$fh/Documents/proj/src" "$fh/Documents/proj/build/gen" "$fh/Documents/other-project"
