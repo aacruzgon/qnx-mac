@@ -409,32 +409,99 @@ symbols: `info sharedlibrary` shows `Yes`. A library installed with `--file` res
 The source paths come from the program's debug information, which whoever built the program
 chooses, so qnx-mac doesn't trust them to say what to mount:
 
-- a source's directory is mounted whole only if it is inside the program's directory or the current
-  directory, and neither of those is your home directory or a folder above it;
-- any other source file is mounted alone, as that one file, up to 256 of them;
-- nothing inside your home directory's own dot-folders (`~/.ssh`, `~/.config`) or `~/Library` is
-  mounted at all, nor your home directory itself, nor anything in a dot-folder inside the project
-  (`.git`) or, outside the project, in any dot-folder. The project itself may be inside one, as a git
-  worktree in `.claude/worktrees` is, if that isn't one of your home directory's own.
+- the program's directory and the current directory are the project's roots, unless one is your
+  home directory, a folder above it, a whole disk (`/Volumes/<name>`, `/System/Volumes/Data`),
+  `/Users`, `/Users/Shared`, `/private` or the temporary folder itself (`$TMPDIR`, `/tmp`), by its
+  path, by its real one (`cd "/Volumes/Macintosh HD/Users/me"` is your home directory), or by its
+  device and inode, which catch the names neither gives (`/System/Volumes/Data/Users/Shared` is
+  `/Users/Shared`; the top of any disk, whatever its name, is a whole disk);
+- for the sources inside a root, the deepest folder that holds all of them, and the program's
+  directory's parent when that is inside the root, is mounted whole, never anything above the root:
+  `cd ~/Documents && qnx-mac debug proj/build/prog` mounts `~/Documents/proj`, not `~/Documents`.
+  The parent is left out when the program's directory is the top of a project, which a rebuild
+  doesn't remove: it holds `.git` (or `.hg`, `.svn`, `.jj`), `CMakeLists.txt`, `meson.build`,
+  `Cargo.toml` or `configure.ac`. A `Makefile` doesn't count, since CMake and `configure` write one
+  into the build directory;
+- any other source file is mounted alone, as that one file, up to 256 of them, and so is a source in
+  the project reached through a symbolic link to a folder outside it; two or more sources through the
+  same link (`vendor -> ../vendorlib`) have instead the deepest folder that holds them mounted, from
+  where the link leads, when that folder passes the rules for a root, so that a vendored library with
+  hundreds of sources loses none;
+- a source named with `..` in its path (a header included as `../common/util.h`, or `../src/main.c` in
+  an out-of-tree build) counts as the path it leads to, if that is the same file on the Mac: a
+  symbolic link on the way can lead elsewhere, and then the source isn't mounted;
+- qnx-mac never chooses a source inside your home directory's own dot-folders (`~/.ssh`, `~/.config`)
+  or `~/Library`, by its path or by where its symbolic links lead, nor one in a dot-folder inside
+  the project (`.git`) or, outside the project, in any dot-folder. The project itself may be inside
+  one, as a git worktree in `.claude/worktrees` is, if that isn't one of your home directory's own.
+  With `HOME` empty or unset (under launchd, or in CI), the home directory these rules mean is the
+  one in the user database; if it has none, no source is mounted, and a warning says so.
 
 So run `qnx-mac debug` from the project's directory, or keep the program in it, to have the
-project's sources mounted whole. A source that GDB can't show is one of the excluded ones: move it
-out of the dot-folder, or copy it into the project, and build again. For VS Code the current
+project's sources mounted together. A source that GDB can't show is one of the excluded ones: move
+it out of the dot-folder, or copy it into the project, and build again. For VS Code the current
 directory is qnx-mac's `bin`, so sources outside the program's directory are mounted file by file.
+A folder that is mounted whole holds everything in it, read-only, dot-folders such as `.git` and
+files such as `.env` included: GDB's container (and GDB's `shell`) can read them. If the program sits
+at the top of a project with none of those files (a plain `Makefile` project, say), its directory's
+parent is mounted when you run from there: `cd ~/Documents && qnx-mac debug proj/prog` mounts
+`~/Documents`, so run it from `proj`.
+
+The project's folder is mounted, not each source's own: a rebuild that removes a directory and
+makes it again (`rm -rf build`, with the program and sources it generated in it) replaces the
+mounted directory itself, and OrbStack then sometimes gave the next container the removed one,
+so that GDB said `<program>: No such file or directory`. Measured after a 3-minute pause between
+`vm stop` and `vm start`, with the program's directory removed and built again in it: the first
+session failed 3 of 3 times with the program's own directory mounted, and passed 8 of 8 with the
+folder above it mounted (and 3 of 3 more as a second session). When the program and its sources are
+in the very directory a rebuild replaces, and you run `qnx-mac debug` from there or from outside the
+project, that directory is still the one mounted, and so is `build/` when the only sources are ones
+the build generated in it: if the first session after such a rebuild says the program is missing,
+start another, which saw the new directory every time it was measured.
+
+A file replaced inside a mounted directory (a new file, as a build or an editor that saves to a new
+file writes) was always seen as it is now, and so was a source written in place (the same file, as
+other editors save): 30 sessions of 30, on an external disk and on the internal one. Under `$TMPDIR`
+an audit saw files written in place stay as they were, in new containers, for minutes, so keep
+projects out of it.
+
+No file is mounted by itself: the program, `--file` files, a core file on the Mac and each source
+file mounted alone are copies the session makes in its own directory, mounted at the files' paths,
+and removed with the session. That holds with `--attach` and `--core` too, which copy the program
+(and a core on the Mac). A copy is an APFS clone, which takes no space, when the file is on the same
+APFS volume as `QNX_MAC_HOME` (`~/.qnx-mac`); from another volume, such as a project on an external
+disk, it is a full copy, which takes the file's size on the home's disk for as long as the session
+lasts. A source file that can't be copied (one you can't read) is left out with a warning. A source
+file is copied from its real path, the one qnx-mac checked, without following a symbolic link, and
+only as a regular file: one replaced by a link after the check (to `~/.ssh`, by someone else who can
+write to the project) is left out with a warning. A hard link is the same file under another name,
+so no rule on paths can tell one to a key from a source: don't keep hard links to private files in a
+project.
+
+Why copies: a file mounted by itself may be one that was replaced just before, by a rebuild, an
+editor's save, or `vm start`'s new `known_hosts`, and OrbStack then sometimes gave the container
+the file as it was before, in one of two ways. Either the container saw the removed file, shown as
+deleted (`ls` gives `-?????????`; GDB says `No such file or directory` for a program built again a
+moment before, ssh `No ED25519 host key is known`), or docker refused to start the container, with
+`bind source path does not exist`, while the file was there on the Mac. It happened mostly after a
+pause of a few minutes between `vm stop` and `vm start`. So a session debugs the program as it was
+when the session started, the copy that runs on QNX; to debug a new build, start a new session.
 
 The session owns what it starts: a directory in `/tmp` on QNX, `pdebug` on a free port, and a
-container, so two sessions at once work. They all go away when GDB exits, whether it quits, the
-terminal closes or qnx-mac is killed outright; the VM stays up. If qnx-mac's whole process group is
-killed at once, QNX is still cleaned up, and the next session removes what is left on the Mac. A
-session cut short by `qnx-mac vm stop` or a QEMU crash leaves its directory in `/tmp` on QNX, which
-is on the VM's persistent disk, until the next `qnx-mac vm start`. The program that GDB started goes
-too: the SDP's GDB detaches from it when it exits, rather than kill it, so with `--interpreter mi2`
-(VS Code, the MCP server) qnx-mac has GDB kill it first, at `-gdb-exit` or the end of GDB's input,
-when the editor's last command to start or attach started it (`-exec-run`, or `run`, `start` or
-`starti`, also through `-interpreter-exec console`). A process GDB attached to (`--attach`,
-`-target-attach` or `attach`), or detached from, is left running. In a terminal, type `kill` before
-`quit` to end it under GDB; otherwise it runs on by itself for the moment until the session's
-teardown kills it. `qnx-mac debug` exits with GDB's status, 128 + the signal's number if GDB crashed
+container, so two sessions at once work. The container is named `qnx-mac-debug-<pid>-<random>`
+and labelled with its `QNX_MAC_HOME`, resolved (`docker ps --filter label=qnx-mac.home=<home>`
+lists one home's). They all go away when GDB exits, whether it quits, the terminal closes or
+qnx-mac is killed outright; the VM stays up. If qnx-mac's whole process group is killed at once,
+QNX is still cleaned up, and the next session removes what is left on the Mac. A session cut short
+by `qnx-mac vm stop` or a QEMU crash leaves its directory in `/tmp` on QNX, which is on the VM's
+persistent disk, until the next `qnx-mac vm start`. The program that GDB started goes too: the SDP's
+GDB detaches from it when it exits, rather than kill it, so with `--interpreter mi2` (VS Code, the
+MCP server) qnx-mac has GDB kill it first, at `-gdb-exit` or the end of GDB's input, when the
+editor's last command to start or attach started it (`-exec-run`, or `run`, `start` or `starti`,
+also through `-interpreter-exec console`). A process GDB attached to (`--attach`, `-target-attach`
+or `attach`), or detached from, is left running. In a terminal, type `kill` before `quit` to end it
+under GDB; otherwise it runs on by itself for the moment until the session's teardown kills it.
+`qnx-mac debug` exits with GDB's status, 128 + the signal's number if GDB crashed
 ([below](#when-gdb-crashes)), or 126 if it couldn't start the session.
 
 From a script, feed GDB its commands on standard input. While the program runs, GDB reads no input,
@@ -449,9 +516,13 @@ a blocked program; `continue` carries on.
 
 `pdebug` serves the first client that connects, with root's rights on QNX, so its port is never
 opened on the Mac, where any local process could connect to it before GDB. GDB connects with
-`target qnx | ssh -W`: the `ssh` runs in GDB's container, with the VM's key and host key mounted
-read-only (they are never put in the image), and goes to the VM's SSH port on the Mac. It finds the
-Mac at `host.docker.internal`, which OrbStack and Docker Desktop forward to ports bound to
+`target qnx | ssh -W`: the `ssh` runs in GDB's container, with copies of the VM's key and host key
+mounted read-only from a directory of the session's own that only you can read (they are never put
+in the image), and goes to the VM's SSH port on the Mac. Copies, because `qnx-mac vm stop` removes
+the VM's `known_hosts` and `vm start` writes a new one: the first session after a restart, given the
+file itself, could get the removed one from the container runtime (ssh: `No ED25519 host key is
+known`, `Host key verification failed`), or none (docker: `bind source path does not exist`). It
+finds the Mac at `host.docker.internal`, which OrbStack and Docker Desktop forward to ports bound to
 `127.0.0.1` (tested with OrbStack); `host.lima.internal` is tried next for Colima and Lima. If neither
 works, set `QNX_MAC_DEBUG_HOST` to a name or address that reaches the Mac from a container. If GDB
 can't connect to `pdebug`, the session ends with 126 and says so.
@@ -1846,6 +1917,11 @@ so that `list` in a std frame shows its lines.
   crashes at once, a binary whose build ID differs), a path with a space, MI and DAP spoken as an editor speaks them, VS Code's own launch sequence
   replayed from its debugger's source, two sessions at once, that `pdebug` can't be reached from the
   Mac, `--env`, a Rust program's threads and pretty-printed `Vec`, and cleanup however a session ends.
+  `tests/debug-restart.sh` tests the first session after `vm stop`, a pause of three minutes and
+  `vm start`, with the program's directory removed and built again in the pause, and after a rebuild
+  alone, on real QNX (about seven minutes). The fault it guards against was intermittent: without
+  the copies, 5 of 9 such restarts failed, so a pass of the old code proves little; its header has
+  the counts.
   `tests/vscode-core.sh` drives the Microsoft C/C++ extension's own debug adapter (`OpenDebugAD7`) with
   the "QNX: open a core file" configuration, as VS Code does, on a real crash: the session must stop,
   show `main` at the crash's line with its source and variables, and leave nothing behind. It is

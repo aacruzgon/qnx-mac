@@ -25,7 +25,7 @@ runs QNX.
 | `share/qnx-mac/qnx-mac.toolchain.cmake` | CMake toolchain file; `qnx-mac env` prints its path |
 | `container/` | The tools image (`Dockerfile`), the SDP install (`install-sdp.sh`) and the target-file copy (`sync-target.sh`) |
 | `libexec/qnx-mac/vm-run.pl` | Deploys into the persistent VM over SSH during `qnx-mac run` and prints the result |
-| `libexec/qnx-mac/debug-sources.pl` | Chooses what to mount in the GDB container for a program's sources: whole directories only in the project, never a dot-directory, `~/Library` or the home directory |
+| `libexec/qnx-mac/debug-sources.pl` | Chooses what to mount in the GDB container for a program's sources: in each root (the program's directory, the current one), the deepest directory that holds its sources and the program's directory's parent, never above the root, never a source's own directory; never as a root the home directory or above, a volume (the top of any disk), `/Users/Shared`, `/private` or `$TMPDIR`, by path, real path, or device and inode (`/System/Volumes/Data/...`); a source through a link out of the root as a file, or two or more through one link as the deepest folder that holds them, from its real path, when that may be a root; never a source in a dot-directory or `~/Library`, by path or real path; `..` in a path resolved in its text, only when that is the same file; with `HOME` empty, the user database's home directory; a file to copy, or a linked folder, as its real path, a tab and the path to mount it at |
 | `libexec/qnx-mac/debug-input.pl` | Passes an editor's requests to GDB, interrupting it when it can't read them because the program is running (and, for the end of an MI session, only then: GDB's replies say so), and GDB's replies back, keeping GDB's last lines for a crash's message and making a GDB that crashed and stayed end, with a pause reported as SIGINT, a thread group's repeated start dropped, the program resumed after a lost thread or a late breakpoint trap, a lost interrupt sent again, `-thread-info` answered while the program runs (GDB answers only at the next stop, and VS Code then had no thread to pause), ended threads left out of GDB's thread lists (and told of again with `=thread-created` when QNX gives a new thread the id), and a program GDB started killed before the session ends (GDB would detach from it) |
 | `container/gdb-session.sh` | Runs GDB in the container for `qnx-mac debug`, after finding the host name that reaches the Mac |
 | `container/gdb-run.pl` | Runs GDB as its child under the container's init (never as PID 1, where a crash ends with 127 or hangs), and records the signal that ended it, for `qnx-mac debug`'s crash message |
@@ -140,6 +140,7 @@ drivers, `qnx-mac run`, the container or the image:
 /bin/bash tests/vm-tests.sh      # the persistent VM on real QNX: deploys, timeouts, vm shell, qnx-mac log, serial ports; a few minutes
 /bin/bash tests/trace-tests.sh   # qnx-mac trace on real QNX, in a VM of its own: threads, priorities, --max-mb, --ring, --seconds; a few minutes
 /bin/bash tests/debug-tests.sh   # qnx-mac debug on real QNX: GDB, attach, core, MI and DAP, cleanup; a few minutes
+/bin/bash tests/debug-restart.sh # qnx-mac debug after vm stop, a pause and vm start, and after a rebuild, on real QNX; about seven minutes
 /bin/bash tests/debug-stress.sh  # optional, with a VM up: how often the SDP's GDB crashes in concurrent MI sessions under load
 /bin/bash tests/vscode-core.sh   # VS Code's core and debug configurations, Pause, a breakpoint added while running and one in a short-lived thread (tests/debug/spin.c), through the C/C++ extension's adapter; skipped without it
 make -C examples/hello && bin/qnx-mac run examples/hello/hello
@@ -219,7 +220,23 @@ bug gets a case in the matching test script. Check that the case fails without t
   (`--attach`, `-target-attach`, `attach`) or detached from. It must leave
   nothing behind however it ends: the program and `pdebug` on QNX, the container and its ssh, while the VM stays up. Under `--interpreter`, standard output belongs to the protocol: no progress on it.
   `pdebug` gives the first client root on QNX, so its port is never opened on the Mac: GDB reaches it
-  with `target qnx | ssh -W` from its own container, with the VM's key mounted read-only.
+  with `target qnx | ssh -W` from its own container, with a copy of the VM's key mounted read-only.
+  No file is bind-mounted by itself, in `debug` or `setup`: after a rebuild, an editor's save or `vm
+  start` (a new `known_hosts`) has replaced a file, a container runtime (OrbStack) can give the next
+  container the file as it was: the removed one, shown as deleted inside (`ls`: `-?????????`; ssh:
+  "No ED25519 host key is known"), or none, and docker refuses the mount ("bind source path does
+  not exist"). Mount a copy in a directory new to the runtime (`debug_mount_copy`, the session's
+  directory, removed with it), or a directory that is never replaced itself: qnx-mac's `container/`,
+  the target files, the Rust toolchain's, one-shot `run`'s `$QNX_MAC_HOME/vm` (its `payload` inside
+  is made anew for each run), `qnx-mac container`'s `$PWD`, and `debug`'s project directory (never a
+  source's own directory, which `rm -rf build` and a build replace). What was replaced (a new file)
+  inside a mounted directory was always seen as it is now: 0 of 12 one-shot runs with a rebuilt
+  program, 0 of 7 containers, after pauses of up to four minutes; and with the program's directory
+  removed and built again in a 180 s pause between `vm stop` and `vm start`, the first session
+  failed 3 of 3 with that directory mounted and passed 8 of 8 with the folder above it
+  (`tests/debug-restart.sh`). A source written in place (the same inode, as some editors save) was
+  seen as it is in 30 of 30 sessions (GDB's `list`, on `/Volumes/P7` and the internal disk); under
+  `$TMPDIR` an audit saw files written in place stay stale for minutes in new containers.
 - The MCP server's tool names, parameters and output fields are an interface, like `--json`: add
   rather than rename or remove, and update [docs/mcp.md](docs/mcp.md) in the same change. The server
   reads `bin/qnx-mac`'s `--json` output, so a change to that output updates the golden files in

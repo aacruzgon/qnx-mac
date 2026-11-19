@@ -148,6 +148,18 @@ run_setup no-value -- --installer
 [[ $status != 0 ]] && grep -q '^qnx-mac: --installer needs a file' "$out"
 verdict "an option without its value gets a clear error"
 
+# The container gets a copy of the installer, in a directory of setup's own, never the file: one
+# downloaded again under the same name is a new file, and a container runtime can mount the removed
+# one in its place. The copy goes however setup ends.
+for ending in done:0 failed:1 interrupted:wait; do
+  run_setup "installer-copy-${ending%%:*}" FAKE_TEST=1 "FAKE_INSTALL=${ending#*:}" --
+  mounted="$(head -1 "$case/fake/installer" 2>/dev/null)"
+  [[ "$mounted" == "$case/home/.qnx-mac/setup."*/installer.run && "$(sed -n 2p "$case/fake/installer")" == installer ]]
+  verdict "setup, ${ending%%:*}: the container gets a copy of the installer in a directory of setup's own"
+  [[ -z "$(find "$case/home/.qnx-mac" -maxdepth 1 -name 'setup.*')" ]]
+  verdict "setup, ${ending%%:*}: the copy is removed"
+done
+
 run_setup sync-package -- --sync-only --package com.example.extra
 [[ $status != 0 ]] && ! calls | grep -q sync-target.sh
 verdict "--sync-only with --package is rejected"

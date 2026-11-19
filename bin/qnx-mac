@@ -709,17 +709,25 @@ setup() {
     # Ctrl-C reaches only the docker client, which leaves the installer running in the container,
     # so the container is named and killed when setup exits. bash runs a trap only after a
     # foreground command finishes, but interrupts "wait", so the install runs in the background.
-    setup_container="qnx-mac-setup-$$"
-    trap 'docker kill "$setup_container" >/dev/null 2>&1 || true' EXIT
+    setup_container="qnx-mac-setup-$$" setup_copy=""
+    trap 'docker kill "$setup_container" >/dev/null 2>&1 || true; [[ -z "$setup_copy" ]] || rm -rf "$setup_copy"' EXIT
     trap 'exit 130' INT TERM
     local mounts=(--name "$setup_container" -e "QNX_MODE=$mode" -e "QNX_PACKAGES=$packages")
-    [[ -n "$installer" ]] &&
-      mounts+=(--mount "$(bind_mount "$(cd "$(dirname "$installer")" && pwd)/$(basename "$installer")" /opt/installer.run readonly)")
+    if [[ -n "$installer" ]]; then
+      # The container gets a copy, in a directory of this setup's own (see debug_copy), not the file
+      # itself: an installer downloaded again under the same name is a new file, and the container
+      # runtime can mount the one removed in its place (see debug_mount_copy).
+      setup_copy="$(mktemp -d "$QNX_MAC_HOME/setup.XXXXXX")" || die "couldn't make a directory in $QNX_MAC_HOME"
+      cp -c "$installer" "$setup_copy/installer.run" 2>/dev/null || cp "$installer" "$setup_copy/installer.run" ||
+        die "couldn't copy the installer to $setup_copy"
+      mounts+=(--mount "$(bind_mount "$setup_copy/installer.run" /opt/installer.run readonly)")
+    fi
     printf '%s\n%s\n' "$user" "$password" |
       in_container "${mounts[@]}" -- bash /opt/qnx-mac/install-sdp.sh 2>&1 |
       tee "$log" &
     wait $! || die "installing failed; the log is $log"
     trap - EXIT INT TERM
+    [[ -z "$setup_copy" ]] || rm -rf "$setup_copy"
     unset password
   elif [[ "$sync_only" == false ]]; then
     echo "== QNX SDP is already installed in volume $QNX_MAC_VOLUME"
@@ -3058,17 +3066,75 @@ debug_start_pdebug() {
   return 1
 }
 
-# The docker --mount options that show a Mac path in the container at the same path, read-only.
-# Usage: debug_mount <path>
+# The docker --mount options that show a Mac path in the container at the same path, or at <path in
+# the container>, read-only.
+# Usage: debug_mount <path> [<path in the container>]
 debug_mount() {
-  DEBUG_MOUNTS+=(--mount "$(bind_mount "$1" "$1" readonly)")
+  DEBUG_MOUNTS+=(--mount "$(bind_mount "$1" "${2:-$1}" readonly)")
+}
+
+# Copies a file: a clone, which costs no space, when both are on the same APFS volume; otherwise a
+# full copy, which takes the file's size until the session's directory goes. macOS 27's cp -c makes
+# that full copy by itself (man cp); the plain cp stays for older releases, not checked, whose
+# cp -c may fail instead.
+# With -P, a symbolic link is copied as the link, not what it leads to.
+# Usage: debug_copy [-P] <file> <copy>
+debug_copy() {
+  local links=()
+  [[ "$1" != -P ]] || { links=(-P); shift; }
+  cp -c ${links[@]+"${links[@]}"} "$1" "$2" 2>/dev/null || cp ${links[@]+"${links[@]}"} "$1" "$2"
+}
+
+# A file isn't mounted by itself, only a copy of it in the session's directory, mounted read-only at
+# the file's path or at <path>. A file mounted by itself can be replaced on the Mac just before the
+# session: a rebuild writes a new program at the same path, vm start a new known_hosts after vm stop
+# removed the old one, an editor saves a source file as a new file. The first container to mount
+# such a path afterwards can get the file as it was before, in one of two ways (OrbStack 2.2.5 did
+# both, mostly after a pause of minutes between vm stop and vm start): the removed file, shown as
+# deleted in the container (ls: -?????????, /proc/self/mountinfo: //deleted; GDB: "No such file or
+# directory", ssh: "No ED25519 host key is known"), or no file, and docker refuses the mount ("bind
+# source path does not exist") while the Mac has the new one. A copy's path is new to the container
+# runtime, so it can't have seen an older file there. Copies take space only off the home's APFS
+# volume (debug_copy). Sets DEBUG_COPY to the copy's path. A copy that
+# fails ends the session, unless the file is a source file (--source): then a warning says so and GDB
+# goes without it (it says so too, when it needs the file), as it did when the file was mounted.
+# A source file is copied from the real path debug-sources.pl checked, without following a link, and
+# only as a regular file: one swapped for a link (to ~/.ssh, say) after the check isn't copied.
+# Usage: debug_mount_copy [--source] <file> [<path>]
+debug_mount_copy() {
+  local source=false reason links=()
+  [[ "$1" != --source ]] || { source=true; links=(-P); shift; }
+  DEBUG_COPIES=$((DEBUG_COPIES + 1))
+  DEBUG_COPY="$DEBUG_WORK/copies/$DEBUG_COPIES"
+  if ! reason="$(debug_copy ${links[@]+"${links[@]}"} "$1" "$DEBUG_COPY" 2>&1)"; then
+    rm -f "$DEBUG_COPY"
+    reason="${reason#cp: }" reason="${reason#"$1: "}"
+    if [[ "$source" == true ]]; then
+      debug_say "warning: couldn't copy the source file $1 for GDB, which won't show it: ${reason:-cp failed}"
+      return 1
+    fi
+    debug_fail "couldn't copy $1 into the session's directory, $DEBUG_WORK: ${reason:-cp failed}"
+  fi
+  if [[ "$source" == true && ( -L "$DEBUG_COPY" || ! -f "$DEBUG_COPY" ) ]]; then
+    rm -rf "$DEBUG_COPY"
+    debug_say "warning: the source file $1 is no longer a regular file, so GDB won't show it"
+    return 1
+  fi
+  DEBUG_MOUNTS+=(--mount "$(bind_mount "$DEBUG_COPY" "${2:-$1}" readonly)")
+}
+
+# Where the session's copy of the program or a --file file is (see debug_mount_copy): GDB reads it, at
+# the file's own path, and QNX runs it, so that a rebuild during the session changes neither.
+# Usage: debug_deployed <file>
+debug_deployed() {
+  printf '%s/deploy/%s' "$DEBUG_WORK" "$(basename "$1")"
 }
 
 # Mounts what GDB needs at the same absolute paths as on the Mac: the program, --file files, the
 # target files (the program's DWARF has their paths, so that a header in them opens in the editor) and
 # the program's sources, from the paths in its debug information. Those paths are the program's to
 # choose, so debug-sources.pl mounts whole directories only inside the program's directory or the
-# current directory, and never anything in a dot-directory or ~/Library.
+# current directory, and never chooses a source in a dot-directory or ~/Library.
 debug_prepare_mounts() {
   local sysroot sysroot_real elf file line
   sysroot="$(cd "$QNX_MAC_SYSROOT" && pwd)"
@@ -3076,27 +3142,39 @@ debug_prepare_mounts() {
   [[ -d "$sysroot" ]] && debug_mount "$sysroot"
   [[ "$sysroot_real" == "$sysroot" ]] || debug_mount "$sysroot_real"
   local found_source=false
+  local from at
   while IFS= read -r line; do
-    if [[ -n "$line" ]]; then
-      debug_mount "$line"
+    [[ -n "$line" ]] || continue
+    # The real path debug-sources.pl checked, and where GDB opens it, when they differ (a tab between).
+    from="${line%%$'\t'*}" at="${line#*$'\t'}"
+    if [[ -d "$from" ]]; then
+      # A directory of the project, or one outside it that sources reach through a link (vendor ->
+      # ../vendorlib), mounted at the path the link gives it, which docker places where the link leads.
+      debug_mount "$from" "$at"
       found_source=true
+    else
+      # A source file mounted alone, outside the project or reached through a link out of it: a copy,
+      # at the path GDB opens (docker places it where a link on the way leads in the container).
+      if debug_mount_copy --source "$from" "$at"; then found_source=true; fi
     fi
   done < <(
     for elf in "$DEBUG_PROGRAM" ${files[@]+"${files[@]}"}; do
-      "$QNX_MAC_LLVM/bin/llvm-dwarfdump" --show-sources "$elf" 2>/dev/null || true
+      "$QNX_MAC_LLVM/bin/llvm-dwarfdump" --show-sources "$(debug_deployed "$elf")" 2>/dev/null || true
     done | LC_ALL=C sort -u |
-      perl "$root/libexec/qnx-mac/debug-sources.pl" "$HOME" "$(dirname "$DEBUG_PROGRAM")" "$PWD" "$sysroot" "$sysroot_real"
+      perl "$root/libexec/qnx-mac/debug-sources.pl" "${HOME:-}" "$(dirname "$DEBUG_PROGRAM")" "$PWD" "$sysroot" "$sysroot_real"
   )
   [[ "$found_source" == true ]] ||
     debug_say "warning: no source files found for $DEBUG_PROGRAM; build it with -g to see sources and variables"
-  # Mounted individually: the program's own directory needn't otherwise be visible. Docker allows these
-  # inside a directory already mounted above.
-  debug_mount "$DEBUG_PROGRAM"
+  # The session's copies, at the files' own paths (debug_deployed): the program's own directory needn't
+  # otherwise be visible. Docker allows these inside a directory already mounted above.
+  local copy
+  copy="$(debug_deployed "$DEBUG_PROGRAM")"
+  DEBUG_MOUNTS+=(--mount "$(bind_mount "$copy" "$DEBUG_PROGRAM" readonly)")
   # GDB's DAP launch request runs "file <program>" without quoting it, so a path with a space can't
   # be passed to it. An editor gives this fixed path instead; see the Zed configuration.
-  DEBUG_MOUNTS+=(--mount "$(bind_mount "$DEBUG_PROGRAM" "$DEBUG_DAP_PROGRAM" readonly)")
+  DEBUG_MOUNTS+=(--mount "$(bind_mount "$copy" "$DEBUG_DAP_PROGRAM" readonly)")
   for file in ${files[@]+"${files[@]}"}; do
-    debug_mount "$file"
+    DEBUG_MOUNTS+=(--mount "$(bind_mount "$(debug_deployed "$file")" "$file" readonly)")
   done
 }
 
@@ -3212,9 +3290,9 @@ elf_build_id() {
 # standard error even with --interpreter: only standard output is the protocol.
 debug_check_core() {
   local result=unknown program_id listing ids status=0
-  program_id="$(elf_build_id "$DEBUG_PROGRAM")"
+  program_id="$(elf_build_id "$(debug_deployed "$DEBUG_PROGRAM")")"
   # shellcheck disable=SC2016  # expanded in the container
-  listing="$(in_container --mount "$(bind_mount "$DEBUG_CORE" /tmp/qnx-mac-core readonly)" -- \
+  listing="$(in_container --mount "$(bind_mount "${DEBUG_CORE_COPY:-$DEBUG_CORE}" /tmp/qnx-mac-core readonly)" -- \
     bash -c 'source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null 2>&1; coreinfo -l /tmp/qnx-mac-core' </dev/null 2>&1)" || status=$?
   # Each binary: "path: <path on QNX>", then "build id: (GNU) <hex>".
   ids="$(printf '%s\n' "$listing" | perl -ne 'if (/^\s*path:\s*(\S.*?)\s*$/) { $p = $1 } elsif (/^\s*build id:\s*\(GNU\)\s*([0-9a-f]+)/) { print "$1 ", $p // "", "\n"; undef $p }')"
@@ -3397,7 +3475,7 @@ debug_command() {
   DEBUG_WORK="$(mktemp -d "$VM_P/debug.XXXXXX")"
   DEBUG_CONTAINER="qnx-mac-debug-$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
   printf '%s %s\n%s\n' "$$" "$(started_at $$)" "$DEBUG_CONTAINER" > "$DEBUG_WORK/owner"
-  mkdir -p "$DEBUG_WORK/deploy" "$DEBUG_WORK/session"
+  mkdir -p "$DEBUG_WORK/deploy" "$DEBUG_WORK/session" "$DEBUG_WORK/copies"
   chmod 755 "$DEBUG_WORK/session"
 
   # From here on, anything left behind is removed by the EXIT trap. A failing step ends with 126, like
@@ -3407,7 +3485,13 @@ debug_command() {
   trap 'debug_signal TERM' TERM
   trap 'debug_signal HUP' HUP
 
-  DEBUG_MOUNTS=()
+  # The program and --file files, copied once (debug_deployed), before anything reads them.
+  for file in "$DEBUG_PROGRAM" ${files[@]+"${files[@]}"}; do
+    debug_copy "$file" "$(debug_deployed "$file")" || debug_fail "couldn't copy $file into the session's directory, $DEBUG_WORK"
+  done
+  chmod -R 755 "$DEBUG_WORK/deploy"
+
+  DEBUG_MOUNTS=() DEBUG_COPIES=0 DEBUG_CORE_COPY=""
   debug_mount "$DEBUG_WORK/session"
   # The session directory is named the same inside, so that gdb-session.sh sees session.gdb.
   debug_prepare_mounts
@@ -3423,18 +3507,14 @@ debug_command() {
       DEBUG_CORE="$DEBUG_WORK/session/core"
       debug_no_control "the directory for the session's files" "$DEBUG_CORE"
     else
-      debug_mount "$DEBUG_CORE"
+      debug_mount_copy "$DEBUG_CORE"
+      DEBUG_CORE_COPY="$DEBUG_COPY"
     fi
     debug_check_core
     DEBUG_GUEST_PORT=""
   else
     if [[ -z "$DEBUG_ATTACH" ]]; then
       debug_say "copying the program to QNX"
-      cp "$DEBUG_PROGRAM" "$DEBUG_WORK/deploy/"
-      for file in ${files[@]+"${files[@]}"}; do
-        cp "$file" "$DEBUG_WORK/deploy/"
-      done
-      chmod -R 755 "$DEBUG_WORK/deploy"
       DEBUG_REMOTE_DIR="/tmp/qnx-mac-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
       vm_copy_dir "$DEBUG_WORK/deploy" "$DEBUG_REMOTE_DIR" || debug_fail "couldn't copy the program to the VM"
     fi
@@ -3444,8 +3524,11 @@ debug_command() {
   debug_write_session
   chmod 644 "$DEBUG_WORK/session/"*.gdb
 
+  # The label says whose session the container is (QNX_MAC_HOME, resolved), so that a test, or the
+  # person, can tell it from another home's: docker ps --filter label=qnx-mac.home=<home>.
   local docker_args=(
     --name "$DEBUG_CONTAINER" --detach-keys ctrl-@ -w /tmp
+    --label "qnx-mac.home=$(cd "$QNX_MAC_HOME" && pwd -P)"
     --add-host=host.docker.internal:host-gateway
     -e "QNX_MAC_DEBUG_GUEST_PORT=$DEBUG_GUEST_PORT"
     -e "QNX_MAC_DEBUG_SSH_PORT=$(state_get ssh_port)"
@@ -3454,9 +3537,16 @@ debug_command() {
     -e "QNX_MAC_DEBUG_HOST=${QNX_MAC_DEBUG_HOST:-}"
   )
   if [[ -n "$DEBUG_GUEST_PORT" ]]; then
-    # For the ssh that GDB runs: the VM's key and host key, read-only, never in the image.
-    docker_args+=(--mount "$(bind_mount "$VM_KEY" "$DEBUG_SSH_DIR/id_ed25519" readonly)")
-    docker_args+=(--mount "$(bind_mount "$VM_KNOWN_HOSTS" "$DEBUG_SSH_DIR/known_hosts" readonly)")
+    # For the ssh that GDB runs: the VM's key and host key, read-only, never in the image. Copies, in
+    # a directory of the session's own, which goes with it: vm stop removes known_hosts and vm start
+    # writes a new one, for the new port, which a mount of the file itself could miss (see
+    # debug_mount_copy): ssh found no host key for the VM in the first session after a restart. Only
+    # the user can read them, as ssh requires of the key.
+    mkdir -m 700 "$DEBUG_WORK/ssh"
+    (umask 077 && cp "$VM_KEY" "$DEBUG_WORK/ssh/id_ed25519" && cp "$VM_KNOWN_HOSTS" "$DEBUG_WORK/ssh/known_hosts") ||
+      debug_fail "couldn't copy the VM's SSH key and known_hosts into the session's directory, $DEBUG_WORK"
+    chmod 600 "$DEBUG_WORK/ssh/id_ed25519" "$DEBUG_WORK/ssh/known_hosts"
+    docker_args+=(--mount "$(bind_mount "$DEBUG_WORK/ssh" "$DEBUG_SSH_DIR" readonly)")
   fi
   docker_args+=("${DEBUG_MOUNTS[@]}")
   # GDB must not be the container's first process, or a crash ends it with 127, or not at all (see

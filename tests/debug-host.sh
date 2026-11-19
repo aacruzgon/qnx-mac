@@ -61,6 +61,15 @@ printf 'int lib(void) { return 1; }\n' > "$tmp/project/src/lib.c"
 program="$tmp/project/prog"
 # A program with no debug information.
 (cd "$tmp/project" && "$root/bin/qnx-clang" src/prog.c -o nodebug) || exit 1
+# Sources named with .. in their paths: a header included as "../common/util.h", and an out-of-tree
+# build (cd build && cc ../src/main.c gen.c).
+mkdir -p "$tmp/inc/src" "$tmp/inc/common" "$tmp/oot/src" "$tmp/oot/build"
+printf 'static inline int util(int x) { return x - 1; }\n' > "$tmp/inc/common/util.h"
+printf '#include "../common/util.h"\nint main(void) { return util(1); }\n' > "$tmp/inc/src/main.c"
+(cd "$tmp/inc" && "$root/bin/qnx-clang" -g src/main.c -o prog) || exit 1
+printf 'int gen(void);\nint main(void) { return gen(); }\n' > "$tmp/oot/src/main.c"
+printf 'int gen(void) { return 0; }\n' > "$tmp/oot/build/gen.c"
+(cd "$tmp/oot/build" && "$root/bin/qnx-clang" -g ../src/main.c gen.c -o prog) || exit 1
 # A program whose debug information names files in the home directory's dot-directories and Library,
 # and a source outside the project, by #line, as a crafted program could.
 crafted_home="$tmp/crafted-home"
@@ -83,6 +92,19 @@ int d(void) { return 4; }
 int main(void) { return a() + b() + c() + d(); }
 EOF
 (cd "$tmp/project" && "$root/bin/qnx-clang" -g src/crafted.c -o crafted) || exit 1
+# A source reached through a symbolic link to a directory outside the project (vendor -> elsewhere),
+# and one through a link, without a dot in its name, to the home directory's ~/.ssh.
+mkdir -p "$tmp/linked/src" "$tmp/vendorlib"
+printf 'int vend(void) { return 7; }\n' > "$tmp/vendorlib/v.c"
+ln -s "$tmp/vendorlib" "$tmp/linked/vendor"
+ln -s "$crafted_home/.ssh" "$tmp/linked/keys"
+printf 'int vend(void);\n#line 1 "%s"\nint k(void) { return 1; }\n#line 5 "%s"\nint main(void) { return vend() + k(); }\n' \
+  "$tmp/linked/keys/known_hosts" "$tmp/linked/src/main.c" > "$tmp/linked/src/main.c"
+(cd "$tmp/linked" && "$root/bin/qnx-clang" -g src/main.c vendor/v.c -o prog) || exit 1
+# And one with two sources through that link: the vendor directory is mounted, not two copies.
+printf 'int wend(void) { return 8; }\n' > "$tmp/vendorlib/w.c"
+printf 'int vend(void);\nint wend(void);\nint main(void) { return vend() + wend(); }\n' > "$tmp/linked/src/two.c"
+(cd "$tmp/linked" && "$root/bin/qnx-clang" -g src/two.c vendor/v.c vendor/w.c -o two) || exit 1
 # A program that names Rust's pretty-printers in .debug_gdb_scripts, as rustc's programs do.
 printf '__asm__(".pushsection .debug_gdb_scripts, \\"MS\\",@progbits,1\\n.byte 1\\n.asciz \\"gdb_load_rust_pretty_printers.py\\"\\n.popsection");\nint main(void) { return 0; }\n' \
   > "$tmp/project/src/rusty.c"
@@ -133,6 +155,23 @@ if [[ "$*" == *"coreinfo -l"* ]]; then
   exit 0
 fi
 printf '%s\n' "$@" > "$FAKE_DIR/docker-run"
+# The session's own files that are mounted, as the container would find them: each file's mode and
+# checksum, and each directory's mode, under the path it is mounted at.
+: > "$FAKE_DIR/mounted"
+for arg in "$@"; do
+  case "$arg" in
+    type=bind,*/debug.*) ;;
+    *) continue ;;
+  esac
+  src="${arg#*\"src=}" src="${src%%\",\"dst=*}" dst="${arg#*\"dst=}" dst="${dst%%\"*}"
+  find "$src" -print | while IFS= read -r f; do
+    if [[ -d "$f" ]]; then
+      echo "$(stat -f %Lp "$f") dir $dst${f#"$src"}"
+    else
+      echo "$(stat -f %Lp "$f") $(shasum < "$f" | cut -c1-12) $dst${f#"$src"}"
+    fi
+  done >> "$FAKE_DIR/mounted"
+done
 name="" session="" status_file=""
 args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
@@ -180,10 +219,14 @@ FAKE
 # and answered as QNX would. The hold shell waits for end-of-file and then records what it would do.
 cat > "$tmp/bin/ssh" <<'FAKE'
 #!/bin/bash
-args=() forward=""
+args=() forward="" known="" port=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -p | -i | -o | -F) shift 2 ;;
+    -o)
+      case "$2" in UserKnownHostsFile=*) known="${2#*=}" known="${known#\"}" known="${known%\"}" ;; esac
+      shift 2 ;;
+    -p) port="$2"; shift 2 ;;
+    -i | -F) shift 2 ;;
     -L) forward="$2"; shift 2 ;;
     -N | -T | -t | -tt | -n) shift ;;
     *) args+=("$1"); shift ;;
@@ -198,6 +241,8 @@ if [[ -n "$forward" ]]; then
 fi
 echo "ssh $remote" >> "$FAKE_DIR/ssh-log"
 [[ "${FAKE_SSH:-up}" == up ]] || { echo "ssh: connect to host 127.0.0.1 port 22: Connection refused" >&2; exit 255; }
+# The VM's host key, recorded on first contact, as StrictHostKeyChecking=accept-new does.
+[[ -z "$known" || -e "$known" ]] || echo "[127.0.0.1]:$port ssh-ed25519 AAAAfake${FAKE_HOST_KEY:-1}" > "$known"
 case "$remote" in
   true | "") exit 0 ;;
   *"pdebug -f"* | *'pdebug)" -f'*) echo 777; exit 0 ;;
@@ -356,18 +401,21 @@ check "that directory is the one mount GDB may write to" "/gdb" \
   "$(grep '^type=bind' "$run_args" | grep -v ',readonly$' | sed -n 's/.*\(\/gdb\)",.*/\1/p')"
 lacks "not a terminal: no docker -t" "-t" <(grep -x -- '-t' "$run_args")
 contains "the container's name" "--name" "$run_args"
+# The label that tells this home's sessions from another's (the tests count only their own containers).
+check "the container is labelled with its QNX_MAC_HOME, resolved" "qnx-mac.home=$(cd "$home" && pwd -P)" \
+  "$(sed -n '/^--label$/{n;p;}' "$run_args")"
 contains "never looks for the image online" "--pull" "$run_args"
 contains "the host name is added for runtimes that lack it" "--add-host=host.docker.internal:host-gateway" "$run_args"
-contains "the program is mounted at its own path, read-only" "type=bind,\"src=$program\",\"dst=$program\",readonly" "$run_args"
-contains "the source directory is mounted, read-only" "type=bind,\"src=$tmp/project/src\",\"dst=$tmp/project/src\",readonly" "$run_args"
+contains "the program is mounted at its own path, read-only" ",\"dst=$program\",readonly" "$run_args"
+contains "the project's directory is mounted, read-only, for its sources" "type=bind,\"src=$tmp/project\",\"dst=$tmp/project\",readonly" "$run_args"
+lacks "not the source's own directory, which a rebuild can replace" "\"dst=$tmp/project/src\"" "$run_args"
 contains "the target files are mounted, read-only" "type=bind,\"src=$tmp/sysroot\",\"dst=$tmp/sysroot\",readonly" "$run_args"
 lacks "the home directory isn't mounted" "\"dst=$HOME\"" "$run_args"
 contains "GDB's session file is passed on" "/opt/qnx-mac/gdb-session.sh" "$run_args"
 guest_port="$(sed -n 's/.*pdebug -f \([0-9]*\).*/\1/p' "$tmp/ssh-log" | head -1)"
 contains "pdebug's port on QNX is given to the container" "QNX_MAC_DEBUG_GUEST_PORT=$guest_port" "$run_args"
 contains "the VM's SSH port is given to the container" "QNX_MAC_DEBUG_SSH_PORT=$(sed -n 's/^ssh_port=//p' "$home/vm/persistent/state")" "$run_args"
-contains "the VM's key is mounted, read-only" "type=bind,\"src=$home/vm/persistent/id_ed25519\",\"dst=/opt/qnx-mac-debug/ssh/id_ed25519\",readonly" "$run_args"
-contains "the VM's known_hosts is mounted, read-only" "type=bind,\"src=$home/vm/persistent/known_hosts\",\"dst=/opt/qnx-mac-debug/ssh/known_hosts\",readonly" "$run_args"
+contains "the VM's key and known_hosts are mounted, read-only" ",\"dst=/opt/qnx-mac-debug/ssh\",readonly" "$run_args"
 lacks "pdebug's port isn't forwarded on the Mac" "forward " "$tmp/ssh-log"
 remote_dir="$(sed -n 's/^scp .* -> root@127.0.0.1:\(.*\)$/\1/p' "$tmp/ssh-log" | head -1)"
 check "the program goes to a directory of its own" yes "$([[ "$remote_dir" == /tmp/qnx-mac-* ]] && echo yes || echo no)"
@@ -513,14 +561,14 @@ contains "pdebug that never starts: says so" "couldn't start pdebug" "$tmp/err"
 
 # A --file library is deployed and its directory is searched.
 FAKE_GDB=exit:0 debug --file "$tmp/project/libthing.so.1" "$program"
-contains "--file: mounted, read-only" "type=bind,\"src=$tmp/project/libthing.so.1\",\"dst=$tmp/project/libthing.so.1\",readonly" "$run_args"
+contains "--file: mounted, read-only" ",\"dst=$tmp/project/libthing.so.1\",readonly" "$run_args"
 contains "--file: GDB searches its directory" "set solib-search-path $tmp/project" "$tmp/session.gdb"
 
 # A path with a space goes through the bind mount and to GDB unmangled.
 mkdir "$tmp/with space"
 cp "$program" "$tmp/with space/prog"
 FAKE_GDB=exit:0 debug "$tmp/with space/prog"
-contains "a space in a path: mounted" "\"src=$tmp/with space/prog\",\"dst=$tmp/with space/prog\"" "$run_args"
+contains "a space in a path: mounted" "\"dst=$tmp/with space/prog\"" "$run_args"
 contains "a space in a path: given to GDB whole" "$tmp/with space/prog" "$run_args"
 contains "a DAP client's fixed program path" "dst=/opt/qnx-mac-debug/program" "$run_args"
 
@@ -532,9 +580,37 @@ for name in .ssh .config/gh Library/Keychains; do
   lacks "crafted debug information: nothing under ~/$name is mounted" "src=$crafted_home/$name" "$run_args"
 done
 contains "crafted debug information: a source outside the project is mounted alone" \
-  "type=bind,\"src=$crafted_home/elsewhere/lib/shared.c\",\"dst=$crafted_home/elsewhere/lib/shared.c\",readonly" "$run_args"
+  ",\"dst=$crafted_home/elsewhere/lib/shared.c\",readonly" "$run_args"
 lacks "crafted debug information: not its directory" "\"src=$crafted_home/elsewhere/lib\"" "$run_args"
-contains "crafted debug information: the program's own sources still are" "\"src=$tmp/project/src\"" "$run_args"
+contains "crafted debug information: the program's own sources still are" "\"src=$tmp/project\"," "$run_args"
+# HOME unset, as under launchd: the planner takes the user database's home directory, and the
+# sources are mounted (the fake home is then a folder like any other, so the current directory, which
+# holds it and the project, is the deepest that holds the sources).
+(cd "$tmp" && unset HOME && FAKE_GDB=exit:0 debug "$tmp/project/crafted"; echo "$status" > "$tmp/status-nohome")
+cd "$root" || exit 1
+check "HOME unset: a session" 0 "$(cat "$tmp/status-nohome" 2>/dev/null)"
+contains "HOME unset: the program's sources are mounted" "type=bind,\"src=$tmp\",\"dst=$tmp\",readonly" "$run_args"
+lacks "HOME unset: not 'no source files found'" "no source files found" "$tmp/err"
+lacks "HOME unset: no error" "unbound variable" "$tmp/err"
+
+# Sources named with .. (the audit's): GDB runs, and opens them by those paths, through the
+# directories mounted on the way.
+cd "$tmp/inc" && FAKE_GDB=exit:0 debug "$tmp/inc/prog"
+cd "$root" || exit 1
+check "a header included as ../common/util.h: a session" 0 "$status"
+check "a header included as ../common/util.h: the debug information names it so" yes \
+  "$("${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/llvm-dwarfdump" --show-sources "$tmp/inc/prog" | grep -qxF "$tmp/inc/src/../common/util.h" && echo yes || echo no)"
+contains "a header included as ../common/util.h: the project's directory is mounted" "type=bind,\"src=$tmp/inc\",\"dst=$tmp/inc\",readonly" "$run_args"
+lacks "a header included as ../common/util.h: no mount by a path with .." "/../" "$run_args"
+lacks "a header included as ../common/util.h: no warning" "warning" "$tmp/err"
+cd "$tmp/oot/build" && FAKE_GDB=exit:0 debug "$tmp/oot/build/prog"
+cd "$root" || exit 1
+check "an out-of-tree build: a session" 0 "$status"
+check "an out-of-tree build: the debug information names ../src/main.c" yes \
+  "$("${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/llvm-dwarfdump" --show-sources "$tmp/oot/build/prog" | grep -qxF "$tmp/oot/build/../src/main.c" && echo yes || echo no)"
+contains "an out-of-tree build: the build directory is mounted" "type=bind,\"src=$tmp/oot/build\",\"dst=$tmp/oot/build\",readonly" "$run_args"
+contains "an out-of-tree build: ../src/main.c is mounted alone, at the path it leads to" ",\"dst=$tmp/oot/src/main.c\",readonly" "$run_args"
+lacks "an out-of-tree build: no mount by a path with .." "/../" "$run_args"
 
 # With no debug information, GDB still runs, with a warning.
 FAKE_GDB=exit:0 debug "$tmp/project/nodebug"
@@ -577,7 +653,7 @@ QNX_MAC_DEBUG_CORE_CHECK_FILE="$tmp/check" FAKE_GDB=exit:0 debug --core "$tmp/ch
 check "core, the binary that crashed: GDB runs" 0 "$status"
 check "core, the binary that crashed: no warning" "" "$(grep warning "$tmp/err")"
 check "core, the binary that crashed: recorded as a match" match "$(cat "$tmp/check")"
-contains "core: coreinfo reads the core, read-only" "\"src=$tmp/checked.core\",\"dst=/tmp/qnx-mac-core\",readonly" "$tmp/coreinfo-run"
+contains "core: coreinfo reads the core, read-only" ",\"dst=/tmp/qnx-mac-core\",readonly" "$tmp/coreinfo-run"
 coreinfo_says 5b3306fe0000000000000000000000ff
 QNX_MAC_DEBUG_CORE_CHECK_FILE="$tmp/check" FAKE_GDB=exit:0 debug --core "$tmp/checked.core" "$program"
 check "core, another binary: refused with 126" 126 "$status"
@@ -661,7 +737,7 @@ lacks "attach: the program isn't" "pidin" "$tmp/hold-ended"
 
 printf 'core' > "$tmp/core file"
 FAKE_GDB=exit:0 debug --core "$tmp/core file" "$program"
-contains "core on the Mac: mounted" "\"src=$tmp/core file\",\"dst=$tmp/core file\",readonly" "$run_args"
+contains "core on the Mac: mounted" "\"dst=$tmp/core file\",readonly" "$run_args"
 contains "core on the Mac: GDB loads it, a path with a space unquoted" "core-file $tmp/core file" "$tmp/session.gdb"
 lacks "core on the Mac: no target" "target qnx" "$tmp/session.gdb"
 lacks "core on the Mac: no connection check" "quit 126" "$tmp/session.gdb"
@@ -880,6 +956,7 @@ wait "$one" "$two" 2>/dev/null
 
 # --------------------------------------------------------------------- which sources get mounted
 sources="$root/libexec/qnx-mac/debug-sources.pl"
+tab=$'\t'
 fh="$tmp/fakehome"
 # The program in $fh/work/app, run from $tmp/cwd.
 plan() { printf '%s\n' "$@" | perl "$sources" "$fh" "$fh/work/app" "$tmp/cwd" "$tmp/sysroot"; }
@@ -888,9 +965,52 @@ mkdir -p "$fh/work/app/src" "$fh/work/app/lib/deep" "$fh/work/app/.hidden" "$fh/
 touch "$fh/top.c" "$fh/work/app/main.c" "$fh/work/app/src/a.c" "$fh/work/app/lib/deep/b.c" "$fh/work/app/.hidden/h.c" \
   "$fh/other/lib/x.c" "$fh/other/lib/y.c" "$fh/.ssh/known_hosts" "$fh/Library/Keychains/login.keychain-db" \
   "$fh/Documents/d.c" "$tmp/cwd/src/c.c" "$tmp/sysroot/usr/include/c.h"
-check "a source directory in the program's directory is mounted, and only once" "$fh/work/app/src" "$(plan "$fh/work/app/src/a.c" "$fh/work/app/src/a.c")"
+check "a source in the program's directory: that directory is mounted, and only once" "$fh/work/app" "$(plan "$fh/work/app/src/a.c" "$fh/work/app/src/a.c")"
 check "a directory inside another adds nothing" "$fh/work/app" "$(plan "$fh/work/app/src/a.c" "$fh/work/app/main.c")"
-check "a source directory in the current directory is mounted" "$tmp/cwd/src" "$(plan "$tmp/cwd/src/c.c")"
+# The deepest directory that holds a root's sources, never above the root, and for the program's
+# directory's root (when it is the root, the program's directory is what is mounted).
+check "a source in the current directory: the deepest directory that holds its sources" "$tmp/cwd/src" "$(plan "$tmp/cwd/src/c.c")"
+check "sources in both: one for each" "$(printf '%s\n' "$tmp/cwd/src" "$fh/work/app")" "$(plan "$tmp/cwd/src/c.c" "$fh/work/app/lib/deep/b.c")"
+# The program's directory's parent too, when the program's directory is inside the current one: a
+# rebuild that removes the program's directory then replaces a directory inside the mount, not the
+# mount itself.
+mkdir -p "$fh/work/app/build"
+touch "$fh/work/app/build/gen.c"
+check "the program's directory inside the current directory: the current directory" "$fh/work/app" \
+  "$(printf '%s\n' "$fh/work/app/build/gen.c" "$fh/work/app/src/a.c" | perl "$sources" "$fh" "$fh/work/app/build" "$fh/work/app")"
+check "the current directory inside the program's: the program's" "$fh/work/app" \
+  "$(printf '%s\n' "$fh/work/app/src/a.c" | perl "$sources" "$fh" "$fh/work/app" "$fh/work/app/src")"
+# A volume is never mounted whole, as the home directory isn't: the Mac's own disk in /Volumes, a link
+# to /, stands for one.
+# A file reached through it stands for the volume's files.
+volume=""
+for v in /Volumes/*; do [[ -L "$v" && "$(readlink "$v")" == / ]] && volume="$v" && break; done
+if [[ -n "$volume" && -f "$volume$tmp/cwd/src/c.c" ]]; then
+  check "the current directory a volume: only the program's directory" "$volume$tmp/cwd/src" \
+    "$(printf '%s\n' "$volume$tmp/cwd/src/c.c" | perl "$sources" "$fh" "$volume$tmp/cwd/src" "$volume")"
+  check "a volume as both: its sources one at a time, copied from their real paths" "$tmp/cwd/src/c.c$tab$volume$tmp/cwd/src/c.c" \
+    "$(printf '%s\n' "$volume$tmp/cwd/src/c.c" | perl "$sources" "$fh" "$volume" "$volume")"
+  # The home directory through the volume (cd "/Volumes/Macintosh HD/Users/me"): by its real path, the
+  # home directory, so not a root, and its private directories are its own.
+  check "the home directory through a volume isn't a root" "$fh/Documents/d.c$tab$volume$fh/Documents/d.c" \
+    "$(printf '%s\n' "$volume$fh/Documents/d.c" | perl "$sources" "$fh" "$volume$fh" "$volume$fh")"
+  check "nothing in ~/.ssh or ~/Library through a volume" "" \
+    "$(plan "$volume$fh/.ssh/known_hosts" "$volume$fh/Library/Keychains/login.keychain-db")"
+else
+  echo "skipped: a volume as the current directory, and the home directory through one (no link to / in /Volumes)"
+fi
+# The Mac's data volume, which holds the home directory, under its own name.
+data="/System/Volumes/Data"
+if [[ -f "$data$tmp/cwd/src/c.c" ]]; then
+  check "the data volume isn't a root" "$data$tmp/cwd/src/c.c" \
+    "$(printf '%s\n' "$data$tmp/cwd/src/c.c" | perl "$sources" "$fh" "$data" "$data")"
+  check "the home directory through the data volume isn't a root" "$data$fh/Documents/d.c" \
+    "$(printf '%s\n' "$data$fh/Documents/d.c" | perl "$sources" "$fh" "$data$fh" "$data$fh")"
+  check "nothing in ~/.ssh or ~/Library through the data volume" "" \
+    "$(plan "$data$fh/.ssh/known_hosts" "$data$fh/Library/Keychains/login.keychain-db")"
+else
+  echo "skipped: the home directory through $data (no such path to the test's files)"
+fi
 check "sources elsewhere are mounted one file at a time" "$(printf '%s\n' "$fh/other/lib/x.c" "$fh/other/lib/y.c")" \
   "$(plan "$fh/other/lib/x.c" "$fh/other/lib/y.c")"
 check "a source in the home directory is mounted as a file" "$fh/top.c" "$(plan "$fh/top.c")"
@@ -899,16 +1019,228 @@ check "nothing in a dot-directory, even in the project" "" "$(plan "$fh/work/app
 check "nothing in ~/Library" "" "$(plan "$fh/Library/Keychains/login.keychain-db")"
 mkdir -p "$fh/work/.worktrees/app/src" "$fh/work/.worktrees/other" "$fh/.local/app/src"
 touch "$fh/work/.worktrees/app/src/w.c" "$fh/work/.worktrees/other/o.c" "$fh/.local/app/src/l.c"
-check "a project inside a dot-directory, such as a git worktree, has its sources mounted" "$fh/work/.worktrees/app/src" \
+check "a project inside a dot-directory, such as a git worktree, has its sources mounted" "$fh/work/.worktrees/app" \
   "$(printf '%s\n' "$fh/work/.worktrees/app/src/w.c" | perl "$sources" "$fh" "$fh/work/.worktrees/app" "$tmp/cwd")"
 check "but nothing in a dot-directory outside it" "" \
   "$(printf '%s\n' "$fh/work/.worktrees/other/o.c" | perl "$sources" "$fh" "$fh/work/.worktrees/app" "$tmp/cwd")"
 check "a project in one of the home directory's dot-directories has nothing mounted" "" \
   "$(printf '%s\n' "$fh/.local/app/src/l.c" | perl "$sources" "$fh" "$fh/.local/app" "$fh/.local/app")"
 check "nothing in ~/library, the same directory on APFS" "" "$(plan "$fh/library/Keychains/login.keychain-db")"
-check "a path with .. in it is skipped" "" "$(plan "$fh/work/app/../../.ssh/known_hosts" "$fh/work/app/src/../src/a.c")"
+check "nothing in ~//Library" "" "$(plan "$fh//Library/Keychains/login.keychain-db" "$fh/Documents/..//Library/Keychains/login.keychain-db")"
+# By the real path, with symbolic links followed (the audit's): a source outside the project that is a
+# link to a file in ~/.ssh, or that is reached through a link to ~/.ssh, and a link to the home
+# directory as the current directory.
+ln -s "$fh/.ssh/known_hosts" "$fh/other/k.c"
+check "a source that is a link into ~/.ssh is skipped" "" "$(plan "$fh/other/k.c")"
+# ~/Library has no dot, so only its real path keeps out a link into it from outside the project: a
+# file link to the keychain, and a source reached through a link to ~/Library.
+ln -s "$fh/Library/Keychains/login.keychain-db" "$fh/other/kc.c"
+ln -s "$fh/Library" "$fh/other/libl"
+check "a source that is a link into ~/Library is skipped" "" "$(plan "$fh/other/kc.c")"
+check "nothing through a link to ~/Library" "" "$(plan "$fh/other/libl/Keychains/login.keychain-db")"
+# Outside the home directory too, a dot-directory by its real path: a file link into one, and a source
+# reached through a link to one.
+mkdir -p "$tmp/dots/.secret" "$tmp/el"
+touch "$tmp/dots/.secret/s.c"
+ln -s "$tmp/dots/.secret/s.c" "$tmp/el/sec.c"
+ln -s "$tmp/dots/.secret" "$tmp/el/secdir"
+check "a source that is a link into a dot-directory is skipped" "" "$(plan "$tmp/el/sec.c")"
+check "nothing through a link to a dot-directory" "" "$(plan "$tmp/el/secdir/s.c")"
+ln -s "$fh" "$tmp/home-link"
+check "a link to the home directory isn't a root" "$fh/Documents/d.c$tab$tmp/home-link/Documents/d.c" \
+  "$(printf '%s\n' "$tmp/home-link/Documents/d.c" | perl "$sources" "$fh" "$tmp/home-link" "$tmp/home-link")"
+ln -s "$fh/.ssh" "$tmp/keys"
+check "nothing through a link to ~/.ssh" "" "$(plan "$tmp/keys/known_hosts")"
+check "a path with .. that leads into ~/.ssh is skipped" "" "$(plan "$fh/work/app/../../.ssh/known_hosts" "$fh/work/app/./../../.ssh/known_hosts")"
+check "a path with .. counts as the path it leads to" "$fh/work/app" "$(plan "$fh/work/app/src/../src/a.c")"
+check "a path with .. and ., as #include \"../x.h\" gives" "$fh/work/app" "$(plan "$fh/work/app/src/./../lib/deep/b.c")"
+mkdir -p "$fh/work/app/build"
+check "an out-of-tree build's ../src: the file, alone, outside the build directory" "$fh/work/app/src/a.c" \
+  "$(printf '%s\n' "$fh/work/app/build/../src/a.c" | perl "$sources" "$fh" "$fh/work/app/build" "$fh/work/app/build")"
+check "a path with .. out of the project: a file alone" "$fh/other/lib/x.c" "$(plan "$fh/work/app/../../other/lib/x.c")"
+# Through a symbolic link, .. on the Mac is the link's target's parent, not the parent in the text.
+ln -s "$fh/other/lib" "$fh/work/app/ln"
+touch "$fh/work/app/lib/x.c"
+check "a path with .. after a symbolic link, that names another file in its text, is skipped" "" "$(plan "$fh/work/app/ln/../lib/x.c")"
+check "a missing path with .. is skipped" "" "$(plan "$fh/work/app/src/../nothing/a.c" "$fh/work/app/nothing/../src/a.c")"
 check "the home directory as the current directory mounts no directory" "$fh/Documents/d.c" \
   "$(printf '%s\n' "$fh/Documents/d.c" | perl "$sources" "$fh" "$fh" "$fh")"
+# HOME empty (or unset: qnx-mac passes it empty): the user database's home directory, which a module
+# loaded first stands in for here (getpwuid giving the fake home, or nothing at all).
+mkdir -p "$tmp/pw"
+cat > "$tmp/pw/FakePw.pm" <<'PERL'
+package FakePw;
+BEGIN { *CORE::GLOBAL::getpwuid = sub { return $ENV{FAKE_PW_HOME} eq '' ? () : ('me', 'x', $<, 20, '', '', 'Me', $ENV{FAKE_PW_HOME}, '/bin/zsh') } }
+1;
+PERL
+check "HOME empty: the user database's home directory isn't a root" "$fh/Documents/d.c" \
+  "$(printf '%s\n' "$fh/Documents/d.c" "$fh/Library/Keychains/login.keychain-db" "$fh/.ssh/known_hosts" |
+    FAKE_PW_HOME="$fh" perl -I"$tmp/pw" -MFakePw "$sources" "" "$fh" "$fh")"
+check "HOME relative: the same" "$fh/Documents/d.c" \
+  "$(printf '%s\n' "$fh/Documents/d.c" "$fh/Library/Keychains/login.keychain-db" |
+    FAKE_PW_HOME="$fh" perl -I"$tmp/pw" -MFakePw "$sources" "home" "$fh" "$fh")"
+check "HOME empty and no home directory in the user database: nothing" "" \
+  "$(printf '%s\n' "$fh/Documents/d.c" | FAKE_PW_HOME="" perl -I"$tmp/pw" -MFakePw "$sources" "" "$fh" "$fh" 2>"$tmp/err")"
+contains "HOME empty and no home directory in the user database: says why" \
+  "qnx-mac: warning: HOME is empty and the user database gives no home directory, so no source file is mounted for GDB" "$tmp/err"
+# A wide current directory, as ~/Documents is, with other projects in it: only the project is mounted,
+# the deepest directory that holds the sources and the program's directory's parent.
+mkdir -p "$fh/Documents/proj/src" "$fh/Documents/proj/build/gen" "$fh/Documents/other-project"
+touch "$fh/Documents/proj/src/a.c" "$fh/Documents/proj/build/gen/g.c" "$fh/Documents/other-project/secret.c"
+check "a wide current directory: only the project" "$fh/Documents/proj" \
+  "$(printf '%s\n' "$fh/Documents/proj/src/a.c" | perl "$sources" "$fh" "$fh/Documents/proj/build" "$fh/Documents")"
+check "a wide current directory, sources in the build directory too: only the project" "$fh/Documents/proj" \
+  "$(printf '%s\n' "$fh/Documents/proj/src/a.c" "$fh/Documents/proj/build/gen/g.c" |
+    perl "$sources" "$fh" "$fh/Documents/proj/build" "$fh/Documents")"
+# The program at the project's top, run from the folder above: that folder is the program's
+# directory's parent, unless the program's directory holds .git (README says so).
+mkdir -p "$fh/Documents/top/src"
+touch "$fh/Documents/top/src/a.c"
+check "the program at the project's top, run from above: the folder above" "$fh/Documents" \
+  "$(printf '%s\n' "$fh/Documents/top/src/a.c" | perl "$sources" "$fh" "$fh/Documents/top" "$fh/Documents")"
+mkdir "$fh/Documents/top/.git"
+check "the program at the top of a git checkout, run from above: only its sources" "$fh/Documents/top/src" \
+  "$(printf '%s\n' "$fh/Documents/top/src/a.c" | perl "$sources" "$fh" "$fh/Documents/top" "$fh/Documents")"
+# Other marks of a project's top do the same, but not a Makefile, which CMake writes into build/: a
+# program built there, with a source generated beside it, still has build/'s parent mounted.
+for mark in CMakeLists.txt Cargo.toml meson.build .hg; do
+  mkdir -p "$fh/Documents/top-$mark/src"
+  touch "$fh/Documents/top-$mark/src/a.c" "$fh/Documents/top-$mark/$mark"
+  check "the program at the top of a project with $mark, run from above: only its sources" "$fh/Documents/top-$mark/src" \
+    "$(printf '%s\n' "$fh/Documents/top-$mark/src/a.c" | perl "$sources" "$fh" "$fh/Documents/top-$mark" "$fh/Documents")"
+done
+mkdir -p "$fh/Documents/top-make/src"
+touch "$fh/Documents/top-make/src/a.c" "$fh/Documents/top-make/Makefile"
+check "a Makefile isn't a mark of a project's top: the folder above" "$fh/Documents" \
+  "$(printf '%s\n' "$fh/Documents/top-make/src/a.c" | perl "$sources" "$fh" "$fh/Documents/top-make" "$fh/Documents")"
+mkdir -p "$fh/Documents/cm/src" "$fh/Documents/cm/build"
+touch "$fh/Documents/cm/CMakeLists.txt" "$fh/Documents/cm/src/a.c" "$fh/Documents/cm/build/Makefile" \
+  "$fh/Documents/cm/build/CMakeCache.txt" "$fh/Documents/cm/build/gen.c"
+check "a CMake build directory, with its Makefile and a generated source: the project, not build/" "$fh/Documents/cm" \
+  "$(printf '%s\n' "$fh/Documents/cm/build/gen.c" | perl "$sources" "$fh" "$fh/Documents/cm/build" "$fh/Documents/cm")"
+# Sources only in the build directory, the program in a directory of it: the build directory, which
+# rm -rf build replaces (README says so).
+mkdir -p "$fh/Documents/proj/build/bin"
+check "generated sources only: the build directory, above the program's" "$fh/Documents/proj/build" \
+  "$(printf '%s\n' "$fh/Documents/proj/build/gen/g.c" | perl "$sources" "$fh" "$fh/Documents/proj/build/bin" "$fh/Documents/proj")"
+# $TMPDIR itself holds every program's temporary files, and /Users/Shared every user's: never a root,
+# by the variable or by their pattern. With a home directory elsewhere, as it is on a Mac: the test's
+# is in $TMPDIR, an ancestor of a home directory isn't a root anyway.
+tmpdir="$(dirname "$tmp")"
+mkdir -p "$tmp/t/src"
+touch "$tmp/t/src/t.c"
+check "\$TMPDIR isn't a root" "$tmp/t/src/t.c" \
+  "$(printf '%s\n' "$tmp/t/src/t.c" | TMPDIR="$tmpdir/" perl "$sources" /Users/nobody-fake "$tmpdir" "$tmpdir")"
+check "\$TMPDIR isn't a root, by its pattern" "$tmp/t/src/t.c" \
+  "$(printf '%s\n' "$tmp/t/src/t.c" | env -u TMPDIR perl "$sources" /Users/nobody-fake "$tmpdir" "$tmpdir")"
+check "\$TMPDIR isn't a root, named without /private" "$tmp/t/src/t.c$tab${tmp#/private}/t/src/t.c" \
+  "$(printf '%s\n' "${tmp#/private}/t/src/t.c" | env -u TMPDIR perl "$sources" /Users/nobody-fake "${tmpdir#/private}" "${tmpdir#/private}")"
+check "but a directory in it is" "$tmp/t" \
+  "$(printf '%s\n' "$tmp/t/src/t.c" | TMPDIR="$tmpdir/" perl "$sources" /Users/nobody-fake "$tmp/t" "$tmp/t")"
+# A TMPDIR of the user's own, outside /var/folders, which no pattern names: by the variable.
+mkdir -p "$tmp/mytmp"
+touch "$tmp/mytmp/m.c"
+check "a TMPDIR outside /var/folders isn't a root" "$tmp/mytmp/m.c" \
+  "$(printf '%s\n' "$tmp/mytmp/m.c" | TMPDIR="$tmp/mytmp" perl "$sources" /Users/nobody-fake "$tmp/mytmp" "$tmp/mytmp")"
+# A current directory that is a link to $TMPDIR, or to /Users/Shared: by its real path. The program's
+# directory, inside the link, is a root of its own, mounted whole; its parent, the link, is what the
+# current directory would mount.
+ln -s "$tmpdir" "$tmp/tdlink"
+check "a link to \$TMPDIR isn't a root" "$tmp/tdlink/$(basename "$tmp")" \
+  "$(printf '%s\n' "$tmp/tdlink/$(basename "$tmp")/t/src/t.c" |
+    TMPDIR="$tmpdir/" perl "$sources" /Users/nobody-fake "$tmp/tdlink/$(basename "$tmp")" "$tmp/tdlink")"
+check "a link to \$TMPDIR isn't a root, by its pattern" "$tmp/tdlink/$(basename "$tmp")" \
+  "$(printf '%s\n' "$tmp/tdlink/$(basename "$tmp")/t/src/t.c" |
+    env -u TMPDIR perl "$sources" /Users/nobody-fake "$tmp/tdlink/$(basename "$tmp")" "$tmp/tdlink")"
+if [[ -f /Users/Shared/.localized ]]; then
+  check "/Users/Shared isn't a root" /Users/Shared/.localized \
+    "$(printf '%s\n' /Users/Shared/.localized | perl "$sources" "$fh" /Users/Shared /Users/Shared)"
+  check "/Users isn't a root, even when the home directory is elsewhere" /Users/Shared/.localized \
+    "$(printf '%s\n' /Users/Shared/.localized | perl "$sources" "$fh" /Users/Shared /Users)"
+  ln -s /Users/Shared "$tmp/shl"
+  check "a link to /Users/Shared isn't a root" "/Users/Shared/.localized$tab$tmp/shl/.localized" \
+    "$(printf '%s\n' "$tmp/shl/.localized" | perl "$sources" "$fh" "$tmp/shl" "$tmp/shl")"
+else
+  echo "skipped: /Users/Shared as a root (no /Users/Shared/.localized)"
+fi
+# The same directories through the data volume, which neither the text nor the real path gives as
+# them: by identity. $TMPDIR (by the variable, and as the third directory below /var/folders), /private
+# and /Users/Shared; and a whole disk, the one that holds the tests' checkout, if that is in /Volumes.
+if [[ -f "$data$tmp/t/src/t.c" ]]; then
+  check "\$TMPDIR through the data volume isn't a root" "$data$tmp" \
+    "$(printf '%s\n' "$data$tmp/t/src/t.c" | TMPDIR="$tmpdir/" perl "$sources" /Users/nobody-fake "$data$tmp" "$data$tmpdir")"
+  check "\$TMPDIR through the data volume isn't a root, below /var/folders" "$data$tmp" \
+    "$(printf '%s\n' "$data$tmp/t/src/t.c" | env -u TMPDIR perl "$sources" /Users/nobody-fake "$data$tmp" "$data$tmpdir")"
+  if [[ "$tmp" == /private/* && -f /private/etc/hosts ]]; then
+    check "/private through the data volume isn't a root" "$(printf '%s\n' "$data/private/etc/hosts" "$data$tmp/t/src/t.c")" \
+      "$(printf '%s\n' "$data/private/etc/hosts" "$data$tmp/t/src/t.c" | perl "$sources" /Users/nobody-fake "$data/private" "$data/private")"
+  fi
+  if [[ -f /Users/Shared/.localized ]]; then
+    check "/Users/Shared through the data volume isn't a root" "$data/Users/Shared/.localized" \
+      "$(printf '%s\n' "$data/Users/Shared/.localized" | perl "$sources" "$fh" "$data/Users/Shared" "$data/Users/Shared")"
+  fi
+  if [[ "$root" =~ ^(/Volumes/[^/]+)/([^/]+)/ && -f "$data$root/README.md" ]]; then
+    disk="${BASH_REMATCH[1]}" below="${BASH_REMATCH[2]}"
+    check "a whole disk through the data volume isn't a root" "$data$disk/$below" \
+      "$(printf '%s\n' "$data$root/README.md" | perl "$sources" /Users/nobody-fake "$data$disk/$below" "$data$disk")"
+  else
+    echo "skipped: a whole disk through the data volume (the checkout isn't on a disk in /Volumes)"
+  fi
+else
+  echo "skipped: \$TMPDIR, /private, /Users/Shared and a disk through $data (no such path to the test's files)"
+fi
+# A source reached through a symbolic link to a directory outside the project (vendor -> elsewhere):
+# the container sees the link, not what it leads to, so the file is mounted alone at its path, and
+# the link doesn't widen the mount. A link to ~/.ssh: nothing.
+mkdir -p "$tmp/vl/src" "$tmp/vendorlib"
+touch "$tmp/vl/src/main.c" "$tmp/vendorlib/v.c"
+ln -s "$tmp/vendorlib" "$tmp/vl/vendor"
+ln -s "$fh/.ssh" "$tmp/vl/link-ssh"
+check "a source through a link out of the project: the file alone, from its real path, at its path" "$(printf '%s\n' "$tmp/vl/src" "$tmp/vendorlib/v.c$tab$tmp/vl/vendor/v.c")" \
+  "$(printf '%s\n' "$tmp/vl/src/main.c" "$tmp/vl/vendor/v.c" | perl "$sources" "$fh" "$fh/work/app" "$tmp/vl")"
+check "a source through a link out of the project, the project mounted whole: the file too" "$(printf '%s\n' "$tmp/vl" "$tmp/vendorlib/v.c$tab$tmp/vl/vendor/v.c")" \
+  "$(printf '%s\n' "$tmp/vl/src/main.c" "$tmp/vl/vendor/v.c" | perl "$sources" "$fh" "$tmp/vl" "$tmp/vl")"
+check "a source through a link to ~/.ssh: nothing" "$tmp/vl/src" \
+  "$(printf '%s\n' "$tmp/vl/src/main.c" "$tmp/vl/link-ssh/known_hosts" | perl "$sources" "$fh" "$fh/work/app" "$tmp/vl")"
+ln -s src "$tmp/vl/same"
+check "a source through a link inside the project: seen in the mount, nothing more" "$tmp/vl" \
+  "$(printf '%s\n' "$tmp/vl/src/main.c" "$tmp/vl/same/main.c" | perl "$sources" "$fh" "$fh/work/app" "$tmp/vl")"
+# Two or more sources through one link to a directory: the deepest directory that holds them, by its
+# real path, mounted at the path the link gives it (a tab between the two), so that a vendor directory
+# with more sources than single files may have loses none (the audit's: 300 sources, the last 44 lost).
+mkdir -p "$tmp/many/sub" "$tmp/fl/src"
+touch "$tmp/fl/src/main.c"
+ln -s ../many "$tmp/fl/manyl"
+manyl=("$tmp/fl/src/main.c")
+for i in $(seq 1 300); do
+  touch "$tmp/many/sub/f$i.c"
+  manyl+=("$tmp/fl/manyl/sub/f$i.c")
+done
+check "300 sources through a link: the directory that holds them, from its real path, at the link's" \
+  "$(printf '%s\n' "$tmp/fl" "$tmp/many/sub$tab$tmp/fl/manyl/sub")" \
+  "$(printf '%s\n' "${manyl[@]}" | perl "$sources" "$fh" "$tmp/fl" "$tmp/fl" 2>"$tmp/err")"
+check "300 sources through a link: no warning" "" "$(cat "$tmp/err")"
+touch "$tmp/vendorlib/w.c"
+check "two sources through a link, the project not mounted whole: the directory" \
+  "$(printf '%s\n' "$tmp/vl/src" "$tmp/vendorlib$tab$tmp/vl/vendor")" \
+  "$(printf '%s\n' "$tmp/vl/src/main.c" "$tmp/vl/vendor/v.c" "$tmp/vl/vendor/w.c" | perl "$sources" "$fh" "$fh/work/app" "$tmp/vl")"
+# The deepest directory is checked as a root is: a link to the home directory, or one whose sources
+# are spread over $TMPDIR, has its sources mounted one at a time; a link to ~/.ssh, none.
+ln -s "$fh" "$tmp/vl/h"
+check "sources through a link to the home directory: files, not the home directory" \
+  "$(printf '%s\n' "$fh/Documents/d.c$tab$tmp/vl/h/Documents/d.c" "$fh/top.c$tab$tmp/vl/h/top.c")" \
+  "$(printf '%s\n' "$tmp/vl/h/top.c" "$tmp/vl/h/Documents/d.c" | perl "$sources" "$fh" "$fh/work/app" "$tmp/vl")"
+check "sources through a link to the home directory, deeper: their directory" "$tmp/vl$(printf '\n%s' "$fh/other/lib$tab$tmp/vl/h/other/lib")" \
+  "$(printf '%s\n' "$tmp/vl/src/main.c" "$tmp/vl/h/other/lib/x.c" "$tmp/vl/h/other/lib/y.c" | perl "$sources" "$fh" "$tmp/vl" "$tmp/vl")"
+ln -s "$tmpdir" "$tmp/vl/td"
+touch "$tmp/many/m.c"
+check "sources through a link, spread over \$TMPDIR: files, not \$TMPDIR" \
+  "$(printf '%s\n' "$tmp/fl/src/main.c$tab$tmp/vl/td/$(basename "$tmp")/fl/src/main.c" "$tmp/many/m.c$tab$tmp/vl/td/$(basename "$tmp")/many/m.c")" \
+  "$(printf '%s\n' "$tmp/vl/td/$(basename "$tmp")/many/m.c" "$tmp/vl/td/$(basename "$tmp")/fl/src/main.c" |
+    perl "$sources" "$fh" "$fh/work/app" "$tmp/vl")"
+touch "$fh/.ssh/config"
+check "sources through a link to ~/.ssh: none, nor the directory" "$tmp/vl/src" \
+  "$(printf '%s\n' "$tmp/vl/src/main.c" "$tmp/vl/link-ssh/known_hosts" "$tmp/vl/link-ssh/config" | perl "$sources" "$fh" "$fh/work/app" "$tmp/vl")"
 check "a missing source is skipped" "" "$(plan "$fh/missing.c" "/builds/workspace/x.c")"
 check "the target files aren't mounted again" "" "$(plan "$tmp/sysroot/usr/include/c.h")"
 check "system directories are left alone" "" "$(plan /usr/include/stdio.h /bin/ls)"
@@ -918,7 +1250,8 @@ for i in $(seq 1 70); do
   touch "$fh/work/app/big/d$i/x.c"
   many+=("$fh/work/app/big/d$i/x.c")
 done
-check "too many directories become their parent, inside the program's directory" "$fh/work/app/big" "$(plan "${many[@]}")"
+check "many source directories: one mount, the program's directory" "$fh/work/app" "$(plan "${many[@]}" 2>"$tmp/err")"
+check "many source directories: no warning" "" "$(cat "$tmp/err")"
 many=()
 for i in $(seq 1 300); do
   touch "$fh/other/lib/f$i.c"
@@ -1894,6 +2227,204 @@ check "the wrapper: Zed's arguments after the program" \
 wrapped /p/prog >"$tmp/out" 2>"$tmp/err"
 check "the wrapper: no interpreter: 126" 126 "$?"
 check "the real wrapper file is what bin/qnx-gdb runs" "$root/libexec/qnx-mac/qnx-gdb" "$(readlink -f "$wrapper")"
+
+# --------------------------------------------------------------- files replaced on the Mac: copies
+# No file is mounted by itself, only the session's copy of it, at the file's path: a container runtime
+# can mount the file that a rebuild or vm start has just replaced, which is then missing in the
+# container (OrbStack: ssh found no host key in the first session after vm stop and vm start, GDB no
+# program after a rebuild). debug-tests.sh has the real cases; these check the copies.
+vm_start
+mounted_line() {  # Usage: mounted_line <path in the container>: its line in $tmp/mounted
+  awk -v p="$1" '{ line = $0; sub(/^[^ ]+ [^ ]+ /, "", line); if (line == p) print }' "$tmp/mounted"
+}
+mount_source() {  # Usage: mount_source <path in the container> [<docker arguments file>]: what is mounted there
+  sed -n 's/^type=bind,"src=\(.*\)","dst=\(.*\)".*$/\2|\1/p' "${2:-$tmp/docker-run}" | awk -F'|' -v p="$1" '$1 == p { print $2 }'
+}
+in_session() {  # Usage: in_session <path>: whether it is in a session's directory
+  [[ "$1" == "$home/vm/persistent/debug."* ]] && echo yes || echo no
+}
+sum() { shasum < "$1" | cut -c1-12; }
+key_copies() {  # Copies of the VM's key anywhere in QNX_MAC_HOME
+  find "$home" -name id_ed25519 ! -path "$home/vm/persistent/id_ed25519" 2>/dev/null
+}
+FAKE_GDB=exit:0 debug "$program"
+check "copies: a session" 0 "$status"
+lacks "copies: the VM's key isn't mounted by itself" "\"src=$home/vm/persistent/id_ed25519\"" "$tmp/docker-run"
+lacks "copies: nor known_hosts" "\"src=$home/vm/persistent/known_hosts\"" "$tmp/docker-run"
+lacks "copies: nor the program" "\"src=$program\"" "$tmp/docker-run"
+check "copies: the ssh directory is the session's" yes "$(in_session "$(mount_source /opt/qnx-mac-debug/ssh)")"
+check "copies: only the user can open the ssh directory" "700 dir /opt/qnx-mac-debug/ssh" "$(mounted_line /opt/qnx-mac-debug/ssh)"
+check "copies: the key, private, as ssh requires" "600 $(sum "$home/vm/persistent/id_ed25519") /opt/qnx-mac-debug/ssh/id_ed25519" \
+  "$(mounted_line /opt/qnx-mac-debug/ssh/id_ed25519)"
+check "copies: known_hosts" "600 $(sum "$home/vm/persistent/known_hosts") /opt/qnx-mac-debug/ssh/known_hosts" \
+  "$(mounted_line /opt/qnx-mac-debug/ssh/known_hosts)"
+check "copies: nothing else in the ssh directory" 3 "$(grep -c ' /opt/qnx-mac-debug/ssh' "$tmp/mounted")"
+check "copies: the program, at its own path" "755 $(sum "$program") $program" "$(mounted_line "$program")"
+check "copies: the program is the session's copy" yes "$(in_session "$(mount_source "$program")")"
+check "copies: the DAP client's path has the same copy" "$(mount_source "$program")" "$(mount_source /opt/qnx-mac-debug/program)"
+check "copies: QNX runs the copy GDB reads" "$(dirname "$(mount_source "$program")")" \
+  "$(sed -n 's/^scp \(.*\) -> root@127.0.0.1:.*$/\1/p' "$tmp/ssh-log" | head -1)"
+session_was_torn_down "copies"
+
+# vm stop and vm start write a new known_hosts, with another host key: the next session has it.
+"$root/bin/qnx-mac" vm stop >/dev/null 2>&1
+check "copies: vm stop removes known_hosts" gone "$([[ -e "$home/vm/persistent/known_hosts" ]] && echo there || echo gone)"
+export FAKE_HOST_KEY=2
+vm_start
+unset FAKE_HOST_KEY
+contains "copies: vm start records the new host key" AAAAfake2 "$home/vm/persistent/known_hosts"
+FAKE_GDB=exit:0 debug "$program"
+check "copies: after vm stop and vm start, the session has the new known_hosts" \
+  "600 $(sum "$home/vm/persistent/known_hosts") /opt/qnx-mac-debug/ssh/known_hosts" "$(mounted_line /opt/qnx-mac-debug/ssh/known_hosts)"
+
+# A program whose directory is removed and built again: the session has the new program.
+# (qnx-clang can't run here, with the fake target files: another program is copied in.)
+mkdir -p "$tmp/rebuilt"
+cp "$program" "$tmp/rebuilt/prog"
+FAKE_GDB=exit:0 debug "$tmp/rebuilt/prog"
+first="$(sum "$tmp/rebuilt/prog")"
+check "copies: a program" "755 $first $tmp/rebuilt/prog" "$(mounted_line "$tmp/rebuilt/prog")"
+rm -rf "$tmp/rebuilt"
+mkdir -p "$tmp/rebuilt"
+cp "$tmp/project/nodebug" "$tmp/rebuilt/prog"
+FAKE_GDB=exit:0 debug "$tmp/rebuilt/prog"
+check "copies: the rebuilt program is another" yes "$([[ "$(sum "$tmp/rebuilt/prog")" != "$first" ]] && echo yes || echo no)"
+check "copies: the session has the rebuilt program" "755 $(sum "$tmp/rebuilt/prog") $tmp/rebuilt/prog" "$(mounted_line "$tmp/rebuilt/prog")"
+
+# A --file library, a source file mounted alone, and a core file on the Mac: copies too.
+FAKE_GDB=exit:0 debug --file "$tmp/project/libthing.so.1" "$program"
+check "copies: a --file library, at its own path" "755 $(sum "$tmp/project/libthing.so.1") $tmp/project/libthing.so.1" \
+  "$(mounted_line "$tmp/project/libthing.so.1")"
+lacks "copies: not the --file library itself" "\"src=$tmp/project/libthing.so.1\"" "$tmp/docker-run"
+cd "$tmp" && HOME="$crafted_home" FAKE_GDB=exit:0 debug "$tmp/project/crafted"
+cd "$root" || exit 1
+shared="$crafted_home/elsewhere/lib/shared.c"
+check "copies: a source file mounted alone" "$(stat -f %Lp "$shared") $(sum "$shared") $shared" "$(mounted_line "$shared")"
+check "copies: the source file's copy is the session's" yes "$(in_session "$(mount_source "$shared")")"
+# Through a link to a directory outside the project: the container would see only the link, so the
+# file's copy is mounted at the path GDB opens, which docker places where the link leads. Through a
+# link to ~/.ssh: nothing.
+cd "$tmp/linked" && HOME="$crafted_home" FAKE_GDB=exit:0 debug "$tmp/linked/prog"
+cd "$root" || exit 1
+check "copies: a source through a link out of the project: a session" 0 "$status"
+contains "copies: a source through a link out of the project: the project is mounted" \
+  "type=bind,\"src=$tmp/linked\",\"dst=$tmp/linked\",readonly" "$tmp/docker-run"
+check "copies: a source through a link out of the project: its copy, at the path GDB opens" \
+  "$(stat -f %Lp "$tmp/vendorlib/v.c") $(sum "$tmp/vendorlib/v.c") $tmp/linked/vendor/v.c" "$(mounted_line "$tmp/linked/vendor/v.c")"
+lacks "copies: a source through a link to ~/.ssh: not mounted" "$tmp/linked/keys" "$tmp/docker-run"
+lacks "copies: a source through a link to ~/.ssh: not copied" "$(sum "$crafted_home/.ssh/known_hosts")" "$tmp/mounted"
+# Two sources through the link: the directory they are in, from its real path, at the link's path.
+cd "$tmp/linked" && HOME="$crafted_home" FAKE_GDB=exit:0 debug "$tmp/linked/two"
+cd "$root" || exit 1
+check "two sources through a link out of the project: a session" 0 "$status"
+contains "two sources through a link out of the project: their directory, at the link's path" \
+  "type=bind,\"src=$tmp/vendorlib\",\"dst=$tmp/linked/vendor\",readonly" "$tmp/docker-run"
+check "two sources through a link out of the project: no copy of them" "" "$(mount_source "$tmp/linked/vendor/w.c")"
+# A source file that can't be read: a warning, and GDB goes without it, as it did when the file
+# itself was mounted (the audit's). The program, a --file file and a core can't be skipped: 126.
+chmod 000 "$shared"
+cd "$tmp" && HOME="$crafted_home" FAKE_GDB=exit:0 debug "$tmp/project/crafted"
+cd "$root" || exit 1
+chmod 644 "$shared"
+check "copies: an unreadable source file: GDB still runs" 0 "$status"
+contains "copies: an unreadable source file: a warning names it, and why" \
+  "qnx-mac: warning: couldn't copy the source file $shared for GDB, which won't show it: Permission denied" "$tmp/err"
+check "copies: an unreadable source file: not mounted" "" "$(mount_source "$shared")"
+contains "copies: an unreadable source file: the program's own sources still are" "\"src=$tmp/project\"," "$tmp/docker-run"
+lacks "copies: an unreadable source file: not 'no source files found'" "no source files found" "$tmp/err"
+session_was_torn_down "copies: an unreadable source file"
+cp "$tmp/project/libthing.so.1" "$tmp/unreadable.so.1"
+chmod 000 "$tmp/unreadable.so.1"
+FAKE_GDB=exit:0 debug --file "$tmp/unreadable.so.1" "$program"
+check "copies: an unreadable --file file: 126" 126 "$status"
+contains "copies: an unreadable --file file: says so" "couldn't copy $tmp/unreadable.so.1 into the session's directory" "$tmp/err"
+check "copies: an unreadable --file file: GDB didn't start" no "$([[ -e "$tmp/docker-run" ]] && echo yes || echo no)"
+session_was_torn_down "copies: an unreadable --file file"
+rm -f "$tmp/unreadable.so.1"
+cp "$tmp/core file" "$tmp/unreadable core"
+chmod 000 "$tmp/unreadable core"
+FAKE_GDB=exit:0 debug --core "$tmp/unreadable core" "$program"
+check "copies: an unreadable core: 126" 126 "$status"
+contains "copies: an unreadable core: says so, and why" \
+  "couldn't copy $tmp/unreadable core into the session's directory, $home/vm/persistent/debug." "$tmp/err"
+contains "copies: an unreadable core: why" "Permission denied" "$tmp/err"
+check "copies: an unreadable core: GDB didn't start" no "$([[ -e "$tmp/docker-run" ]] && echo yes || echo no)"
+session_was_torn_down "copies: an unreadable core"
+rm -f "$tmp/unreadable core"
+
+# A source file swapped for a link after debug-sources.pl checked it (to ~/.ssh, by someone who can
+# write to the project but not read the key): debug_mount_copy, as qnx-mac debug runs it on the plan,
+# copies without following the link and keeps only a regular file. A core given as a link is still
+# copied from what it leads to: only sources are copied so.
+race="$tmp/race"
+mkdir -p "$race/work/copies"
+printf 'int e;\n' > "$race/e.c"
+ln -s "$crafted_home/.ssh/known_hosts" "$race/swapped.c"
+ln -s "$tmp/core file" "$race/core-link"
+copy_one() {  # Usage: copy_one [--source] <file> <path>: its status, the mount and the copies; stderr in $tmp/err
+  rm -rf "$race/work/copies"/*
+  (
+    # shellcheck source=/dev/null
+    source "$root/bin/qnx-mac"
+    # shellcheck disable=SC2034  # read by debug_mount_copy
+    DEBUG_WORK="$race/work" DEBUG_COPIES=0 DEBUG_MOUNTS=() DEBUG_INTERPRETER=""
+    if debug_mount_copy "$@"; then echo "status 0"; else echo "status 1"; fi
+    printf '%s\n' ${DEBUG_MOUNTS[@]+"${DEBUG_MOUNTS[@]}"}
+    for copy in "$race/work/copies"/*; do [[ -e "$copy" || -L "$copy" ]] && sum "$copy"; done
+  ) 2>"$tmp/err"
+}
+check "a source file: copied" "$(printf '%s\n' "status 0" --mount "type=bind,\"src=$race/work/copies/1\",\"dst=$tmp/linked/e.c\",readonly" "$(sum "$race/e.c")")" \
+  "$(copy_one --source "$race/e.c" "$tmp/linked/e.c")"
+check "a source file swapped for a link to ~/.ssh: not copied, not mounted" "status 1" "$(copy_one --source "$race/swapped.c" "$tmp/linked/e.c")"
+contains "a source file swapped for a link: a warning says so" \
+  "qnx-mac: warning: the source file $race/swapped.c is no longer a regular file, so GDB won't show it" "$tmp/err"
+check "a source file swapped for a directory: not copied, not mounted" "status 1" "$(copy_one --source "$race/work" "$tmp/linked/e.c")"
+check "a core given as a link: copied from what it leads to" "$(sum "$tmp/core file")" "$(copy_one "$race/core-link" | tail -1)"
+FAKE_GDB=exit:0 debug --core "$tmp/core file" "$program"
+check "copies: a core on the Mac" "$(stat -f %Lp "$tmp/core file") $(sum "$tmp/core file") $tmp/core file" "$(mounted_line "$tmp/core file")"
+check "copies: coreinfo reads the session's copy of the core" yes "$(in_session "$(mount_source /tmp/qnx-mac-core "$tmp/coreinfo-run")")"
+session_was_torn_down "copies: a core on the Mac"
+
+# A known_hosts that can't be copied (a directory here: ssh records a missing one again): a clear
+# failure before GDB starts, with nothing left.
+mv "$home/vm/persistent/known_hosts" "$tmp/known_hosts.saved"
+mkdir "$home/vm/persistent/known_hosts"
+FAKE_GDB=exit:0 debug "$program"
+check "copies: known_hosts can't be copied: 126" 126 "$status"
+contains "copies: known_hosts can't be copied: says so" "couldn't copy the VM's SSH key and known_hosts" "$tmp/err"
+check "copies: known_hosts can't be copied: GDB didn't start" no "$([[ -e "$tmp/docker-run" ]] && echo yes || echo no)"
+session_was_torn_down "copies: known_hosts can't be copied"
+rmdir "$home/vm/persistent/known_hosts"
+mv "$tmp/known_hosts.saved" "$home/vm/persistent/known_hosts"
+
+# The copies go with the session's directory however the session ends: GDB's exit, a signal, kill -9 of
+# qnx-mac (the watchdog), or kill -9 of its whole process group (the next session).
+for end in exit TERM HUP INT KILL; do
+  session_status "$program"
+  check "copies, $end: the key's copy is there during the session" 1 "$(key_copies | wc -l | tr -d ' ')"
+  if [[ "$end" == exit ]]; then
+    touch "$tmp/killed-$(sed -n '/^--name$/{n;p;}' "$tmp/docker-run")"
+  else
+    kill "-$end" "$session"
+  fi
+  wait_session "copies, $end"
+  for _ in $(seq 1 100); do
+    [[ -z "$(key_copies)" ]] && break
+    sleep 0.1
+  done
+  check "copies, $end: no copy of the key is left" "" "$(key_copies)"
+  check "copies, $end: no session directory is left" "" "$(find "$home/vm/persistent" -maxdepth 1 -name 'debug.*')"
+done
+reset_logs
+FAKE_GDB=hang perl -e 'setpgrp(0, 0); exec @ARGV' "$root/bin/qnx-mac" debug "$program" </dev/null >/dev/null 2>&1 &
+group=$!
+for _ in $(seq 1 600); do [[ -e "$tmp/docker-run" ]] && break; sleep 0.05; done
+sleep 0.3
+check "copies, the whole process group killed: the key's copy is there during the session" 1 "$(key_copies | wc -l | tr -d ' ')"
+kill -9 -- "-$group"
+wait "$group" 2>/dev/null
+FAKE_GDB=exit:0 debug "$program"
+check "copies, the whole process group killed: the next session removes the copy" "" "$(key_copies)"
 
 # tests/debug-protocol.py, which debug-tests.sh runs on QNX, fails a session by qnx-mac's status: a
 # DAP session whose GDB crashed (139) passed. A fake qnx-mac answers its DAP requests (a program that

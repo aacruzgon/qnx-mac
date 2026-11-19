@@ -39,6 +39,20 @@ had deleted (or where a `finish` or `next` would have ended) and a `qnx-mac:` li
 already removed that breakpoint, two threads trapped at once and QNX reported the second late:
 send `continue`. With `--interpreter mi2` qnx-mac resumes the program itself. Everything the session started on QNX and in the
 container goes away when it ends, and the VM stays up; don't run `qnx-mac vm stop` during a session.
+A session debugs a copy of the program made as it started (the copy that runs on QNX), so after a
+rebuild, end the session and start a new one. Every session copies the program, `--file` files and a
+core on the Mac (with `--attach` and `--core` too) into its own directory under `QNX_MAC_HOME`, for
+as long as it lasts: free clones when they are on the same APFS volume as `QNX_MAC_HOME`, full copies
+from another disk. A source file that can't be read is left out with a warning. Run `qnx-mac debug`
+from the project's directory: GDB's container mounts, read-only, the deepest folder of it that holds
+the sources and the program's directory's parent (a path such as `../common/util.h` included; never
+above the current directory or the program's, never the home directory, a whole disk, `/private`,
+`$TMPDIR` or `/Users/Shared`, under any name), rather than each source's own directory, which a
+rebuild can replace; a program at a project's top (`.git`, `CMakeLists.txt`, `Cargo.toml`, not a
+`Makefile`) doesn't widen it to the folder above. Sources reached through a symbolic link to a folder
+outside the project (`vendor -> ../vendorlib`) have the folder that holds them mounted, or a lone one
+its own copy; a source in a dot-folder or `~/Library` never is. If the first session after a rebuild that removed the program's directory says
+`<program>: No such file or directory`, start another one.
 A program the session started ends with it: with `--interpreter mi2`, `-gdb-exit` or the end of
 input kills a program that `-exec-run` (or `run`, `start`, `starti`) started (`[Inferior 1 (pid N)
 killed]`), and leaves a process attached with `--attach`, `-target-attach` or `attach` running; in a terminal, `quit` alone detaches from it and the

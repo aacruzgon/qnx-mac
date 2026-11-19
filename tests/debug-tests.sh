@@ -80,10 +80,13 @@ key_listeners() {
 # Waits for a session to have nothing left: no pdebug, no deploy directory, no container, and no
 # ssh with the VM's key on the Mac. The watchdog after a kill -9 takes a moment to notice.
 nothing_left() {  # Usage: nothing_left <name>
-  local i left="" containers="" ssh=""
+  local i left="" containers="" ssh="" own_home
+  # This home's debug containers only, by their label: another home's sessions (another checkout's
+  # tests, say) may run at the same time.
+  own_home="$(cd "${QNX_MAC_HOME:-$HOME/.qnx-mac}" && pwd -P)"
   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
     left="$(vm_quiet 'pidin -F "%a %A" | grep -E "[p]debug|/tmp/[q]nx-mac-"; ls /tmp | grep qnx-mac-' || true)"
-    containers="$(docker ps -a --format '{{.Names}}' | grep qnx-mac-debug || true)"
+    containers="$(docker ps -a --filter "label=qnx-mac.home=$own_home" --format '{{.Names}}' | grep qnx-mac-debug || true)"
     ssh="$(key_users)"
     [[ -z "$left$containers$ssh" ]] && break
     sleep 1
@@ -160,6 +163,26 @@ contains "session: a std::string local has its text" "alpha" "$out/session.out"
 contains "session: the source is found, in a path with a space" "long value = id * 100 + step" "$out/session.out"
 contains "session: the source path" "$space/threads.cpp" "$out/session.out"
 nothing_left "session"
+
+# Sources through a link to a directory out of the project (vendor -> ../many), more of them than
+# qnx-mac mounts one file at a time (256): the directory is mounted, so GDB finds the last of them too.
+vendored="$out/vendored"
+mkdir -p "$vendored/proj" "$vendored/many"
+ln -s ../many "$vendored/proj/manyl"
+for i in $(seq 1 300); do
+  printf 'int v%d = %d;\n' "$i" "$i" > "$vendored/many/f$i.c"
+  printf '#include "manyl/f%d.c"\n' "$i"
+done > "$vendored/proj/main.c"
+printf 'int main(void) { return v1 + v300; }\n' >> "$vendored/proj/main.c"
+(cd "$vendored/proj" && "$root/bin/qnx-clang" -g -O0 main.c -o prog) || exit 1
+(cd "$vendored/proj" && "$qnx_mac" debug "$vendored/proj/prog" <<<$'list f99.c:1,1\nlist f300.c:1,1\nlist f1.c:1,1\nquit') \
+  >"$out/vendored.out" 2>"$out/vendored.err"
+check "300 sources through a link: GDB's status" 0 "$?"
+contains "300 sources through a link: f99.c, which a copy for each lost" "int v99 = 99;" "$out/vendored.out"
+contains "300 sources through a link: the last one" "int v300 = 300;" "$out/vendored.out"
+contains "300 sources through a link: the first one" "int v1 = 1;" "$out/vendored.out"
+check "300 sources through a link: no warning" "" "$(grep 'qnx-mac: warning' "$out/vendored.err")"
+nothing_left "300 sources through a link"
 
 # Arguments reach the program exactly as qnx-mac run passes them: spaces, quotes, backslashes, a tab,
 # shell characters, UTF-8, and < or > inside a word or after a space or a digit other than 2.
