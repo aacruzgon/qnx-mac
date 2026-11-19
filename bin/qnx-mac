@@ -3077,9 +3077,12 @@ debug_mount() {
 # full copy, which takes the file's size until the session's directory goes. macOS 27's cp -c makes
 # that full copy by itself (man cp); the plain cp stays for older releases, not checked, whose
 # cp -c may fail instead.
-# Usage: debug_copy <file> <copy>
+# With -P, a symbolic link is copied as the link, not what it leads to.
+# Usage: debug_copy [-P] <file> <copy>
 debug_copy() {
-  cp -c "$1" "$2" 2>/dev/null || cp "$1" "$2"
+  local links=()
+  [[ "$1" != -P ]] || { links=(-P); shift; }
+  cp -c ${links[@]+"${links[@]}"} "$1" "$2" 2>/dev/null || cp ${links[@]+"${links[@]}"} "$1" "$2"
 }
 
 # A file isn't mounted by itself, only a copy of it in the session's directory, mounted read-only at
@@ -3095,13 +3098,15 @@ debug_copy() {
 # volume (debug_copy). Sets DEBUG_COPY to the copy's path. A copy that
 # fails ends the session, unless the file is a source file (--source): then a warning says so and GDB
 # goes without it (it says so too, when it needs the file), as it did when the file was mounted.
+# A source file is copied from the real path debug-sources.pl checked, without following a link, and
+# only as a regular file: one swapped for a link (to ~/.ssh, say) after the check isn't copied.
 # Usage: debug_mount_copy [--source] <file> [<path>]
 debug_mount_copy() {
-  local source=false reason
-  [[ "$1" != --source ]] || { source=true; shift; }
+  local source=false reason links=()
+  [[ "$1" != --source ]] || { source=true; links=(-P); shift; }
   DEBUG_COPIES=$((DEBUG_COPIES + 1))
   DEBUG_COPY="$DEBUG_WORK/copies/$DEBUG_COPIES"
-  if ! reason="$(debug_copy "$1" "$DEBUG_COPY" 2>&1)"; then
+  if ! reason="$(debug_copy ${links[@]+"${links[@]}"} "$1" "$DEBUG_COPY" 2>&1)"; then
     rm -f "$DEBUG_COPY"
     reason="${reason#cp: }" reason="${reason#"$1: "}"
     if [[ "$source" == true ]]; then
@@ -3109,6 +3114,11 @@ debug_mount_copy() {
       return 1
     fi
     debug_fail "couldn't copy $1 into the session's directory, $DEBUG_WORK: ${reason:-cp failed}"
+  fi
+  if [[ "$source" == true && ( -L "$DEBUG_COPY" || ! -f "$DEBUG_COPY" ) ]]; then
+    rm -rf "$DEBUG_COPY"
+    debug_say "warning: the source file $1 is no longer a regular file, so GDB won't show it"
+    return 1
   fi
   DEBUG_MOUNTS+=(--mount "$(bind_mount "$DEBUG_COPY" "${2:-$1}" readonly)")
 }
@@ -3132,19 +3142,20 @@ debug_prepare_mounts() {
   [[ -d "$sysroot" ]] && debug_mount "$sysroot"
   [[ "$sysroot_real" == "$sysroot" ]] || debug_mount "$sysroot_real"
   local found_source=false
+  local from at
   while IFS= read -r line; do
-    if [[ "$line" == *$'\t'* ]]; then
-      # A directory outside the project that sources reach through a link (vendor -> ../vendorlib): its
-      # real path, mounted at the path the link gives it, which docker places where the link leads.
-      debug_mount "${line%%$'\t'*}" "${line#*$'\t'}"
+    [[ -n "$line" ]] || continue
+    # The real path debug-sources.pl checked, and where GDB opens it, when they differ (a tab between).
+    from="${line%%$'\t'*}" at="${line#*$'\t'}"
+    if [[ -d "$from" ]]; then
+      # A directory of the project, or one outside it that sources reach through a link (vendor ->
+      # ../vendorlib), mounted at the path the link gives it, which docker places where the link leads.
+      debug_mount "$from" "$at"
       found_source=true
-    elif [[ -d "$line" ]]; then
-      debug_mount "$line"
-      found_source=true
-    elif [[ -n "$line" ]]; then
+    else
       # A source file mounted alone, outside the project or reached through a link out of it: a copy,
       # at the path GDB opens (docker places it where a link on the way leads in the container).
-      if debug_mount_copy --source "$line"; then found_source=true; fi
+      if debug_mount_copy --source "$from" "$at"; then found_source=true; fi
     fi
   done < <(
     for elf in "$DEBUG_PROGRAM" ${files[@]+"${files[@]}"}; do

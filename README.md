@@ -467,7 +467,12 @@ and removed with the session. That holds with `--attach` and `--core` too, which
 (and a core on the Mac). A copy is an APFS clone, which takes no space, when the file is on the same
 APFS volume as `QNX_MAC_HOME` (`~/.qnx-mac`); from another volume, such as a project on an external
 disk, it is a full copy, which takes the file's size on the home's disk for as long as the session
-lasts. A source file that can't be copied (one you can't read) is left out with a warning.
+lasts. A source file that can't be copied (one you can't read) is left out with a warning. A source
+file is copied from its real path, the one qnx-mac checked, without following a symbolic link, and
+only as a regular file: one replaced by a link after the check (to `~/.ssh`, by someone else who can
+write to the project) is left out with a warning. A hard link is the same file under another name,
+so no rule on paths can tell one to a key from a source: don't keep hard links to private files in a
+project.
 
 Why copies: a file mounted by itself may be one that was replaced just before, by a rebuild, an
 editor's save, or `vm start`'s new `known_hosts`, and OrbStack then sometimes gave the container

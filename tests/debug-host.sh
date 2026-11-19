@@ -923,6 +923,7 @@ wait "$one" "$two" 2>/dev/null
 
 # --------------------------------------------------------------------- which sources get mounted
 sources="$root/libexec/qnx-mac/debug-sources.pl"
+tab=$'\t'
 fh="$tmp/fakehome"
 # The program in $fh/work/app, run from $tmp/cwd.
 plan() { printf '%s\n' "$@" | perl "$sources" "$fh" "$fh/work/app" "$tmp/cwd" "$tmp/sysroot"; }
@@ -954,11 +955,11 @@ for v in /Volumes/*; do [[ -L "$v" && "$(readlink "$v")" == / ]] && volume="$v" 
 if [[ -n "$volume" && -f "$volume$tmp/cwd/src/c.c" ]]; then
   check "the current directory a volume: only the program's directory" "$volume$tmp/cwd/src" \
     "$(printf '%s\n' "$volume$tmp/cwd/src/c.c" | perl "$sources" "$fh" "$volume$tmp/cwd/src" "$volume")"
-  check "a volume as both: its sources one at a time" "$volume$tmp/cwd/src/c.c" \
+  check "a volume as both: its sources one at a time, copied from their real paths" "$tmp/cwd/src/c.c$tab$volume$tmp/cwd/src/c.c" \
     "$(printf '%s\n' "$volume$tmp/cwd/src/c.c" | perl "$sources" "$fh" "$volume" "$volume")"
   # The home directory through the volume (cd "/Volumes/Macintosh HD/Users/me"): by its real path, the
   # home directory, so not a root, and its private directories are its own.
-  check "the home directory through a volume isn't a root" "$volume$fh/Documents/d.c" \
+  check "the home directory through a volume isn't a root" "$fh/Documents/d.c$tab$volume$fh/Documents/d.c" \
     "$(printf '%s\n' "$volume$fh/Documents/d.c" | perl "$sources" "$fh" "$volume$fh" "$volume$fh")"
   check "nothing in ~/.ssh or ~/Library through a volume" "" \
     "$(plan "$volume$fh/.ssh/known_hosts" "$volume$fh/Library/Keychains/login.keychain-db")"
@@ -1013,7 +1014,7 @@ ln -s "$tmp/dots/.secret" "$tmp/el/secdir"
 check "a source that is a link into a dot-directory is skipped" "" "$(plan "$tmp/el/sec.c")"
 check "nothing through a link to a dot-directory" "" "$(plan "$tmp/el/secdir/s.c")"
 ln -s "$fh" "$tmp/home-link"
-check "a link to the home directory isn't a root" "$tmp/home-link/Documents/d.c" \
+check "a link to the home directory isn't a root" "$fh/Documents/d.c$tab$tmp/home-link/Documents/d.c" \
   "$(printf '%s\n' "$tmp/home-link/Documents/d.c" | perl "$sources" "$fh" "$tmp/home-link" "$tmp/home-link")"
 ln -s "$fh/.ssh" "$tmp/keys"
 check "nothing through a link to ~/.ssh" "" "$(plan "$tmp/keys/known_hosts")"
@@ -1082,7 +1083,7 @@ check "\$TMPDIR isn't a root" "$tmp/t/src/t.c" \
   "$(printf '%s\n' "$tmp/t/src/t.c" | TMPDIR="$tmpdir/" perl "$sources" /Users/nobody-fake "$tmpdir" "$tmpdir")"
 check "\$TMPDIR isn't a root, by its pattern" "$tmp/t/src/t.c" \
   "$(printf '%s\n' "$tmp/t/src/t.c" | env -u TMPDIR perl "$sources" /Users/nobody-fake "$tmpdir" "$tmpdir")"
-check "\$TMPDIR isn't a root, named without /private" "${tmp#/private}/t/src/t.c" \
+check "\$TMPDIR isn't a root, named without /private" "$tmp/t/src/t.c$tab${tmp#/private}/t/src/t.c" \
   "$(printf '%s\n' "${tmp#/private}/t/src/t.c" | env -u TMPDIR perl "$sources" /Users/nobody-fake "${tmpdir#/private}" "${tmpdir#/private}")"
 check "but a directory in it is" "$tmp/t" \
   "$(printf '%s\n' "$tmp/t/src/t.c" | TMPDIR="$tmpdir/" perl "$sources" /Users/nobody-fake "$tmp/t" "$tmp/t")"
@@ -1107,7 +1108,7 @@ if [[ -f /Users/Shared/.localized ]]; then
   check "/Users isn't a root, even when the home directory is elsewhere" /Users/Shared/.localized \
     "$(printf '%s\n' /Users/Shared/.localized | perl "$sources" "$fh" /Users/Shared /Users)"
   ln -s /Users/Shared "$tmp/shl"
-  check "a link to /Users/Shared isn't a root" "$tmp/shl/.localized" \
+  check "a link to /Users/Shared isn't a root" "/Users/Shared/.localized$tab$tmp/shl/.localized" \
     "$(printf '%s\n' "$tmp/shl/.localized" | perl "$sources" "$fh" "$tmp/shl" "$tmp/shl")"
 else
   echo "skipped: /Users/Shared as a root (no /Users/Shared/.localized)"
@@ -1145,9 +1146,9 @@ mkdir -p "$tmp/vl/src" "$tmp/vendorlib"
 touch "$tmp/vl/src/main.c" "$tmp/vendorlib/v.c"
 ln -s "$tmp/vendorlib" "$tmp/vl/vendor"
 ln -s "$fh/.ssh" "$tmp/vl/link-ssh"
-check "a source through a link out of the project: the file alone, at its path" "$(printf '%s\n' "$tmp/vl/src" "$tmp/vl/vendor/v.c")" \
+check "a source through a link out of the project: the file alone, from its real path, at its path" "$(printf '%s\n' "$tmp/vl/src" "$tmp/vendorlib/v.c$tab$tmp/vl/vendor/v.c")" \
   "$(printf '%s\n' "$tmp/vl/src/main.c" "$tmp/vl/vendor/v.c" | perl "$sources" "$fh" "$fh/work/app" "$tmp/vl")"
-check "a source through a link out of the project, the project mounted whole: the file too" "$(printf '%s\n' "$tmp/vl" "$tmp/vl/vendor/v.c")" \
+check "a source through a link out of the project, the project mounted whole: the file too" "$(printf '%s\n' "$tmp/vl" "$tmp/vendorlib/v.c$tab$tmp/vl/vendor/v.c")" \
   "$(printf '%s\n' "$tmp/vl/src/main.c" "$tmp/vl/vendor/v.c" | perl "$sources" "$fh" "$tmp/vl" "$tmp/vl")"
 check "a source through a link to ~/.ssh: nothing" "$tmp/vl/src" \
   "$(printf '%s\n' "$tmp/vl/src/main.c" "$tmp/vl/link-ssh/known_hosts" | perl "$sources" "$fh" "$fh/work/app" "$tmp/vl")"
@@ -1157,7 +1158,6 @@ check "a source through a link inside the project: seen in the mount, nothing mo
 # Two or more sources through one link to a directory: the deepest directory that holds them, by its
 # real path, mounted at the path the link gives it (a tab between the two), so that a vendor directory
 # with more sources than single files may have loses none (the audit's: 300 sources, the last 44 lost).
-tab=$'\t'
 mkdir -p "$tmp/many/sub" "$tmp/fl/src"
 touch "$tmp/fl/src/main.c"
 ln -s ../many "$tmp/fl/manyl"
@@ -1178,14 +1178,14 @@ check "two sources through a link, the project not mounted whole: the directory"
 # are spread over $TMPDIR, has its sources mounted one at a time; a link to ~/.ssh, none.
 ln -s "$fh" "$tmp/vl/h"
 check "sources through a link to the home directory: files, not the home directory" \
-  "$(printf '%s\n' "$tmp/vl/h/Documents/d.c" "$tmp/vl/h/top.c")" \
+  "$(printf '%s\n' "$fh/Documents/d.c$tab$tmp/vl/h/Documents/d.c" "$fh/top.c$tab$tmp/vl/h/top.c")" \
   "$(printf '%s\n' "$tmp/vl/h/top.c" "$tmp/vl/h/Documents/d.c" | perl "$sources" "$fh" "$fh/work/app" "$tmp/vl")"
 check "sources through a link to the home directory, deeper: their directory" "$tmp/vl$(printf '\n%s' "$fh/other/lib$tab$tmp/vl/h/other/lib")" \
   "$(printf '%s\n' "$tmp/vl/src/main.c" "$tmp/vl/h/other/lib/x.c" "$tmp/vl/h/other/lib/y.c" | perl "$sources" "$fh" "$tmp/vl" "$tmp/vl")"
 ln -s "$tmpdir" "$tmp/vl/td"
 touch "$tmp/many/m.c"
 check "sources through a link, spread over \$TMPDIR: files, not \$TMPDIR" \
-  "$(printf '%s\n' "$tmp/vl/td/$(basename "$tmp")/fl/src/main.c" "$tmp/vl/td/$(basename "$tmp")/many/m.c")" \
+  "$(printf '%s\n' "$tmp/fl/src/main.c$tab$tmp/vl/td/$(basename "$tmp")/fl/src/main.c" "$tmp/many/m.c$tab$tmp/vl/td/$(basename "$tmp")/many/m.c")" \
   "$(printf '%s\n' "$tmp/vl/td/$(basename "$tmp")/many/m.c" "$tmp/vl/td/$(basename "$tmp")/fl/src/main.c" |
     perl "$sources" "$fh" "$fh/work/app" "$tmp/vl")"
 touch "$fh/.ssh/config"
@@ -1972,6 +1972,35 @@ contains "copies: an unreadable core: why" "Permission denied" "$tmp/err"
 check "copies: an unreadable core: GDB didn't start" no "$([[ -e "$tmp/docker-run" ]] && echo yes || echo no)"
 session_was_torn_down "copies: an unreadable core"
 rm -f "$tmp/unreadable core"
+
+# A source file swapped for a link after debug-sources.pl checked it (to ~/.ssh, by someone who can
+# write to the project but not read the key): debug_mount_copy, as qnx-mac debug runs it on the plan,
+# copies without following the link and keeps only a regular file. A core given as a link is still
+# copied from what it leads to: only sources are copied so.
+race="$tmp/race"
+mkdir -p "$race/work/copies"
+printf 'int e;\n' > "$race/e.c"
+ln -s "$crafted_home/.ssh/known_hosts" "$race/swapped.c"
+ln -s "$tmp/core file" "$race/core-link"
+copy_one() {  # Usage: copy_one [--source] <file> <path>: its status, the mount and the copies; stderr in $tmp/err
+  rm -rf "$race/work/copies"/*
+  (
+    # shellcheck source=/dev/null
+    source "$root/bin/qnx-mac"
+    # shellcheck disable=SC2034  # read by debug_mount_copy
+    DEBUG_WORK="$race/work" DEBUG_COPIES=0 DEBUG_MOUNTS=() DEBUG_INTERPRETER=""
+    if debug_mount_copy "$@"; then echo "status 0"; else echo "status 1"; fi
+    printf '%s\n' ${DEBUG_MOUNTS[@]+"${DEBUG_MOUNTS[@]}"}
+    for copy in "$race/work/copies"/*; do [[ -e "$copy" || -L "$copy" ]] && sum "$copy"; done
+  ) 2>"$tmp/err"
+}
+check "a source file: copied" "$(printf '%s\n' "status 0" --mount "type=bind,\"src=$race/work/copies/1\",\"dst=$tmp/linked/e.c\",readonly" "$(sum "$race/e.c")")" \
+  "$(copy_one --source "$race/e.c" "$tmp/linked/e.c")"
+check "a source file swapped for a link to ~/.ssh: not copied, not mounted" "status 1" "$(copy_one --source "$race/swapped.c" "$tmp/linked/e.c")"
+contains "a source file swapped for a link: a warning says so" \
+  "qnx-mac: warning: the source file $race/swapped.c is no longer a regular file, so GDB won't show it" "$tmp/err"
+check "a source file swapped for a directory: not copied, not mounted" "status 1" "$(copy_one --source "$race/work" "$tmp/linked/e.c")"
+check "a core given as a link: copied from what it leads to" "$(sum "$tmp/core file")" "$(copy_one "$race/core-link" | tail -1)"
 FAKE_GDB=exit:0 debug --core "$tmp/core file" "$program"
 check "copies: a core on the Mac" "$(stat -f %Lp "$tmp/core file") $(sum "$tmp/core file") $tmp/core file" "$(mounted_line "$tmp/core file")"
 check "copies: coreinfo reads the session's copy of the core" yes "$(in_session "$(mount_source /tmp/qnx-mac-core "$tmp/coreinfo-run")")"

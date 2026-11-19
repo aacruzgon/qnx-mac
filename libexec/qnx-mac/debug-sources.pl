@@ -2,8 +2,9 @@
 # Decides what to mount read-only in the GDB container so that a program's sources are found at the
 # same absolute paths as on the Mac. Reads source file paths, one per line, on standard input (what
 # llvm-dwarfdump --show-sources prints) and prints the absolute paths to mount, one per line: a
-# directory is mounted as it is, a file as a copy (bin/qnx-mac's debug_mount_copy), and a directory
-# reached through a link as its real path, a tab, and the path to mount it at.
+# directory is mounted as it is, a file as a copy (bin/qnx-mac's debug_mount_copy); a directory reached
+# through a link, and a file whose real path isn't its path, as the real path, a tab, and the path to
+# mount it at.
 #
 # The paths come from the program's debug information, which whoever built the program controls, so
 # they decide nothing on their own:
@@ -329,4 +330,9 @@ if (@single > $max_files) {
 }
 print "$_\n" for sort @kept;
 print "$linked_dirs{$_}\t$_\n" for sort keys %linked_dirs;
-print "$_\n" for @single;
+# A file is copied from its real path, which the rules checked, without following links (a file swapped
+# for a link afterwards isn't copied): that path, a tab, and the path it is mounted at, when they differ.
+for (@single) {
+    my $real = real($_);
+    print $real eq $_ || "$real$_" =~ /\t/ ? "$_\n" : "$real\t$_\n";
+}
