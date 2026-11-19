@@ -283,7 +283,63 @@ missing_sysroot() {
 }
 check "a missing sysroot gives a clear error" missing_sysroot
 
+# The qnx-coverage presets of qnx-mac new's projects: a build in build-coverage/ with Clang's
+# source-based coverage and atomic counters, linked with the profile runtime, and a test preset that
+# sends the tests' profiles to build-coverage/coverage. The runtime is built in a home of this
+# test's own from QNX_MAC_COVERAGE_SOURCES; without it, an empty archive stands in for it
+# (QNX_MAC_COVERAGE_RUNTIME), which links but writes no profile, and the run on QNX is skipped.
+coverage_home="$work/coverage-home"
+coverage_runtime=""
+if [[ -n "${QNX_MAC_COVERAGE_SOURCES:-}" ]]; then
+  coverage_runtime="$(QNX_MAC_SYSROOT="$sysroot" QNX_MAC_HOME="$coverage_home" "$root/libexec/qnx-mac/coverage-runtime" --quiet)" ||
+    coverage_runtime=""
+else
+  "$bin/qnx-ar" rcs "$work/empty-runtime.a" && coverage_runtime="$work/empty-runtime.a"
+fi
+coverage_project="$work/cov-project"
+"$bin/qnx-mac" new --no-editor --no-configure c covproj "$coverage_project" >/dev/null 2>&1
+# Runs a command in the generated project with the runtime and the target files. Usage: in_project <command...>
+in_project() {
+  (cd "$coverage_project" && QNX_MAC_SYSROOT="$sysroot" QNX_MAC_HOME="$coverage_home" QNX_MAC_COVERAGE_RUNTIME="$coverage_runtime" "$@")
+}
+coverage_preset() {
+  [[ -f "$coverage_runtime" ]] || { echo "no runtime"; return 1; }
+  in_project cmake --preset qnx-coverage >/dev/null && in_project cmake --build --preset qnx-coverage >/dev/null || return 1
+  local program="$coverage_project/build-coverage/covproj" sections flags
+  sections="$("${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/llvm-readelf" -S "$program")"
+  flags="$(sed -n 's/^CMAKE_C_FLAGS:STRING=//p' "$coverage_project/build-coverage/CMakeCache.txt")"
+  echo "flags: $flags"
+  [[ "$sections" == *__llvm_prf_cnts* && "$sections" == *__llvm_covfun* &&
+    "$flags" == "-fprofile-instr-generate -fcoverage-mapping -fprofile-update=atomic" && ! -e "$coverage_project/build" ]]
+}
+check "the qnx-coverage preset configures and builds with coverage, in build-coverage" coverage_preset
+coverage_test_preset() {
+  local listed
+  listed="$(in_project ctest --preset qnx-coverage --show-only=json-v1)" || return 1
+  perl -MJSON::PP -e 'local $/; my $r = decode_json(<STDIN>); my @t = @{ $r->{tests} };
+    my @env = map { my ($e) = grep { $_->{name} eq "ENVIRONMENT" } @{ $_->{properties} // [] }; $e ? @{ $e->{value} } : () } @t;
+    print scalar(@t), " tests\n", join("\n", @env), "\n"' <<< "$listed" > "$work/cov-tests.txt"
+  cat "$work/cov-tests.txt"
+  # The test preset's environment is ctest's own, which each test inherits: qnx-mac run reads it.
+  in_project ctest --preset qnx-coverage -N >/dev/null &&
+    grep -q '"QNX_MAC_COVERAGE"' "$coverage_project/CMakePresets.json" &&
+    perl -MJSON::PP -e 'local $/; my $p = decode_json(<STDIN>); my ($t) = grep { $_->{name} eq "qnx-coverage" } @{ $p->{testPresets} };
+      exit !($t && $t->{environment}{QNX_MAC_COVERAGE} eq q(${sourceDir}/build-coverage/coverage))' < "$coverage_project/CMakePresets.json"
+}
+check "the qnx-coverage test preset lists the tests, with QNX_MAC_COVERAGE" coverage_test_preset
+
 if [[ "$run_on_qnx" == true ]]; then
+  # The coverage preset's tests on QNX: each brings its profiles back into build-coverage/coverage,
+  # and qnx-mac coverage report reports on all of them.
+  coverage_ctest() {
+    [[ -n "${QNX_MAC_COVERAGE_SOURCES:-}" ]] || { echo "skipped: no QNX_MAC_COVERAGE_SOURCES"; return 0; }
+    (cd "$coverage_project" && ctest --preset qnx-coverage --output-on-failure) || return 1
+    local report
+    report="$("$bin/qnx-mac" coverage report "$coverage_project/build-coverage/coverage" --format json)" || return 1
+    perl -MJSON::PP -e 'local $/; my $r = decode_json(<STDIN>); print "$r->{profiles} profiles, $r->{summary}{lines}{percent}% of lines\n";
+      exit !($r->{profiles} >= 3 && $r->{summary}{lines}{covered} > 0)' <<< "$report"
+  }
+  check "the qnx-coverage preset's tests on QNX, reported together" coverage_ctest
   [[ -n "$build" ]] || build="$work/make"
   # The shared library is installed under its soname; its symlink's target comes along.
   output="$("$bin/qnx-mac" run --timeout 240 --file "$work/make/libshared_text.so.1" "$work/make/app")"
