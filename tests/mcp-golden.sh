@@ -69,6 +69,8 @@ write() {
         $v =~ s/\(process \d+([,)])/(process 4242$1/g if defined $v && !ref $v;
         # A kept core'"'"'s id: the program, the time and the process id.
         $v =~ s/\b(prog|threads)-\d{8}-\d{6}-\d+/$1-20260101-000000-4242/g if defined $v && !ref $v;
+        # A coverage profile'"'"'s name: the program, the time and the helper'"'"'s process id.
+        $v =~ s/\b(prog)-\d{9,11}-\d+((?:-\d+)?\.profraw)\b/$1-1767225600-4242$2/g if defined $v && !ref $v;
         return $v;
     }
     print $json->encode(walk($value));
@@ -114,6 +116,19 @@ write build-object "$tmp/out"
 (cd "$tmp" && "$qnx_mac" build --json error.c -o error > "$tmp/out" 2>/dev/null)
 write build-error "$tmp/out"
 [[ -x "$tmp/prog" ]] || { echo "FAIL: the program for the run cases didn't build"; exit 1; }
+# For run --coverage, as in tests/run-host.sh: a QNX program with counters and a coverage mapping,
+# linked with a stand-in for the profile runtime, and a real profile of the same source from a macOS
+# build of it, which the fake program writes where LLVM_PROFILE_FILE says.
+mkdir -p "$tmp/cov" "$tmp/cov-mac"
+printf '#include <stdio.h>\nstatic int twice(int x) { return 2 * x; }\nint main(int argc, char **argv) {\n  (void)argv;\n  if (argc > 5) {\n    puts("many");\n  }\n  printf("%%d\\n", twice(argc));\n  return 0;\n}\n' > "$tmp/cov/cov.c"
+printf 'void __llvm_profile_write_file(void) {}\n' > "$tmp/cov/runtime.c"
+llvm_bin="${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin"
+(cd "$tmp/cov" && "$root/bin/qnx-clang" -g -fprofile-instr-generate -fcoverage-mapping -c cov.c -o cov.o &&
+  "$root/bin/qnx-clang" -c runtime.c -o runtime.o && "$root/bin/qnx-clang" cov.o runtime.o -o prog &&
+  "$llvm_bin/clang" -fprofile-instr-generate -fcoverage-mapping cov.c -o "$tmp/cov-mac/cov" &&
+  LLVM_PROFILE_FILE="$tmp/cov-mac/cov.profraw" "$tmp/cov-mac/cov" a b >/dev/null) ||
+  { echo "FAIL: the coverage program for the run cases didn't build"; exit 1; }
+export FAKE_COVERAGE_PROFILE="$tmp/cov-mac/cov.profraw"
 # The same with UBSan's runtime (NEEDED libubsan.so.1), whose reports a run reads.
 mkdir "$tmp/ub"
 (cd "$tmp" && "$qnx_mac" build -fsanitize=undefined prog.c -o ub/prog > /dev/null 2>&1) ||
@@ -274,6 +289,10 @@ case "${FAKE_PROG:-exit:0}" in
   lines) for ((i = 1; i <= 400; i++)); do echo "line $i"; done ;;
   # A core named as dumper names it, and the status of a program killed by SIGSEGV.
   crash) mkdir -p "$FAKE_DIR/dumper"; echo "core of $$" > "$FAKE_DIR/dumper/prog-$$.core"; exit 139 ;;
+  # As a program built with coverage (run --coverage), as in tests/run-host.sh: its profile where
+  # LLVM_PROFILE_FILE says.
+  coverage) f="${LLVM_PROFILE_FILE:-/nonexistent/x}"; mkdir -p "${f%/*}"; n="${f##*/}"
+    cp "$FAKE_COVERAGE_PROFILE" "${f%/*}/${n//%m/4711_0}"; echo covered ;;
   harness) printf '\nrunning 2 tests\ntest adds ... ok\ntest fails ... FAILED\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n'; exit 101 ;;
   # As a program under librcheck (qnx-mac run --memcheck), as in tests/run-host.sh: librcheck's line on
   # standard error, an error and a leak in MALLOC_FILE, UBSan's report, and a test harness's summary.
@@ -467,6 +486,10 @@ FAKE_PROG=memcheck qm run --json --memcheck --memcheck-status 3 "$tmp/ub/prog"
 write run-persistent-memcheck "$tmp/out"
 FAKE_PROG=memcheck-crash qm run --json --memcheck "$tmp/prog"
 write run-persistent-memcheck-crash "$tmp/out"
+FAKE_PROG=coverage qm run --json --coverage="$tmp/coverage" "$tmp/cov/prog"
+write run-persistent-coverage "$tmp/out"
+FAKE_PROG=coverage qm run --json --coverage="$tmp/coverage-plain" "$tmp/prog"
+write run-persistent-coverage-refused "$tmp/out"
 # qnx-mac log and run --log: the system log's entries, as the recordings give them.
 mkdir -p "$tmp/shmem/slogger2"
 touch "$tmp/shmem/slogger2/console.16387"

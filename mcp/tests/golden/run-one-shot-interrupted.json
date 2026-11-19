@@ -2,6 +2,7 @@
    "boot_seconds" : null,
    "console_tail" : "",
    "core" : null,
+   "coverage" : null,
    "error" : "interrupted by SIGTERM",
    "exit_code" : 143,
    "log" : null,

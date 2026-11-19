@@ -1,6 +1,7 @@
 {
    "boot_seconds" : 0,
    "core" : null,
+   "coverage" : null,
    "deploy_seconds" : 0.25,
    "exit_code" : 139,
    "log" : null,

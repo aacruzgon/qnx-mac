@@ -32,6 +32,9 @@
 #   With --log (QNX_MAC_RUN_LOG=1), what the program and its children wrote to QNX's system log comes
 #   after librcheck's events, the same way, between "<token> log <program's pid> <bytes> <gzipped
 #   bytes>" and "<token> log-end" (or "<token> log-failed"), and becomes the result's log (Slog.pm).
+#   With --coverage (QNX_MAC_COVERAGE_DIR, and the rest of Coverage.pm's settings), the program's
+#   profiles come after the log, the same way, a file at a time (Coverage.pm's collect_script), and
+#   go into the coverage directory, which becomes the result's coverage.
 # Exit status: the program's, or 124 on timeout, or 125 if QEMU stopped before the program finished,
 # or 130, 143 or 129 if interrupted by SIGINT, SIGTERM or SIGHUP (qnx-mac then stops QEMU), or 141
 # if standard output was closed (its reader gone: the run stops at the first write that fails, or
@@ -47,6 +50,7 @@ use RunResult qw(json_string signal_name);
 use CoreStore ();
 use Memcheck ();
 use Slog ();
+use Coverage ();
 use File::Temp ();
 use MIME::Base64 ();
 use IO::Uncompress::Gunzip ();
@@ -94,7 +98,11 @@ $run_log = { entries => [], error => $ENV{QNX_MAC_RUN_LOG_ERROR} } if $log_on &&
 # After the program's end: 120 seconds for what the script sends then, and with --log the time its
 # capture may take on QNX (QNX_MAC_RUN_LOG_SECONDS), none of which counts against the timeout.
 my $log_seconds = ($ENV{QNX_MAC_RUN_LOG_SECONDS} // '') =~ /\A[1-9][0-9]{0,3}\z/ ? $ENV{QNX_MAC_RUN_LOG_SECONDS} : 30;
-my $transfer_seconds = 120 + ($log_on ? $log_seconds : 0);
+# --coverage: the profiles being received, and the profile runtime's lines on standard error.
+my $coverage_on = Coverage::enabled();
+my $coverage_in = Coverage::collecting() ? Coverage::Receiver->new($token) : undef;
+my @coverage_messages;
+my $transfer_seconds = 120 + ($log_on ? $log_seconds : 0) + ($coverage_in ? 120 : 0);
 my @recent;
 # The program's lines, each followed by \n in its files; the last \n is left out of the result.
 my $spool;
@@ -108,6 +116,7 @@ sub program_line {
     # lines are looked for in both.
     return if $memcheck_on && ($stream eq 'stderr' || !$json) && Memcheck::librcheck_line($line);
     $ubsan->line($line) if $stream eq 'stderr' || !$json;
+    push @coverage_messages, $line if $coverage_in && ($stream eq 'stderr' || !$json) && @coverage_messages < 20 && Coverage::runtime_line($line);
     if ($spool) {
         $spool->add($stream, "$line\n");
     } elsif ($stream eq 'stdout') {
@@ -201,6 +210,10 @@ sub handle_line {
             $memcheck_why = "QNX couldn't compress librcheck's events for the console";
             return;
         }
+    }
+    # The profiles, after librcheck's events and the log, before the core.
+    if ($coverage_in && defined $ended_at && !$events && !$log_capture && !$receiving) {
+        return if $coverage_in->line($line);
     }
     if ($receiving) {
         # The core's own lines; anything else is handled as it would be without a core under way.
@@ -526,6 +539,20 @@ if ($log_on && !defined $run_log) {
         : defined $ended_at ? "the system log's entries didn't arrive over the console"
         : "the program didn't finish, and a one-shot run's log entries come only after it has" };
 }
+# --coverage: the profiles that came, written into the coverage directory and summarised.
+my $coverage;
+if ($coverage_on) {
+    my $program_status = defined $failure ? undef : $status;
+    $coverage = Coverage::finish(
+        receiver => $coverage_in,
+        signal => defined $program_status && $program_status > 128 ? signal_name($program_status) : undef,
+        failure => !defined $failure ? undef : $status == 124 ? 'timeout' : defined $interrupted ? 'interrupted' : 'lost',
+        why => !defined $failure ? ($coverage_in && $coverage_in->receiving ? "the profiles didn't finish arriving over the console" : "the profiles didn't arrive over the console")
+            : $status == 124 && defined $booted_at ? "the program didn't finish, and a one-shot run's profiles come back only after it has (in the persistent VM, qnx-mac vm start, continuous mode keeps a timed-out program's counts)"
+            : defined $interrupted ? 'the run was interrupted before the profiles came back'
+            : "the program didn't finish, and a one-shot run's profiles come back only after it has",
+        messages => \@coverage_messages);
+}
 strip_core_from_log();
 # A signal librcheck caught ended the program with SIGABRT: the status is the program's own signal's.
 my $qnx_signal;
@@ -559,6 +586,7 @@ if ($json) {
     print ',"memcheck":' . Memcheck::to_json($memcheck);
     print ',"ubsan":' . $ubsan->to_json;
     print ',"log":' . Slog::run_log_json($run_log, RunResult::max_output());
+    print ',"coverage":' . Coverage::to_json($coverage);
     if (defined $failure) {
         print ',"error":' . json_string($failure);
         print ',"console_tail":' . json_string(join("\n", @recent)) unless defined $booted_at;
@@ -571,6 +599,7 @@ if ($json) {
         print STDERR "  $_\n" for @recent;
     }
     print STDERR Memcheck::report_text($memcheck, $core), $ubsan->report_text, Slog::run_log_text($run_log) if defined $booted_at;
+    print STDERR Coverage::report_text($coverage);
 } else {
     printf STDERR "qnx-mac: exit status %d%s after %.1fs\n", $program_status,
         Memcheck::signal_text($signal, $core, $qnx_signal), ($ended_at // $end) - $booted_at;
@@ -578,6 +607,7 @@ if ($json) {
     print STDERR Memcheck::report_text($memcheck, $core), $ubsan->report_text;
     print STDERR "qnx-mac: exiting with $status (--memcheck-status), for memcheck's findings\n" if $memcheck && $memcheck->{status_applied};
     print STDERR Slog::run_log_text($run_log);
+    print STDERR Coverage::report_text($coverage);
 }
 # A result its reader didn't take (gone before it was printed) is 141, as SIGPIPE gives, unless
 # the run was interrupted first.

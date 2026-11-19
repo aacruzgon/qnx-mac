@@ -1,0 +1,648 @@
+# Code coverage for qnx-mac run --coverage, in both back ends (watch-console.pl for a one-shot boot,
+# vm-run.pl for the persistent VM), and for qnx-mac coverage (coverage.pl).
+#
+# A program built with Clang's source-based coverage (qnx-clang -fprofile-instr-generate
+# -fcoverage-mapping, which links compiler-rt's profile runtime) writes a raw profile at exit, or, in
+# continuous mode (-fprofile-continuous, and %c in LLVM_PROFILE_FILE), keeps its counters in that
+# file all along, so that a crash or a kill keeps them. Each module (the program, each shared
+# library) writes its own. run --coverage sets LLVM_PROFILE_FILE for the program to a directory of
+# the run's own on QNX (%m: one file per module, the processes of each merged into it under the
+# runtime's fcntl() lock), and after the program, however it ended, the run's script or the helper
+# sends every file back (collect_script), gzipped and in base64, between markers that Receiver reads,
+# and removes the directory. On the Mac, finish() writes them into the coverage directory
+# (./qnx-coverage by default), copies the binaries that hold the coverage mapping into its binaries/
+# directory, merges every profile there into coverage.profdata (the runs in a directory accumulate)
+# and summarises them with Homebrew's llvm-cov. Profiles hold counts, build IDs and function names:
+# they are the user's data, kept in their directory, never in qnx-mac's.
+package Coverage;
+use strict;
+use warnings;
+use File::Basename ();
+use File::Copy ();
+use File::Path ();
+use Cwd ();
+use Fcntl ();
+use JSON::PP ();
+use MIME::Base64 ();
+use IO::Uncompress::Gunzip ();
+use RunResult qw(json_string);
+
+# The run's settings, from qnx-mac run (bin/qnx-mac's coverage_setup, through plan()):
+#   QNX_MAC_COVERAGE_DIR         the coverage directory on the Mac (absolute); empty: no --coverage
+#   QNX_MAC_COVERAGE_QNX_DIR     the run's directory on QNX, where the profiles are written
+#   QNX_MAC_COVERAGE_CONTINUOUS  1 for --coverage-continuous
+#   QNX_MAC_COVERAGE_PROGRAM     the program's name, for the profiles' names
+#   QNX_MAC_COVERAGE_BINARIES    the binaries on the Mac with a coverage mapping, one per line
+#   QNX_MAC_COVERAGE_COLLECT     0 when nothing is collected (a program not built with coverage)
+#   QNX_MAC_COVERAGE_ERROR       why there will be no profile, known before the run
+#   QNX_MAC_COVERAGE_WARNING     what to say about the run, known before it
+#   QNX_MAC_COVERAGE_MAX         the most gzipped bytes the profiles may take to come back
+#   QNX_MAC_LLVM                 Homebrew's LLVM (llvm-profdata, llvm-cov, llvm-readelf, llvm-nm)
+#   QNX_MAC_SYSROOT              the target files, whose sources the summary leaves out
+sub settings {
+    my $max = $ENV{QNX_MAC_COVERAGE_MAX} // '';
+    return {
+        dir => $ENV{QNX_MAC_COVERAGE_DIR} // '',
+        qnx_dir => $ENV{QNX_MAC_COVERAGE_QNX_DIR} // '',
+        continuous => ($ENV{QNX_MAC_COVERAGE_CONTINUOUS} // '') eq '1',
+        program => $ENV{QNX_MAC_COVERAGE_PROGRAM} // 'program',
+        binaries => [grep { $_ ne '' } split /\n/, $ENV{QNX_MAC_COVERAGE_BINARIES} // ''],
+        collect => ($ENV{QNX_MAC_COVERAGE_COLLECT} // '1') ne '0',
+        error => ($ENV{QNX_MAC_COVERAGE_ERROR} // '') eq '' ? undef : $ENV{QNX_MAC_COVERAGE_ERROR},
+        warning => ($ENV{QNX_MAC_COVERAGE_WARNING} // '') eq '' ? undef : $ENV{QNX_MAC_COVERAGE_WARNING},
+        max => $max =~ /\A[1-9][0-9]{0,11}\z/ ? $max : 16777216,
+        llvm => $ENV{QNX_MAC_LLVM} || '/opt/homebrew/opt/llvm',
+        sysroot => $ENV{QNX_MAC_SYSROOT} // '',
+    };
+}
+sub enabled { return settings()->{dir} ne '' }
+sub collecting { my $s = settings(); return $s->{dir} ne '' && $s->{collect} && $s->{qnx_dir} ne '' }
+
+# ------------------------------------------------------------------------------------------ before
+
+# A raw profile starts with this magic number (INSTR_PROF_RAW_MAGIC_64, little-endian).
+my $raw_magic = "\x81\x72\x66\x6f\x72\x70\x6c\xff";
+
+# Runs a tool and returns its standard output, or undef if it couldn't run or failed.
+sub tool_output {
+    my (@argv) = @_;
+    my $pid = open(my $out, '-|') // return undef;
+    if (!$pid) {
+        open(STDERR, '>', '/dev/null');
+        exec { $argv[0] } @argv or exit 127;
+    }
+    my $text = do { local $/; <$out> } // '';
+    close $out;
+    return $? == 0 ? $text : undef;
+}
+
+# What a binary on the Mac holds of coverage: counters (instrumented, -fprofile-instr-generate), the
+# coverage mapping llvm-cov reads (-fcoverage-mapping), the profile runtime (qnx-clang links it with
+# -fprofile-instr-generate; unknown in a binary without a symbol table) and whether it was built for
+# continuous mode (-fprofile-continuous: its default profile name starts with %c, and without it
+# the runtime refuses %c in LLVM_PROFILE_FILE and writes nothing at all). Returns undef for a file
+# that isn't ELF.
+sub module_info {
+    my ($path, $llvm) = @_;
+    my $sections = tool_output("$llvm/bin/llvm-readelf", '-S', '-W', $path) // return undef;
+    my %info = (
+        path => $path,
+        instrumented => $sections =~ /\s__llvm_prf_cnts\s/ ? 1 : 0,
+        mapping => $sections =~ /\s__llvm_covfun\s/ ? 1 : 0,
+        runtime => undef,
+        continuous => 0,
+    );
+    return \%info unless $info{instrumented};
+    my $symbols = tool_output("$llvm/bin/llvm-nm", '-S', $path) // '';
+    if ($symbols =~ /\S/) {
+        $info{runtime} = $symbols =~ /^[0-9a-f]+ [0-9a-f]+ [Tt] __llvm_profile_write_file$/m ? 1 : 0;
+    }
+    if ($symbols =~ /^([0-9a-f]+) ([0-9a-f]+) [RrDd] __llvm_profile_filename$/m) {
+        my ($address, $size) = (hex $1, hex $2);
+        my $dump = tool_output("$llvm/bin/llvm-objdump", '-s', sprintf('--start-address=0x%x', $address),
+            sprintf('--stop-address=0x%x', $address + ($size < 2 ? 2 : $size)), $path) // '';
+        # The first line of the dump that holds the address: "<address> 2563... ".
+        $info{continuous} = 1 if $dump =~ /^\s*[0-9a-f]+ 2563/m;
+    }
+    return \%info;
+}
+
+# Plans a run's coverage, for bin/qnx-mac's coverage_setup: which binaries hold a coverage mapping,
+# what LLVM_PROFILE_FILE the program gets, and what the run's helper reads. Prints NUL-separated
+# NAME=value lines: PROFILE_FILE (empty: none is set), WARNING (said before the run), and the
+# QNX_MAC_COVERAGE_ settings above. A user's LLVM_PROFILE_FILE (<user's>, empty if none) wins: a
+# file name alone goes in the run's directory, which still comes back; one with a directory is
+# where the profiles go, and none comes back from there.
+# Usage: plan(<dir>, <qnx dir>, <continuous 0|1>, <max>, <user's LLVM_PROFILE_FILE>, <program>, <file>...)
+sub plan {
+    my ($dir, $qnx_dir, $continuous, $max, $user, @paths) = @_;
+    my $llvm = $ENV{QNX_MAC_LLVM} || '/opt/homebrew/opt/llvm';
+    my $program = File::Basename::basename($paths[0]);
+    my (@binaries, @instrumented, @no_runtime, @no_mapping, @not_continuous);
+    for my $path (@paths) {
+        my $info = module_info($path, $llvm) or next;
+        next unless $info->{instrumented};
+        my $name = File::Basename::basename($path);
+        push @instrumented, $name;
+        if ($info->{mapping}) { push @binaries, $path } else { push @no_mapping, $name }
+        push @no_runtime, $name if defined $info->{runtime} && !$info->{runtime};
+        push @not_continuous, $name unless $info->{continuous};
+    }
+    my ($error, @warnings);
+    my $collect = 1;
+    my $build = 'build with -fprofile-instr-generate -fcoverage-mapping (compile and link)';
+    if (!@instrumented) {
+        $error = "$program " . (@paths > 1 ? 'and its --file files aren\'t' : 'isn\'t') . " built with coverage: $build";
+        $collect = 0;
+    } elsif (@no_runtime == @instrumented) {
+        $error = join(', ', @no_runtime) . (@no_runtime > 1 ? ' were' : ' was')
+            . " linked without the profile runtime, so no profile is written: link with -fprofile-instr-generate too (qnx-clang then adds the runtime)";
+        $collect = 0;
+    } else {
+        push @warnings, join(', ', @no_runtime) . " linked without the profile runtime, so " . (@no_runtime > 1 ? 'they write' : 'it writes')
+            . " no profile: link with -fprofile-instr-generate too" if @no_runtime;
+        push @warnings, join(', ', @no_mapping) . " built without -fcoverage-mapping: llvm-cov can't report on "
+            . (@no_mapping > 1 ? 'them' : 'it') if @no_mapping;
+    }
+    if (!@binaries && !defined $error) {
+        $error = "$program has counters but no coverage mapping, which the report needs: $build";
+    }
+    my $file = $continuous ? '%c%m.profraw' : '%m.profraw';
+    if ($collect && $continuous && @not_continuous) {
+        if (grep { $_ eq $program } @not_continuous) {
+            push @warnings, "$program wasn't built with -fprofile-continuous, without which QNX's profile runtime refuses continuous mode and writes nothing: "
+                . 'it runs in plain mode instead, and a crash or a timeout loses its counts; build with -fprofile-continuous for --coverage-continuous';
+            $continuous = 0;
+            $file = '%m.profraw';
+        } else {
+            push @warnings, join(', ', @not_continuous) . (@not_continuous > 1 ? " weren't" : " wasn't")
+                . ' built with -fprofile-continuous, so ' . (@not_continuous > 1 ? 'they write' : 'it writes') . ' no profile in continuous mode';
+        }
+    }
+    my $profile = '';
+    if ($collect) {
+        if ($user ne '' && $user =~ m{/}) {
+            $error = "--env LLVM_PROFILE_FILE=$user puts the profiles there instead, and qnx-mac brings back only those in its own directory: "
+                . 'give a file name alone (such as %m-%p.profraw) to choose their names';
+            $collect = 0;
+        } elsif ($user ne '') {
+            $profile = "$qnx_dir/$user";
+            $continuous = 1 if $user =~ /%c/;
+        } else {
+            $profile = "$qnx_dir/$file";
+        }
+    }
+    my %out = (
+        PROFILE_FILE => $profile,
+        WARNING => join('; ', @warnings),
+        QNX_MAC_COVERAGE_DIR => $dir,
+        QNX_MAC_COVERAGE_QNX_DIR => $qnx_dir,
+        QNX_MAC_COVERAGE_CONTINUOUS => $continuous ? 1 : 0,
+        QNX_MAC_COVERAGE_PROGRAM => $program,
+        QNX_MAC_COVERAGE_BINARIES => join("\n", @binaries),
+        QNX_MAC_COVERAGE_COLLECT => $collect ? 1 : 0,
+        QNX_MAC_COVERAGE_ERROR => $error // '',
+        QNX_MAC_COVERAGE_WARNING => join('; ', @warnings),
+        QNX_MAC_COVERAGE_MAX => $max,
+    );
+    return join('', map { "$_=$out{$_}\0" } sort keys %out);
+}
+
+# ------------------------------------------------------------------------------------------- on QNX
+
+# The QNX shell text that sends the profiles in <qnx dir> once the program has ended, and removes
+# the directory: for each regular file, "<token> coverage-file <bytes> <gzipped bytes> <name>",
+# its gzipped bytes in base64, each line starting with ":", and "<token> coverage-file-end"; a file
+# that would take the gzipped total over <max> is announced as "<token> coverage-skipped <bytes>
+# too-large <name>" instead. The end is "<token> coverage-end", or "<token> coverage-none" when there
+# is no directory: the program never started its runtime. Names with characters other than letters,
+# digits and ._%+- are skipped (only the runtime's and the user's file names are expected).
+# Usage: collect_script(<token>, <qnx dir>, <max>)
+sub collect_script {
+    my ($token, $dir, $max) = @_;
+    return <<EOS;
+if [ -d '$dir' ]; then
+  t=0
+  for f in '$dir'/*; do
+    [ -f "\$f" ] && [ ! -h "\$f" ] || continue
+    n=\${f##*/}
+    b=\$((\$(wc -c <"\$f")))
+    case "\$n" in
+      .qnx-mac-z) continue ;;
+      *[!A-Za-z0-9._%+-]*) echo "$token coverage-skipped \$b bad-name -"; continue ;;
+    esac
+    if gzip -1 -c "\$f" >'$dir/.qnx-mac-z'; then
+      z=\$((\$(wc -c <'$dir/.qnx-mac-z')))
+      if [ \$((t + z)) -gt $max ]; then
+        echo "$token coverage-skipped \$b too-large \$n"
+      else
+        t=\$((t + z))
+        echo "$token coverage-file \$b \$z \$n"
+        base64 <'$dir/.qnx-mac-z' | sed 's/^/:/'
+        echo "$token coverage-file-end"
+      fi
+    else
+      echo "$token coverage-skipped \$b gzip-failed \$n"
+    fi
+  done
+  rm -rf '$dir'
+  echo "$token coverage-end"
+else
+  echo "$token coverage-none"
+fi
+EOS
+}
+
+# ------------------------------------------------------------------------------------------ receiving
+
+# Reads collect_script's lines: give it each line after the program's end (line() says whether it
+# was one of them). A program can print the markers too (it can read the run's script), so what
+# arrives is checked: gzip data of the size announced, a raw profile of the size announced, at most
+# the cap in all.
+package Coverage::Receiver;
+
+sub new {
+    my ($class, $token, $max) = @_;
+    return bless { token => $token, max => $max // Coverage::settings()->{max}, files => [], skipped => [],
+        current => undef, done => 0, none => 0, gzipped => 0, damaged => 0 }, $class;
+}
+
+sub receiving { return defined $_[0]{current} }
+sub done { return $_[0]{done} }
+
+sub line {
+    my ($self, $line) = @_;
+    my $token = $self->{token};
+    $line =~ s/\r+\z//;
+    if (my $c = $self->{current}) {
+        if ($line =~ m{\A:([A-Za-z0-9+/=]*)\z}) {
+            $c->{base64} .= $1 unless $c->{discard};
+            if (length($c->{base64}) > 2 * $c->{gzipped} + 1024) {
+                $c->{discard} = 1;
+                $c->{base64} = '';
+            }
+            return 1;
+        }
+        if (index($line, "$token coverage-file-end") >= 0) {
+            $self->file_received;
+            return 1;
+        }
+    }
+    return 0 if $self->{done};
+    if ((my $at = index($line, "$token coverage-file ")) >= 0) {
+        my ($bytes, $gzipped, $name) = substr($line, $at + length("$token coverage-file ")) =~ /\A(\d{1,12}) (\d{1,12}) (\S{1,255})\z/;
+        $self->{damaged}++ unless defined $name;
+        $self->{gzipped} += $gzipped // 0;
+        my $over = defined $gzipped && $self->{gzipped} > $self->{max};
+        push @{ $self->{skipped} }, { name => $name, bytes => $bytes, why => 'too-large' } if $over;
+        $self->{current} = { name => $name, bytes => $bytes, gzipped => $gzipped // 0, base64 => '',
+            discard => !defined $name || $over };
+        return 1;
+    }
+    if ((my $at = index($line, "$token coverage-skipped ")) >= 0) {
+        my ($bytes, $why, $name) = substr($line, $at + length("$token coverage-skipped ")) =~ /\A(\d+) (\S+) (\S+)\z/;
+        push @{ $self->{skipped} }, { name => $name, bytes => $bytes, why => $why // 'unknown' };
+        return 1;
+    }
+    if (index($line, "$token coverage-end") >= 0) {
+        $self->{done} = 1;
+        return 1;
+    }
+    if (index($line, "$token coverage-none") >= 0) {
+        $self->{done} = $self->{none} = 1;
+        return 1;
+    }
+    return 0;
+}
+
+sub file_received {
+    my ($self) = @_;
+    my $c = $self->{current};
+    $self->{current} = undef;
+    return if $c->{discard} && !defined $c->{name};
+    if ($c->{discard}) {
+        $self->{damaged}++ unless grep { ($_->{name} // '') eq $c->{name} } @{ $self->{skipped} };
+        return;
+    }
+    my $gzipped = MIME::Base64::decode_base64($c->{base64});
+    my $data = '';
+    my $z = length $gzipped == $c->{gzipped} ? IO::Uncompress::Gunzip->new(\$gzipped) : undef;
+    if ($z) {
+        my $chunk;
+        while ((my $n = $z->read($chunk, 65536)) > 0) {
+            $data .= $chunk;
+            last if length $data > $c->{bytes};
+        }
+    }
+    if (!$z || $z->error || length $data != $c->{bytes}) {
+        $self->{damaged}++;
+        return;
+    }
+    if (substr($data, 0, 8) ne $raw_magic) {
+        push @{ $self->{skipped} }, { name => $c->{name}, bytes => $c->{bytes}, why => 'not-a-profile' };
+        return;
+    }
+    push @{ $self->{files} }, { name => $c->{name}, data => $data };
+}
+
+package Coverage;
+
+# Whether a line of the program's standard error is the profile runtime's: its errors and warnings,
+# which say why a profile is missing (the run keeps them in its stderr too).
+sub runtime_line { return $_[0] =~ /\ALLVM Profile (?:Error|Warning): / }
+
+# ------------------------------------------------------------------------------------- on the Mac
+
+# The directory's marker, which says that qnx-mac run wrote it and with which LLVM, for
+# qnx-mac coverage clean (which removes profiles only from a directory that has it) and report.
+our $marker = '.qnx-coverage';
+
+sub llvm_version {
+    my ($llvm) = @_;
+    my $text = tool_output("$llvm/bin/llvm-profdata", '--version') // '';
+    return $text =~ /LLVM version (\S+)/ ? $1 : 'unknown';
+}
+
+# A binary's build ID, or ''.
+sub build_id {
+    my ($path, $llvm) = @_;
+    my $notes = tool_output("$llvm/bin/llvm-readelf", '-n', $path) // '';
+    return $notes =~ /Build ID: ([0-9a-f]+)/ ? $1 : '';
+}
+
+# The profiles in a coverage directory, oldest first.
+sub profiles_in {
+    my ($dir) = @_;
+    opendir(my $d, $dir) or return ();
+    my @names = sort grep { /\.profraw\z/ && -f "$dir/$_" && !-l "$dir/$_" } readdir $d;
+    closedir $d;
+    return map { "$dir/$_" } @names;
+}
+
+# The binaries a directory's runs recorded, as their copies in <dir>/binaries.
+sub binaries_in {
+    my ($dir) = @_;
+    opendir(my $d, "$dir/binaries") or return ();
+    my @names = sort grep { !/\A\./ && -f "$dir/binaries/$_" && !-l "$dir/binaries/$_" } readdir $d;
+    closedir $d;
+    return map { "$dir/binaries/$_" } @names;
+}
+
+# Merges every profile in <dir> into <dir>/coverage.profdata. Returns (path, undef) or (undef, why).
+sub merge {
+    my ($dir, $llvm) = @_;
+    my @profiles = profiles_in($dir);
+    return (undef, "there are no profiles in $dir") unless @profiles;
+    my $out = "$dir/coverage.profdata";
+    my $tmp = "$out.$$";
+    my $err = '';
+    my $pid = open(my $from, '-|') // return (undef, "can't run llvm-profdata: $!");
+    if (!$pid) {
+        open(STDERR, '>&', \*STDOUT);
+        exec { "$llvm/bin/llvm-profdata" } "$llvm/bin/llvm-profdata", 'merge', '-sparse', '--failure-mode=all', '-o', $tmp, @profiles
+            or exit 127;
+    }
+    $err = do { local $/; <$from> } // '';
+    close $from;
+    if ($? != 0 || !-f $tmp) {
+        unlink $tmp;
+        $err =~ s/\s+\z//;
+        my ($last) = $err =~ /([^\n]+)\z/;
+        return (undef, "llvm-profdata couldn't merge the profiles in $dir" . (defined $last ? ": $last" : ''));
+    }
+    rename($tmp, $out) or return (undef, "can't write $out: $!");
+    return ($out, undef);
+}
+
+# A regular expression for llvm-cov's -ignore-filename-regex that leaves out sources that aren't the
+# project's: the SDP's headers in the target files, qnx-mac's own headers, Rust's standard library.
+sub system_regex {
+    my ($sysroot) = @_;
+    my @paths = ('/rustlib/', '/rustc/[0-9a-f]{40}/', '/share/qnx-mac/include/');
+    for my $root ($sysroot, ($sysroot ne '' ? Cwd::realpath($sysroot) : ())) {
+        next unless defined $root && $root ne '';
+        push @paths, '^' . quotemeta($root) . '/';
+    }
+    return join('|', @paths);
+}
+
+# The llvm-cov command line's binaries: the first, then -object for each other.
+sub object_args {
+    my (@binaries) = @_;
+    return ($binaries[0], map { ('-object', $_) } @binaries[1 .. $#binaries]);
+}
+
+sub round2 { my ($n) = @_; return 0 + sprintf('%.2f', $n // 0) }
+
+# A summary's four kinds (lines, functions, regions, branches) from llvm-cov export's totals.
+sub summary_of {
+    my ($totals) = @_;
+    my %s;
+    for my $kind (qw(lines functions regions branches)) {
+        my $t = $totals->{$kind} // {};
+        $s{$kind} = { count => 0 + ($t->{count} // 0), covered => 0 + ($t->{covered} // 0),
+            percent => $t->{count} ? round2($t->{percent}) : 0 };
+    }
+    return \%s;
+}
+
+# llvm-cov export's JSON for <binaries> and <profdata>: (data, undef) or (undef, why).
+sub export_json {
+    my ($llvm, $profdata, $ignore, $binaries, @extra) = @_;
+    my $pid = open(my $from, '-|') // return (undef, "can't run llvm-cov: $!");
+    if (!$pid) {
+        open(STDERR, '>', "$profdata.err");
+        exec { "$llvm/bin/llvm-cov" } "$llvm/bin/llvm-cov", 'export', '-format=text', @extra,
+            object_args(@$binaries), "-instr-profile=$profdata", ($ignore ne '' ? "-ignore-filename-regex=$ignore" : ())
+            or exit 127;
+    }
+    my $text = do { local $/; <$from> } // '';
+    close $from;
+    my $status = $?;
+    my $err = '';
+    if (open(my $e, '<', "$profdata.err")) { local $/; $err = <$e> // ''; close $e }
+    unlink "$profdata.err";
+    my $data = $status == 0 ? eval { JSON::PP->new->decode($text) } : undef;
+    if (!$data) {
+        $err =~ s/\s+\z//;
+        my ($last) = $err =~ /([^\n]+)\z/;
+        return (undef, "llvm-cov couldn't read the coverage" . (defined $last ? ": $last" : ''));
+    }
+    return ($data, undef, $err);
+}
+
+# The summary of everything in a coverage directory: (summary, undef) or (undef, why).
+sub dir_summary {
+    my ($dir, $llvm, $ignore, @extra_objects) = @_;
+    my @binaries = (binaries_in($dir), @extra_objects);
+    return (undef, "$dir has no binaries with a coverage mapping") unless @binaries;
+    my ($profdata, $why) = merge($dir, $llvm);
+    return (undef, $why) unless defined $profdata;
+    my ($data, $error) = export_json($llvm, $profdata, $ignore, \@binaries, '-summary-only');
+    return (undef, $error) unless $data;
+    return (summary_of($data->{data}[0]{totals}), undef, $profdata);
+}
+
+# Writes a file that no other has the name of, under <dir>, from <data>; returns its path.
+sub write_new {
+    my ($dir, $base, $data) = @_;
+    for my $n (0 .. 999) {
+        my $path = sprintf('%s/%s%s.profraw', $dir, $base, $n ? "-$n" : '');
+        sysopen(my $fh, $path, Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_EXCL(), 0644) or next;
+        binmode $fh;
+        print $fh $data or die "qnx-mac: can't write $path: $!\n";
+        close $fh or die "qnx-mac: can't write $path: $!\n";
+        return $path;
+    }
+    die "qnx-mac: can't find a free name for a profile in $dir\n";
+}
+
+# Copies a binary into <dir>/binaries, replacing an earlier copy, and returns a warning when the
+# earlier one was another build: the directory's older profiles then count only for code that
+# didn't change.
+sub keep_binary {
+    my ($dir, $path, $llvm) = @_;
+    my $name = File::Basename::basename($path);
+    my $to = "$dir/binaries/$name";
+    my $warning;
+    if (-f $to) {
+        my ($old, $new) = (build_id($to, $llvm), build_id($path, $llvm));
+        $warning = "$name was rebuilt since earlier profiles in $dir: they count only where its code didn't change (qnx-mac coverage clean starts over)"
+            if $old ne $new && profiles_in($dir) > 0;
+    }
+    my $tmp = "$dir/binaries/.$name.$$";
+    File::Copy::copy($path, $tmp) or die "qnx-mac: can't copy $path to $dir/binaries: $!\n";
+    rename($tmp, $to) or die "qnx-mac: can't write $to: $!\n";
+    return $warning;
+}
+
+# The result of a run's coverage, once the program has ended and the profiles are in (or not):
+#   receiver      the Receiver that read them (undef: they never came)
+#   status        the program's exit status, signal its signal's name (undef if none)
+#   failure       'timeout', 'interrupted', 'lost' (the VM or connection went), or undef
+#   why           what to say when the profiles couldn't come back (instead of the receiver)
+#   messages      the profile runtime's lines from the program's standard error
+# Writes the profiles into the directory, keeps the binaries, merges and summarises. Never dies: a
+# problem goes in the result's error.
+sub finish {
+    my (%a) = @_;
+    my $s = settings();
+    my %r = (dir => $s->{dir}, profiles => [], profdata => undef, continuous => $s->{continuous} ? 1 : 0, complete => 0,
+        error => $s->{error}, warning => $s->{warning}, summary => undef);
+    my @warnings = defined $s->{warning} ? ($s->{warning}) : ();
+    my $result = eval { finish_in(\%r, $s, \@warnings, %a); 1 };
+    if (!$result) {
+        my $e = $@;
+        $e =~ s/\s+\z//;
+        $e =~ s/\Aqnx-mac: //;
+        $r{error} //= $e;
+    }
+    $r{warning} = @warnings ? join('; ', @warnings) : undef;
+    return \%r;
+}
+
+sub finish_in {
+    my ($r, $s, $warnings, %a) = @_;
+    my $dir = $s->{dir};
+    my $llvm = $s->{llvm};
+    my $receiver = $a{receiver};
+    my $signal = $a{signal};
+    my $lost = !$s->{continuous} && (defined $signal || ($a{failure} // '') eq 'timeout');
+    my @messages = @{ $a{messages} // [] };
+    my $not_continuous = grep { /Neither __llvm_profile_counter_bias nor __llvm_profile_bitmap_bias is defined/ } @messages;
+
+    if ($s->{collect}) {
+        File::Path::make_path("$dir/binaries");
+        -d "$dir/binaries" or die "qnx-mac: can't make $dir/binaries\n";
+        # The marker, with the LLVM that made its profiles; profiles from another LLVM may not merge.
+        my $version = llvm_version($llvm);
+        if (open(my $m, '<', "$dir/$marker")) {
+            my $had = do { local $/; <$m> } // '';
+            close $m;
+            my ($old) = $had =~ /^llvm=(\S+)/m;
+            push @$warnings, "$dir has profiles from LLVM $old, and this run's are from $version: if they don't merge, qnx-mac coverage clean starts over"
+                if defined $old && $old ne $version && profiles_in($dir) > 0;
+        }
+        if (open(my $m, '>', "$dir/$marker")) { print $m "llvm=$version\n"; close $m }
+
+        my $base = sprintf('%s-%d-%d', $s->{program}, time, $$);
+        my $n = 0;
+        for my $file (@{ $receiver ? $receiver->{files} : [] }) {
+            push @{ $r->{profiles} }, write_new($dir, $base . (@{ $receiver->{files} } > 1 ? '-' . $n++ : ''), $file->{data});
+        }
+        for my $path (@{ $s->{binaries} }) {
+            my $warning = keep_binary($dir, $path, $llvm);
+            push @$warnings, $warning if defined $warning;
+        }
+        my @skipped = $receiver ? @{ $receiver->{skipped} } : ();
+        my $too_large = grep { $_->{why} eq 'too-large' } @skipped;
+        my $damaged = $receiver ? $receiver->{damaged} : 0;
+        push @$warnings, "$too_large of the profiles " . ($too_large == 1 ? 'was' : 'were') . " larger than the run may bring back ("
+            . human_size($s->{max}) . ' gzipped) and ' . ($too_large == 1 ? 'was' : 'were') . ' left on QNX, then removed' if $too_large;
+        push @$warnings, "$damaged of the profiles arrived damaged and " . ($damaged == 1 ? 'was' : 'were') . ' left out' if $damaged;
+        my $other = grep { $_->{why} ne 'too-large' } @skipped;
+        push @$warnings, "$other file" . ($other == 1 ? '' : 's') . " in the run's profile directory on QNX "
+            . ($other == 1 ? "wasn't a profile" : "weren't profiles") . ' and ' . ($other == 1 ? 'was' : 'were') . ' left out' if $other;
+        my $why;
+        if (!$receiver || !$receiver->done) {
+            $why = $a{why} // "the profiles didn't come back from QNX";
+        } elsif (!@{ $r->{profiles} }) {
+            $why = $not_continuous
+                ? "the program wasn't built with -fprofile-continuous, which --coverage-continuous needs: QNX's profile runtime wrote nothing"
+                : $lost ? (defined $signal ? "the program was killed by $signal" : 'the program was killed at the timeout')
+                    . ' before it could write its profile: build with -fprofile-continuous and run with --coverage-continuous to keep the counts'
+                : ($a{failure} // '') eq 'timeout' ? 'the program was killed at the timeout, and wrote no profile'
+                : defined $signal ? "the program was killed by $signal, and wrote no profile"
+                : $receiver->{none} ? "the program wrote no profile: its profile runtime didn't start (a program that never reached main, or ended with _exit())"
+                : "the program wrote no profile: it ended with _exit() or abort(), or exec'd another program, which skip the profile runtime's write at exit; continuous mode keeps the counts";
+        }
+        $r->{error} //= $why;
+        # A timeout in continuous mode keeps the counts up to the kill, as a crash does.
+        my $cut_short = defined $a{failure} && $a{failure} ne 'timeout';
+        $r->{complete} = (@{ $r->{profiles} } && !$lost && !$too_large && !$damaged && !$cut_short) ? 1 : 0;
+        if ($lost && @{ $r->{profiles} }) {
+            # A profile came back in plain mode after a crash: a child's, or one the program wrote itself.
+            push @$warnings, (defined $signal ? "the program was killed by $signal" : 'the program was killed at the timeout')
+                . ' before it could write its own profile: these counts are its children\'s, or what it wrote itself';
+        }
+    }
+    my @binaries = binaries_in($dir);
+    if (@binaries && profiles_in($dir)) {
+        my ($summary, $why, $profdata) = dir_summary($dir, $llvm, system_regex($s->{sysroot}));
+        $r->{summary} = $summary;
+        $r->{profdata} = $profdata;
+        $r->{error} //= $why if !$summary;
+    }
+}
+
+sub human_size {
+    my ($n) = @_;
+    return $n >= 1048576 ? sprintf('%.0f MB', $n / 1048576) : $n >= 1024 ? sprintf('%.0f KB', $n / 1024) : "$n bytes";
+}
+
+sub to_json {
+    my ($r) = @_;
+    return 'null' unless $r;
+    my $summary = 'null';
+    if ($r->{summary}) {
+        $summary = '{' . join(',', map {
+            my $k = $r->{summary}{$_};
+            "\"$_\":{\"count\":$k->{count},\"covered\":$k->{covered},\"percent\":$k->{percent}}"
+        } qw(lines functions regions branches)) . '}';
+    }
+    return '{' . join(',',
+        '"dir":' . json_string($r->{dir}),
+        '"profiles":[' . join(',', map { json_string($_) } @{ $r->{profiles} }) . ']',
+        '"profdata":' . (defined $r->{profdata} ? json_string($r->{profdata}) : 'null'),
+        '"continuous":' . ($r->{continuous} ? 'true' : 'false'),
+        '"complete":' . ($r->{complete} ? 'true' : 'false'),
+        '"error":' . (defined $r->{error} ? json_string($r->{error}) : 'null'),
+        '"warning":' . (defined $r->{warning} ? json_string($r->{warning}) : 'null'),
+        '"summary":' . $summary,
+    ) . '}';
+}
+
+# What a run says about its coverage on standard error, after its exit status.
+sub report_text {
+    my ($r) = @_;
+    return '' unless $r;
+    my $text = '';
+    $text .= "qnx-mac: coverage: warning: $r->{warning}\n" if defined $r->{warning};
+    $text .= "qnx-mac: coverage: $r->{error}\n" if defined $r->{error};
+    if (my $s = $r->{summary}) {
+        my ($l, $f) = @$s{qw(lines functions)};
+        $text .= sprintf("qnx-mac: coverage: %s%% of %d lines, %d of %d functions%s; qnx-mac coverage report %s for the details\n",
+            $l->{percent}, $l->{count}, $f->{covered}, $f->{count},
+            @{ $r->{profiles} } ? '' : ' (the directory\'s earlier runs)', shell_word($r->{dir}));
+    }
+    return $text;
+}
+
+sub shell_word {
+    my ($s) = @_;
+    return $s if $s =~ m{\A[A-Za-z0-9_./+:-]+\z};
+    $s =~ s/'/'\\''/g;
+    return "'$s'";
+}
+
+1;

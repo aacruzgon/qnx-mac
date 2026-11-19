@@ -1,18 +1,35 @@
 #!/bin/bash
 # Checks code coverage on the Mac: the profile runtime that libexec/qnx-mac/coverage-runtime builds for
 # QNX (qnx-mac coverage runtime) from the llvm-project checkout that QNX_MAC_COVERAGE_SOURCES names,
-# so that no check needs the network; without it, those checks are skipped. Needs LLVM and the target
-# files. Its runtimes and profiles go in a scratch QNX_MAC_HOME under build/tests/coverage, never the
-# person's. Exits 0 only if every check passes.
+# so that no check needs the network (without it, those checks are skipped), and the driver's link of
+# it. Needs LLVM and the target files. Its runtimes and profiles go in a scratch QNX_MAC_HOME under
+# build/tests/coverage, never the person's.
+#
+# With --target, also runs tests/coverage/covspike.c on QNX with qnx-mac run --coverage
+# (tests/target-tests.sh does), in the persistent VM if one is running, else in one-shot boots, and
+# checks the counts it gives, line by line: a program and its shared library, threads with atomic
+# counters, fork(), 16 processes merging their profiles at once (three times), a crash and a timeout
+# with and without continuous mode, a program not built with coverage. Its programs are built with
+# the scratch home's runtime; the runs use the person's QNX_MAC_HOME, and crashes go to a core store
+# of this test's own. Run it with and without a persistent VM to check both kinds of run.
+#
+# Exits 0 only if every check passes.
 # shellcheck disable=SC2016  # the checks' Perl expressions are single-quoted on purpose
 set -uo pipefail
 trap 'exit 130' INT
 
+run_on_qnx=false
+[[ "${1:-}" != --target ]] || run_on_qnx=true
 root="$(cd "$(dirname "$0")/.." && pwd)"
 llvm="${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}"
 # The target files are found from the person's QNX_MAC_HOME, before it points at the scratch one;
 # nothing here writes to them.
 export QNX_MAC_SYSROOT="${QNX_MAC_SYSROOT:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/qnx800}"
+# The runs on QNX (--target) use the person's QNX_MAC_HOME and VM, and its core store is checked to be
+# unchanged at the end.
+caller_home="${QNX_MAC_HOME:-$HOME/.qnx-mac}"
+user_cores="${QNX_MAC_CORE_STORE:-$caller_home/cores}"
+user_cores_before="$(ls -A "$user_cores" 2>/dev/null || true)"
 out="$root/build/tests/coverage"
 rm -rf "$out"
 mkdir -p "$out"
@@ -177,6 +194,132 @@ fi
   "$root/bin/qnx-clang" "${cov[@]}" -I "$programs" "$programs/covspike.c" "$programs/covlib.c" -o no-runtime > no-runtime.log 2>&1)
 check "driver: no runtime: the link fails, with the reason" "1 yes no" \
   "$? $(grep -q "needs compiler-rt's profile runtime for QNX, which couldn't be built" "$work/no-runtime.log" && grep -q 'Could not resolve host' "$work/no-runtime.log" && echo yes) $([[ -e "$work/no-runtime" ]] && echo yes || echo no)"
+
+# ---------------------------------------------------------------------------------------------- on QNX
+if [[ "$run_on_qnx" == true && -z "$runtime" ]]; then
+  echo "skip: coverage on QNX: the runtime wasn't built (QNX_MAC_COVERAGE_SOURCES isn't set)"
+elif [[ "$run_on_qnx" == true ]]; then
+  export QNX_MAC_CORE_STORE="$work/cores"
+  qnx="$work/qnx"
+  mkdir -p "$qnx/atomic" "$qnx/continuous" "$qnx/plain"
+  # covspike and its library, as tests build them: -O0, so that every marked line keeps its own counter.
+  build_covspike() {
+    local dir="$1"
+    shift
+    (cd "$dir" && "$root/bin/qnx-clang" "$@" -fPIC -shared "$programs/covlib.c" -o libcovlib.so &&
+      "$root/bin/qnx-clang" "$@" -I "$programs" "$programs/covspike.c" -L. -lcovlib -o covspike)
+  }
+  if ! { build_covspike "$qnx/atomic" "${cov[@]}" -O0 -DCOVSPIKE_PROFILE -fprofile-update=atomic &&
+    build_covspike "$qnx/continuous" "${cov[@]}" -O0 -DCOVSPIKE_PROFILE -fprofile-continuous &&
+    build_covspike "$qnx/plain" -g -O0; }; then
+    echo "FAIL: building covspike for QNX"
+    exit 1
+  fi
+  # Runs covspike on QNX with --json; the result is $work/<name>.json. Usage: qrun <name> <build> <run arguments...>
+  qrun() {
+    local name="$1" build="$2"
+    shift 2
+    (cd "$qnx/$build" && QNX_MAC_HOME="$caller_home" "$qnx_mac" run --json --no-core --file libcovlib.so "$@" \
+      > "$work/$name.json" 2> "$work/$name.err")
+    echo "$?" > "$work/$name.status"
+  }
+  # The counts of the marked lines: counts <name> <dir> [check-counts.pl's options...] prints
+  # check-counts.pl's verdict per line ("name=count" for each), from <dir>'s profiles.
+  counts() {
+    local name="$1" dir="$2"
+    shift 2
+    "$llvm/bin/llvm-cov" export -format=lcov "$dir/binaries/covspike" -object "$dir/binaries/libcovlib.so" \
+      -instr-profile="$dir/coverage.profdata" > "$work/$name.lcov" 2>/dev/null
+    perl "$programs/check-counts.pl" "$work/$name.lcov" "$@" "$programs/covspike.c" "$programs/covlib.c" > "$work/$name.counts"
+    local verdict=$?
+    awk '{ printf "%s=%s ", $2, $8 }' "$work/$name.counts" | sed 's/ $//'
+    [[ $verdict == 0 ]] && printf ' ok' || printf ' DIFFERS'
+  }
+  kind="$(QNX_MAC_HOME="$caller_home" "$qnx_mac" vm status >/dev/null 2>&1 && echo persistent || echo one-shot)"
+  echo "coverage on QNX: in a $kind run"
+
+  # A program and its library, threads with atomic counters, a forked child; no --env. fork() counts
+  # what ran before it twice: the child inherits the counters and writes them again.
+  qrun all atomic --coverage=all-cov covspike all
+  check "QNX: run --coverage: the program's status, both modules' profiles, complete" "0 $kind 2 true true null" \
+    "$(cat "$work/all.status") $(q "$work/all.json" '"$r->{vm} " . scalar(@{ $r->{coverage}{profiles} }) . " " . ($r->{coverage}{complete} ? "true" : "false") . " " . ($r->{coverage}{continuous} ? "false" : "true") . " " . ($r->{coverage}{error} // "null")')"
+  check "QNX: every marked line's count, the lines before fork() twice" \
+    "even=1000 odd-three=334 other=666 worker=2000000 thread-fail=0 child=7 fork-fail=0 child-exit=1 parent-wait=1 never=0 lib-five=400 lib-other=1600 lib-unused=0 ok" \
+    "$(counts all "$qnx/atomic/all-cov" --expect even=1000 --expect odd-three=334 --expect other=666 --expect worker=2000000 --expect lib-five=400 --expect lib-other=1600)"
+  check "QNX: the summary is llvm-cov's: 10 functions, 8 run" "10 8" \
+    "$(q "$work/all.json" '"$r->{coverage}{summary}{functions}{count} $r->{coverage}{summary}{functions}{covered}"')"
+  check "QNX: the program's output is its own" "covspike: all: branches 1834|covspike: library 400000, 200 fives; threads and child done " \
+    "$(q "$work/all.json" '$r->{stdout} =~ s/\n/|/gr') $(q "$work/all.json" '$r->{stderr}')"
+  # Runs accumulate in a directory: a second run doubles the counts.
+  qrun all-again atomic --coverage=all-cov covspike all
+  check "QNX: a second run into the directory: the counts add up" "even=2000 ok" \
+    "$(counts all-again "$qnx/atomic/all-cov" --only even --expect even=2000)"
+  check "QNX: the second run's summary covers both" "4 profiles" \
+    "$(find "$qnx/atomic/all-cov" -name '*.profraw' | wc -l | tr -d ' ') profiles"
+  # %m: 16 processes merge into one file at once, under the runtime's fcntl() lock; three times.
+  for round in 1 2 3; do
+    qrun "merge-$round" atomic --coverage="merge-$round" covspike merge 16
+    check "QNX: 16 processes merging one profile at once, round $round: none lost" "0 even=8000 odd-three=2672 other=5328 ok" \
+      "$(cat "$work/merge-$round.status") $(counts "merge-$round" "$qnx/atomic/merge-$round" --only even,odd-three,other --expect even=8000 --expect odd-three=2672 --expect other=5328)"
+  done
+  # A crash: plain mode writes nothing, and says what keeps the counts; continuous mode keeps them.
+  qrun crash atomic --coverage=crash-cov covspike crash
+  check "QNX: a crash in plain mode: no profile, not complete, the way to keep them" "139 SIGSEGV 0 false yes" \
+    "$(cat "$work/crash.status") $(q "$work/crash.json" '"$r->{signal} " . scalar(@{ $r->{coverage}{profiles} }) . " " . ($r->{coverage}{complete} ? "true" : "false") . " " . ($r->{coverage}{error} =~ /killed by SIGSEGV.*--coverage-continuous/ ? "yes" : $r->{coverage}{error})')"
+  qrun crash-continuous continuous --coverage=crash-cov --coverage-continuous covspike crash
+  check "QNX: a crash in continuous mode: the counts kept" "139 true true even=500 odd-three=167 other=333 ok" \
+    "$(cat "$work/crash-continuous.status") $(q "$work/crash-continuous.json" '($r->{coverage}{continuous} ? "true" : "false") . " " . ($r->{coverage}{complete} ? "true" : "false")') $(counts crash-continuous "$qnx/continuous/crash-cov" --only even,odd-three,other)"
+  # A timeout: killed, so plain mode writes nothing. Continuous mode keeps the counts in the
+  # persistent VM; a one-shot run's profiles come only after the program ends.
+  qrun timeout atomic --timeout 20 --coverage=timeout-cov covspike hang
+  check "QNX: a timeout in plain mode: no profile" "124 0 false" \
+    "$(cat "$work/timeout.status") $(q "$work/timeout.json" 'scalar(@{ $r->{coverage}{profiles} }) . " " . ($r->{coverage}{complete} ? "true" : "false")')"
+  qrun timeout-continuous continuous --timeout 20 --coverage=timeout-cov --coverage-continuous covspike hang
+  if [[ "$kind" == persistent ]]; then
+    check "QNX: a timeout in continuous mode, in the persistent VM: the counts kept" "124 true even=500 ok" \
+      "$(cat "$work/timeout-continuous.status") $(q "$work/timeout-continuous.json" '$r->{coverage}{complete} ? "true" : "false"') $(counts timeout-continuous "$qnx/continuous/timeout-cov" --only even)"
+  else
+    check "QNX: a timeout in a one-shot run: no profile, and why" "124 0 yes" \
+      "$(cat "$work/timeout-continuous.status") $(q "$work/timeout-continuous.json" 'scalar(@{ $r->{coverage}{profiles} }) . " " . ($r->{coverage}{error} =~ /one-shot run.s profiles come back only after/ ? "yes" : $r->{coverage}{error})')"
+  fi
+  # A program that writes its own profile, then hangs: in the persistent VM, the counts it wrote come
+  # back after the timeout.
+  if [[ "$kind" == persistent ]]; then
+    qrun flush atomic --timeout 20 --coverage=flush-cov covspike flush
+    check "QNX: a program that writes its profile itself, then times out: those counts" "124 even=500 ok" \
+      "$(cat "$work/flush.status") $(counts flush "$qnx/atomic/flush-cov" --only even)"
+  fi
+  # _exit() skips the write at exit.
+  qrun exit atomic --coverage=exit-cov covspike _exit
+  check "QNX: _exit(): no profile, saying why" "3 yes" \
+    "$(cat "$work/exit.status") $(q "$work/exit.json" '$r->{coverage}{error} =~ /_exit\(\)/ ? "yes" : $r->{coverage}{error}')"
+  # A program not built with coverage: said, and its status stands.
+  qrun plain plain --coverage=plain-cov covspike never
+  check "QNX: a program not built with coverage: its status, the reason" "0 yes null" \
+    "$(cat "$work/plain.status") $(q "$work/plain.json" '($r->{coverage}{error} =~ /built with coverage: build with -fprofile-instr-generate -fcoverage-mapping/ ? "yes" : $r->{coverage}{error}) . " " . ($r->{coverage}{summary} // "null")')"
+  # The person's LLVM_PROFILE_FILE: a file name alone names the profiles; a directory is refused.
+  qrun named atomic --coverage=named-cov --env 'LLVM_PROFILE_FILE=%p-%m.profraw' covspike never
+  check "QNX: --env LLVM_PROFILE_FILE with a file name: the profiles come back" "0 2 null" \
+    "$(cat "$work/named.status") $(q "$work/named.json" 'scalar(@{ $r->{coverage}{profiles} }) . " " . ($r->{coverage}{error} // "null")')"
+  qrun elsewhere atomic --coverage=elsewhere-cov --env 'LLVM_PROFILE_FILE=/tmp/mine/%m.profraw' covspike never
+  check "QNX: --env LLVM_PROFILE_FILE in a directory: none comes back, saying so" "0 yes" \
+    "$(cat "$work/elsewhere.status") $(q "$work/elsewhere.json" '$r->{coverage}{error} =~ /brings back only those in its own directory/ ? "yes" : $r->{coverage}{error}')"
+  # QNX_MAC_COVERAGE, as CMake's test preset sets it, turns coverage on into its directory.
+  (cd "$qnx/atomic" && QNX_MAC_HOME="$caller_home" QNX_MAC_COVERAGE="$work/from-env" "$qnx_mac" run --json --no-core --file libcovlib.so covspike never \
+    > "$work/env.json" 2>"$work/env.err")
+  check "QNX: QNX_MAC_COVERAGE turns coverage on, into its directory" "$work/from-env 2" \
+    "$(q "$work/env.json" '"$r->{coverage}{dir} " . scalar(@{ $r->{coverage}{profiles} })')"
+  # Without --json: the summary after the exit status.
+  (cd "$qnx/atomic" && QNX_MAC_HOME="$caller_home" "$qnx_mac" run --no-core --coverage=text-cov --file libcovlib.so covspike never \
+    > "$work/text.out" 2>"$work/text.err")
+  check "QNX: the summary on standard error" "yes" \
+    "$(grep -qE '^qnx-mac: coverage: [0-9.]+% of [0-9]+ lines, [0-9]+ of [0-9]+ functions; qnx-mac coverage report .*/text-cov for the details$' "$work/text.err" && echo yes)"
+  if [[ "$kind" == persistent ]]; then
+    left="$(QNX_MAC_HOME="$caller_home" "$qnx_mac" vm shell -- sh -c 'ls -d /tmp/qnx-mac-*.coverage 2>/dev/null' 2>&1)"
+    check "QNX: no profile directory is left on QNX" "" "$left"
+  fi
+  check "QNX: the person's core store is unchanged" "$user_cores_before" "$(ls -A "$user_cores" 2>/dev/null || true)"
+fi
 
 if [[ $failures -gt 0 ]]; then
   echo "coverage: $failures FAILED"

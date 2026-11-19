@@ -1,6 +1,7 @@
 {
    "boot_seconds" : 0,
    "core" : null,
+   "coverage" : null,
    "exit_code" : 139,
    "log" : null,
    "memcheck" : null,

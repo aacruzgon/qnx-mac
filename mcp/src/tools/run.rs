@@ -588,6 +588,7 @@ mod tests {
             memcheck: None,
             ubsan: None,
             log: None,
+            coverage: None,
             vm: Some(RunVm::Persistent),
             boot_seconds: Some(0.0),
             run_seconds: Some(0.1),

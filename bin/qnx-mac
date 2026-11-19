@@ -64,6 +64,24 @@ Usage:
                                    allocated (librcheck then logs every allocation)
       --memcheck-status <n>        With --memcheck, exit n (1 to 123) instead of 0 when the program
                                    exits 0 and memcheck found errors or leaks, for CI
+      --coverage[=<dir>]           Bring back the program's code coverage profiles once it ends,
+                                   for a program built with -fprofile-instr-generate
+                                   -fcoverage-mapping: into <dir> (default: ./qnx-coverage, or
+                                   QNX_MAC_COVERAGE), where runs accumulate, merged into
+                                   coverage.profdata, with a copy of each binary they need; a
+                                   summary after the exit status (--json's coverage: dir, profiles,
+                                   profdata, continuous, complete, error, warning, summary of lines,
+                                   functions, regions and branches). A program that crashes, is
+                                   killed or times out writes no profile: use
+                                   --coverage-continuous. Counters of threads race unless built
+                                   with -fprofile-update=atomic; after fork(), the child counts the
+                                   lines before the fork again. The exit status stays the program's
+      --coverage-continuous        Continuous mode, for a program built with -fprofile-continuous
+                                   too: its counters are the profile file itself, so a crash, a
+                                   kill or a timeout (in the persistent VM; a one-shot run's
+                                   profiles come back only after the program ends) keeps them. A
+                                   forking program's parent shows its lines after fork() as not
+                                   run. Implies --coverage
       --log                        Once the program ends, show what it and its children (every
                                    process started during the run, daemons too) wrote to QNX's
                                    system log (slog2) during the run, after the exit status
@@ -1041,8 +1059,8 @@ core_console_max() {
 # child of the program still writing, a kernel message), which stays program output. A core too
 # large for the console, or one not wanted (--no-core), is reported as skipped. The core goes from
 # QNX's disk either way: the VM is thrown away. With --memcheck, librcheck's events file goes first,
-# the same way (Memcheck.pm's oneshot_script), and with --log, the system log's entries
-# (oneshot_log_script). Usage: oneshot_core_script <token> <program name> <send 0|1> [<events file>
+# the same way (Memcheck.pm's oneshot_script), with --log, the system log's entries
+# (oneshot_log_script), and with --coverage, the profiles (Coverage.pm's collect_script). Usage: oneshot_core_script <token> <program name> <send 0|1> [<events file>
 # [<log file>]]
 oneshot_core_script() {
   local token="$1" name="$2" send="$3" events="${4:-}" log_file="${5:-}" max pattern memcheck=""
@@ -1054,6 +1072,7 @@ oneshot_core_script() {
   cat <<EOS
 $memcheck
 $([[ -z "$log_file" ]] || oneshot_log_script "$token" "$log_file")
+$COVERAGE_COLLECT_SCRIPT
 case \$s in ($pattern)
   p=\$(cat /tmp/.qnx-mac-pid 2>/dev/null)
   f="$VM_CORE_DIR/$name-\$p.core"
@@ -1412,9 +1431,73 @@ rm -f '$f' '$f.gz'
 EOS
 }
 
+# The most of a run's coverage profiles, gzipped, that come back: over the console in a one-shot run
+# (QNX_MAC_COVERAGE_CONSOLE_MAX megabytes, 16 by default, about 90 seconds at the console's 190
+# KB/s), over SSH in the persistent VM (256 MB). A profile is 72 bytes per function and 8 per
+# counter, mostly zeros that gzip shrinks: far less for most programs.
+COVERAGE_SSH_MAX=268435456
+coverage_console_max() {
+  local mb="${QNX_MAC_COVERAGE_CONSOLE_MAX:-16}"
+  [[ "$mb" =~ ^[1-9][0-9]{0,3}$ ]] || mb=16
+  printf '%d' $((mb * 1048576))
+}
+
+# Sets coverage_dir, the absolute path of the run's coverage directory, from --coverage[=<dir>], or
+# QNX_MAC_COVERAGE (which CMake's qnx-coverage test preset sets) with or without it, and makes it.
+# --coverage's own directory wins; the default is ./qnx-coverage. Reads coverage from run_program.
+coverage_directory() {
+  coverage_dir=""
+  local dir="${coverage:-}"
+  [[ "$dir" != default ]] || dir="${QNX_MAC_COVERAGE:-qnx-coverage}"
+  [[ -n "$dir" ]] || dir="${QNX_MAC_COVERAGE:-}"
+  [[ -n "$dir" ]] || return 0
+  [[ "$dir" == /* ]] || dir="$PWD/$dir"
+  [[ ! -e "$dir" || -d "$dir" ]] || run_fail "the coverage directory $dir is a file"
+  mkdir -p "$dir" 2>/dev/null || run_fail "can't make the coverage directory $dir"
+  coverage_dir="$(cd "$dir" && pwd)"
+}
+
+# Sets up --coverage for a run whose profiles go in <dir on QNX>: the program's LLVM_PROFILE_FILE
+# (in envs, in place of a user's, which wins: a file name alone goes in that directory),
+# COVERAGE_HELPER_ENV, what the run's helper reads (Coverage.pm's settings), and
+# COVERAGE_COLLECT_SCRIPT, the QNX shell text that sends the profiles back once the program has ended.
+# Coverage.pm's plan says which of the program and its --file files hold a coverage mapping, and why
+# there will be no profile when none was built with coverage. Reads coverage_dir, coverage_continuous,
+# program, files and envs from the caller. Usage: coverage_setup <dir on QNX> <largest transfer>
+coverage_setup() {
+  COVERAGE_HELPER_ENV=("QNX_MAC_COVERAGE_DIR=")
+  COVERAGE_COLLECT_SCRIPT=""
+  [[ -n "${coverage_dir:-}" ]] || return 0
+  local pair user="" others=() line name value profile=""
+  for pair in ${envs[@]+"${envs[@]}"}; do
+    if [[ "${pair%%=*}" == LLVM_PROFILE_FILE ]]; then
+      user="${pair#*=}"
+    else
+      others+=("$pair")
+    fi
+  done
+  COVERAGE_HELPER_ENV=("QNX_MAC_LLVM=$QNX_MAC_LLVM" "QNX_MAC_SYSROOT=$QNX_MAC_SYSROOT")
+  while IFS= read -r -d '' line; do
+    name="${line%%=*}"
+    value="${line#*=}"
+    case "$name" in
+      PROFILE_FILE) profile="$value" ;;
+      WARNING) ;;
+      *) COVERAGE_HELPER_ENV+=("$line") ;;
+    esac
+  done < <(perl -I"$root/libexec/qnx-mac" -MCoverage -e 'print Coverage::plan(@ARGV)' "$coverage_dir" "$1" \
+    "${coverage_continuous:-0}" "$2" "$user" "$program" ${files[@]+"${files[@]}"})
+  [[ ${#COVERAGE_HELPER_ENV[@]} -gt 2 ]] || run_fail "couldn't plan the run's coverage (libexec/qnx-mac/Coverage.pm)"
+  if [[ -n "$profile" ]]; then
+    envs=(${others[@]+"${others[@]}"} "LLVM_PROFILE_FILE=$profile")
+    COVERAGE_COLLECT_SCRIPT="$(perl -I"$root/libexec/qnx-mac" -MCoverage -e 'print Coverage::collect_script(@ARGV)' "$token" "$1" "$2")"
+  fi
+}
+
 run_program() {
   local timeout=300 console=0 json=0 max_output="" files=() envs=() unknown="" core=1 log=0
   local memcheck="" memcheck_stacks=0 memcheck_status="" memcheck_bad=""
+  local coverage="" coverage_continuous=0 coverage_dir=""
   say() {
     [[ "$json" == 1 ]] || printf 'qnx-mac: %s\n' "$*" >&2
   }
@@ -1443,6 +1526,11 @@ run_program() {
       --memcheck=*) memcheck_bad="${memcheck_bad:-$1}" ;;
       --memcheck-stacks) memcheck_stacks=1 ;;
       --log) log=1 ;;
+      --coverage) coverage="${coverage:-default}" ;;
+      --coverage=*)
+        [[ -n "${1#--coverage=}" ]] || run_fail "--coverage= needs a directory, such as --coverage=build/coverage"
+        coverage="${1#--coverage=}" ;;
+      --coverage-continuous) coverage_continuous=1; coverage="${coverage:-default}" ;;
       --memcheck-status)
         [[ $# -ge 2 ]] || run_fail "--memcheck-status needs a status, such as --memcheck-status 3"
         memcheck_status="$2"; shift ;;
@@ -1491,6 +1579,7 @@ run_program() {
     seen+="$base"$'\n'
   done
   runtime_libraries
+  coverage_directory
   vm_clear_stale
   if vm_usable; then
     run_in_vm "$@"
@@ -1534,6 +1623,10 @@ run_program() {
   # With --memcheck, librcheck writes its events in QNX's /tmp, from where the run's script sends them.
   local memcheck_file=/tmp/.qnx-mac-memcheck.events
   memcheck_setup "$memcheck_file" "$MEMCHECK_CONSOLE_MAX"
+  local token
+  token="qnx-mac-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+  # With --coverage, the profiles go in a directory of QNX's /tmp, which the run's script sends.
+  coverage_setup /tmp/.qnx-mac-coverage "$(coverage_console_max)"
 
   # The command line goes in a script of its own: mkqnximage runs snippets through the C
   # preprocessor, which would change some arguments, but copies files into the image as they are.
@@ -1559,8 +1652,6 @@ run_program() {
   if [[ ${#envs[@]} -gt 0 ]]; then
     exports="export $(env_assignments /system/qnx-mac "${envs[@]}"); "
   fi
-  local token
-  token="qnx-mac-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
   # With --log, the buffer sets of QNX's system log are listed before the program starts, and what
   # it and its children wrote is captured in QNX's /tmp once it has ended, before its process group
   # is killed, and sent like a core.
@@ -1686,7 +1777,7 @@ EOF
   RUN_STAGE="$vm/output"
   core_run_file "$vm/core-run" "$@"
   core_env "$vm/core-run" "$vm/payload"
-  run_wait env "QNX_MAC_RUN_MAX_OUTPUT=$max_output" "${CORE_ENV[@]}" "${MEMCHECK_HELPER_ENV[@]}" "${LOG_HELPER_ENV[@]}" perl "$root/libexec/qnx-mac/watch-console.pl" \
+  run_wait env "QNX_MAC_RUN_MAX_OUTPUT=$max_output" "${CORE_ENV[@]}" "${MEMCHECK_HELPER_ENV[@]}" "${LOG_HELPER_ENV[@]}" "${COVERAGE_HELPER_ENV[@]}" perl "$root/libexec/qnx-mac/watch-console.pl" \
     "$vm/console.log" "$token" "$QEMU_PID" "$timeout" "$console" "$json" "$started" "$vm/watch-result" \
     "$vm/output" || status=$?
   [[ -e "$vm/watch-result" ]] ||
@@ -1890,6 +1981,8 @@ run_in_vm() {
   # With --memcheck, librcheck writes its events next to the run's directory, which the program's end
   # removes: vm-run.pl copies them afterwards.
   memcheck_setup "$remote_dir.memcheck" "$MEMCHECK_SSH_MAX"
+  # With --coverage, the profiles go next to the run's directory too: vm-run.pl sends them back.
+  coverage_setup "$remote_dir.coverage" "$COVERAGE_SSH_MAX"
   # With --log, the buffer sets of QNX's system log are listed before the program starts, and what
   # it and its children wrote is captured next to the run's directory once it has ended, before its
   # process group is killed: within the run's own connection, since QNX keeps the buffers of only the
@@ -1962,12 +2055,12 @@ run_in_vm() {
     "$remote" "$port" "${VM_SSH_OPTIONS[@]}")
   core_run_file "$run_dir/core-run" "$@"
   core_env "$run_dir/core-run" "$run_dir/files"
-  run_wait env "QNX_MAC_RUN_MAX_OUTPUT=$max_output" "${CORE_ENV[@]}" "${MEMCHECK_HELPER_ENV[@]}" "${LOG_HELPER_ENV[@]}" ${libs_env[@]+"${libs_env[@]}"} \
+  run_wait env "QNX_MAC_RUN_MAX_OUTPUT=$max_output" "${CORE_ENV[@]}" "${MEMCHECK_HELPER_ENV[@]}" "${LOG_HELPER_ENV[@]}" "${COVERAGE_HELPER_ENV[@]}" ${libs_env[@]+"${libs_env[@]}"} \
     ${trace_env[@]+"${trace_env[@]}"} perl "$root/libexec/qnx-mac/vm-run.pl" "$helper_mode" "${helper_args[@]}" || status=$?
   if [[ ! -e "$run_dir/result" ]]; then
     # vm-run.pl was killed before it gave a result: stop what it left, here and on QNX.
     pkill -KILL -f -- "$token" 2>/dev/null || true
-    env "${MEMCHECK_HELPER_ENV[@]}" "${LOG_HELPER_ENV[@]}" ${trace_env[@]+"${trace_env[@]}"} perl "$root/libexec/qnx-mac/vm-run.pl" stop "${helper_args[@]}" </dev/null >/dev/null 2>&1 6>&- 7>&- 8>&- || true
+    env "${MEMCHECK_HELPER_ENV[@]}" "${LOG_HELPER_ENV[@]}" "${COVERAGE_HELPER_ENV[@]}" ${trace_env[@]+"${trace_env[@]}"} perl "$root/libexec/qnx-mac/vm-run.pl" stop "${helper_args[@]}" </dev/null >/dev/null 2>&1 6>&- 7>&- 8>&- || true
     run_fail "qnx-mac's helper vm-run.pl stopped without a result (status $status); the program was stopped on QNX"
   fi
   return "$status"

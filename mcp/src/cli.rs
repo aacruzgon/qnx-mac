@@ -392,6 +392,9 @@ pub struct RunReport {
     /// What the program and its children wrote to QNX's system log (`run --log`); null without it.
     #[serde(default)]
     pub log: Option<Box<crate::log::RunLog>>,
+    /// The code coverage profiles `run --coverage` brought back, and their summary; null without it.
+    #[serde(default)]
+    pub coverage: Option<Box<crate::coverage::RunCoverage>>,
     /// `one-shot` or `persistent`; absent when qnx-mac stopped before choosing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vm: Option<RunVm>,

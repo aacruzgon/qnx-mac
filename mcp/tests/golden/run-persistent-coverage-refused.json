@@ -1,0 +1,27 @@
+{
+   "boot_seconds" : 0,
+   "core" : null,
+   "coverage" : {
+      "complete" : false,
+      "continuous" : false,
+      "dir" : "/tmp/qnx-mac-golden/coverage-plain",
+      "error" : "prog isn't built with coverage: build with -fprofile-instr-generate -fcoverage-mapping (compile and link)",
+      "profdata" : null,
+      "profiles" : [],
+      "summary" : null,
+      "warning" : null
+   },
+   "deploy_seconds" : 0.25,
+   "exit_code" : 0,
+   "log" : null,
+   "memcheck" : null,
+   "ok" : true,
+   "output" : "mkdir: /nonexistent: Read-only file system\ncp: /nonexistent/x: No such file or directory\ncovered",
+   "run_seconds" : 0.5,
+   "signal" : null,
+   "signal_source" : null,
+   "stderr" : "mkdir: /nonexistent: Read-only file system\ncp: /nonexistent/x: No such file or directory",
+   "stdout" : "covered",
+   "ubsan" : null,
+   "vm" : "persistent"
+}

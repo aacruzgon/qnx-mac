@@ -1,6 +1,7 @@
 #!/bin/bash
 # Build the tests/gonogo programs natively with qnx-mac, run each on QNX 8.0 in QEMU with `qnx-mac
-# run`, check that a program has sockets and that run --log brings back its system log entries, run the
+# run`, check that a program has sockets, that run --log brings back its system log entries and that
+# run --coverage brings back its profiles (tests/coverage.sh --target), run the
 # CMake and Rust projects and the qnx-mac new templates on QNX (tests/cmake.sh, tests/cargo.sh and
 # tests/new.sh with --target), and exit 0 only if
 # every check passes. Passes with or
@@ -72,6 +73,12 @@ fi
 # qnx-mac run --memcheck (QNX's librcheck) and UBSan on QNX: tests/memerr.c and tests/ubcheck.c.
 if ! /bin/bash "$root/tests/memcheck.sh" --target; then
   failed+=("memcheck")
+fi
+
+# qnx-mac run --coverage on QNX: tests/coverage/covspike.c's counts, line by line; skipped without
+# QNX_MAC_COVERAGE_SOURCES, from which the profile runtime is built without the network.
+if ! /bin/bash "$root/tests/coverage.sh" --target; then
+  failed+=("coverage")
 fi
 
 # qnx-mac run --log: what tests/log-probe.c and its child wrote to QNX's system log, in whichever
