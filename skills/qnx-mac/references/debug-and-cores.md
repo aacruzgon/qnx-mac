@@ -39,6 +39,15 @@ had deleted (or where a `finish` or `next` would have ended) and a `qnx-mac:` li
 already removed that breakpoint, two threads trapped at once and QNX reported the second late:
 send `continue`. With `--interpreter mi2` qnx-mac resumes the program itself. Everything the session started on QNX and in the
 container goes away when it ends, and the VM stays up; don't run `qnx-mac vm stop` during a session.
+A program the session started ends with it: with `--interpreter mi2`, `-gdb-exit` or the end of
+input kills a program that `-exec-run` (or `run`, `start`, `starti`) started (`[Inferior 1 (pid N)
+killed]`), and leaves a process attached with `--attach`, `-target-attach` or `attach` running; in a terminal, `quit` alone detaches from it and the
+session's teardown kills it a moment later, so send `kill` before `quit` to end it under GDB.
+`--attach` leaves the process running. With `--interpreter mi2`, `-thread-info` while the program
+runs gets an answer at once, listing its threads with `state="running"` and no frames (GDB itself
+can't answer until the program stops); interrupt it (`-exec-interrupt`) for frames. Thread lists
+leave out a thread that has ended; when QNX gives its id to a new thread, which GDB takes for the old
+one, a `=thread-created` record names that thread again.
 
 ## Crashes: core files
 

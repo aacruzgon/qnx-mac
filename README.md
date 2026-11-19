@@ -357,7 +357,8 @@ Besides the `.clangd`, it writes two files in `.vscode`:
   asks for is used only for a core pulled from QNX, which has none. The session starts stopped at
   the crash, with the Call Stack, the variables and the source line shown. Continue and Step are
   refused for a core, as GDB refuses them, and Stop ends the session (the Debug Console then says the
-  program "exited with code 42", the extension's own placeholder for a core). The configuration's
+  program "exited with code 42", the placeholder the extension gives at Stop; see [Debugging from an
+  editor](#debugging-from-an-editor)). The configuration's
   `coreDumpPath` is what makes the extension treat the session as a core's: without it, VS Code
   shows the program running and never asks for its stack. It names the program, since the extension
   only checks that the file exists, and `qnx-gdb` opens the core you asked for.
@@ -426,9 +427,15 @@ container, so two sessions at once work. They all go away when GDB exits, whethe
 terminal closes or qnx-mac is killed outright; the VM stays up. If qnx-mac's whole process group is
 killed at once, QNX is still cleaned up, and the next session removes what is left on the Mac. A
 session cut short by `qnx-mac vm stop` or a QEMU crash leaves its directory in `/tmp` on QNX, which
-is on the VM's persistent disk, until the next `qnx-mac vm start`. `qnx-mac debug` exits with GDB's
-status, 128 + the signal's number if GDB crashed ([below](#when-gdb-crashes)), or 126 if it couldn't
-start the session.
+is on the VM's persistent disk, until the next `qnx-mac vm start`. The program that GDB started goes
+too: the SDP's GDB detaches from it when it exits, rather than kill it, so with `--interpreter mi2`
+(VS Code, the MCP server) qnx-mac has GDB kill it first, at `-gdb-exit` or the end of GDB's input,
+when the editor's last command to start or attach started it (`-exec-run`, or `run`, `start` or
+`starti`, also through `-interpreter-exec console`). A process GDB attached to (`--attach`,
+`-target-attach` or `attach`), or detached from, is left running. In a terminal, type `kill` before
+`quit` to end it under GDB; otherwise it runs on by itself for the moment until the session's
+teardown kills it. `qnx-mac debug` exits with GDB's status, 128 + the signal's number if GDB crashed
+([below](#when-gdb-crashes)), or 126 if it couldn't start the session.
 
 From a script, feed GDB its commands on standard input. While the program runs, GDB reads no input,
 the end of input included, as plain GDB does; a program that never reaches a breakpoint keeps the
@@ -613,10 +620,66 @@ GDB calls a QNX thread `pid P tid T`, a form the extension doesn't read and for 
 up ids (-2, -3, shown as `[4294967294]`), so `qnx-mac debug --interpreter mi2` names it `Thread T` in
 GDB's replies.
 
-The Pause button stops the program, and a breakpoint added while the program runs takes effect
-without leaving it stopped. (GDB reports a program it stopped as having received signal 0, because
-of how `pdebug` reports it; the extension would take that for a signal the program got, so
-`qnx-mac debug` reports it as `SIGINT`, the pause the extension asked for.)
+While the program runs, the Call Stack lists its threads as running, and the Pause button stops it.
+The extension learns the threads only from GDB's `-thread-info`, which GDB, unable to read input
+while the program runs on this target, answered only at the next stop: the Call Stack showed
+"Running" with no thread, and VS Code had no thread to pause. `qnx-mac debug --interpreter mi2`
+answers `-thread-info` itself while the program runs, from the threads GDB has reported starting
+and ending, with no frames, and drops GDB's late reply; once the program stops, GDB answers. GDB
+reports a program it stopped as having received signal 0, because of how `pdebug` reports it; the
+extension would take that for a signal the program got, so `qnx-mac debug` reports it as `SIGINT`,
+the pause the extension asked for.
+
+A breakpoint added while the program runs takes effect without leaving it stopped: the extension
+pauses the program, adds the breakpoint and resumes it, and the next stop is the breakpoint's.
+
+A thread that ended while the program ran is left out of the threads GDB lists at a stop, and of the
+threads listed as running after it: GDB on QNX doesn't see a thread end until the program does (and
+warns `Thread ... already exists!` when QNX gives a new thread its id), can't read its registers,
+and the extension ended the session at that stop with "Error while trying to enter break state.
+Debugging will now stop."
+
+GDB takes a new thread with the ended one's id for the ended one, and reports no new thread. So a stop
+in it, such as a breakpoint in a thread that the program starts and ends many times a second, named a
+thread the extension had been told was gone. The session then ended with "Failed to find thread 2 for
+break event", every time once an earlier stop had listed the threads without it. `qnx-mac debug
+--interpreter mi2` tells the extension about that thread again, with the `=thread-created` record
+GDB writes for a new thread: after GDB's warning, or else just before the stop.
+
+After Stop, the Debug Console says the program "exited with code 42" or "with code 0". Neither is the
+program's status. Both are placeholders of the extension's own: it adds an exit record with code 42
+when it stops a session, and makes one with code 0 when GDB says the program has gone. When the
+program was running at Stop, the 42 often wins a race inside the extension; when it was stopped, the
+0 does. In fact, the `kill` that Stop sends ends the program with `SIGKILL`, as the line before it
+says: `[Inferior 1 (pid N) killed]`.
+
+In a program that starts and ends threads many times a second, GDB sometimes loses the interrupt
+for a pause, or for the end of the session, altogether, a fault of GDB's with `pdebug`: on QNX, a
+program that started a thread every 50 ms lost about one pause in three, and the interrupt for
+`-gdb-exit` in 3 of 8 sessions, after which the program ran on and the session never ended.
+`qnx-mac debug --interpreter mi2` sends GDB the interrupt again every 3 seconds while the program
+runs and no stop has come, so such a pause takes 3 to 9 seconds rather than a tenth of a second. It
+never sends one once GDB has stopped the program or read a command: a SIGINT that reaches GDB as it
+ends the session crashes it (see [When GDB crashes](#when-gdb-crashes)). Nor does it send two less
+than 3 seconds apart before a stop comes, whoever asked: the extension asks again for the pause it
+makes to add a breakpoint 3 seconds after the first, as qnx-mac does, and when both SIGINTs reached
+GDB together, GDB gave up the program as if it had exited (in 2 of 32 sessions). A pause asked for
+again while a SIGINT is on its way waits for that one, and one that comes once GDB has reported the
+program stopped (the extension's second request can cross the stop) gets no SIGINT: GDB reads it. With the program above, through the
+extension's adapter (two pauses, a breakpoint added while it ran, Stop; 32 sessions each), 29
+sessions passed, 27 when two SIGINTs could go together, and 12 with no SIGINT sent again (15
+hung at a lost pause).
+
+In such a program `pdebug` also falls behind now and then, just after GDB's first SIGINT for a
+pause (after 31 of 816 on QNX, and after none of 676 SIGINTs sent again), and GDB says
+`Remote exhausted 2 retries.` (in 3 to 5 of 32 sessions through the extension's adapter). GDB may
+then report the pause's stop only in its reply to the next command it reads, with no stop record;
+`qnx-mac debug` passes it on as the stop record the extension waits for. Or GDB loses the program:
+its registers read as nonsense, the next continue ends with `ERROR: Process N has no active
+threads!`, the program doesn't run again, and the extension, which takes it for running, tries to
+pause it every 3 seconds and doesn't answer Stop. No command brings it back. Stop the session; when
+the adapter ends, `qnx-mac debug` ends with it and removes everything it started, as the test with
+the adapter showed (no process or container left).
 
 **Zed**: `qnx-mac editor --zed` writes `.zed/debug.json`, using Zed's GDB adapter. Replace `a.out` in
 `gdb_args` with your program's path; Zed has no prompt for that. Your program's arguments go after
@@ -632,6 +695,10 @@ Two things don't work in Zed, both limits of GDB 14.2's DAP interface with QNX's
 - **The program's output** doesn't reach Zed: GDB's DAP interface drops what the target forwards,
   and sends only GDB's own messages to Zed's console. Debug from the terminal or VS Code to see it,
   or have the program write to a file and read it with `qnx-mac vm shell`.
+
+To end a session, qnx-mac interrupts GDB, which can't read Zed's request otherwise while the program
+runs. GDB then sometimes ends with status 1 or 130 rather than 0, with no message (on QNX, 5 of 19
+sessions); the session has ended as asked, and nothing is left on QNX.
 
 ## Crashes and core files
 

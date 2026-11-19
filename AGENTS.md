@@ -26,7 +26,7 @@ runs QNX.
 | `container/` | The tools image (`Dockerfile`), the SDP install (`install-sdp.sh`) and the target-file copy (`sync-target.sh`) |
 | `libexec/qnx-mac/vm-run.pl` | Deploys into the persistent VM over SSH during `qnx-mac run` and prints the result |
 | `libexec/qnx-mac/debug-sources.pl` | Chooses what to mount in the GDB container for a program's sources: whole directories only in the project, never a dot-directory, `~/Library` or the home directory |
-| `libexec/qnx-mac/debug-input.pl` | Passes an editor's requests to GDB, interrupting it when it can't read them because the program is running (and, for the end of an MI session, only then: GDB's replies say so), and GDB's replies back, keeping GDB's last lines for a crash's message and making a GDB that crashed and stayed end, with a pause reported as SIGINT, a thread group's repeated start dropped, and the program resumed after a lost thread or a late breakpoint trap |
+| `libexec/qnx-mac/debug-input.pl` | Passes an editor's requests to GDB, interrupting it when it can't read them because the program is running (and, for the end of an MI session, only then: GDB's replies say so), and GDB's replies back, keeping GDB's last lines for a crash's message and making a GDB that crashed and stayed end, with a pause reported as SIGINT, a thread group's repeated start dropped, the program resumed after a lost thread or a late breakpoint trap, a lost interrupt sent again, `-thread-info` answered while the program runs (GDB answers only at the next stop, and VS Code then had no thread to pause), ended threads left out of GDB's thread lists (and told of again with `=thread-created` when QNX gives a new thread the id), and a program GDB started killed before the session ends (GDB would detach from it) |
 | `container/gdb-session.sh` | Runs GDB in the container for `qnx-mac debug`, after finding the host name that reaches the Mac |
 | `container/gdb-run.pl` | Runs GDB as its child under the container's init (never as PID 1, where a crash ends with 127 or hangs), and records the signal that ended it, for `qnx-mac debug`'s crash message |
 | `container/gdb-hint.py` | GDB's Python at GDB's own prompt: after the program was resumed and GDB gave the prompt back with no stop, a `qnx-mac:` line on which thread to select when a thread ended; after a late breakpoint trap, a line that says to continue |
@@ -48,7 +48,7 @@ runs QNX.
 | `libexec/qnx-mac/memcheck.pl` | Prints `Memcheck.pm`'s result for an events file, for `tests/memcheck.sh` |
 | `tests/log-host.sh`, `tests/log/`, `tests/log-probe.c`, `tests/log-compare.pl`, `tests/log-shim.c` | `qnx-mac log` with fake ssh and `qnx-mac-slog` on what the reader printed in the VM of QNX's services and `log-probe.c`, which writes slog2 entries at every severity, on several lines, with control characters, through `syslog()` and from a child, with `--daemon` children that leave its process group, `--flood` more than a one-shot run brings back, `--children` short-lived processes, `--names` buffer sets whose names hold newlines, tabs and dots, and `--forge` messages that try to pass for other processes' entries; `vm-tests.sh` and `target-tests.sh` run it on QNX, `log-compare.pl` checks the entries against `slog2info -n` there, and `log-shim.c`, preloaded into the reader there, stands in for libslog2parse with packets and failures that slogger2 can't be made to give |
 | `tests/mcp-golden.sh`, `tests/mcp-cli.sh` | Write `mcp/tests/golden/` from the real `bin/qnx-mac` with fakes; test `qnx-mac mcp` with a fake cargo |
-| `tests/` | Test scripts, the programs that run on QNX (`gonogo.c`, `gonogo.cpp`, `gonogo-shared.*`, `gonogo-atomic.c`, `sockets.c`, `vm-probe.c`, `trace-probe.c`, `forward-probe.c`, `memerr.c` and `ubcheck.c`, one memory bug or undefined behaviour per mode, `debug/`), `memcheck/`, librcheck's events recorded from `memerr.c`, with the program's addresses as placeholders `tests/memcheck.sh` fills in, `fake-docker`, `vscode-dap.pl`, the Debug Adapter Protocol client with which `vscode-core.sh` drives VS Code's C/C++ extension, `debug-late-trap.py`, which `debug-tests.sh` runs for a breakpoint two threads reach at once, `debug-crash.py`, which sets off GDB's internal error for it, and `debug-flake.py`, which tells it which crashes of GDB to run a session again for |
+| `tests/` | Test scripts, the programs that run on QNX (`gonogo.c`, `gonogo.cpp`, `gonogo-shared.*`, `gonogo-atomic.c`, `sockets.c`, `vm-probe.c`, `trace-probe.c`, `forward-probe.c`, `memerr.c` and `ubcheck.c`, one memory bug or undefined behaviour per mode, `debug/`), `memcheck/`, librcheck's events recorded from `memerr.c`, with the program's addresses as placeholders `tests/memcheck.sh` fills in, `fake-docker`, `vscode-dap.pl`, the Debug Adapter Protocol client with which `vscode-core.sh` drives VS Code's C/C++ extension, `debug-late-trap.py`, which `debug-tests.sh` runs for a breakpoint two threads reach at once, `debug-crash.py`, which sets off GDB's internal error for it, `debug-flake.py`, which tells it which crashes of GDB to run a session again for, and `debug-end.py`, which ends MI sessions in each way for its checks of qnx-mac's kill at the end of a session |
 | `tests/editor/` | Programs that `tests/editor.sh` checks with clangd: a pulse, a resource manager, ABI checks |
 | `tests/cmake/` | The project `tests/cmake.sh` builds with the toolchain file |
 | `share/qnx-mac/templates/` | The `qnx-mac new` templates (0BSD, so generated projects take any license), and `common/`, the files every project gets; their `README.md` explains placeholders and manifests |
@@ -141,7 +141,7 @@ drivers, `qnx-mac run`, the container or the image:
 /bin/bash tests/trace-tests.sh   # qnx-mac trace on real QNX, in a VM of its own: threads, priorities, --max-mb, --ring, --seconds; a few minutes
 /bin/bash tests/debug-tests.sh   # qnx-mac debug on real QNX: GDB, attach, core, MI and DAP, cleanup; a few minutes
 /bin/bash tests/debug-stress.sh  # optional, with a VM up: how often the SDP's GDB crashes in concurrent MI sessions under load
-/bin/bash tests/vscode-core.sh   # VS Code's core and debug configurations through the C/C++ extension's adapter; skipped without it
+/bin/bash tests/vscode-core.sh   # VS Code's core and debug configurations, Pause, a breakpoint added while running and one in a short-lived thread (tests/debug/spin.c), through the C/C++ extension's adapter; skipped without it
 make -C examples/hello && bin/qnx-mac run examples/hello/hello
 ```
 
@@ -209,7 +209,14 @@ bug gets a case in the matching test script. Check that the case fails without t
   shows: GDB runs under `docker run --init` with `TINI_KILL_PROCESS_GROUP=1`, never as the container's
   PID 1. With MI, a GDB that reported a fatal error gets a line of input and, if it is still there 3
   seconds later, the end of its input, so that the session ends by itself. A SIGINT that reaches GDB as it ends the session crashes it:
-  `debug-input.pl` sends one only while the program runs and no interrupt is on its way. It must leave
+  `debug-input.pl` sends one only while the program runs and no interrupt is on its way (and again
+  every 3 seconds while an interrupt hasn't stopped the program: GDB loses one now and then; never two
+  within 3 seconds before a stop, whoever asked, since two at once make GDB give up the program, so the
+  reply side sends every SIGINT of an MI session), and never
+  after GDB's reply to the `kill` it sends before the end of a session for a program GDB started (the
+  SDP's GDB detaches from one at `-gdb-exit` or the end of its input): one that the editor's last
+  command to start or attach started (`-exec-run`, `run`, `start`, `starti`), never one attached to
+  (`--attach`, `-target-attach`, `attach`) or detached from. It must leave
   nothing behind however it ends: the program and `pdebug` on QNX, the container and its ssh, while the VM stays up. Under `--interpreter`, standard output belongs to the protocol: no progress on it.
   `pdebug` gives the first client root on QNX, so its port is never opened on the Mac: GDB reaches it
   with `target qnx | ssh -W` from its own container, with the VM's key mounted read-only.

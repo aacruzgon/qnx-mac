@@ -92,6 +92,7 @@ printf '__asm__(".pushsection .debug_gdb_scripts, \\"MS\\",@progbits,1\\n.byte 1
 #   exit:<n>   exit with n
 #   output     print one protocol line to stdout, one to stderr, exit 0
 #   stdin      wait for end-of-file on stdin, exit 0
+#   record     the same, keeping what it read in gdb-read
 #   hang       wait until docker kill is called for the container
 #   crash:<n>  crash as GDB does with signal n: an internal error on stdout, a fatal signal on stderr,
 #              "signal <n>" in QNX_MAC_DEBUG_STATUS_FILE (as gdb-run.pl writes it), exit 128 + n
@@ -107,7 +108,7 @@ case "$1" in
   kill)
     shift
     if [[ "$1" == -s ]]; then
-      echo "signal $2 $3" >> "$FAKE_DIR/docker-signals"
+      echo "signal $2 $3 $(perl -MTime::HiRes=time -e 'printf "%.3f", time')" >> "$FAKE_DIR/docker-signals"
     else
       touch "$FAKE_DIR/killed-$1"
     fi
@@ -145,6 +146,7 @@ case "${FAKE_GDB:-exit:0}" in
   exit:*) exit "${FAKE_GDB#exit:}" ;;
   output) echo '=gdb-protocol-line'; echo 'a line on stderr' >&2; exit 0 ;;
   stdin) cat >/dev/null; exit 0 ;;
+  record) cat > "$FAKE_DIR/gdb-read"; exit 0 ;;
   crash:*)
     echo '&"../../gdb/infrun.c:6265: internal-error: finish_step_over: Assertion failed.\n"'
     echo 'Fatal signal: Aborted' >&2
@@ -830,6 +832,37 @@ start=$SECONDS
 FAKE_GDB=stdin "$root/bin/qnx-mac" debug --interpreter mi2 "$program" </dev/null | cat >/dev/null
 check "stdout closes when GDB exits" yes "$([[ $((SECONDS - start)) -lt 5 ]] && echo yes || echo no)"
 
+# GDB detaches from a program it started as the session ends, rather than kill it: with MI, qnx-mac
+# kills a program GDB started (the editor's -exec-run), before -gdb-exit or the end of GDB's input, and
+# leaves an attached process, a core and DAP's sessions to GDB.
+end_session_with() {  # Usage: end_session_with <editor's input> <debug option...>: GDB's input, joined by |
+  local input="$1"
+  shift
+  rm -f "$tmp/gdb-read"
+  printf '%s' "$input" | FAKE_GDB=record "$root/bin/qnx-mac" debug "$@" >/dev/null 2>&1
+  tr '\n' '|' < "$tmp/gdb-read" 2>/dev/null
+}
+check "a program GDB started: killed before -gdb-exit" "1-exec-run|${own}6kill|5-gdb-exit|" \
+  "$(end_session_with $'1-exec-run\n5-gdb-exit\n' --interpreter mi2 "$program")"
+check "a program GDB started: killed at the end of the editor's input" "1-exec-run|2-break-list|${own}6kill|" \
+  "$(end_session_with $'1-exec-run\n2-break-list\n' --interpreter mi2 "$program")"
+check "a program GDB started: killed once" "1-exec-run|${own}6kill|5-gdb-exit|6-gdb-exit|" \
+  "$(end_session_with $'1-exec-run\n5-gdb-exit\n6-gdb-exit\n' --interpreter mi2 "$program")"
+check "no program started: nothing to kill" "1-break-list|5-gdb-exit|" \
+  "$(end_session_with $'1-break-list\n5-gdb-exit\n' --interpreter mi2 "$program")"
+check "a process attached in a launch session: left to GDB" "1-target-attach 4321|5-gdb-exit|" \
+  "$(end_session_with $'1-target-attach 4321\n5-gdb-exit\n' --interpreter mi2 "$program")"
+check "an attached process: left to GDB, which detaches" "5-gdb-exit|" \
+  "$(end_session_with $'5-gdb-exit\n' --interpreter mi2 --attach 12345 "$program")"
+check "an attached process that the editor then starts again: killed" "1-exec-run|${own}6kill|5-gdb-exit|" \
+  "$(end_session_with $'1-exec-run\n5-gdb-exit\n' --interpreter mi2 --attach 12345 "$program")"
+check "a core file: nothing to kill" "5-gdb-exit|" \
+  "$(end_session_with $'5-gdb-exit\n' --interpreter mi2 --core "$tmp/core file" "$program")"
+dap_exit='{"seq":1,"command":"terminate"}'
+dap_exit="$(printf 'Content-Length: %d\r\n\r\n%s' "${#dap_exit}" "$dap_exit")"
+check "DAP: left to GDB" "$dap_exit" \
+  "$(printf '%s' "$dap_exit" | { FAKE_GDB=record "$root/bin/qnx-mac" debug --interpreter dap "$program" >/dev/null 2>&1; cat "$tmp/gdb-read"; })"
+
 # Two sessions at once have their own resources.
 reset_logs
 FAKE_GDB=hang "$root/bin/qnx-mac" debug "$program" </dev/null >/dev/null 2>/dev/null &
@@ -1176,6 +1209,34 @@ pump_reset
 message='{"seq":9,"command":"terminate"}'
 { printf 'Content-Length: %d\r\n' "${#message}"; sleep 0.2; printf '\r\n%s' "$message"; } | perl "$input_pump" dap c5 > "$tmp/out"
 check "DAP: a message split across reads" 2 "$(grep -c '^signal INT c5' "$tmp/docker-signals")"
+# With GDB's output read too, as qnx-mac debug always runs it, one SIGINT for each request to end the
+# session and one at the end of the input: only one process signals GDB. Both did, at once, for every
+# disconnect and terminate (two SIGINTs together make GDB give up the program or crash).
+dap_pump() {  # Usage: dap_pump <requests>: leaves the signals before the requests' end in $dap_before, and all in $dap_signals
+  pump_reset
+  rm -f "$tmp/req" "$tmp/gdb-out" && mkfifo "$tmp/req" "$tmp/gdb-out"
+  perl "$input_pump" dap c14 "$tmp/gdb-out" <"$tmp/req" >"$tmp/gdb-in" 3>"$tmp/out" &
+  local pump=$!
+  exec 5>"$tmp/req" 6>"$tmp/gdb-out"
+  printf '%s' '{"seq":1,"type":"event","event":"initialized"}' >&6
+  printf '%s' "$1" >&5
+  sleep 0.5
+  dap_before="$(cat "$tmp/docker-signals" 2>/dev/null | grep -c '^signal INT c14')"
+  exec 5>&-
+  sleep 0.5
+  exec 6>&-
+  wait "$pump"
+  dap_signals="$(cat "$tmp/docker-signals" 2>/dev/null | grep -c '^signal INT c14')"
+}
+dap_pump "$(dap '{"seq":1,"command":"initialize"}'; dap '{"seq":2,"command":"disconnect"}')"
+check "DAP with GDB's output: one signal for a disconnect, one at end-of-file" "1 2" "$dap_before $dap_signals"
+check "DAP with GDB's output: GDB's output passes unchanged" '{"seq":1,"type":"event","event":"initialized"}' "$(cat "$tmp/out")"
+dap_pump "$(dap '{"seq":3,"command":"terminate"}')"
+check "DAP with GDB's output: one signal for a terminate" "1 2" "$dap_before $dap_signals"
+dap_pump "$(dap '{"seq":3,"command":"terminate"}'; dap '{"seq":4,"command":"disconnect"}')"
+check "DAP with GDB's output: one signal for each request to end" "2 3" "$dap_before $dap_signals"
+dap_pump "$(dap '{"seq":1,"command":"pause"}')"
+check "DAP with GDB's output: pause is left to GDB" "0 1" "$dap_before $dap_signals"
 
 # GDB's replies: after an interrupt asked for, the stop that GDB reports as signal 0 says SIGINT, which
 # VS Code's debugger takes for the pause it asked for. Other lines, and other stops, are unchanged.
@@ -1294,7 +1355,7 @@ check "lost thread: a step without --thread goes on from the thread of the last 
 recovery $'7-exec-finish --thread 2\n' "7^running"$'\n'"$lost" "$alive1,$dead2"
 check "lost thread: a step whose thread has ended becomes a continue" "${own}2-exec-continue --thread 1" "$(tail -1 "$tmp/gdb-in")"
 recovery $'8-exec-run\n' "8^running"$'\n'"$lost" "$dead,$alive2"
-check "lost thread: -exec-run isn't run again: a continue" "${own}2-exec-continue --thread 2" "$(tail -1 "$tmp/gdb-in")"
+check "lost thread: -exec-run isn't run again: a continue" "${own}2-exec-continue --thread 2" "$(grep -v "^${own}6kill" "$tmp/gdb-in" | tail -1)"
 recovery $'9-exec-continue\n' "9^running"$'\n'"$lost" "$dead,$dead2"
 check "lost thread: no thread alive: nothing more is sent" "${own}1-thread-info" "$(tail -1 "$tmp/gdb-in")"
 contains "lost thread: no thread alive: the editor is told" "no thread of the program is alive" "$tmp/out"
@@ -1353,32 +1414,39 @@ check "late trap: a trap instruction of the program's own is the editor's" "$tra
 late_trap $'23-exec-continue\n' $'23^running\n*running,thread-id="all"\n'"$trap3"$'\n' '^error,msg="No symbol \"_siginfo\""' "$ldr"
 check "late trap: no siginfo to read: the stop is the editor's" "$trap3" "$(grep -F '*stopped' "$tmp/out")"
 late_trap $'23-exec-continue\n7-exec-interrupt\n' $'23^running\n*running,thread-id="all"\n7^done\n'"$trap3"$'\n' '^done,value="1"' "$ldr"
-check "late trap: a pause asked for is answered by the stop, which isn't held" "23-exec-continue|7-gdb-set confirm off|$trap3" \
-  "$(head -2 "$tmp/gdb-in" | tr '\n' '|')$(grep -F '*stopped' "$tmp/out")"
-late_trap $'5-thread-info\n' "$trap3"$'\n' '^done,value="1"' "$ldr"
-check "late trap: a SIGTRAP stop with the program not being resumed passes at once" "5-thread-info|$trap3" \
+check "late trap: a pause asked for is answered by the stop, which isn't held" "23-exec-continue|${own}8-gdb-set confirm off|7-gdb-set confirm off|$trap3" \
+  "$(head -3 "$tmp/gdb-in" | tr '\n' '|')$(grep -F '*stopped' "$tmp/out")"
+late_trap $'5-break-list\n' "$trap3"$'\n' '^done,value="1"' "$ldr"
+check "late trap: a SIGTRAP stop with the program not being resumed passes at once" "5-break-list|$trap3" \
   "$(tr '\n' '|' < "$tmp/gdb-in")$(grep -F '*stopped' "$tmp/out")"
 
-# qnx-mac's SIGINT reaches GDB through the pump, which counts it as a pause asked for.
-pump_reset
-rm -f "$tmp/req" "$tmp/gdb-out" && mkfifo "$tmp/req" "$tmp/gdb-out"
-perl "$input_pump" mi2 c8 "$tmp/gdb-out" <"$tmp/req" >/dev/null 3>"$tmp/out" &
-pump=$!
-exec 5>"$tmp/req" 6>"$tmp/gdb-out"
-sleep 0.3
-kill -USR1 "$pump"
-sleep 0.3
-printf '%s\n' "$stop0" >&6
-exec 5>&- 6>&-
-wait "$pump"
+# qnx-mac's SIGINT reaches GDB through the pump, which counts it as a pause asked for; a program that
+# GDB's replies say is stopped needs none (GDB reads qnx-mac's command anyway).
+usr1_pump() {  # Usage: usr1_pump <GDB's lines before the SIGUSR1>
+  pump_reset
+  rm -f "$tmp/req" "$tmp/gdb-out" && mkfifo "$tmp/req" "$tmp/gdb-out"
+  perl "$input_pump" mi2 c8 "$tmp/gdb-out" <"$tmp/req" >/dev/null 3>"$tmp/out" &
+  local pump=$!
+  exec 5>"$tmp/req" 6>"$tmp/gdb-out"
+  printf '%s' "$1" >&6
+  sleep 0.3
+  kill -USR1 "$pump"
+  sleep 0.3
+  printf '%s\n' "$stop0" >&6
+  exec 5>&- 6>&-
+  wait "$pump"
+}
+usr1_pump $'*running,thread-id="all"\n'
 # Once: the end-of-file that follows finds the program stopped, so it needs no signal (see "ending").
 check "MI: SIGUSR1 signals GDB" 1 "$(grep -c '^signal INT c8' "$tmp/docker-signals")"
-check "MI: and the stop after it says SIGINT" "$stop_int" "$(cat "$tmp/out")"
+check "MI: and the stop after it says SIGINT" "*running,thread-id=\"all\"|$stop_int" "$(tr '\n' '|' <"$tmp/out" | sed 's/|$//')"
+usr1_pump ''
+check "MI: SIGUSR1 with the program stopped: no signal" 0 "$(cat "$tmp/docker-signals" 2>/dev/null | grep -c '^signal INT c8')"
 
 # Ending the session: GDB is signalled only while its program runs, as its replies say, never when it
 # will read the request anyway. A SIGINT that lands as GDB detaches at -gdb-exit crashes it (README).
-# Usage: ending <GDB's lines> <requests> <GDB's lines after them> [<seconds before the requests end>];
-# the requests' end comes before the end of GDB's output. A ^A in GDB's lines after the requests splits
+# Usage: ending <GDB's lines> <requests> <GDB's lines after them> [<seconds before the requests end>
+# [<seconds after it>]]; the requests' end comes before the end of GDB's output. A ^A in GDB's lines after the requests splits
 # them into separate writes. Leaves the number of signals in $ending_signals, and of those before the
 # requests' end-of-file, which is a request to end of its own and would hide a signal that came late or
 # not at all, in $ending_before_eof; GDB's input in $tmp/gdb-in, the editor's side in $tmp/out, and
@@ -1390,6 +1458,7 @@ ending() {
   QNX_MAC_DEBUG_TAIL="$tmp/tail" perl "$input_pump" mi2 c12 "$tmp/gdb-out" <"$tmp/req" >"$tmp/gdb-in" 3>"$tmp/out" &
   local pump=$!
   exec 5>"$tmp/req" 6>"$tmp/gdb-out"
+  printf '%s' "${ending_start:-}" >&5
   printf '%s' "$1" >&6
   sleep 0.3
   printf '%s' "$2" >&5
@@ -1403,7 +1472,7 @@ ending() {
   sleep "${4:-0.3}"
   ending_before_eof="$(cat "$tmp/docker-signals" 2>/dev/null | grep -c '^signal INT c12')"
   exec 5>&-
-  sleep 0.5
+  sleep "${5:-0.5}"
   exec 6>&-
   wait "$pump"
   ending_signals="$(cat "$tmp/docker-signals" 2>/dev/null | grep -c '^signal INT c12')"
@@ -1440,13 +1509,33 @@ check "ending: the program resumed after the stop: a signal again" "2 2" "$endin
 ending $'*running,thread-id="all"\n' $'11-exec-interrupt\n12-gdb-exit\n' "$stop0"$'\n11^done\n12^exit\n'
 check "ending after -exec-interrupt: one signal, the interrupt's" "1 1" "$ending_before_eof $ending_signals"
 check "ending after -exec-interrupt: the stop says SIGINT" "$stop_int" "$(grep -F '*stopped' "$tmp/out")"
-check "ending after -exec-interrupt: both requests reach GDB" "11-gdb-set confirm off|12-gdb-exit|" "$(tr '\n' '|' <"$tmp/gdb-in")"
-# An interrupt asked for while the program was stopped is never answered by a stop: a request to end
-# while the program runs later waits for it a few seconds, then signals GDB.
-ending "$at_break" $'7-exec-interrupt\n3-exec-continue\n5-gdb-exit\n' $'7^done\n3^running\n*running,thread-id="all"\n' 6
-check "ending, an interrupt never answered: GDB is signalled after a few seconds" "2 2" "$ending_before_eof $ending_signals"
+check "ending after -exec-interrupt: both requests reach GDB, after qnx-mac's command" "${own}8-gdb-set confirm off|11-gdb-set confirm off|12-gdb-exit|" "$(tr '\n' '|' <"$tmp/gdb-in")"
+# An interrupt asked for while the program was stopped is never answered by a stop, and gets no signal,
+# but GDB answers the command of qnx-mac's own after it: a request to end while the program runs later
+# signals GDB at once.
+ending "$at_break" $'7-exec-interrupt\n3-exec-continue\n5-gdb-exit\n' "${own}8^done"$'\n7^done\n3^running\n*running,thread-id="all"\n'
+check "ending, an interrupt asked for with the program stopped: none for it, and the end signals GDB at once" "1 1" "$ending_before_eof $ending_signals"
+lacks "an interrupt: the editor doesn't get the reply to qnx-mac's command" "${own}8" "$tmp/out"
+contains "an interrupt: the editor gets its own reply" "7^done" "$tmp/out"
+# GDB loses a SIGINT now and then (a program that starts and ends threads all the time): while the
+# program runs and the interrupt hasn't been answered, GDB is signalled again every 3 seconds; never
+# once it has stopped the program or read a command.
+ending $'1^running\n*running,thread-id="all"\n(gdb) \n' $'5-gdb-exit\n' '' 7
+check "ending, the interrupt lost: GDB signalled again every 3 seconds" "3 3" "$ending_before_eof $ending_signals"
+ending $'*running,thread-id="all"\n' '' '' 0.3 7
+check "end-of-file, the interrupt lost: GDB signalled again every 3 seconds" "3" "$ending_signals"
+ending $'1^running\n*running,thread-id="all"\n(gdb) \n' $'5-gdb-exit\n' "$stop0"$'\n(gdb) \n' 5
+check "ending, the stop came: no signal after it" "1 1" "$ending_before_eof $ending_signals"
+ending $'1^running\n*running,thread-id="all"\n(gdb) \n' $'5-gdb-exit\n' $'1019^done,reason="signal-received",signal-name="0",thread-id="1"\n(gdb) \n' 5
+check "ending, a stop in a command's reply: no signal after it" "1 1" "$ending_before_eof $ending_signals"
 ending $'*running,thread-id="all"\n'"$stop0"$'\n5^exit\n' '' $'*running,thread-id="all"\n'
 check "ending: never after GDB's ^exit" 0 "$ending_signals"
+# A stop that GDB reports in the reply to a command, with no *stopped record: GDB reads commands, so a
+# request to end needs no signal, which would reach GDB as it ends the session.
+ending $'1^running\n*running,thread-id="all"\n(gdb) \n1019^done,reason="signal-received",signal-name="0",thread-id="1"\n(gdb) \n' $'5-gdb-exit\n' "$gone"
+check "ending after a stop in a command's reply: no signal" 0 "$ending_signals"
+ending $'1^running\n*running,thread-id="all"\n(gdb) \n1020^error,msg="Process 77 has no active threads!"\n(gdb) \n' '' ''
+check "end-of-file after an error reply while running: no signal" 0 "$ending_signals"
 # GDB writes its crash message in pieces: the lines kept for qnx-mac's message are read whole, GDB's
 # lines about the crash first, then its last 6 lines.
 ending $'&"/x/infrun.c:6265: internal-error: finish_step_over: Assertion failed.\\n"\n(gdb) \n&"Fatal s' '' \
@@ -1467,11 +1556,284 @@ check "GDB's last words after a crash: GDB gets a command of qnx-mac's own" "${o
 # What only looks like it: GDB's echo of a command typed in an editor's console, the program's output
 # (target records) and GDB's console output, an internal error alone, and the line it would quit with
 # without the internal error. A normal session never matches.
-ending "$internal" $'5-thread-info\n' '&"Fatal signal: \n"'$'\n''@"Fatal signal: "'$'\n''~"Fatal signal: "'$'\n'\
+ending "$internal" $'5-break-list\n' '&"Fatal signal: \n"'$'\n''@"Fatal signal: "'$'\n''~"Fatal signal: "'$'\n'\
 '&"A fatal error internal to GDB has been detected\n"'$'\n''@"A fatal error internal to GDB has been detected, further\ndebugging is not possible.  GDB will now terminate.\n\n"'$'\n'
-check "a crash's look-alikes: nothing for GDB" "5-thread-info" "$(cat "$tmp/gdb-in")"
+check "a crash's look-alikes: nothing for GDB" "5-break-list" "$(cat "$tmp/gdb-in")"
 ending "$at_break" '' $'&"Recursive internal problem.\\n"\n'
 check "a crash's look-alikes: no internal error before GDB's line" "" "$(cat "$tmp/gdb-in")"
+
+# The kill before the end of a session, for a program GDB started: GDB reads it with the program
+# stopped, as it reads -gdb-exit, so a running program still gets one SIGINT, and no SIGINT goes to GDB
+# once it has answered the kill (one landing as GDB kills or detaches crashes it). ending_start is the
+# editor's command that started the program, sent before the requests.
+ending_start=$'1-exec-run\n'
+ending "$at_break" $'5-gdb-exit\n' "${own}6^done"$'\n(gdb) \n'"$gone"
+check "kill at the end, the program stopped: the kill, then -gdb-exit, and no signal" "1-exec-run|${own}6kill|5-gdb-exit|0" \
+  "$(tr '\n' '|' <"$tmp/gdb-in")$ending_signals"
+lacks "kill at the end: the editor doesn't get the kill's reply" "${own}6" "$tmp/out"
+ending $'1^running\n*running,thread-id="all"\n(gdb) \n' $'5-gdb-exit\n' "$stop0"$'\n'"${own}6^done"$'\n'"$gone"
+check "kill at the end, the program running: one signal, at the request" "1 1" "$ending_before_eof $ending_signals"
+check "kill at the end, the program running: the kill goes before -gdb-exit" "1-exec-run|${own}6kill|5-gdb-exit|" "$(tr '\n' '|' <"$tmp/gdb-in")"
+ending $'*running,thread-id="all"\n' '' ''
+check "kill at the end of the input: the program running: one signal, and the kill" "1|1-exec-run|${own}6kill|" "$ending_signals|$(tr '\n' '|' <"$tmp/gdb-in")"
+# GDB said the program runs after it answered the kill: still no SIGINT.
+ending $'*running,thread-id="all"\n' $'5-gdb-exit\n' "$stop0"$'\n'"${own}6^done"$'\n*running,thread-id="all"\n'
+check "kill at the end: no signal after GDB's reply to the kill" "1 1" "$ending_before_eof $ending_signals"
+# Each way to start a program, and each way to attach or detach after it: the last one decides.
+started_by() {  # Usage: started_by <editor's commands> <GDB's input expected after them at -gdb-exit>
+  ending_start="$1"$'\n'
+  ending "$at_break" $'5-gdb-exit\n' "$gone"
+  check "${3:-}: ${1//$'\n'/, then }" "$(printf '%s\n' "$1" | tr '\n' '|')$2" "$(tr '\n' '|' <"$tmp/gdb-in")"
+}
+for start in '1-exec-run' '1-exec-run --start' 'run' 'r' 'start' 'starti' '1run 7' \
+  '1-interpreter-exec console "run"' '1-interpreter-exec --thread 1 console "start"' '-interpreter-exec console "r 5"' \
+  $'1-target-attach 77\n2-exec-run'; do
+  started_by "$start" "${own}6kill|5-gdb-exit|" "kill at the end, started with"
+done
+for start in '1-target-attach 77' 'attach 77' 'at 77' '1-interpreter-exec console "attach 77"' \
+  $'1-exec-run\n2-target-attach 77' $'1-exec-run\n2-target-detach' $'run\ndetach' $'1-exec-run\n2-interpreter-exec console "detach"' \
+  '1-exec-running' '1-run' 'runner' '1-interpreter-exec console "print run"' '1-interpreter-exec mi "-exec-continue"'; do
+  started_by "$start" "5-gdb-exit|" "no kill at the end"
+done
+ending_start=""
+ending "$at_break" $'5-gdb-exit\n' "$gone"
+check "no program started, an attached process or a core: no kill" "5-gdb-exit|" "$(tr '\n' '|' <"$tmp/gdb-in")"
+
+# -thread-info while the program runs: GDB answers it only after the next stop, and VS Code's debugger,
+# which learns the threads from that reply, listed none, so it never sent a pause. The pump answers it
+# from the threads GDB reported, as running, and drops GDB's late reply; with the program stopped, GDB
+# answers. Usage: threads_pump <step>...: each step is g:<GDB's lines>, r:<requests> or s:<seconds>,
+# with 0.2 seconds after each g and r. GDB's input goes to $tmp/gdb-in, the editor's side to $tmp/out.
+threads_pump() {
+  local step
+  pump_reset
+  rm -f "$tmp/req" "$tmp/gdb-out" && mkfifo "$tmp/req" "$tmp/gdb-out"
+  perl "$input_pump" mi2 c13 "$tmp/gdb-out" <"$tmp/req" >"$tmp/gdb-in" 3>"$tmp/out" &
+  local pump=$!
+  exec 5>"$tmp/req" 6>"$tmp/gdb-out"
+  for step in "$@"; do
+    case "$step" in
+      g:*) printf '%s' "${step#g:}" >&6; sleep 0.2 ;;
+      r:*) printf '%s' "${step#r:}" >&5; sleep 0.2 ;;
+      s:*) sleep "${step#s:}" ;;
+    esac
+  done
+  exec 5>&- 6>&-
+  wait "$pump"
+}
+lines() { printf '%s\n' "$@"; }
+# What GDB says as it starts a program with two threads: GDB's id, then QNX's thread id.
+started2="$(lines "$started" '=thread-created,id="1",group-id="i1"' '~"[New pid 77 tid 1]\n"' '2^running' \
+  '*running,thread-id="all"' '(gdb) ' '=thread-created,id="2",group-id="i1"' '~"[New pid 77 tid 5]\n"')"$'\n'
+real1='{id="1",target-id="pid 77 tid 1",details="STOPPED",frame={level="0",addr="0x0000000078050700",func="TimerTimeout",args=[],arch="aarch64"},state="stopped"}'
+real2='{id="2",target-id="pid 77 tid 5",details="STOPPED",frame={level="0",addr="0x00000000100c0a00",func="loop",args=[{name="arg",value="0x0"}],arch="aarch64"},state="stopped"}'
+run1='{id="1",target-id="Thread 1",state="running"}'
+run2='{id="2",target-id="Thread 5",state="running"}'
+# GDB gets each -thread-info under a token of qnx-mac's own, which holds the editor's: ti <editor's token>.
+ti() { if [[ -z "${1:-}" ]]; then printf '%s70' "$own"; else printf '%s71%s' "$own" "$1"; fi; }
+threads_pump "g:$started2" r:$'3-thread-info\n4-thread-info 2\n-thread-info\n9-thread-info --thread 1 1\n' \
+  "g:$stop0"$'\n(gdb) \n'"$(ti 3)^done,threads=[$real1,$real2],current-thread-id=\"1\""$'\n(gdb) \n'"$(ti 4)^done,threads=[$real2]"$'\n(gdb) \n'"$(ti)^done,threads=[$real1,$real2],current-thread-id=\"1\""$'\n(gdb) \n'"$(ti 9)^done,threads=[$real1]"$'\n(gdb) \n' \
+  r:$'6-thread-info\n' "g:$(ti 6)^done,threads=[$real1,$real2],current-thread-id=\"1\""$'\n'
+check "running: every thread, named as GDB's own replies name them" "3^done,threads=[$run1,$run2],current-thread-id=\"1\"" "$(grep '^3\^' "$tmp/out")"
+check "running: one thread" "4^done,threads=[$run2]" "$(grep '^4\^' "$tmp/out")"
+check "running: no token" "^done,threads=[$run1,$run2],current-thread-id=\"1\"" "$(grep '^\^done,threads' "$tmp/out")"
+check "running: one thread, with MI's --thread" "9^done,threads=[$run1]" "$(grep '^9\^' "$tmp/out")"
+check "running: GDB's late replies, after the stop, are dropped: 4 answers here, and GDB's reply to 6" 5 "$(grep -c '^[0-9]*\^done,threads' "$tmp/out" | tr -d ' ')"
+check "running: answered at once, before the stop" "3^ *stopped" "$(grep -oE '^(3\^|\*stopped)' "$tmp/out" | tr '\n' ' ' | sed 's/ $//')"
+check "stopped: GDB answers, with the editor's token" "6^done,threads=[${real1//pid 77 tid /Thread },${real2//pid 77 tid /Thread }],current-thread-id=\"1\"" "$(grep '^6\^' "$tmp/out")"
+check "every request reaches GDB, under qnx-mac's token" "$(ti 3)-thread-info|$(ti 4)-thread-info 2|$(ti)-thread-info|$(ti 9)-thread-info --thread 1 1|$(ti 6)-thread-info|" "$(tr '\n' '|' <"$tmp/gdb-in")"
+lacks "the editor never sees qnx-mac's tokens" "$own" "$tmp/out"
+# A request sent with a command that resumes the program: GDB answers neither until the next stop, so
+# the request is answered at the resume's ^running, and GDB's late reply dropped.
+threads_pump "g:$started2" "g:$stop0"$'\n(gdb) \n' r:$'7-exec-continue\n8-thread-info\n' g:$'7^running\n*running,thread-id="all"\n(gdb) \n' \
+  "g:$stop0"$'\n'"$(ti 8)^done,threads=[$real1,$real2],current-thread-id=\"1\""$'\n'
+check "a request just after a resume: answered at its ^running" "7^running|8^done,threads=[$run1,$run2],current-thread-id=\"1\"|*running,thread-id=\"all\"" \
+  "$(grep -E '^(7|8)\^|^\*running' "$tmp/out" | tail -3 | tr '\n' '|' | sed 's/|$//')"
+check "a request just after a resume: GDB's late reply dropped" "8^done,threads=[$run1,$run2],current-thread-id=\"1\"" "$(grep '^8\^' "$tmp/out")"
+# A request GDB answered before the program resumed is not answered again.
+threads_pump "g:$started2" "g:$stop0"$'\n(gdb) \n' r:$'8-thread-info\n7-exec-continue\n' "g:$(ti 8)^done,threads=[$real1]"$'\n7^running\n*running,thread-id="all"\n'
+check "a request GDB answered before a resume: once" "8^done,threads=[${real1//pid 77 tid /Thread }]" "$(grep '^8\^' "$tmp/out")"
+# A token the editor uses twice: the first answered here while the program ran, the second by GDB.
+threads_pump "g:$started2" r:$'5-thread-info\n' "g:$stop0"$'\n' r:$'5-thread-info\n' \
+  "g:$(ti 5)^done,threads=[$real1,$real2]"$'\n'"$(ti 5)^done,threads=[$real2]"$'\n'
+check "a token used twice: the answer here, then GDB's reply to the second" "5^done,threads=[$run1,$run2],current-thread-id=\"1\"|5^done,threads=[${real2//pid 77 tid /Thread }]" \
+  "$(grep '^5\^' "$tmp/out" | tr '\n' '|' | sed 's/|$//')"
+# The editor's token on another command while the program runs, then on -thread-info: that command's
+# error is GDB's to give, and the thread list comes once.
+threads_pump "g:$started2" r:$'5-data-evaluate-expression nosuch\n5-thread-info\n' \
+  "g:$stop0"$'\n5^error,msg="No symbol \\"nosuch\\" in current context."\n'"$(ti 5)^done,threads=[$real1,$real2]"$'\n'
+check "a token reused for another command: its error, and one thread list" \
+  "5^done,threads=[$run1,$run2],current-thread-id=\"1\"|5^error,msg=\"No symbol \\\"nosuch\\\" in current context.\"" \
+  "$(grep '^5\^' "$tmp/out" | tr '\n' '|' | sed 's/|$//')"
+# No token, a thread that doesn't exist, while the program runs: the error GDB gives, once.
+threads_pump "g:$started2" r:$'-thread-info --thread 99\n' "g:$stop0"$'\n'"$(ti)^error,msg=\"Invalid thread id: 99\""$'\n'
+check "running: --thread naming no thread: GDB's error, once" '^error,msg="Invalid thread id: 99"' "$(grep '^\^' "$tmp/out")"
+# No token, an error with the program stopped: passed on, and nothing more at the next resume or stop.
+threads_pump "g:$started2" "g:$stop0"$'\n(gdb) \n' r:$'-thread-info --thread 99\n' "g:$(ti)^error,msg=\"Invalid thread id: 99\""$'\n(gdb) \n' \
+  r:$'7-exec-continue\n' g:$'7^running\n*running,thread-id="all"\n(gdb) \n' "g:$stop0"$'\n(gdb) \n' r:$'-thread-info\n' \
+  "g:$(ti)^done,threads=[$real1,$real2],current-thread-id=\"1\""$'\n(gdb) \n'
+check "stopped, no token: GDB's error, then nothing at the resume, then GDB's reply at the next stop" \
+  "2^running|^error,msg=\"Invalid thread id: 99\"|7^running|^done,threads=[${real1//pid 77 tid /Thread },${real2//pid 77 tid /Thread }],current-thread-id=\"1\"" \
+  "$(grep '^[0-9]*\^' "$tmp/out" | tr '\n' '|' | sed 's/|$//')"
+# Arguments GDB refuses or this side doesn't read (--frame without --thread, two threads): GDB answers.
+threads_pump "g:$started2" r:$'3-thread-info --frame 0\n4-thread-info 1 2\n' "g:$stop0"$'\n' \
+  "g:$(ti 3)^error,msg=\"Cannot specify --frame without --thread\""$'\n'"$(ti 4)^error,msg=\"Invalid MI command\""$'\n'
+check "arguments left to GDB: its replies, after the stop" \
+  "2^running|*stopped|3^error,msg=\"Cannot specify --frame without --thread\"|4^error,msg=\"Invalid MI command\"" \
+  "$(grep -E '^[0-9]*\^|^\*stopped' "$tmp/out" | sed 's/^\*stopped.*/*stopped/' | tr '\n' '|' | sed 's/|$//')"
+# GDB's late reply split across reads is still dropped whole.
+late="$(ti 3)^done,threads=[$real1,$real2],current-thread-id=\"1\""
+threads_pump "g:$started2" r:$'3-thread-info\n' "g:$stop0"$'\n'"${late:0:40}" "g:${late:40}"$'\n'
+check "a late reply split across reads: dropped" "3^done,threads=[$run1,$run2],current-thread-id=\"1\"" "$(grep '^3\^' "$tmp/out")"
+# A thread that ended, and one GDB hasn't named yet: the answer waits for its name, a moment.
+threads_pump "g:$started2" g:$'=thread-exited,id="2",group-id="i1"\n=thread-created,id="3",group-id="i1"\n' r:$'12-thread-info\n' \
+  g:$'~"[New pid 77 tid 2]\\n"\n'
+check "a thread that ended is left out; one named a moment later is in" "12^done,threads=[$run1,{id=\"3\",target-id=\"Thread 2\",state=\"running\"}],current-thread-id=\"1\"" \
+  "$(grep '^12\^' "$tmp/out")"
+threads_pump "g:$started2" g:$'=thread-created,id="3",group-id="i1"\n' r:$'12-thread-info\n' s:1.5
+check "a thread GDB never names is left out, after a second" "12^done,threads=[$run1,$run2],current-thread-id=\"1\"" "$(grep '^12\^' "$tmp/out")"
+# GDB's own reply names a thread too; the program's end forgets its threads.
+threads_pump "g:$started2" g:$'=thread-created,id="3",group-id="i1"\n'"$stop0"$'\n' r:$'6-thread-info\n' \
+  "g:$(ti 6)^done,threads=[$real1,{id=\"3\",target-id=\"pid 77 tid 4\",state=\"stopped\"}]"$'\n' g:$'10^running\n' r:$'11-thread-info\n' \
+  g:$'=thread-group-exited,id="i1",exit-code="0"\n' r:$'13-thread-info\n'
+check "a thread named in GDB's own reply" "11^done,threads=[$run1,$run2,{id=\"3\",target-id=\"Thread 4\",state=\"running\"}],current-thread-id=\"1\"" "$(grep '^11\^' "$tmp/out")"
+check "the program's end: no threads" "13^done,threads=[]" "$(grep '^13\^' "$tmp/out")"
+# A thread GDB lists at a stop with no address has ended (GDB on QNX reports no thread exited while the
+# program runs): it is left out of GDB's reply, and of the answers while the program runs after it;
+# and GDB's current thread, if it was that one, is named by neither.
+ended2='{id="2",target-id="pid 77 tid 5",details="STOPPED",frame={level="0",addr="<unavailable>",func="??",args=[],arch="aarch64"},state="stopped"}'
+threads_pump "g:$started2" "g:${stop0/thread-id=\"1\"/thread-id=\"2\"}"$'\n(gdb) \n' r:$'6-thread-info\n' \
+  "g:$(ti 6)^done,threads=[$real1,$ended2],current-thread-id=\"2\""$'\n(gdb) \n' r:$'7-exec-continue\n' \
+  g:$'7^running\n*running,thread-id="all"\n(gdb) \n' r:$'8-thread-info\n'
+check "an ended thread: left out at the stop, with GDB's current thread that was it" "6^done,threads=[${real1//pid 77 tid /Thread }]" "$(grep '^6\^' "$tmp/out")"
+check "an ended thread: still left out while the program runs, and not the current thread" "8^done,threads=[$run1],current-thread-id=\"1\"" "$(grep '^8\^' "$tmp/out")"
+# A thread id used again: QNX gives a new thread the id of one that ended, GDB takes it for the old one
+# (it warns, and reports no thread created), and a stop in it named a thread that VS Code's debugger
+# had been told was gone: "Failed to find thread 2 for break event", and the session ended. The editor
+# is told of the thread again, as GDB tells of a new one: after GDB's warning, or else before the stop.
+reused=$'&"warning: Thread pid 77 tid 5 already exists!\\n"'
+hit2='*stopped,reason="breakpoint-hit",disp="keep",bkptno="1",frame={addr="0x00000000100c0aa4",func="brief",args=[]},thread-id="2",stopped-threads="all"'
+created2='=thread-created,id="2",group-id="i1"'
+# The thread left out at a stop: the stop, the list without it, and a continue.
+hidden2=("g:$started2" "g:$stop0"$'\n(gdb) \n' r:$'6-thread-info\n' "g:$(ti 6)^done,threads=[$real1,$ended2],current-thread-id=\"1\""$'\n(gdb) \n'
+  r:$'7-exec-continue\n' g:$'7^running\n*running,thread-id="all"\n(gdb) \n')
+threads_pump "${hidden2[@]}" "g:$reused"$'\n' r:$'8-thread-info\n' "g:$hit2"$'\n(gdb) \n'
+check "a thread id used again: the editor is told of the thread after GDB's warning, once" \
+  "$reused|$created2|8^done,threads=[$run1,$run2],current-thread-id=\"1\"|$hit2" \
+  "$(sed -n '/already exists/,$p' "$tmp/out" | grep -v '^(gdb)' | tr '\n' '|' | sed 's/|$//')"
+threads_pump "${hidden2[@]}" "g:$hit2"$'\n(gdb) \n'
+check "a thread id used again, with no warning: the editor is told of it just before the stop" "$created2|$hit2" \
+  "$(sed -n '/^7\^running/,$p' "$tmp/out" | grep -E '^(=thread-created|\*stopped)' | tr '\n' '|' | sed 's/|$//')"
+check "a thread id used again: GDB's own record and qnx-mac's, nothing more" 2 "$(grep -c "^$created2\$" "$tmp/out")"
+# A thread that a later list of GDB's names is alive for the editor from that list: no record then.
+threads_pump "${hidden2[@]}" "g:$stop0"$'\n(gdb) \n' r:$'9-thread-info\n' "g:$(ti 9)^done,threads=[$real1,$real2]"$'\n(gdb) \n' \
+  r:$'10-exec-continue\n' g:$'10^running\n*running,thread-id="all"\n(gdb) \n' "g:$reused"$'\n' "g:$hit2"$'\n(gdb) \n'
+check "a thread listed again by GDB: no record of qnx-mac's" 1 "$(grep -c "^$created2\$" "$tmp/out")"
+# A thread the editor never saw left out, a thread id GDB takes again, and a stop in that thread: no
+# record either; nor once the program has ended, for a thread left out before.
+threads_pump "g:$started2" "g:$reused"$'\n' "g:$hit2"$'\n(gdb) \n'
+check "a thread never left out: no record of qnx-mac's" 1 "$(grep -c "^$created2\$" "$tmp/out")"
+threads_pump "${hidden2[@]}" g:$'=thread-group-exited,id="i1",exit-code="0"\n' "g:$reused"$'\n' "g:$hit2"$'\n(gdb) \n'
+check "a thread left out before the program ended: no record of qnx-mac's" 1 "$(grep -c "^$created2\$" "$tmp/out")"
+# GDB's late reply, which the editor never gets, tells it of no thread ended.
+threads_pump "g:$started2" r:$'8-thread-info\n' "g:$stop0"$'\n'"$(ti 8)^done,threads=[$real1,$ended2]"$'\n(gdb) \n' \
+  r:$'7-exec-continue\n' g:$'7^running\n*running,thread-id="all"\n(gdb) \n' "g:$hit2"$'\n(gdb) \n'
+check "a thread left out of a reply the editor never got: no record of qnx-mac's" 1 "$(grep -c "^$created2\$" "$tmp/out")"
+# Two processes: a QNX thread id is the process's own, so GDB's warning names the thread of one process
+# only, and the thread group of a thread left out is its process's.
+started_two="$(lines "$started" '=thread-group-started,id="i2",pid="88"' '=thread-created,id="1",group-id="i1"' '~"[New pid 77 tid 1]\n"' \
+  '=thread-created,id="2",group-id="i2"' '~"[New pid 88 tid 1]\n"' '2^running' '*running,thread-id="all"' '(gdb) ')"$'\n'
+created3='=thread-created,id="3",group-id="i2"'
+ended3='{id="3",target-id="pid 88 tid 4",details="STOPPED",frame={level="0",addr="<unavailable>",func="??",args=[],arch="aarch64"},state="stopped"}'
+two1='{id="1",target-id="pid 77 tid 1",details="STOPPED",frame={level="0",addr="0x0000000078050700",func="TimerTimeout",args=[],arch="aarch64"},state="stopped"}'
+two2='{id="2",target-id="pid 88 tid 1",details="STOPPED",frame={level="0",addr="0x0000000078050700",func="TimerTimeout",args=[],arch="aarch64"},state="stopped"}'
+hidden3=(r:$'6-thread-info\n' "g:$(ti 6)^done,threads=[$two1,$two2,$ended3],current-thread-id=\"1\""$'\n(gdb) \n'
+  r:$'7-exec-continue\n' g:$'7^running\n*running,thread-id="all"\n(gdb) \n')
+threads_pump "g:$started_two" "g:$created3"$'\n~"[New pid 88 tid 4]\\n"\n' "g:$stop0"$'\n(gdb) \n' "${hidden3[@]}" \
+  g:$'&"warning: Thread pid 77 tid 4 already exists!\\n"\n' s:0.2
+check "two processes: GDB's warning for another process's thread id: no record of qnx-mac's" 1 "$(grep -c "^$created3\$" "$tmp/out")"
+threads_pump "g:$started_two" "g:$created3"$'\n~"[New pid 88 tid 4]\\n"\n' "g:$stop0"$'\n(gdb) \n' "${hidden3[@]}" \
+  g:$'&"warning: Thread pid 88 tid 4 already exists!\\n"\n' s:0.2
+check "two processes: GDB's warning for the thread's own process: the editor is told of it again" 2 "$(grep -c "^$created3\$" "$tmp/out")"
+# A thread that GDB never reported created, seen first in a list: its group is its process's.
+threads_pump "g:$started_two" "g:$stop0"$'\n(gdb) \n' "${hidden3[@]}" g:$'&"warning: Thread pid 88 tid 4 already exists!\\n"\n' s:0.2
+check "two processes: a thread first seen in a list is told of again in its process's group" "$created3" \
+  "$(grep '^=thread-created,id="3"' "$tmp/out")"
+# A pause that GDB lost: signalled again every 3 seconds while the program runs, until it stops; an
+# interrupt asked for with the program stopped is no pause, once GDB has answered qnx-mac's command
+# after it; and an interrupt asked for with a resume, which GDB reads first, is one.
+pump_signals() { cat "$tmp/docker-signals" 2>/dev/null | grep -c '^signal INT c13'; }
+# A stop that GDB reports in the reply to a command, with no *stopped record (see below).
+odd_stop='1019^done,reason="signal-received",signal-name="0",signal-meaning="Signal 0",frame={addr="0x0000000078050700",func="TimerTimeout",args=[]},thread-id="1"'
+threads_pump "g:$started2" r:$'7-exec-interrupt\n' s:6.5 "g:$stop0"$'\n'"${own}8^done"$'\n7^done\n(gdb) \n' s:4
+check "a lost pause: signalled again every 3 seconds, and not after the stop" 3 "$(pump_signals)"
+check "a lost pause: the stop says SIGINT" "$stop_int" "$(grep -F '*stopped' "$tmp/out")"
+check "a lost pause: GDB gets qnx-mac's command, then the editor's" "${own}8-gdb-set confirm off|7-gdb-set confirm off|" "$(tr '\n' '|' <"$tmp/gdb-in")"
+# The editor's pause asked again while GDB's SIGINT for it is on its way (VS Code's debugger asks again
+# after 3 seconds, as qnx-mac sends it again): no SIGINT of its own. On QNX, the editor's request and
+# qnx-mac's re-send reached GDB 1 ms apart, and GDB gave up the program. Every SIGINT is at least 3
+# seconds after the one before, while no stop has come; a pause after a stop is signalled at once.
+pump_gaps() {  # the seconds between GDB's SIGINTs, in tenths (rounded down)
+  grep '^signal INT c13 ' "$tmp/docker-signals" 2>/dev/null | awk 'NR > 1 { printf "%s%d", sep, int(($4 - t) * 10); sep = " " } { t = $4 }'
+}
+threads_pump "g:$started2" r:$'7-exec-interrupt\n' s:0.8 r:$'8-exec-interrupt\n' s:2.4 r:$'9-exec-interrupt\n' s:0.5
+check "a pause asked again while its SIGINT is on its way: none of its own, the re-send 3 seconds after the first" \
+  "2 3" "$(pump_signals) $(pump_gaps | awk '{ print int($1 / 10 + 0.5) }')"
+check "a pause asked again: GDB gets qnx-mac's command and the editor's for each" \
+  "${own}8-gdb-set confirm off|7-gdb-set confirm off|${own}8-gdb-set confirm off|8-gdb-set confirm off|${own}8-gdb-set confirm off|9-gdb-set confirm off|" \
+  "$(tr '\n' '|' <"$tmp/gdb-in")"
+threads_pump "g:$started2" r:$'7-exec-interrupt\n' s:0.5 "g:$stop0"$'\n'"${own}8^done"$'\n7^done\n(gdb) \n' \
+  r:$'8-exec-continue\n' g:$'8^running\n*running,thread-id="all"\n(gdb) \n' r:$'9-exec-interrupt\n' s:0.5
+check "a pause after a stop and a resume: signalled at once" "2 1" "$(pump_signals) $(pump_gaps | awk '{ print int($1 / 10 + 0.5) }')"
+# The editor's pause asked again just after the stop that the re-send brought (the two crossed): GDB has
+# stopped the program and reads the request, so it gets no SIGINT at its prompt, nor at the next resume.
+threads_pump "g:$started2" r:$'7-exec-interrupt\n' s:2.9 "g:$stop0"$'\n(gdb) \n' r:$'8-exec-interrupt\n' \
+  "g:${own}8^done"$'\n7^done\n'"${own}8^done"$'\n8^done\n(gdb) \n' r:$'9-exec-continue\n' g:$'9^running\n*running,thread-id="all"\n(gdb) \n' s:3.5
+check "a pause asked again just after the stop: no signal at GDB's prompt, nor after the resume" 2 "$(pump_signals)"
+check "a pause asked again just after the stop: it gets its reply" "8^done" "$(grep '^8\^' "$tmp/out")"
+# The same pause asked for after a resume that GDB hasn't reported yet: signalled once GDB says the
+# program runs.
+threads_pump "g:$started2" r:$'7-exec-interrupt\n' s:0.5 "g:$stop0"$'\n'"${own}8^done"$'\n7^done\n(gdb) \n' \
+  r:$'8-exec-continue\n9-exec-interrupt\n' s:0.5 g:$'8^running\n*running,thread-id="all"\n(gdb) \n' "g:$stop0"$'\n'"${own}8^done"$'\n9^done\n(gdb) \n' s:3.5
+check "a pause after a resume GDB hasn't reported: signalled at its ^running, once" 2 "$(pump_signals)"
+check "a pause after a resume GDB hasn't reported: the stop says SIGINT" "$stop_int|$stop_int" "$(grep -F '*stopped' "$tmp/out" | tr '\n' '|' | sed 's/|$//')"
+threads_pump "g:$started2" "g:$stop0"$'\n(gdb) \n' r:$'7-exec-interrupt\n' "g:${own}8^done"$'\n7^done\n(gdb) \n' \
+  r:$'8-exec-continue\n' g:$'8^running\n*running,thread-id="all"\n(gdb) \n' s:4
+check "an interrupt asked for with the program stopped: no signal, nor after a later resume" 0 "$(pump_signals)"
+threads_pump "g:$started2" "g:$stop0"$'\n(gdb) \n' r:$'8-exec-continue\n7-exec-interrupt\n' g:$'8^running\n*running,thread-id="all"\n(gdb) \n' s:3.5
+check "an interrupt asked for with a resume, and lost: signalled again" 2 "$(pump_signals)"
+threads_pump "g:$started2" r:$'7-exec-interrupt\n' "g:${odd_stop/1019/1018}"$'\n(gdb) \n' s:4
+check "a pause answered by a stop in a command's reply: no signal after it" 1 "$(pump_signals)"
+# A stop that GDB reports in the reply to a command, with no *stopped record (seen on QNX after "Remote
+# exhausted 2 retries" as a pause stopped the program): GDB reads commands again, so it answers the
+# next -thread-info itself, with the frames VS Code's debugger needs to show the stop.
+threads_pump "g:$started2" r:$'1019-exec-interrupt\n' "g:$odd_stop"$'\n(gdb) \n' r:$'1020-stack-info-frame\n' \
+  g:$'1020^done,frame={level="0",addr="0x0000000078050700",func="TimerTimeout"}\n(gdb) \n' r:$'1021-thread-info\n' \
+  "g:$(ti 1021)^done,threads=[$real1,$real2],current-thread-id=\"1\""$'\n(gdb) \n'
+check "a stop in a command's reply: GDB answers the next -thread-info, with frames" \
+  "1021^done,threads=[${real1//pid 77 tid /Thread },${real2//pid 77 tid /Thread }],current-thread-id=\"1\"" "$(grep '^1021\^' "$tmp/out")"
+lacks "a stop in a command's reply: no answer here says running" 'state="running"' "$tmp/out"
+check "a stop in a command's reply: the editor gets it as a stop, the pause's, then the reply" \
+  "*stopped,reason=\"signal-received\",signal-name=\"SIGINT\",signal-meaning=\"Interrupt\",frame={addr=\"0x0000000078050700\",func=\"TimerTimeout\",args=[]},thread-id=\"1\"|1019^done" \
+  "$(grep -E '^(\*stopped|1019\^)' "$tmp/out" | tr '\n' '|' | sed 's/|$//')"
+# The same stop in the reply to qnx-mac's own command after an interrupt, the first command GDB reads.
+threads_pump "g:$started2" r:$'7-exec-interrupt\n' "g:${odd_stop/1019/${own}8}"$'\n(gdb) \n7^done\n(gdb) \n'
+check "a stop in the reply to qnx-mac's command: the editor gets the stop, and its own reply" \
+  "*stopped,reason=\"signal-received\",signal-name=\"SIGINT\",signal-meaning=\"Interrupt\",frame={addr=\"0x0000000078050700\",func=\"TimerTimeout\",args=[]},thread-id=\"1\"|7^done" \
+  "$(grep -E '^(\*stopped|[0-9]+\^)' "$tmp/out" | grep -v '^2^running' | tr '\n' '|' | sed 's/|$//')"
+lacks "a stop in the reply to qnx-mac's command: not qnx-mac's reply" "$own" "$tmp/out"
+# The program's output in pieces: no answer goes in the middle of its line.
+threads_pump "g:$started2" g:'@"partial' r:$'3-thread-info\n' g:$' output"\n'
+check "no answer in the middle of a line" "@\"partial output\"|3^done,threads=[$run1,$run2],current-thread-id=\"1\"" \
+  "$(grep -E '^@|^3\^' "$tmp/out" | tr '\n' '|' | sed 's/|$//')"
+
+# A thread that ended without GDB seeing it end (QNX gave its id to a new one): GDB lists it with no
+# address, which made VS Code's debugger end the session at the stop. It is left out of GDB's reply.
+ended='{id="2",target-id="pid 77 tid 5",details="STOPPED",frame={level="0",addr="<unavailable>",func="??",args=[],arch="aarch64"},state="stopped"}'
+quoted='{id="3",target-id="pid 77 tid 6",frame={level="0",addr="0x10",func="f",args=[{name="s",value="0x2 \"}]{\\\\\""}],arch="aarch64"},state="stopped"}'
+replies mi2 '' "$(lines "1015^done,threads=[$real1,$ended,$quoted],current-thread-id=\"1\"" "16^done,threads=[$ended]")"$'\n'
+check "an ended thread is left out of GDB's reply; the others are whole" \
+  "$(lines "1015^done,threads=[${real1//pid 77 tid /Thread },${quoted//pid 77 tid /Thread }],current-thread-id=\"1\"" "16^done,threads=[]")" "$(cat "$tmp/out")"
 
 # ------------------------------------------------------------------------- debug-tests.sh's flake retry
 # debug-tests.sh runs a session once more only after GDB's internal error as threads step, which qnx-mac
@@ -1532,6 +1894,50 @@ check "the wrapper: Zed's arguments after the program" \
 wrapped /p/prog >"$tmp/out" 2>"$tmp/err"
 check "the wrapper: no interpreter: 126" 126 "$?"
 check "the real wrapper file is what bin/qnx-gdb runs" "$root/libexec/qnx-mac/qnx-gdb" "$(readlink -f "$wrapper")"
+
+# tests/debug-protocol.py, which debug-tests.sh runs on QNX, fails a session by qnx-mac's status: a
+# DAP session whose GDB crashed (139) passed. A fake qnx-mac answers its DAP requests (a program that
+# exits with the number of its arguments after the first) and exits with FAKE_STATUS.
+if command -v python3 >/dev/null; then
+  cat > "$tmp/fake-dap-qnx-mac" <<'FAKE'
+#!/usr/bin/env python3
+import json, os, sys
+seq = 0
+def send(obj):
+    global seq
+    seq += 1
+    obj["seq"] = seq
+    body = json.dumps(obj).encode()
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    sys.stdout.buffer.flush()
+while True:
+    header = b""
+    while not header.endswith(b"\r\n\r\n"):
+        c = sys.stdin.buffer.read(1)
+        if not c:
+            sys.exit(int(os.environ["FAKE_STATUS"]))
+        header += c
+    request = json.loads(sys.stdin.buffer.read(int(header.split(b":")[1].split(b"\r")[0])))
+    send({"type": "response", "request_seq": request["seq"], "command": request["command"], "success": True})
+    if request["command"] == "launch":
+        send({"type": "event", "event": "initialized"})
+    elif request["command"] == "configurationDone":
+        send({"type": "event", "event": "exited", "body": {"exitCode": 0}})
+    elif request["command"] == "disconnect":
+        sys.exit(int(os.environ["FAKE_STATUS"]))
+FAKE
+  chmod +x "$tmp/fake-dap-qnx-mac"
+  protocol_status() {  # Usage: protocol_status <qnx-mac's status>: debug-protocol.py's status, and the status it saw
+    FAKE_STATUS="$1" QNX_MAC_TEST_ARGS='["count"]' python3 -I "$root/tests/debug-protocol.py" dap "$tmp/fake-dap-qnx-mac" /p/prog /p/prog.c 1 >"$tmp/out" 2>&1
+    echo "$? $(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("qnx_mac_status"))' "$tmp/out")"
+  }
+  check "debug-protocol.py: a DAP session that ends with 0 passes" "0 0" "$(protocol_status 0)"
+  check "debug-protocol.py: one that ends with 1 or 130 after qnx-mac's SIGINT passes" "0 1|0 130" "$(protocol_status 1)|$(protocol_status 130)"
+  check "debug-protocol.py: one whose GDB crashed fails" "1 139|1 134" "$(protocol_status 139)|$(protocol_status 134)"
+  check "debug-protocol.py: and says why" '"qnx-mac debug exited with 134 after the editor disconnected"' "$(grep -o '"qnx-mac debug exited with [^"]*"' "$tmp/out")"
+else
+  echo "skipped: debug-protocol.py's exit status (no python3)"
+fi
 
 if [[ $failures -gt 0 ]]; then
   echo "debug-host: $failures FAILED"

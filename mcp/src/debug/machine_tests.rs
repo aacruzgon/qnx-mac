@@ -942,6 +942,80 @@ fn stopping_a_stopped_launch_exits_gdb_which_kills_the_program() {
 }
 
 #[test]
+fn stopping_reports_what_gdb_did_with_the_program() {
+    for (line, fate) in [
+        (r#"~"[Inferior 1 (pid 77) killed]\n""#, ProgramFate::Killed),
+        // The kill before -gdb-exit failed ("Process 77 has no active threads!"): GDB detached,
+        // and qnx-mac's teardown ends the program.
+        (
+            r#"~"[Inferior 1 (pid 77) detached]\n""#,
+            ProgramFate::Detached,
+        ),
+        // Something else on the console changes nothing.
+        (
+            r#"~"[Inferior 1 (pid 77) went away]\n""#,
+            ProgramFate::Killed,
+        ),
+        (
+            r#"@"[Inferior 1 (pid 77) detached]\n""#,
+            ProgramFate::Killed,
+        ),
+    ] {
+        let mut harness = Harness::stopped_at_main();
+        let (id, actions) = harness.submit(Request::Stop(EndReason::Stopped));
+        let sent = writes(&actions);
+        assert!(sent[0].ends_with("-gdb-exit"));
+        none(&harness.feed(line));
+        none(&harness.feed(&format!("{}^exit", Harness::token_of(&sent[0]))));
+        harness.machine.on_output_closed(harness.now);
+        let actions = harness.machine.on_exit(
+            ChildStatus {
+                code: Some(0),
+                signal: None,
+            },
+            String::new(),
+            harness.now,
+        );
+        assert_eq!(
+            replies(&actions),
+            [(
+                id,
+                Ok(Outcome::Stopped(StopReport {
+                    program: fate,
+                    cleanup: Cleanup::Clean,
+                    exit_status: Some(0)
+                }))
+            )],
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn a_console_line_before_the_stop_changes_nothing() {
+    let mut harness = Harness::stopped_at_main();
+    none(&harness.feed(r#"~"[Inferior 1 (pid 77) detached]\n""#));
+    let (_, actions) = harness.submit(Request::Stop(EndReason::Stopped));
+    let sent = writes(&actions);
+    none(&harness.feed(&format!("{}^exit", Harness::token_of(&sent[0]))));
+    let actions = harness.machine.on_exit(
+        ChildStatus {
+            code: Some(0),
+            signal: None,
+        },
+        String::new(),
+        harness.now,
+    );
+    assert!(matches!(
+        reply(&actions),
+        Ok(Outcome::Stopped(StopReport {
+            program: ProgramFate::Killed,
+            ..
+        }))
+    ));
+}
+
+#[test]
 fn stopping_a_running_program_interrupts_it_first() {
     let mut harness = Harness::stopped_at_main();
     let (_, actions) = harness.submit(Request::Resume {

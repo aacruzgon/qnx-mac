@@ -2,17 +2,17 @@
 < ~"Reading symbols from /repo/build/mcp-e2e/threads...\n"
 < =cmd-param-changed,param="confirm",value="off"
 < ~"Remote target is little-endian\n"
-< =thread-group-started,id="i1",pid="1671185"
+< =thread-group-started,id="i1",pid="4456465"
 < =thread-created,id="1",group-id="i1"
-< ~"[New pid 1671185 tid 1]\n"
-< =library-loaded,id="libc++.so.2",target-name="libc++.so.2",host-name="/home/qnxdev/qnx800/target/qnx/aarch64le/usr/lib/libc++.so.2.0",symbols-loaded="0",thread-group="i1",ranges=[{from="0x00000011b7d58000",to="0x00000011b7e95430"}]
-< =library-loaded,id="libm.so.3",target-name="libm.so.3",host-name="/home/qnxdev/qnx800/target/qnx/aarch64le/lib/libm.so.3",symbols-loaded="0",thread-group="i1",ranges=[{from="0x00000011b7e96000",to="0x00000011b7ed51f0"}]
-< =library-loaded,id="ldqnx-64.so.2",target-name="ldqnx-64.so.2",host-name="/home/qnxdev/qnx800/target/qnx/aarch64le/usr/lib/ldqnx-64.so.2",symbols-loaded="0",thread-group="i1",ranges=[{from="0x00000011b7d1b000",to="0x00000011b7d57ba8"}]
-< =library-loaded,id="libc.so.6",target-name="libc.so.6",host-name="/home/qnxdev/qnx800/target/qnx/aarch64le/lib/libc.so.6",symbols-loaded="0",thread-group="i1",ranges=[{from="0x00000011b7ed6000",to="0x00000011b7f88740"}]
-< =library-loaded,id="libgcc_s.so.1",target-name="libgcc_s.so.1",host-name="/home/qnxdev/qnx800/target/qnx/aarch64le/lib/libgcc_s.so.1",symbols-loaded="0",thread-group="i1",ranges=[{from="0x00000011b7f89000",to="0x00000011b7f9d2a0"}]
+< ~"[New pid 4456465 tid 1]\n"
+< =library-loaded,id="libc++.so.2",target-name="libc++.so.2",host-name="/home/qnxdev/qnx800/target/qnx/aarch64le/usr/lib/libc++.so.2.0",symbols-loaded="0",thread-group="i1",ranges=[{from="0x0000004d73df8000",to="0x0000004d73f35430"}]
+< =library-loaded,id="libm.so.3",target-name="libm.so.3",host-name="/home/qnxdev/qnx800/target/qnx/aarch64le/lib/libm.so.3",symbols-loaded="0",thread-group="i1",ranges=[{from="0x0000004d73f36000",to="0x0000004d73f751f0"}]
+< =library-loaded,id="ldqnx-64.so.2",target-name="ldqnx-64.so.2",host-name="/home/qnxdev/qnx800/target/qnx/aarch64le/usr/lib/ldqnx-64.so.2",symbols-loaded="0",thread-group="i1",ranges=[{from="0x0000004d73dbb000",to="0x0000004d73df7ba8"}]
+< =library-loaded,id="libc.so.6",target-name="libc.so.6",host-name="/home/qnxdev/qnx800/target/qnx/aarch64le/lib/libc.so.6",symbols-loaded="0",thread-group="i1",ranges=[{from="0x0000004d73f76000",to="0x0000004d74028740"}]
+< =library-loaded,id="libgcc_s.so.1",target-name="libgcc_s.so.1",host-name="/home/qnxdev/qnx800/target/qnx/aarch64le/lib/libgcc_s.so.1",symbols-loaded="0",thread-group="i1",ranges=[{from="0x0000004d74029000",to="0x0000004d7403d2a0"}]
 < ~"TimerTimeout () at /builds/workspace/QNXOS_805/build_aarch64/lib/c/kercalls/aarch64/TimerTimeout.S:7\n"
 < &"warning: 7\t/builds/workspace/QNXOS_805/build_aarch64/lib/c/kercalls/aarch64/TimerTimeout.S: No such file or directory\n"
-< *stopped,frame={addr="0x00000011b7f26700",func="TimerTimeout",args=[],file="/builds/workspace/QNXOS_805/build_aarch64/lib/c/kercalls/aarch64/TimerTimeout.S",fullname="/builds/workspace/QNXOS_805/build_aarch64/lib/c/kercalls/aarch64/TimerTimeout.S",line="7",arch="aarch64"},thread-id="1",stopped-threads="all"
+< *stopped,frame={addr="0x0000004d73fc6700",func="TimerTimeout",args=[],file="/builds/workspace/QNXOS_805/build_aarch64/lib/c/kercalls/aarch64/TimerTimeout.S",fullname="/builds/workspace/QNXOS_805/build_aarch64/lib/c/kercalls/aarch64/TimerTimeout.S",line="7",arch="aarch64"},thread-id="1",stopped-threads="all"
 < (gdb) 
 > 1-interpreter-exec console "python exec(\"class QnxMacRefused(gdb.Function):\\n    def __init__(self, name):\\n        super().__init__(name)\\n        self.refused = name\\n    def invoke(self, *args):\\n        raise gdb.GdbError(\\\"$\\\" + self.refused + \\\" is turned off by qnx-mac's MCP server\\\")\\nQnxMacRefused(\\\"_shell\\\")\\n\")"
 < 1^done
@@ -27,12 +27,12 @@
 < 4^done
 < (gdb) 
 > 5-thread-info
-< 5^done,threads=[{id="1",target-id="Thread 1",details="NANOSLEEP",frame={level="0",addr="0x00000011b7f26700",func="TimerTimeout",args=[],file="/builds/workspace/QNXOS_805/build_aarch64/lib/c/kercalls/aarch64/TimerTimeout.S",fullname="/builds/workspace/QNXOS_805/build_aarch64/lib/c/kercalls/aarch64/TimerTimeout.S",line="7",arch="aarch64"},state="stopped"}],current-thread-id="1"
+< 5^done,threads=[{id="1",target-id="Thread 1",details="NANOSLEEP",frame={level="0",addr="0x0000004d73fc6700",func="TimerTimeout",args=[],file="/builds/workspace/QNXOS_805/build_aarch64/lib/c/kercalls/aarch64/TimerTimeout.S",fullname="/builds/workspace/QNXOS_805/build_aarch64/lib/c/kercalls/aarch64/TimerTimeout.S",line="7",arch="aarch64"},state="stopped"}],current-thread-id="1"
 < (gdb) 
 > 6-target-detach
 < =thread-exited,id="1",group-id="i1"
 < =thread-group-exited,id="i1"
-< ~"[Inferior 1 (pid 1671185) detached]\n"
+< ~"[Inferior 1 (pid 4456465) detached]\n"
 < =library-unloaded,id="libc++.so.2",target-name="libc++.so.2",host-name="/home/qnxdev/qnx800/target/qnx/aarch64le/usr/lib/libc++.so.2.0",thread-group="i1"
 < =library-unloaded,id="libm.so.3",target-name="libm.so.3",host-name="/home/qnxdev/qnx800/target/qnx/aarch64le/lib/libm.so.3",thread-group="i1"
 < =library-unloaded,id="ldqnx-64.so.2",target-name="ldqnx-64.so.2",host-name="/home/qnxdev/qnx800/target/qnx/aarch64le/usr/lib/ldqnx-64.so.2",thread-group="i1"
@@ -41,6 +41,4 @@
 < 6^done
 < (gdb) 
 > 7-gdb-exit
-< &"Quit\n"
-< (gdb) 
 < 7^exit
