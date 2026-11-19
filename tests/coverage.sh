@@ -217,12 +217,26 @@ has_runtime() {
   printf '%s %s' "$(grep -qE ' [Tt] __llvm_profile_write_file$' <<< "$symbols" && echo runtime || echo no-runtime)" \
     "$(grep -q '__llvm_prf_cnts' <<< "$sections" && grep -q '__llvm_covfun' <<< "$sections" && echo counters || echo no-counters)"
 }
-if [[ -n "$runtime" ]]; then
+# Without the sources, a stand-in archive is the runtime (QNX_MAC_COVERAGE_RUNTIME), so that these
+# checks always run: it defines the writer, which a binary then has.
+driver_runtime="$runtime"
+if [[ -z "$runtime" ]]; then
+  mkdir -p "$work/stand-in"
+  printf 'int __llvm_profile_runtime;\nint __llvm_profile_write_file(void) { return 0; }\n' > "$work/stand-in/runtime.c"
+  if ! "$root/bin/qnx-clang" -c "$work/stand-in/runtime.c" -o "$work/stand-in/runtime.o" ||
+    ! "$root/bin/qnx-ar" rcs "$work/stand-in/libclang_rt.profile.a" "$work/stand-in/runtime.o"; then
+    echo "FAIL: building the stand-in for the profile runtime"
+    exit 1
+  fi
+  driver_runtime="$work/stand-in/libclang_rt.profile.a"
+  export QNX_MAC_COVERAGE_RUNTIME="$driver_runtime"
+fi
+if [[ -n "$driver_runtime" ]]; then
   mkdir -p "$work/driver/one" "$work/driver/two"
   (cd "$work/driver/one" && QNX_MAC_VERBOSE=1 "$root/bin/qnx-clang" "${cov[@]}" -I "$programs" "$programs/covspike.c" "$programs/covlib.c" -o covspike 2> link.log)
   check "driver: a one-step build with -fprofile-instr-generate links the runtime" "0 runtime counters" "$? $(has_runtime "$work/driver/one/covspike")"
   check "driver: the link names the archive, with -u __llvm_profile_runtime" "yes" \
-    "$(grep -F -- "-u __llvm_profile_runtime $runtime" "$work/driver/one/link.log" >/dev/null && echo yes)"
+    "$(grep -F -- "-u __llvm_profile_runtime $driver_runtime" "$work/driver/one/link.log" >/dev/null && echo yes)"
   (cd "$work/driver/two" && "$root/bin/qnx-clang" "${cov[@]}" -I "$programs" -c "$programs/covspike.c" -o covspike.o &&
     "$root/bin/qnx-clang" "${cov[@]}" -c "$programs/covlib.c" -o covlib.o &&
     "$root/bin/qnx-clang" -fprofile-instr-generate covspike.o covlib.o -o covspike)
@@ -240,11 +254,13 @@ if [[ -n "$runtime" ]]; then
   check "driver: a shared library gets its own copy of the runtime" "0 runtime counters" "$? $(has_runtime "$work/driver/libcovlib.so")"
   (cd "$work/driver" && "$root/bin/qnx-clang" -g -I "$programs" "$programs/covspike.c" "$programs/covlib.c" -o plain)
   check "driver: a link without -fprofile-instr-generate gets no runtime" "0 no-runtime no-counters" "$? $(has_runtime "$work/driver/plain")"
-  (cd "$work/driver" && "$root/bin/qnx-clang" "${cov[@]}" -fno-profile-instr-generate -I "$programs" "$programs/covspike.c" "$programs/covlib.c" -o off 2>/dev/null)
-  check "driver: -fno-profile-instr-generate after it: no runtime" "no-runtime" "$(has_runtime "$work/driver/off" | cut -d' ' -f1)"
+  # Without -fcoverage-mapping, which Clang refuses without -fprofile-instr-generate.
+  (cd "$work/driver" && "$root/bin/qnx-clang" -g -fprofile-instr-generate -fno-profile-instr-generate -I "$programs" "$programs/covspike.c" "$programs/covlib.c" -o off)
+  check "driver: -fno-profile-instr-generate after it: it links, with no runtime" "0 no-runtime no-counters" "$? $(has_runtime "$work/driver/off")"
   "$root/bin/qnx-clang" --print-compile-flags > "$work/driver/flags"
   check "driver: --print-compile-flags has no coverage flag" "" "$(grep -E '^-f.*(profile|coverage)' "$work/driver/flags")"
 fi
+unset QNX_MAC_COVERAGE_RUNTIME
 # A runtime that can't be built (no sources, no network) fails the link, saying why.
 (cd "$work" && env -u QNX_MAC_COVERAGE_SOURCES QNX_MAC_HOME="$work/home-offline" PATH="$work/fake-bin:$PATH" \
   "$root/bin/qnx-clang" "${cov[@]}" -I "$programs" "$programs/covspike.c" "$programs/covlib.c" -o no-runtime > no-runtime.log 2>&1)
@@ -364,29 +380,29 @@ check "report: after clean, no profiles: 1" 1 "$(cat "$work/after-clean.status")
 # What reads collect_script's lines on the Mac (Coverage::Receiver), given lines as a process the
 # program left behind might print them: markers without the nonce of the script's coverage-begin
 # aren't coverage, and a second coverage-begin makes the whole collection untrusted.
-# Usage: receive <profile> <lines before the script's...> -- <lines after its begin...>; prints
-# "<files received> <done> <forged>". In the lines, F is the profile's file record (header, base64,
-# end) with the prefix given before it: "F:<prefix>".
+# Usage: [RECEIVE_MAX=<cap>] receive <profile> <lines...>; prints "<files received> <done> <forged>
+# <damaged> <skipped as too large>". In the lines, "F:<prefix>" is the profile's file record (header,
+# base64, end) with that prefix, and "B:<prefix>" the same with a size one byte more than it has.
 receive() {
   QNX_MAC_LLVM="$llvm" perl -I"$root/libexec/qnx-mac" -MCoverage -MIO::Compress::Gzip=gzip -MMIME::Base64 -e '
     my $profile = shift;
     open(my $f, "<:raw", $profile) or die; my $data = do { local $/; <$f> }; close $f;
     gzip(\$data => \my $z) or die;
-    my $r = Coverage::Receiver->new("qnx-mac-tok", 1 << 20);
+    my $r = Coverage::Receiver->new("qnx-mac-tok", $ENV{RECEIVE_MAX} || 1 << 20);
     for my $line (@ARGV) {
-      next if $line eq "--";
-      if ($line =~ /\AF:(.*)\z/) {
-        $r->line("$1 coverage-file " . length($data) . " " . length($z) . " p.profraw");
+      if ($line =~ /\A([FB]):(.*)\z/) {
+        $r->line("$2 coverage-file " . (length($data) + ($1 eq "B" ? 1 : 0)) . " " . length($z) . " p.profraw");
         $r->line(":$_") for grep { $_ ne "" } split /\n/, encode_base64($z);
-        $r->line("$1 coverage-file-end");
+        $r->line("$2 coverage-file-end");
       } else { $r->line($line) }
     }
-    print scalar(@{ $r->{files} }), " ", ($r->done ? 1 : 0), " ", $r->{forged}, "\n"' "$@"
+    print join(" ", scalar(@{ $r->{files} }), $r->done ? 1 : 0, $r->{forged}, $r->{damaged},
+      scalar(grep { $_->{why} eq "too-large" } @{ $r->{skipped} })), "\n"' "$@"
 }
 rec_profile="$(find "$rep/mac" -name '*.profraw' | sort | head -1)"
-check "receiving: the script's file, with its nonce" "1 1 0" \
+check "receiving: the script's file, with its nonce" "1 1 0 0 0" \
   "$(receive "$rec_profile" 'qnx-mac-tok coverage-begin 00112233aabbccdd' 'F:qnx-mac-tok.00112233aabbccdd' 'qnx-mac-tok.00112233aabbccdd coverage-end')"
-check "receiving: markers without the nonce aren't coverage" "1 1 0" \
+check "receiving: markers without the nonce aren't coverage" "1 1 0 0 0" \
   "$(receive "$rec_profile" 'qnx-mac-tok coverage-end' 'F:qnx-mac-tok' 'qnx-mac-tok coverage-begin 00112233aabbccdd' 'qnx-mac-tok coverage-end' \
     'F:qnx-mac-tok.00112233aabbccdd' 'qnx-mac-tok coverage-none' 'qnx-mac-tok.00112233aabbccdd coverage-end')"
 check "receiving: a second coverage-begin, after the script's: forged" "1" \
@@ -395,6 +411,28 @@ check "receiving: a second coverage-begin, after the script's: forged" "1" \
 check "receiving: a coverage-begin before the script's: forged" "1" \
   "$(receive "$rec_profile" 'qnx-mac-tok coverage-begin ffeeddccbbaa9988' 'qnx-mac-tok coverage-begin 00112233aabbccdd' 'F:qnx-mac-tok.00112233aabbccdd' \
     'qnx-mac-tok.00112233aabbccdd coverage-end' | cut -d' ' -f3)"
+
+# A file whose data, unzipped, isn't the size its header announced: damaged, left out.
+check "receiving: a file of another size than announced: damaged" "0 1 0 1 0" \
+  "$(receive "$rec_profile" 'qnx-mac-tok coverage-begin 00112233aabbccdd' 'B:qnx-mac-tok.00112233aabbccdd' 'qnx-mac-tok.00112233aabbccdd coverage-end')"
+# The cap on the Mac, by itself (the script on QNX keeps to it too: below): what goes over it is
+# skipped as too large.
+check "receiving: over the Mac's cap: skipped as too large" "0 1 0 0 1" \
+  "$(RECEIVE_MAX=100 receive "$rec_profile" 'qnx-mac-tok coverage-begin 00112233aabbccdd' 'F:qnx-mac-tok.00112233aabbccdd' 'qnx-mac-tok.00112233aabbccdd coverage-end')"
+# The cap on QNX, by itself: collect_script, run here, announces a file over it as too large and
+# sends none of its data.
+mkdir -p "$work/collect/dir"
+cp "$rec_profile" "$work/collect/dir/1_0.profraw"
+perl -I"$root/libexec/qnx-mac" -MCoverage -e 'print Coverage::collect_script("qnx-mac-tok", $ARGV[0], 100)' "$work/collect/dir" > "$work/collect/script"
+/bin/sh "$work/collect/script" > "$work/collect/out" 2>&1
+check "collect_script: a file over its cap: announced as too large, none of its data sent" "1 0 0" \
+  "$(grep -c "coverage-skipped $(wc -c < "$rec_profile" | tr -d ' ') too-large 1_0.profraw$" "$work/collect/out") $(grep -c ' coverage-file ' "$work/collect/out") $(grep -c '^:' "$work/collect/out")"
+# A profile is written under a name no other file has, and never over one (O_EXCL).
+mkdir -p "$work/write-new"
+echo "an earlier profile" > "$work/write-new/prog-1.profraw"
+written="$(perl -I"$root/libexec/qnx-mac" -MCoverage -e 'print Coverage::write_new($ARGV[0], "prog-1", "new")' "$work/write-new")"
+check "write_new: never over a file that is there" "$work/write-new/prog-1-1.profraw an earlier profile new" \
+  "$written $(cat "$work/write-new/prog-1.profraw") $(cat "$work/write-new/prog-1-1.profraw" 2>/dev/null)"
 
 # ------------------------------------------------------------------------------------------ planning
 # What run --coverage reads from a binary before the run (Coverage.pm's module_info), on one the size

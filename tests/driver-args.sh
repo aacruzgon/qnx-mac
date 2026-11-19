@@ -734,6 +734,40 @@ no_notes() {
     [[ -z "$(ls -A gcov-one-step)" ]]
 }
 check "a one-step --coverage build is refused, writing nothing" no_notes
+# A link with -fprofile-instr-generate (or -fprofile-generate, or the flag with a file name) gets the
+# profile runtime and -u __llvm_profile_runtime; one without it, or with -fno-profile-instr-generate
+# after it, gets neither. A stand-in archive (QNX_MAC_COVERAGE_RUNTIME) is the runtime here, so that
+# no runtime is built: it defines the writer, which a binary then has.
+"$bin/qnx-clang" -c -x c - -o "$work/stub-runtime.o" <<'EOF'
+int __llvm_profile_runtime;
+int __llvm_profile_write_file(void) { return 0; }
+EOF
+"$bin/qnx-ar" rcs "$work/stub-runtime.a" "$work/stub-runtime.o"
+export QNX_MAC_COVERAGE_RUNTIME="$work/stub-runtime.a"
+# Links <output> with <flags...> and says whether it got the runtime: has_runtime <yes|no> <output> <flags...>
+has_runtime() {
+  local want="$1" output="$2" log got
+  shift 2
+  log="$(QNX_MAC_VERBOSE=1 "$bin/qnx-clang" "$@" -o "$output" 2>&1)" || { echo "$log"; return 1; }
+  got=no
+  "$bin/qnx-nm" "$output" | grep -q ' T __llvm_profile_write_file$' && got=yes
+  [[ "$log" == *"-u __llvm_profile_runtime $QNX_MAC_COVERAGE_RUNTIME"* ]] || [[ "$got" == no ]] || got=no-u
+  [[ "$got" == "$want" ]] || { echo "runtime: $got, wanted $want"; echo "$log"; return 1; }
+}
+check "-fprofile-instr-generate -fcoverage-mapping, one step: the runtime, with -u __llvm_profile_runtime" \
+  has_runtime yes cov-one -fprofile-instr-generate -fcoverage-mapping a.c b.c
+compiled_then_linked() {
+  "$bin/qnx-clang" -fprofile-instr-generate -fcoverage-mapping -c a.c -o cov-a.o &&
+    "$bin/qnx-clang" -fprofile-instr-generate -fcoverage-mapping -c b.c -o cov-b.o &&
+    has_runtime yes cov-two -fprofile-instr-generate cov-a.o cov-b.o
+}
+check "compiled with coverage, then linked with -fprofile-instr-generate: the runtime" compiled_then_linked
+check "-shared with -fprofile-instr-generate: its own runtime" has_runtime yes libcov.so -fprofile-instr-generate -fcoverage-mapping -fPIC -shared b.c
+check "-fprofile-instr-generate=<file>: the runtime" has_runtime yes cov-file -fprofile-instr-generate=x.profraw a.c b.c
+check "-fprofile-generate: the runtime" has_runtime yes cov-ir -fprofile-generate a.c b.c
+check "a link without -fprofile-instr-generate: no runtime" has_runtime no cov-none a.c b.c
+check "-fno-profile-instr-generate after it: no runtime, and it links" has_runtime no cov-off -fprofile-instr-generate -fno-profile-instr-generate a.c b.c
+unset QNX_MAC_COVERAGE_RUNTIME
 print_flags_plain() {
   local flags
   flags="$("$bin/qnx-clang" --print-compile-flags)" || return 1
