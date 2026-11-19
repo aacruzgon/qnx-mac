@@ -23,6 +23,7 @@ use File::Path ();
 use Cwd ();
 use Fcntl ();
 use JSON::PP ();
+use POSIX ();
 use MIME::Base64 ();
 use IO::Uncompress::Gunzip ();
 use RunResult qw(json_string);
@@ -394,14 +395,19 @@ sub merge {
     return ($out, undef);
 }
 
+# A path as a POSIX extended regular expression, which llvm-cov's -ignore-filename-regex takes (LLVM's
+# Regex: no Perl escapes, no (?:...)).
+sub ere_quote { my ($s) = @_; $s =~ s/([.\[\]()*+?{}|^\$\\])/\\$1/g; return $s }
+
 # A regular expression for llvm-cov's -ignore-filename-regex that leaves out sources that aren't the
 # project's: the SDP's headers in the target files, qnx-mac's own headers, Rust's standard library.
 sub system_regex {
     my ($sysroot) = @_;
     my @paths = ('/rustlib/', '/rustc/[0-9a-f]{40}/', '/share/qnx-mac/include/');
+    my %seen;
     for my $root ($sysroot, ($sysroot ne '' ? Cwd::realpath($sysroot) : ())) {
-        next unless defined $root && $root ne '';
-        push @paths, '^' . quotemeta($root) . '/';
+        next unless defined $root && $root ne '' && !$seen{$root}++;
+        push @paths, '^' . ere_quote($root) . '/';
     }
     return join('|', @paths);
 }
@@ -458,9 +464,17 @@ sub dir_summary {
     return (undef, "$dir has no binaries with a coverage mapping") unless @binaries;
     my ($profdata, $why) = merge($dir, $llvm);
     return (undef, $why) unless defined $profdata;
-    my ($data, $error) = export_json($llvm, $profdata, $ignore, \@binaries, '-summary-only');
+    my ($data, $error, $said) = export_json($llvm, $profdata, $ignore, \@binaries, '-summary-only');
     return (undef, $error) unless $data;
-    return (summary_of($data->{data}[0]{totals}), undef, $profdata);
+    return (summary_of($data->{data}[0]{totals}), undef, $profdata, llvm_cov_warning($said));
+}
+
+# What llvm-cov warned about, in a word for the result: functions whose profile doesn't fit the
+# binary (from another build of it) are left out of the counts.
+sub llvm_cov_warning {
+    my ($said) = @_;
+    return undef unless defined $said && $said =~ /(\d+) functions? ha(?:ve|s) mismatched data/;
+    return "llvm-cov left out $1 function" . ($1 == 1 ? '' : 's') . " whose profile doesn't fit the binary: profiles from another build of it, or another platform's (qnx-mac coverage clean starts over)";
 }
 
 # Writes a file that no other has the name of, under <dir>, from <data>; returns its path.
@@ -588,11 +602,124 @@ sub finish_in {
     }
     my @binaries = binaries_in($dir);
     if (@binaries && profiles_in($dir)) {
-        my ($summary, $why, $profdata) = dir_summary($dir, $llvm, system_regex($s->{sysroot}));
+        my ($summary, $why, $profdata, $mismatch) = dir_summary($dir, $llvm, system_regex($s->{sysroot}));
         $r->{summary} = $summary;
         $r->{profdata} = $profdata;
+        push @$warnings, $mismatch if defined $mismatch;
         $r->{error} //= $why if !$summary;
     }
+}
+
+# ------------------------------------------------------------------------------------------- reports
+
+# llvm-cov's output for a report: (text, undef) or (undef, why). Usage: llvm_cov(<llvm>, <args...>)
+sub llvm_cov {
+    my ($llvm, @args) = @_;
+    my $pid = open(my $from, '-|') // return (undef, "can't run llvm-cov: $!");
+    if (!$pid) {
+        open(STDERR, '>&', \*STDOUT) if ($ENV{QNX_MAC_COVERAGE_ERRORS_TO_OUTPUT} // '') eq '1';
+        exec { "$llvm/bin/llvm-cov" } "$llvm/bin/llvm-cov", @args or exit 127;
+    }
+    my $text = do { local $/; <$from> } // '';
+    close $from;
+    return $? == 0 ? ($text, undef) : (undef, "llvm-cov failed (status " . ($? >> 8) . ')');
+}
+
+# Reads llvm-cov export's lcov: { <file> => { lines => { <line> => <count> }, functions => [{ name,
+# line, count }] } }, a line's counts added up over the function's instances (templates, inlined
+# copies). Function names are demangled with llvm-cxxfilt (C++ and Rust's), and a static function's
+# "<file>:" prefix, which llvm-cov adds, goes.
+sub parse_lcov {
+    my ($text, $llvm) = @_;
+    my (%files, $file, %fn_line, %fn_count, @names);
+    for my $line (split /\n/, $text) {
+        if ($line =~ /\ASF:(.*)\z/) { $file = $1; $files{$file} //= { lines => {}, functions => [] }; %fn_line = %fn_count = () }
+        elsif (!defined $file) { next }
+        elsif ($line =~ /\ADA:(\d+),(\d+)/) { $files{$file}{lines}{$1} += $2 }
+        elsif ($line =~ /\AFN:(\d+),(.*)\z/) { $fn_line{$2} = $1 }
+        elsif ($line =~ /\AFNDA:(\d+),(.*)\z/) { $fn_count{$2} += $1 }
+        elsif ($line eq 'end_of_record') {
+            for my $name (sort { $fn_line{$a} <=> $fn_line{$b} || $a cmp $b } keys %fn_line) {
+                push @{ $files{$file}{functions} }, { name => $name, line => 0 + $fn_line{$name}, count => 0 + ($fn_count{$name} // 0) };
+                push @names, $name;
+            }
+            $file = undef;
+        }
+    }
+    my %demangled;
+    if (@names) {
+        my $list = join("\n", @names) . "\n";
+        my $out = filter_through("$llvm/bin/llvm-cxxfilt", $list);
+        my @out = defined $out ? split(/\n/, $out) : ();
+        @demangled{@names} = @out == @names ? @out : @names;
+    }
+    for my $path (keys %files) {
+        my $base = File::Basename::basename($path);
+        for my $f (@{ $files{$path}{functions} }) {
+            my $name = $demangled{ $f->{name} } // $f->{name};
+            $name =~ s/\A\Q$base\E://;
+            $f->{name} = $name;
+        }
+    }
+    return \%files;
+}
+
+# A command's output for <input> on its standard input, or undef.
+sub filter_through {
+    my ($command, $input) = @_;
+    require File::Temp;
+    my ($fh, $path) = File::Temp::tempfile(UNLINK => 1);
+    print $fh $input;
+    close $fh;
+    my $pid = open(my $out, '-|') // return undef;
+    if (!$pid) {
+        open(STDIN, '<', $path) or POSIX::_exit(126);
+        open(STDERR, '>', '/dev/null');
+        exec { $command } $command or POSIX::_exit(127);
+    }
+    my $text = do { local $/; <$out> } // '';
+    close $out;
+    unlink $path;
+    return $? == 0 ? $text : undef;
+}
+
+# The lines never run, as [first, last] ranges: neighbouring lines that llvm-cov counts and that all
+# have 0, with no line that ran between them (lines without code don't break a range).
+sub uncovered_ranges {
+    my ($lines) = @_;
+    my (@ranges, $open);
+    for my $n (sort { $a <=> $b } keys %$lines) {
+        if ($lines->{$n} == 0) {
+            if ($open) { $open->[1] = 0 + $n } else { $open = [0 + $n, 0 + $n]; push @ranges, $open }
+        } else {
+            $open = undef;
+        }
+    }
+    return \@ranges;
+}
+
+# A coverage directory's report, for qnx-mac coverage report --format json and the MCP server:
+# { summary, files => [{ path, summary, uncovered, functions }] }, or (undef, why).
+sub dir_report {
+    my ($dir, $llvm, $ignore, @extra_objects) = @_;
+    my @binaries = (binaries_in($dir), @extra_objects);
+    return (undef, "$dir has no binaries with a coverage mapping (qnx-mac run --coverage copies them into $dir/binaries)") unless @binaries;
+    my ($profdata, $why) = merge($dir, $llvm);
+    return (undef, $why) unless defined $profdata;
+    my ($data, $error, $said) = export_json($llvm, $profdata, $ignore, \@binaries);
+    return (undef, $error) unless $data;
+    my ($lcov, $lcov_error) = llvm_cov($llvm, 'export', '-format=lcov', object_args(@binaries), "-instr-profile=$profdata",
+        ($ignore ne '' ? "-ignore-filename-regex=$ignore" : ()));
+    return (undef, $lcov_error) unless defined $lcov;
+    my $parsed = parse_lcov($lcov, $llvm);
+    my @files;
+    for my $f (sort { $a->{filename} cmp $b->{filename} } @{ $data->{data}[0]{files} // [] }) {
+        my $p = $parsed->{ $f->{filename} } // { lines => {}, functions => [] };
+        push @files, { path => $f->{filename}, summary => summary_of($f->{summary}),
+            uncovered => uncovered_ranges($p->{lines}), functions => $p->{functions} };
+    }
+    return ({ summary => summary_of($data->{data}[0]{totals}), files => \@files, profdata => $profdata, binaries => \@binaries,
+        warning => llvm_cov_warning($said) }, undef);
 }
 
 sub human_size {

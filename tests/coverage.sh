@@ -195,6 +195,96 @@ fi
 check "driver: no runtime: the link fails, with the reason" "1 yes no" \
   "$? $(grep -q "needs compiler-rt's profile runtime for QNX, which couldn't be built" "$work/no-runtime.log" && grep -q 'Could not resolve host' "$work/no-runtime.log" && echo yes) $([[ -e "$work/no-runtime" ]] && echo yes || echo no)"
 
+# ---------------------------------------------------------------------------------------------- report
+# qnx-mac coverage report and clean, with no QNX: a coverage directory as qnx-mac run --coverage leaves
+# it, with covspike and its library built for QNX (with a stand-in for the profile runtime, which
+# isn't needed to read the mapping) and the profiles of the same sources built for macOS by
+# Homebrew's Clang, whose macOS runtime it ships, run here.
+rep="$work/report"
+mkdir -p "$rep/qnx" "$rep/mac" "$rep/qnx-coverage/binaries"
+printf 'int __llvm_profile_write_file(void) { return 0; }\nvoid __llvm_profile_set_filename(const char *n) { (void)n; }\n' > "$rep/runtime.c"
+same=(-g -O0 -fprofile-instr-generate -fcoverage-mapping -fprofile-update=atomic -DCOVSPIKE_PROFILE)
+if ! (cd "$rep/qnx" && "$root/bin/qnx-clang" "${same[@]}" -fPIC -c "$programs/covlib.c" -o covlib.o &&
+    "$root/bin/qnx-clang" -fPIC -c ../runtime.c -o runtime.o && "$root/bin/qnx-clang" -shared covlib.o runtime.o -o libcovlib.so &&
+    "$root/bin/qnx-clang" "${same[@]}" -I "$programs" -c "$programs/covspike.c" -o covspike.o &&
+    "$root/bin/qnx-clang" covspike.o runtime.o -L. -lcovlib -o covspike) ||
+  ! (cd "$rep/mac" && "$llvm/bin/clang" "${same[@]}" -dynamiclib "$programs/covlib.c" -o libcovlib.dylib &&
+    "$llvm/bin/clang" "${same[@]}" -I "$programs" "$programs/covspike.c" -L. -lcovlib -o covspike &&
+    LLVM_PROFILE_FILE="$rep/mac/%m.profraw" ./covspike all > /dev/null); then
+  echo "FAIL: building covspike for the report's checks"
+  exit 1
+fi
+cp "$rep/qnx/covspike" "$rep/qnx/libcovlib.so" "$rep/qnx-coverage/binaries/"
+cp "$rep/mac"/*.profraw "$rep/qnx-coverage/"
+echo "llvm=$version" > "$rep/qnx-coverage/.qnx-coverage"
+# Usage: report <name> <coverage report arguments...>; the output is $work/<name>.out.
+report() {
+  local name="$1"
+  shift
+  (cd "$rep" && "$qnx_mac" coverage report "$@" > "$work/$name.out" 2> "$work/$name.err")
+  echo "$?" > "$work/$name.status"
+}
+report text
+check "report: the text report, per file, with a total" "0 yes yes yes" \
+  "$(cat "$work/text.status") $(grep -q '^covspike.c ' "$work/text.out" && echo yes) $(grep -q '^covlib.c ' "$work/text.out" && echo yes) $(grep -q '^TOTAL ' "$work/text.out" && echo yes)"
+report lcov --format lcov
+perl "$programs/check-counts.pl" "$work/lcov.out" --expect even=1000 --expect odd-three=334 --expect other=666 --expect worker=2000000 \
+  --expect lib-five=400 --expect lib-other=1600 "$programs/covspike.c" "$programs/covlib.c" > "$work/lcov.counts"
+check "report: lcov, every marked line's count from the QNX binaries' mapping" "0 0" "$(cat "$work/lcov.status") $?"
+report functions --format functions
+check "report: per function" "0 yes yes" \
+  "$(cat "$work/functions.status") $(grep -qE '^covspike\.c:never_called +1 +1 +0\.00%' "$work/functions.out" && echo yes) $(grep -qE '^covlib_unused ' "$work/functions.out" && echo yes)"
+report json --format json
+# main is left out, with a warning: <sys/wait.h>'s macros differ between QNX and macOS, so its
+# profile from the macOS build doesn't fit the QNX build's mapping.
+check "report: json, the summary, without the function whose profile doesn't fit" "true 9 7 2 yes" \
+  "$(q "$work/json.out" '($r->{ok} ? "true" : "false") . " $r->{summary}{functions}{count} $r->{summary}{functions}{covered} " . scalar(@{ $r->{files} }) . " " . ($r->{warning} =~ /left out 1 function whose profile doesn.t fit the binary/ ? "yes" : $r->{warning})')"
+check "report: json, covlib.c's uncovered lines and functions' counts (fork() counts covlib_sum twice)" "17-19 covlib_sum:5:2 covlib_unused:17:0" \
+  "$(q "$work/json.out" 'my ($f) = grep { $_->{path} =~ /covlib\.c\z/ } @{ $r->{files} }; join(" ", (map { "$_->[0]-$_->[1]" } @{ $f->{uncovered} }), map { "$_->{name}:$_->{line}:$_->{count}" } @{ $f->{functions} })')"
+check "report: json, a static function's name without its file" "classify 2000" \
+  "$(q "$work/json.out" 'my ($f) = grep { $_->{path} =~ /covspike\.c\z/ } @{ $r->{files} }; my ($c) = grep { $_->{name} eq "classify" } @{ $f->{functions} }; "$c->{name} $c->{count}"')"
+report uncovered --uncovered
+check "report: --uncovered, as file:first-last" "0 yes" \
+  "$(cat "$work/uncovered.status") $(grep -qx "$programs/covlib.c:17-19" "$work/uncovered.out" && echo yes)"
+report html --format html
+check "report: html in <dir>/html" "0 yes" "$(cat "$work/html.status") $([[ -s "$rep/qnx-coverage/html/index.html" ]] && echo yes)"
+report output --output "$work/report.txt"
+check "report: --output writes the file" "0 yes" "$(cat "$work/output.status") $(grep -q '^TOTAL ' "$work/report.txt" && echo yes)"
+report ignore --format json --ignore 'covlib\.c$'
+check "report: --ignore leaves the file out" "1 covspike.c" "$(q "$work/ignore.out" 'scalar(@{ $r->{files} }) . " " . ($r->{files}[0]{path} =~ s{.*/}{}r)')"
+mv "$rep/qnx-coverage/binaries/libcovlib.so" "$rep/libcovlib.so"
+report object --format json --object "$rep/libcovlib.so"
+check "report: --object adds a binary" "2" "$(q "$work/object.out" 'scalar @{ $r->{files} }')"
+mv "$rep/libcovlib.so" "$rep/qnx-coverage/binaries/libcovlib.so"
+(cd "$work" && QNX_MAC_COVERAGE="$rep/qnx-coverage" "$qnx_mac" coverage report --format json > "$work/env.out" 2>/dev/null)
+check "report: QNX_MAC_COVERAGE names the directory" "true" "$(q "$work/env.out" '$r->{ok} ? "true" : "false"')"
+check "report: the SDP's headers and Rust's library are left out by default" "yes no no yes" \
+  "$(perl -I"$root/libexec/qnx-mac" -MCoverage -e 'my $re = Coverage::system_regex("/x/qnx 800+");
+    print join(" ", map { $_ =~ /$re/ ? "yes" : "no" } "/x/qnx 800+/target/qnx/usr/include/stdio.h", "/Users/me/app/main.c",
+      "/x/qnx 8000/a.h", "/h/.rustup/toolchains/x/lib/rustlib/src/rust/library/std/src/lib.rs")')"
+# What can't be reported: exit 1, saying why; usage errors: exit 2.
+report missing "$work/nowhere"
+check "report: no such directory: 1" "1 yes" "$(cat "$work/missing.status") $(grep -q 'no coverage directory at' "$work/missing.err" && echo yes)"
+mkdir -p "$rep/empty/binaries"
+report empty empty --format json
+check "report: no profiles: 1, in JSON" "1 false yes" \
+  "$(cat "$work/empty.status") $(q "$work/empty.out" '($r->{ok} ? "true" : "false") . " " . ($r->{error} =~ /there are no profiles in/ ? "yes" : $r->{error})')"
+report bad-format --format pdf
+check "report: an unknown format: 2" 2 "$(cat "$work/bad-format.status")"
+report bad-uncovered --uncovered --format lcov
+check "report: --uncovered with lcov: 2" 2 "$(cat "$work/bad-uncovered.status")"
+report bad-object --object "$work/nowhere.so"
+check "report: an --object that isn't there: 1" "1" "$(cat "$work/bad-object.status")"
+# clean: the profiles go, the binaries stay; only in a directory that qnx-mac run wrote.
+(cd "$rep" && "$qnx_mac" coverage clean --json > "$work/clean.out" 2>&1)
+check "clean: the profiles and the merged file go, the binaries stay" "0 2 0 no 2" \
+  "$? $(q "$work/clean.out" '$r->{removed}') $(find "$rep/qnx-coverage" -maxdepth 1 -name '*.profraw' | wc -l | tr -d ' ') $([[ -e "$rep/qnx-coverage/coverage.profdata" ]] && echo yes || echo no) $(find "$rep/qnx-coverage/binaries" -type f | wc -l | tr -d ' ')"
+touch "$rep/empty/kept.profraw"
+(cd "$rep" && "$qnx_mac" coverage clean empty > "$work/clean-other.out" 2>&1)
+check "clean: a directory qnx-mac didn't write is left alone: 1" "1 yes" "$? $([[ -e "$rep/empty/kept.profraw" ]] && echo yes)"
+report after-clean
+check "report: after clean, no profiles: 1" 1 "$(cat "$work/after-clean.status")"
+
 # ---------------------------------------------------------------------------------------------- on QNX
 if [[ "$run_on_qnx" == true && -z "$runtime" ]]; then
   echo "skip: coverage on QNX: the runtime wasn't built (QNX_MAC_COVERAGE_SOURCES isn't set)"

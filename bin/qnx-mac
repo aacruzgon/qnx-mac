@@ -295,6 +295,26 @@ Usage:
   qnx-mac core export <id> <directory>
                                    Copy a kept core, its binaries and info.json to
                                    <directory>/<id>, for a bug report: it holds the process's memory
+  qnx-mac coverage report [<dir>] [options]
+                                   Report on the code coverage profiles that qnx-mac run --coverage
+                                   brought back into <dir> (default: ./qnx-coverage, or
+                                   QNX_MAC_COVERAGE), with Homebrew's llvm-cov, for every binary
+                                   they need (copied into <dir>/binaries), leaving out the SDP's
+                                   headers and Rust's standard library
+      --format <format>            text (the default: per file, lines, functions, regions and
+                                   branches), functions (per function), lcov (for editors and CI),
+                                   html (a browsable report, written to <dir>/html), json (summary,
+                                   and per file its summary, uncovered line ranges and functions'
+                                   counts)
+      --output <path>              Write the report there (html: the directory) instead of to
+                                   standard output
+      --uncovered                  List the lines never run instead, as file:line or file:first-last
+      --object <file>              Also report on this binary (repeatable)
+      --ignore <regex>             Leave out source files whose paths match (repeatable)
+      --all-files                  Keep the SDP's headers and Rust's standard library in
+  qnx-mac coverage clean [<dir>] [--json]
+                                   Remove the profiles from a directory that qnx-mac run --coverage
+                                   wrote, to start over; the binaries' copies stay
   qnx-mac coverage runtime [--json]
                                    Build compiler-rt's profile runtime for QNX, which a link with
                                    -fprofile-instr-generate needs, now rather than at that first
@@ -4779,7 +4799,9 @@ new_command() {
 
 # -------------------------------------------------------------------------------------------- coverage
 
-# qnx-mac coverage: the profile runtime that source-based coverage links (libexec/qnx-mac/coverage-runtime).
+# qnx-mac coverage: reports on the profiles run --coverage brought back and removes them
+# (libexec/qnx-mac/coverage.pl, Coverage.pm), and the profile runtime that source-based coverage links
+# (libexec/qnx-mac/coverage-runtime).
 coverage_usage() {
   usage | sed -n '/^  qnx-mac coverage /,/^  qnx-mac cargo \[options\]/p' | sed '$d'
 }
@@ -4795,6 +4817,8 @@ coverage_command() {
         esac
       done
       exec "$root/libexec/qnx-mac/coverage-runtime" ${json[@]+"${json[@]}"} ;;
+    report | clean)
+      QNX_MAC_LLVM="$QNX_MAC_LLVM" QNX_MAC_SYSROOT="$QNX_MAC_SYSROOT" exec perl "$root/libexec/qnx-mac/coverage.pl" "$@" ;;
     -h | --help) coverage_usage ;;
     "") coverage_usage >&2; exit 2 ;;
     *) printf 'qnx-mac: unknown coverage command: %s\n' "$1" >&2; coverage_usage >&2; exit 2 ;;
