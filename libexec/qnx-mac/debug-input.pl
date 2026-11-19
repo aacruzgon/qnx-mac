@@ -96,8 +96,9 @@
 # and a later stop in the new thread, under the same GDB id, ended the session: "Error while trying to
 # enter break state. Debugging will now stop. Failed to find thread 2 for break event". (On QNX, a
 # breakpoint in a thread that a program starts and ends every 50 ms, after a pause.) The editor is told
-# of such a thread again with the =thread-created record GDB writes for a new one: after GDB's warning,
-# or else just before a *stopped record that names it. A thread that a later list of GDB's names is
+# of such a thread again with the =thread-created record GDB writes for a new one, in its process's
+# thread group: after GDB's warning, which names the process and the thread (a QNX thread id is the
+# process's own), or else just before a *stopped record that names it. A thread that a later list of GDB's names is
 # alive for the editor again, from that list.
 #
 # Ending a program that GDB started (MI): at -gdb-exit, or the end of its input, the SDP's GDB detaches
@@ -342,8 +343,9 @@ sub replies {
     # it; the thread group of each; and the ids still waiting for their "[New pid P tid T]", in order.
     my (%tid, %group, @unnamed);
     # The threads left out of a thread list that the editor got, because they had ended (see "A thread
-    # that ended"): GDB's id => {tid => the QNX thread id, group => its thread group}. The thread group
-    # of each such thread, as GDB reported it, until the editor has been told of it.
+    # that ended"): GDB's id => {pid => its process, tid => the QNX thread id, group => its thread
+    # group}. The thread group of each such thread, as GDB reported it, until the editor has been told
+    # of it.
     my (%hidden, %ended_group);
     # The record that tells the editor of a thread it was told had ended, which GDB has given to a new
     # QNX thread (see "A thread id used again"), if it is one; the thread is listed again.
@@ -634,7 +636,10 @@ sub replies {
             } elsif ($line =~ /\A=thread-group-exited,id="([^"]*)"/) {
                 delete $started{$1};
             }
+            # The threads a list names, before they become "Thread T": GDB's id => [process, QNX thread id].
+            my %named;
             if ($line =~ /\A\d*\^done,/ && $line =~ /target-id="pid \d+ tid \d+"/) {
+                $named{$1} = [$2, $3] while $line =~ /\{id="(\d+)",target-id="pid (\d+) tid (\d+)"/g;
                 $line =~ s/target-id="pid \d+ tid (\d+)"/target-id="Thread $1"/g;
             }
             if ($line =~ /\A\d*\^done,threads=\[/) {
@@ -644,15 +649,21 @@ sub replies {
                 my %listed = map { $_ => 1 } $kept =~ /\{id="(\d+)",/g;
                 delete @hidden{keys %listed};
                 for my $id (@ended) {
-                    my ($thread) = $line =~ /\{id="$id",target-id="Thread (\d+)"/;
-                    $hidden{$id} = {tid => $thread // '', group => $ended_group{$id} // (sort keys %started)[0] // 'i1'};
+                    my ($pid, $thread) = @{$named{$id} // ['', '']};
+                    # Its thread group: the one GDB named as it reported the thread created, or else the
+                    # one GDB reported started with its process. Only a thread of a process whose group GDB
+                    # never reported started (nor exited since) has neither; it is then the first group.
+                    my ($process_group) = grep { $pid ne '' && $started{$_} eq $pid } sort keys %started;
+                    $hidden{$id} = {pid => $pid, tid => $thread,
+                        group => $ended_group{$id} // $process_group // (sort keys %started)[0] // 'i1'};
                 }
                 $line = $kept;
-            } elsif ($line =~ /\A&"warning: Thread pid \d+ tid (\d+) already exists!\\n"\n\z/) {
+            } elsif ($line =~ /\A&"warning: Thread pid (\d+) tid (\d+) already exists!\\n"\n\z/) {
                 # QNX has given a thread's id to a new thread, which GDB takes for the old one: the
-                # editor, if it was told that one had ended, is told of it again.
-                my $thread = $1;
-                my ($id) = grep { $hidden{$_}{tid} eq $thread } sort { $a <=> $b } keys %hidden;
+                # editor, if it was told that one had ended, is told of it again. A thread id is QNX's
+                # within a process only, so both are matched.
+                my ($pid, $thread) = ($1, $2);
+                my ($id) = grep { $hidden{$_}{pid} eq $pid && $hidden{$_}{tid} eq $thread } sort { $a <=> $b } keys %hidden;
                 $line .= $reborn->($id) if defined $id;
             } elsif ($line =~ /\A=thread-exited,id="(\d+)"/) {
                 delete $hidden{$1};

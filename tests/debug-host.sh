@@ -1731,6 +1731,26 @@ check "a thread left out before the program ended: no record of qnx-mac's" 1 "$(
 threads_pump "g:$started2" r:$'8-thread-info\n' "g:$stop0"$'\n'"$(ti 8)^done,threads=[$real1,$ended2]"$'\n(gdb) \n' \
   r:$'7-exec-continue\n' g:$'7^running\n*running,thread-id="all"\n(gdb) \n' "g:$hit2"$'\n(gdb) \n'
 check "a thread left out of a reply the editor never got: no record of qnx-mac's" 1 "$(grep -c "^$created2\$" "$tmp/out")"
+# Two processes: a QNX thread id is the process's own, so GDB's warning names the thread of one process
+# only, and the thread group of a thread left out is its process's.
+started_two="$(lines "$started" '=thread-group-started,id="i2",pid="88"' '=thread-created,id="1",group-id="i1"' '~"[New pid 77 tid 1]\n"' \
+  '=thread-created,id="2",group-id="i2"' '~"[New pid 88 tid 1]\n"' '2^running' '*running,thread-id="all"' '(gdb) ')"$'\n'
+created3='=thread-created,id="3",group-id="i2"'
+ended3='{id="3",target-id="pid 88 tid 4",details="STOPPED",frame={level="0",addr="<unavailable>",func="??",args=[],arch="aarch64"},state="stopped"}'
+two1='{id="1",target-id="pid 77 tid 1",details="STOPPED",frame={level="0",addr="0x0000000078050700",func="TimerTimeout",args=[],arch="aarch64"},state="stopped"}'
+two2='{id="2",target-id="pid 88 tid 1",details="STOPPED",frame={level="0",addr="0x0000000078050700",func="TimerTimeout",args=[],arch="aarch64"},state="stopped"}'
+hidden3=(r:$'6-thread-info\n' "g:$(ti 6)^done,threads=[$two1,$two2,$ended3],current-thread-id=\"1\""$'\n(gdb) \n'
+  r:$'7-exec-continue\n' g:$'7^running\n*running,thread-id="all"\n(gdb) \n')
+threads_pump "g:$started_two" "g:$created3"$'\n~"[New pid 88 tid 4]\\n"\n' "g:$stop0"$'\n(gdb) \n' "${hidden3[@]}" \
+  g:$'&"warning: Thread pid 77 tid 4 already exists!\\n"\n' s:0.2
+check "two processes: GDB's warning for another process's thread id: no record of qnx-mac's" 1 "$(grep -c "^$created3\$" "$tmp/out")"
+threads_pump "g:$started_two" "g:$created3"$'\n~"[New pid 88 tid 4]\\n"\n' "g:$stop0"$'\n(gdb) \n' "${hidden3[@]}" \
+  g:$'&"warning: Thread pid 88 tid 4 already exists!\\n"\n' s:0.2
+check "two processes: GDB's warning for the thread's own process: the editor is told of it again" 2 "$(grep -c "^$created3\$" "$tmp/out")"
+# A thread that GDB never reported created, seen first in a list: its group is its process's.
+threads_pump "g:$started_two" "g:$stop0"$'\n(gdb) \n' "${hidden3[@]}" g:$'&"warning: Thread pid 88 tid 4 already exists!\\n"\n' s:0.2
+check "two processes: a thread first seen in a list is told of again in its process's group" "$created3" \
+  "$(grep '^=thread-created,id="3"' "$tmp/out")"
 # A pause that GDB lost: signalled again every 3 seconds while the program runs, until it stops; an
 # interrupt asked for with the program stopped is no pause, once GDB has answered qnx-mac's command
 # after it; and an interrupt asked for with a resume, which GDB reads first, is one.
