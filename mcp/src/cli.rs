@@ -548,6 +548,10 @@ pub struct CargoReport {
     /// runs nothing.
     #[serde(default)]
     pub memcheck: Option<CargoMemcheck>,
+    /// `--coverage`'s profiles over all the runs, and the directory's summary; null without
+    /// `--coverage`, or for a command that runs nothing.
+    #[serde(default)]
+    pub coverage: Option<Box<crate::coverage::CargoCoverage>>,
     /// What else cargo printed on standard output: rustdoc's doctest report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,

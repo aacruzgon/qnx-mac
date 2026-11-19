@@ -85,13 +85,18 @@ case "$1" in
   run)
     [[ "$2" != missing ]] || { echo "error: toolchain 'missing' is not installed" >&2; exit 1; }
     RUSTUP_TOOLCHAIN="$2" exec "$FAKE_DIR/bin/rustc" "${@:4}" ;;
+  toolchain) printf '%s\n' "stable-aarch64-apple-darwin (active, default)" "1.99.1-aarch64-apple-darwin" "nightly-aarch64-apple-darwin" ;;
 esac
 EOF
-# rustc: FAKE_RELEASE is its version; FAKE_NO_QNX leaves the target out, FAKE_NO_SRC the std sources.
+# rustc: FAKE_RELEASE is its version and FAKE_LLVM its LLVM's (Homebrew's by default; the toolchain
+# 1.99.1-aarch64-apple-darwin always has Homebrew's); FAKE_NO_QNX leaves the target out, FAKE_NO_SRC
+# the std sources.
 cat > "$tmp/bin/rustc" <<'EOF'
 #!/bin/bash
 case "$*" in
-  -vV) printf 'rustc %s\nbinary: rustc\nhost: aarch64-apple-darwin\nrelease: %s\n' "${FAKE_RELEASE:-1.99.1}" "${FAKE_RELEASE:-1.99.1}" ;;
+  -vV) llvm="${FAKE_LLVM:-$FAKE_BREW_LLVM}"
+    [[ "${RUSTUP_TOOLCHAIN:-}" != 1.99.1-aarch64-apple-darwin ]] || llvm="$FAKE_BREW_LLVM"
+    printf 'rustc %s\nbinary: rustc\nhost: aarch64-apple-darwin\nrelease: %s\nLLVM version: %s\n' "${FAKE_RELEASE:-1.99.1}" "${FAKE_RELEASE:-1.99.1}" "$llvm" ;;
   "--print target-list")
     echo aarch64-apple-darwin
     [[ -n "${FAKE_NO_QNX:-}" ]] || echo aarch64-unknown-qnx
@@ -110,6 +115,7 @@ printf '%s\n' "$@" > "$FAKE_DIR/cargo-args"
   echo "RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-unset}"
   echo "RUSTUP_AUTO_INSTALL=${RUSTUP_AUTO_INSTALL:-unset}"
 } > "$FAKE_DIR/cargo-env"
+# FAKE_COVERAGE=1 (below): the runs were made with --coverage; the first brought a profile back.
 if [[ "$*" == *--message-format=json-render-diagnostics* ]]; then
   echo '{"reason":"compiler-artifact","target":{"kind":["custom-build"],"name":"build-script-build"},"profile":{"test":false},"filenames":["/x/build-script-build"],"executable":"/x/build-script-build"}'
   printf '{"reason":"compiler-artifact","target":{"kind":["bin"],"name":"prog"},"profile":{"test":false},"filenames":["%s"],"executable":"%s"}\n' "$FAKE_DIR/prog" "$FAKE_DIR/prog"
@@ -127,6 +133,10 @@ if [[ "$*" == *--message-format=json-render-diagnostics* ]]; then
     printf '\nrunning 1 test\ntest src/lib.rs - add (line 3) ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s\n\n'
     echo "   Doc-tests prog" >&2
     # FAKE_MEMCHECK=1: the runs were checked with --memcheck, and the first had findings.
+    if [[ "${FAKE_COVERAGE:-0}" == 1 ]]; then
+      perl -pi -e 's/\}$/,"coverage":{"dir":"\/c","profiles":["\/c\/a.profraw"],"complete":true,"continuous":false,"error":null,"summary":null}}/' "$results/run.1"
+      perl -pi -e 's/\}$/,"coverage":{"dir":"\/c","profiles":[],"complete":false,"continuous":false,"error":"the program was killed at the timeout","summary":null}}/' "$results/run.2"
+    fi
     if [[ "${FAKE_MEMCHECK:-0}" == 1 ]]; then
       perl -pi -e 's/\}$/,"memcheck":{"mode":"report","error_count":1,"leak_count":2,"leaked_bytes":201,"errors":[],"leaks":[]}}/' "$results/run.1"
       perl -pi -e 's/\}$/,"memcheck":{"mode":"report","error_count":0,"leak_count":0,"leaked_bytes":0,"errors":[],"leaks":[]}}/' "$results/run.2"
@@ -137,6 +147,11 @@ exit "${FAKE_CARGO_STATUS:-0}"
 EOF
 chmod +x "$tmp/bin/rustup" "$tmp/bin/rustc" "$tmp/bin/cargo"
 fake_path="$tmp/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+# Homebrew's LLVM, which --coverage needs the toolchain's to match, and a stand-in for the profile
+# runtime (QNX_MAC_COVERAGE_RUNTIME), so that none is built.
+FAKE_BREW_LLVM="$("${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/clang" --version | head -1 | sed -n 's/.*clang version \([0-9][0-9.]*\).*/\1/p')"
+export FAKE_BREW_LLVM
+: > "$tmp/libclang_rt.profile.a"
 sysroot="${QNX_MAC_SYSROOT:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/qnx800}"
 fcargo() {  # Runs qnx-mac cargo with the fakes. Leaves $status, $tmp/out, $tmp/err.
   rm -f "$tmp/cargo-args" "$tmp/cargo-env" "$tmp/rustup-log"
@@ -340,6 +355,53 @@ check "the runner with --results: the run's arguments" '["/x/prog","two words"]'
 check "the runner with --results: qnx-mac run --json's result" "run --json --env A=1 -- /x/prog two words" \
   "$(json "$(head -1 "$tmp/results/index")" args)"
 
+# --coverage: profiler_builtins in build-std with the profiler feature, the runtime for QNX, the
+# wrapper that instruments the workspace's own crates, and --coverage=<absolute dir> for each run.
+QNX_MAC_COVERAGE_RUNTIME="$tmp/libclang_rt.profile.a" fcargo --coverage test
+check "--coverage: cargo runs" 0 "$status"
+check "--coverage: profiler_builtins in build-std" yes "$(args_have 'unstable.build-std=["std", "panic_unwind", "panic_abort", "profiler_builtins"]')"
+check "--coverage: build-std's features, and profiler" yes "$(args_have 'unstable.build-std-features=["panic-unwind", "backtrace", "default", "profiler"]')"
+check "--coverage: the wrapper for the workspace's crates" yes "$(args_have "build.rustc-workspace-wrapper=\"$root/libexec/qnx-mac/coverage-rustc\"")"
+check "--coverage: the runtime for profiler_builtins" yes "$(args_have "env.LLVM_PROFILER_RT_LIB=\"$tmp/libclang_rt.profile.a\"")"
+check "--coverage: each run gets --coverage=<dir>, absolute" yes \
+  "$(args_have "target.aarch64-unknown-qnx.runner=[\"$root/libexec/qnx-mac/cargo-runner\", \"--coverage=$tmp/qnx-coverage\", \"--\"]")"
+QNX_MAC_COVERAGE_RUNTIME="$tmp/libclang_rt.profile.a" fcargo --coverage=out/cov test
+check "--coverage=<dir>, relative: absolute for the runs" yes \
+  "$(args_have "target.aarch64-unknown-qnx.runner=[\"$root/libexec/qnx-mac/cargo-runner\", \"--coverage=$tmp/out/cov\", \"--\"]")"
+fcargo test
+check "without --coverage: no profiler_builtins, no wrapper" "no no" \
+  "$(grep -q profiler "$tmp/cargo-args" && echo yes || echo no) $(grep -q rustc-workspace-wrapper "$tmp/cargo-args" && echo yes || echo no)"
+# Another LLVM: its profiles are in a format Homebrew's llvm-cov can't read; refused, naming the
+# installed toolchains whose LLVM would do.
+QNX_MAC_COVERAGE_RUNTIME="$tmp/libclang_rt.profile.a" FAKE_LLVM=21.1.3 fcargo --coverage test
+check "--coverage with another LLVM: 126, cargo not run" "126 none" "$status $([[ -e "$tmp/cargo-args" ]] && echo ran || echo none)"
+contains "--coverage with another LLVM: says why, and which toolchain would do" \
+  "has LLVM 21.1.3. Of the toolchains installed, these have it: 1.99.1-aarch64-apple-darwin (qnx-mac cargo +1.99.1-aarch64-apple-darwin --coverage ...)" "$tmp/err"
+QNX_MAC_COVERAGE_RUNTIME="$tmp/nowhere.a" fcargo --coverage test
+check "--coverage, no runtime: 126, cargo not run" "126 none" "$status $([[ -e "$tmp/cargo-args" ]] && echo ran || echo none)"
+contains "--coverage, no runtime: says so" "needs compiler-rt's profile runtime for QNX, which couldn't be built" "$tmp/err"
+fcargo --coverage-continuous test
+check "--coverage-continuous is refused, saying why" "126 yes" "$status $(grep -q "isn't offered for Rust" "$tmp/err" && echo yes)"
+# --json: what the runs brought back, added up.
+QNX_MAC_COVERAGE_RUNTIME="$tmp/libclang_rt.profile.a" FAKE_RUNS=1 FAKE_COVERAGE=1 FAKE_CARGO_STATUS=101 fcargo --json --coverage test
+check "--json --coverage: the runs' profiles, one without, not complete" "2 1 /c/a.profraw 1 $tmp/crashed false" \
+  "$(json "$tmp/out" coverage/runs) $(json "$tmp/out" coverage/profiles) $(json "$tmp/out" coverage/profiles/0) $(json "$tmp/out" coverage/programs_without_profile) $(json "$tmp/out" coverage/programs_without_profile/0) $(json "$tmp/out" coverage/complete)"
+check "--json --coverage, no profile in the directory: said, from the first run that has an error" "$tmp/qnx-coverage yes" \
+  "$(json "$tmp/out" coverage/dir) $(json "$tmp/out" coverage/error | grep -q '^no run brought a profile back: the program was killed at the timeout$' && echo yes)"
+FAKE_RUNS=1 fcargo --json test
+check "--json test without --coverage: coverage null" null "$(json "$tmp/out" coverage)"
+# --print-config --coverage: the same, with one [build] table.
+fcargo --coverage --print-config
+check "--print-config --coverage: 0, one [build] table" "0 1" "$status $(grep -c '^\[build\]$' "$tmp/out")"
+contains "--print-config --coverage: the wrapper under [build]" "rustc-workspace-wrapper = \"$root/libexec/qnx-mac/coverage-rustc\"" "$tmp/out"
+contains "--print-config --coverage: the runtime's path, to build" "LLVM_PROFILER_RT_LIB = \"$tmp/home/.qnx-mac/coverage/runtime/$FAKE_BREW_LLVM/libclang_rt.profile.a\"" "$tmp/out"
+contains "--print-config --coverage: says to build it" "qnx-mac coverage runtime" "$tmp/out"
+# The wrapper: -C instrument-coverage only for QNX.
+printf '#!/bin/sh\nprintf "%%s\\n" "$@"\n' > "$tmp/echo-rustc"
+chmod +x "$tmp/echo-rustc"
+check "coverage-rustc: -C instrument-coverage for a crate built for QNX" "yes yes no" \
+  "$("$root/libexec/qnx-mac/coverage-rustc" "$tmp/echo-rustc" --crate-name a --target aarch64-unknown-qnx | tail -2 | paste -sd ' ' - | grep -qx -- '-C instrument-coverage' && echo yes || echo no) $("$root/libexec/qnx-mac/coverage-rustc" "$tmp/echo-rustc" --target=aarch64-unknown-qnx | grep -qx instrument-coverage && echo yes || echo no) $("$root/libexec/qnx-mac/coverage-rustc" "$tmp/echo-rustc" --crate-name build_script_build | grep -q instrument-coverage && echo yes || echo no)"
+
 # --print-config: the same settings as a .cargo/config.toml.
 fcargo --env RUST_BACKTRACE=1 --print-config
 check "--print-config: 0" 0 "$status"
@@ -477,6 +539,61 @@ else
     rcargo --json --memcheck=leaks --env QNX_MAC_CHECK_LEAK=1 test --locked --test integration
     check "on QNX: cargo test --memcheck=leaks: the three leaks" "0 3 303 leaks" \
       "$status $(json "$out/out" memcheck/leak_count) $(json "$out/out" memcheck/leaked_bytes) $(json "$out/out" runs/0/memcheck/mode)"
+  fi
+
+  # --coverage, with the real toolchain: tests/coverage/rust's test binaries instrumented, std not,
+  # linked with compiler-rt's profile runtime for QNX, built in a home of this test's own from
+  # QNX_MAC_COVERAGE_SOURCES (skipped without it, so that nothing is fetched); on QNX, cargo test's
+  # profiles merged give every marked line's count. Skipped for a toolchain whose LLVM isn't
+  # Homebrew's major version, which --coverage refuses (above).
+  cov_project="$root/tests/coverage/rust"
+  cov_runtime=""
+  brew_major="${FAKE_BREW_LLVM%%.*}"
+  rust_llvm="$("$rustup" run "$toolchain" rustc -vV | sed -n 's/^LLVM version: //p')"
+  if [[ -z "${QNX_MAC_COVERAGE_SOURCES:-}" ]]; then
+    echo "skipped: cargo --coverage with the real toolchain (QNX_MAC_COVERAGE_SOURCES isn't set)"
+  elif [[ "${rust_llvm%%.*}" != "$brew_major" ]]; then
+    echo "skipped: cargo --coverage with the real toolchain ($toolchain has LLVM $rust_llvm, Homebrew $FAKE_BREW_LLVM)"
+  else
+    # The runtime, built in a home of this test's own (never the person's) from the person's target
+    # files; without it, the checks below don't run, so that nothing builds one in the person's home.
+    cov_sysroot="${QNX_MAC_SYSROOT:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/qnx800}"
+    cov_runtime="$(QNX_MAC_SYSROOT="$cov_sysroot" QNX_MAC_HOME="$out/coverage-home" "$root/libexec/qnx-mac/coverage-runtime" --quiet)"
+    check "coverage: the runtime for the cargo checks" "0 yes" "$? $([[ -f "$cov_runtime" ]] && echo yes)"
+  fi
+  if [[ -n "${QNX_MAC_COVERAGE_SOURCES:-}" && "${rust_llvm%%.*}" == "$brew_major" && -f "${cov_runtime:-}" ]]; then
+    ccargo() {  # Runs qnx-mac cargo --coverage in tests/coverage/rust. Leaves $status, $out/out, $out/err.
+      (cd "$cov_project" && QNX_MAC_COVERAGE_RUNTIME="$cov_runtime" CARGO_TARGET_DIR="$out/coverage-target" "$qnx_mac" cargo "$@") >"$out/out" 2>"$out/err"
+      status=$?
+    }
+    ccargo --json --coverage="$out/coverage-build" test --locked --no-run
+    check "--coverage test --no-run: builds" "0 2" "$status $(perl -MJSON::PP -e 'local $/; print scalar grep { $_->{kind} eq "test" } @{ JSON::PP->new->decode(<STDIN>)->{artifacts} }' < "$out/out")"
+    tests_built="$(perl -MJSON::PP -e 'local $/; print join "\n", map { $_->{path} } grep { $_->{kind} eq "test" } @{ JSON::PP->new->decode(<STDIN>)->{artifacts} }' < "$out/out")"
+    llvm_bin="${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin"
+    printf 'unused\n0\n1\n0\n' > "$out/empty.proftext"
+    "$llvm_bin/llvm-profdata" merge -o "$out/empty.profdata" "$out/empty.proftext"
+    while IFS= read -r binary; do
+      sources="$("$llvm_bin/llvm-cov" export -summary-only "$binary" -instr-profile="$out/empty.profdata" 2>/dev/null |
+        perl -MJSON::PP -e 'local $/; print join " ", sort map { $_->{filename} =~ s{.*/tests/coverage/rust/}{}r } @{ decode_json(<STDIN>)->{data}[0]{files} }')"
+      check "--coverage: $(basename "$binary"): the crate's own sources, not std's, with the runtime" "yes 1" \
+        "$([[ "$sources" == "src/lib.rs" || "$sources" == "src/lib.rs tests/threads.rs" ]] && echo yes || echo "$sources") $("$llvm_bin/llvm-nm" "$binary" | grep -c ' [Tt] __llvm_profile_write_file$')"
+    done <<< "$tests_built"
+    # What run --coverage reads from a test binary before the run (Coverage.pm's module_info), in
+    # seconds: a Rust test binary is large (tens of MB with its debug information).
+    planned="$(LLVM="$llvm_bin/.." perl -I"$root/libexec/qnx-mac" -MCoverage -e '$SIG{ALRM} = sub { print "too slow"; exit 1 }; alarm 30;
+      my $i = Coverage::module_info($ARGV[0], $ENV{LLVM}); print join(" ", map { $i->{$_} // "undef" } qw(instrumented mapping runtime continuous))' \
+      "$(head -1 <<< "$tests_built")")"
+    check "--coverage: a test binary's coverage read within 30 seconds, for run --coverage" "1 1 1 0" "$planned"
+    if [[ "$run_on_qnx" == true ]]; then
+      rm -rf "$out/coverage-run"
+      ccargo --json --coverage="$out/coverage-run" test --locked
+      check "on QNX: cargo test --coverage: both test binaries' profiles, complete, a summary" "0 2 2 true yes" \
+        "$status $(json "$out/out" coverage/runs) $(json "$out/out" coverage/profiles) $(json "$out/out" coverage/complete) $([[ "$(json "$out/out" coverage/summary/lines/count)" =~ ^[1-9][0-9]*$ ]] && echo yes)"
+      "$qnx_mac" coverage report "$out/coverage-run" --format lcov > "$out/coverage.lcov" 2>"$out/coverage.err"
+      perl "$root/tests/coverage/check-counts.pl" "$out/coverage.lcov" "$cov_project/src/lib.rs" > "$out/coverage.counts"
+      check "on QNX: cargo test --coverage: every marked line's count, both binaries merged" "0 even=520 odd-three=175 other=345 unused=0" \
+        "$? $(awk '{ printf "%s=%s ", $2, $8 }' "$out/coverage.counts" | sed 's/ $//')"
+    fi
   fi
 
   # A nightly with rust-src, if there is one: no RUSTC_BOOTSTRAP.

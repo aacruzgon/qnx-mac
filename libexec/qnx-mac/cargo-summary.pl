@@ -4,7 +4,9 @@
 #   - cargo's standard output: its JSON messages (--message-format=json-render-diagnostics), with any
 #     other line (rustdoc's doctest report) kept as text;
 #   - cargo's standard error: its progress and the rendered diagnostics;
-#   - the runner's results directory: one `qnx-mac run --json` result per program cargo ran on QNX.
+#   - the runner's results directory: one `qnx-mac run --json` result per program cargo ran on QNX;
+#   - with --coverage (QNX_MAC_CARGO_COVERAGE, the coverage directory), the directory's profiles,
+#     summarised with Homebrew's llvm-cov (QNX_MAC_LLVM) by Coverage.pm.
 #
 # Usage: cargo-summary.pl <status> <seconds> <command> <toolchain> <rustc release> <bootstrap 0|1>
 #        <stdout file> <stderr file> <results dir or ""> <llvm-readelf>
@@ -12,6 +14,8 @@ use strict;
 use warnings;
 use Encode qw(decode encode);
 use JSON::PP;
+use File::Basename ();
+use lib File::Basename::dirname(__FILE__);
 
 my ($status, $seconds, $command, $toolchain, $release, $bootstrap, $stdout_file, $stderr_file, $results, $readelf) = @ARGV;
 my $json = JSON::PP->new->utf8->allow_nonref->canonical;
@@ -147,7 +151,31 @@ if (@checked) {
   $summary{memcheck} = undef;
 }
 
+# qnx-mac cargo --coverage: what the runs brought back (each run's own coverage), and the summary of
+# every profile in the directory, which the runs accumulate in: null without --coverage.
+my $coverage_dir = $ENV{QNX_MAC_CARGO_COVERAGE} // '';
+if ($coverage_dir ne '' && ($command eq 'run' || $command eq 'test' || $command eq 'bench')) {
+  require Coverage;
+  my @covered = grep { ref $_->{coverage} eq 'HASH' } @runs;
+  my %c = (dir => $coverage_dir, runs => scalar @covered, profiles => [map { @{ $_->{coverage}{profiles} // [] } } @covered],
+    programs_without_profile => [map { $_->{program} } grep { !@{ $_->{coverage}{profiles} // [] } } @covered],
+    complete => (@covered && !grep { !$_->{coverage}{complete} } @covered) ? JSON::PP::true : JSON::PP::false,
+    profdata => undef, summary => undef, error => undef, warning => undef);
+  if (Coverage::profiles_in($coverage_dir)) {
+    my ($s, $why, $profdata, $warning) = Coverage::dir_summary($coverage_dir, $ENV{QNX_MAC_LLVM} || '/opt/homebrew/opt/llvm',
+      Coverage::system_regex($ENV{QNX_MAC_SYSROOT} // ''));
+    @c{qw(summary profdata error warning)} = ($s, $profdata, $why, $warning);
+  } else {
+    my ($first) = map { $_->{coverage}{error} // () } @covered;
+    $c{error} = !@runs ? 'cargo ran no program on QNX'
+      : 'no run brought a profile back: ' . ($first // "see each run's coverage");
+  }
+  $summary{coverage} = \%c;
+} elsif ($command eq 'run' || $command eq 'test' || $command eq 'bench') {
+  $summary{coverage} = undef;
+}
+
 # The fields in a fixed order, the most useful first.
-my @order = qw(ok exit_code seconds command toolchain rustc bootstrap artifacts tests runs memcheck output diagnostics);
+my @order = qw(ok exit_code seconds command toolchain rustc bootstrap artifacts tests runs memcheck coverage output diagnostics);
 print '{', join(',', map { $json->encode($_) . ':' . $json->encode($summary{$_}) }
   grep { exists $summary{$_} } @order), "}\n";

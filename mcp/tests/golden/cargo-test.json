@@ -15,6 +15,7 @@
    ],
    "bootstrap" : true,
    "command" : "test",
+   "coverage" : null,
    "diagnostics" : "(the compiler's messages)",
    "exit_code" : 101,
    "memcheck" : null,

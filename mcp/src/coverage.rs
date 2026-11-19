@@ -56,3 +56,33 @@ pub struct RunCoverage {
     #[serde(default)]
     pub summary: Option<CoverageSummary>,
 }
+
+/// `qnx-mac cargo --coverage`'s profiles, added up over the programs it ran on QNX, and the summary
+/// of every profile in the directory, which the runs accumulate in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CargoCoverage {
+    /// The coverage directory on the Mac.
+    pub dir: String,
+    /// The runs made with `--coverage`.
+    pub runs: u64,
+    /// The profiles they brought back.
+    #[serde(default)]
+    pub profiles: Vec<String>,
+    /// The programs that brought none back (a crash, a timeout).
+    #[serde(default)]
+    pub programs_without_profile: Vec<String>,
+    /// Whether every run's counts are whole.
+    pub complete: bool,
+    /// Every profile in `dir`, merged; null when there is none.
+    #[serde(default)]
+    pub profdata: Option<String>,
+    /// The summary of every profile in `dir`; null when there is none.
+    #[serde(default)]
+    pub summary: Option<CoverageSummary>,
+    /// Why there is no summary.
+    #[serde(default)]
+    pub error: Option<String>,
+    /// What else to know, as a run's `warning`.
+    #[serde(default)]
+    pub warning: Option<String>,
+}

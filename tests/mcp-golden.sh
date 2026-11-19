@@ -292,7 +292,8 @@ case "${FAKE_PROG:-exit:0}" in
   # As a program built with coverage (run --coverage), as in tests/run-host.sh: its profile where
   # LLVM_PROFILE_FILE says.
   coverage) f="${LLVM_PROFILE_FILE:-/nonexistent/x}"; mkdir -p "${f%/*}"; n="${f##*/}"
-    cp "$FAKE_COVERAGE_PROFILE" "${f%/*}/${n//%m/4711_0}"; echo covered ;;
+    cp "$FAKE_COVERAGE_PROFILE" "${f%/*}/${n//%m/4711_0}"
+    printf '\nrunning 1 test\ntest covered ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n' ;;
   harness) printf '\nrunning 2 tests\ntest adds ... ok\ntest fails ... FAILED\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n'; exit 101 ;;
   # As a program under librcheck (qnx-mac run --memcheck), as in tests/run-host.sh: librcheck's line on
   # standard error, an error and a leak in MALLOC_FILE, UBSan's report, and a test harness's summary.
@@ -543,7 +544,7 @@ EOF
 cat > "$tmp/bin/rustc" <<'EOF'
 #!/bin/bash
 case "$*" in
-  -vV) printf 'rustc 1.99.1\nhost: aarch64-apple-darwin\nrelease: 1.99.1\n' ;;
+  -vV) printf 'rustc 1.99.1\nhost: aarch64-apple-darwin\nrelease: 1.99.1\nLLVM version: %s\n' "$FAKE_BREW_LLVM" ;;
   "--print target-list") echo aarch64-unknown-qnx ;;
   "--print sysroot") echo "${FAKE_RUST_SYSROOT:-$FAKE_DIR/rust}" ;;
 esac
@@ -567,18 +568,27 @@ echo "   Compiling prog v0.1.0 ($FAKE_DIR)" >&2
 echo "     Running unittests src/main.rs ($FAKE_DIR/prog)" >&2
 eval "runner=($(perl -MJSON::PP -e 'print join " ", map { quotemeta } @{decode_json($ARGV[0])}' "$runner"))"
 status=0
-"${runner[@]}" "$FAKE_DIR/prog" || status=101
+"${runner[@]}" "${FAKE_CARGO_PROG:-$FAKE_DIR/prog}" || status=101
 echo "   Doc-tests prog" >&2
 printf '\nrunning 1 test\ntest src/lib.rs - add (line 3) ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s\n\n'
 exit "$status"
 EOF
 chmod +x "$tmp/bin/rustup" "$tmp/bin/rustc" "$tmp/bin/cargo"
+# Homebrew's LLVM, which cargo --coverage needs the toolchain's to match.
+FAKE_BREW_LLVM="$("$llvm_bin/clang" --version | head -1 | sed -n 's/.*clang version \([0-9][0-9.]*\).*/\1/p')"
+export FAKE_BREW_LLVM
 (cd "$tmp" && qm cargo --json build)
 write cargo-build "$tmp/out"
 (cd "$tmp" && FAKE_PROG=harness qm cargo --json --max-output 1024 --env RUST_BACKTRACE=1 test)
 write cargo-test "$tmp/out"
 (cd "$tmp" && FAKE_PROG=memcheck qm cargo --json --memcheck test)
 write cargo-test-memcheck "$tmp/out"
+# --coverage, with a stand-in for the profile runtime (QNX_MAC_COVERAGE_RUNTIME): the test binary is
+# the coverage program, whose profile the fake VM's program writes.
+: > "$tmp/libclang_rt.profile.a"
+(cd "$tmp" && QNX_MAC_COVERAGE_RUNTIME="$tmp/libclang_rt.profile.a" FAKE_CARGO_PROG="$tmp/cov/prog" FAKE_PROG=coverage \
+  qm cargo --json --coverage="$tmp/cargo-coverage" test)
+write cargo-test-coverage "$tmp/out"
 (cd "$tmp" && FAKE_RUST_SYSROOT="$tmp/no-rust" qm cargo --json build)
 write cargo-refused "$tmp/out"
 

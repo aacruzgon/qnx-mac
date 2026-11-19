@@ -343,6 +343,14 @@ Usage:
                                    Passed to qnx-mac run for each program cargo runs on QNX:
                                    with --memcheck-status, a test binary with findings fails
       --max-output <bytes>         With --json, as for qnx-mac run, for each run's output
+      --coverage[=<dir>]           Build the workspace's own crates with Rust's source-based
+                                   coverage (-C instrument-coverage, profiler_builtins in build-std,
+                                   compiler-rt's profile runtime for QNX), and pass --coverage=<dir>
+                                   to each run, so that cargo test's binaries accumulate their
+                                   profiles in <dir> (default ./qnx-coverage, or QNX_MAC_COVERAGE);
+                                   --json's coverage sums them up. Needs a toolchain whose LLVM has
+                                   Homebrew's major version, whose profiles Homebrew's llvm-cov
+                                   reads: another is refused, naming the installed ones that would do
       --print-config               Print the same settings as a .cargo/config.toml, for plain cargo
       -h, --help                   Print this part of the usage; cargo's own help comes after the
                                    cargo command, as in: qnx-mac cargo build --help
@@ -1460,6 +1468,12 @@ coverage_console_max() {
   local mb="${QNX_MAC_COVERAGE_CONSOLE_MAX:-16}"
   [[ "$mb" =~ ^[1-9][0-9]{0,3}$ ]] || mb=16
   printf '%d' $((mb * 1048576))
+}
+
+# Homebrew's Clang's release (23.1.5), or nothing for a build that isn't one.
+llvm_release() {
+  "$QNX_MAC_LLVM/bin/clang" --version 2>/dev/null | head -1 |
+    sed -n 's/.*clang version \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)\( .*\)\{0,1\}$/\1/p' || true
 }
 
 # Sets coverage_dir, the absolute path of the run's coverage directory, from --coverage[=<dir>], or
@@ -4487,24 +4501,39 @@ cargo_config() {
     "env CXX_$suffix $(json_string "$root/bin/qnx-clang++")"
     "env AR_$suffix $(json_string "$root/bin/qnx-ar")"
   )
+  # --coverage: profiler_builtins, Rust's profile runtime crate, linked from compiler-rt's archive for
+  # QNX (LLVM_PROFILER_RT_LIB, which its build script links as it is; without the profiler feature
+  # it isn't built), and -C instrument-coverage for the workspace's own crates, which coverage-rustc
+  # adds. The features are cargo's defaults for build-std, and profiler.
+  if [[ -n "${CARGO_COVERAGE_RUNTIME:-}" ]]; then
+    CARGO_CONFIG[1]="unstable build-std ${CARGO_BUILD_STD%]}, \"profiler_builtins\"]"
+    CARGO_CONFIG+=(
+      "unstable build-std-features [\"panic-unwind\", \"backtrace\", \"default\", \"profiler\"]"
+      "build rustc-workspace-wrapper $(json_string "$root/libexec/qnx-mac/coverage-rustc")"
+      "env LLVM_PROFILER_RT_LIB $(json_string "$CARGO_COVERAGE_RUNTIME")"
+    )
+  fi
 }
 
-# Prints CARGO_CONFIG as a .cargo/config.toml file.
+# Prints CARGO_CONFIG as a .cargo/config.toml file: each table once, with its keys in order.
 cargo_print_config() {
-  local entry table key value last=""
+  local entry table key tables=() seen=" "
   printf '%s\n' "# Cargo's configuration for QNX 8.0 aarch64le with qnx-mac, from qnx-mac cargo --print-config," \
     "# for .cargo/config.toml. [unstable] build-std needs a nightly toolchain, or a release with" \
     "# RUSTC_BOOTSTRAP=1 in the environment; [env] is for C code built by the cc crate."
+  [[ -z "${CARGO_COVERAGE_RUNTIME:-}" ]] || printf '%s\n' "# With coverage (--coverage): build LLVM_PROFILER_RT_LIB first, with qnx-mac coverage runtime;" \
+    "# the toolchain's LLVM must have Homebrew's major version; run the tests with qnx-mac run --coverage."
   for entry in "${CARGO_CONFIG[@]}"; do
     table="${entry%% *}"
-    key="${entry#* }"
-    value="${key#* }"
-    key="${key%% *}"
-    if [[ "$table" != "$last" ]]; then
-      printf '\n[%s]\n' "$table"
-      last="$table"
-    fi
-    printf '%s = %s\n' "$key" "$value"
+    [[ "$seen" == *" $table "* ]] || { tables+=("$table"); seen+="$table "; }
+  done
+  for table in "${tables[@]}"; do
+    printf '\n[%s]\n' "$table"
+    for entry in "${CARGO_CONFIG[@]}"; do
+      [[ "${entry%% *}" == "$table" ]] || continue
+      key="${entry#* }"
+      printf '%s = %s\n' "${key%% *}" "${key#* }"
+    done
   done
 }
 
@@ -4523,6 +4552,34 @@ cargo_signal() {
   [[ -z "${CARGO_PID:-}" ]] || kill -"$1" "$CARGO_PID" 2>/dev/null || true
 }
 
+# qnx-mac cargo --coverage's checks, before cargo runs: the toolchain's LLVM has the major version of
+# Homebrew's, whose llvm-profdata reads only its own raw profile format (refused otherwise, naming
+# the installed toolchains that have it), and compiler-rt's profile runtime for QNX is built (or
+# already was), as CARGO_COVERAGE_RUNTIME. Usage: cargo_coverage_check <rustc -vV> <release> <name> <rustup>
+cargo_coverage_check() {
+  local rust_llvm brew_llvm toolchains=() t info
+  rust_llvm="$(sed -n 's/^LLVM version: //p' <<< "$1")"
+  brew_llvm="$(llvm_release)"
+  [[ -n "$brew_llvm" ]] ||
+    cargo_fail "--coverage needs Homebrew's Clang to be an LLVM release, whose profile runtime qnx-mac builds: $QNX_MAC_LLVM/bin/clang --version doesn't say one"
+  if [[ "${rust_llvm%%.*}" != "${brew_llvm%%.*}" ]]; then
+    if [[ -n "$4" ]]; then
+      while IFS= read -r t; do
+        t="${t%% *}"
+        [[ -n "$t" ]] || continue
+        info="$("$4" run "$t" rustc -vV 2>/dev/null)" || continue
+        info="$(sed -n 's/^LLVM version: //p' <<< "$info")"
+        [[ "${info%%.*}" != "${brew_llvm%%.*}" ]] || toolchains+=("$t")
+      done < <("$4" toolchain list 2>/dev/null)
+    fi
+    local which="none of the installed toolchains has it (rustc -vV says a toolchain's LLVM version)"
+    [[ ${#toolchains[@]} -eq 0 ]] || which="installed, these have it: ${toolchains[*]} (qnx-mac cargo +${toolchains[0]} --coverage ...)"
+    cargo_fail "--coverage needs a Rust toolchain built with LLVM ${brew_llvm%%.*}, the major version of Homebrew's llvm-cov, which reads the profiles (each major version has its own format): Rust $2 ($3) has LLVM ${rust_llvm:-of an unknown version}. Of the toolchains $which"
+  fi
+  CARGO_COVERAGE_RUNTIME="$("$root/libexec/qnx-mac/coverage-runtime")" ||
+    cargo_fail "--coverage needs compiler-rt's profile runtime for QNX, which couldn't be built (above)"
+}
+
 # Prints the qnx-mac cargo part of the usage. Usage: cargo_usage
 cargo_usage() {
   echo "Usage:"
@@ -4532,7 +4589,8 @@ cargo_usage() {
 
 cargo_command() {
   CARGO_JSON=false
-  local print_config=false runner_args=() max_output="" problem memcheck="" memcheck_status=""
+  local print_config=false runner_args=() max_output="" problem memcheck="" memcheck_status="" coverage=""
+  CARGO_COVERAGE_RUNTIME=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --json) CARGO_JSON=true ;;
@@ -4564,6 +4622,12 @@ cargo_command() {
         [[ $# -ge 2 && "$2" =~ ^[1-9][0-9]{0,2}$ ]] && [[ "$2" -le 123 ]] ||
           cargo_fail "--memcheck-status needs a status from 1 to 123: 124 to 126 are qnx-mac's own, and from 128 a status reads as a signal"
         memcheck_status="$2"; runner_args+=("$1" "$2"); shift ;;
+      --coverage) coverage="${QNX_MAC_COVERAGE:-qnx-coverage}" ;;
+      --coverage=*)
+        [[ -n "${1#--coverage=}" ]] || cargo_fail "--coverage= needs a directory, such as --coverage=target/coverage"
+        coverage="${1#--coverage=}" ;;
+      --coverage-continuous)
+        cargo_fail "--coverage-continuous isn't offered for Rust: qnx-mac's continuous mode needs a build for it (Clang's -fprofile-continuous), which rustc has no option for; with --coverage, each test binary writes its profile as it exits" ;;
       --) shift; break ;;
       -*) cargo_fail "unknown cargo option: $1. qnx-mac cargo's own options come before the cargo command, and cargo's after it, as in: qnx-mac cargo --json build --release" ;;
       *) break ;;
@@ -4574,6 +4638,13 @@ cargo_command() {
   if [[ -z "$memcheck" ]]; then
     [[ " ${runner_args[*]-} " != *" --memcheck-stacks "* ]] || cargo_fail "--memcheck-stacks needs --memcheck"
     [[ -z "$memcheck_status" ]] || cargo_fail "--memcheck-status needs --memcheck"
+  fi
+  # --coverage: the directory, absolute, since cargo runs each test binary from its package's
+  # directory; each run gets --coverage=<dir>, and the runtime is LLVM_PROFILER_RT_LIB (built below).
+  if [[ -n "$coverage" ]]; then
+    [[ "$coverage" == /* ]] || coverage="$PWD/$coverage"
+    runner_args+=("--coverage=$coverage")
+    CARGO_COVERAGE_RUNTIME="$QNX_MAC_HOME/coverage/runtime/$(llvm_release)/libclang_rt.profile.a"
   fi
   local toolchain="${QNX_MAC_RUST_TOOLCHAIN:-}"
   if [[ "${1:-}" == +* ]]; then
@@ -4669,6 +4740,7 @@ cargo_command() {
     export RUSTC_BOOTSTRAP=1
     echo "qnx-mac: building std from source with RUSTC_BOOTSTRAP=1 on Rust $release ($name); set QNX_MAC_RUST_TOOLCHAIN=nightly-<date> to use a nightly" >&2
   fi
+  [[ -z "$coverage" ]] || cargo_coverage_check "$rustc_info" "$release" "$name" "$rustup"
 
   if [[ "$CARGO_COMPILES" == *" $subcommand "* ]]; then
     [[ -f "$QNX_MAC_SYSROOT/target/qnx/aarch64le/lib/crt1.o" ]] ||
@@ -4724,7 +4796,8 @@ cargo_command() {
     HUP) status=129 ;;
   esac
   seconds="$(perl -MTime::HiRes=time -e "printf '%.2f', time - $start")"
-  perl "$root/libexec/qnx-mac/cargo-summary.pl" "$status" "$seconds" "$subcommand" "$name" "$release" "$bootstrap" \
+  env QNX_MAC_CARGO_COVERAGE="$coverage" QNX_MAC_LLVM="$QNX_MAC_LLVM" QNX_MAC_SYSROOT="$QNX_MAC_SYSROOT" \
+    perl "$root/libexec/qnx-mac/cargo-summary.pl" "$status" "$seconds" "$subcommand" "$name" "$release" "$bootstrap" \
     "$work/stdout" "$work/stderr" "$work/results" "$QNX_MAC_LLVM/bin/llvm-readelf" ||
     cargo_fail "qnx-mac couldn't summarise cargo's output"
   return "$status"

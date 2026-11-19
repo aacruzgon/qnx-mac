@@ -20,8 +20,9 @@
 # it. The build takes a few seconds, with no CMake: the sources compile_profile_sources lists, with
 # the definitions compiler-rt's CMake would derive for QNX. A runtime is built again when anything
 # that decides it changes (its key: the patch, this script, qnx-clang, Clang's version, the SDP's).
-# The runtime is compiled against the SDP's headers, so it stays on this Mac, like the target files:
-# never in a repository.
+# QNX_MAC_COVERAGE_RUNTIME names an archive to use instead, built some other way (for an LLVM that
+# isn't a release, say): it is printed as it is, never built. The runtime is compiled against the
+# SDP's headers, so it stays on this Mac, like the target files: never in a repository.
 set -euo pipefail
 
 self="$(readlink -f "${BASH_SOURCE[0]}")"
@@ -58,6 +59,17 @@ fail() {
 say() {
   [[ "$quiet" == true ]] || printf 'qnx-mac: %s\n' "$*" >&2
 }
+
+# An archive of the person's own: used as it is.
+if [[ -n "${QNX_MAC_COVERAGE_RUNTIME:-}" ]]; then
+  [[ -f "$QNX_MAC_COVERAGE_RUNTIME" ]] || fail "QNX_MAC_COVERAGE_RUNTIME names $QNX_MAC_COVERAGE_RUNTIME, which isn't a file"
+  if [[ "$json" == true ]]; then
+    printf '{"ok":true,"path":%s,"version":null,"tag":null,"patched":null,"built":false,"error":null}\n' "$(json_string "$QNX_MAC_COVERAGE_RUNTIME")"
+  else
+    printf '%s\n' "$QNX_MAC_COVERAGE_RUNTIME"
+  fi
+  exit 0
+fi
 
 clang="$QNX_MAC_LLVM/bin/clang"
 [[ -x "$clang" ]] || fail "Clang not found at $clang. Install it with: brew install llvm lld"

@@ -143,6 +143,13 @@ chmod +x "$work/fake-llvm/bin/clang"
 QNX_MAC_HOME="$work/home-git" QNX_MAC_LLVM="$work/fake-llvm" "$qnx_mac" coverage runtime --json > "$work/git.json" 2>"$work/git.err"
 check "coverage runtime: a Clang that isn't a release: 126, saying so" "126 yes" \
   "$? $(q "$work/git.json" '$r->{error} =~ /isn.t a release of LLVM.*QNX_MAC_COVERAGE_SOURCES/ ? "yes" : $r->{error}')"
+# QNX_MAC_COVERAGE_RUNTIME: an archive of the person's own, used as it is, never built.
+: > "$work/own.a"
+QNX_MAC_HOME="$work/home-own" PATH="$work/fake-bin:$PATH" QNX_MAC_COVERAGE_RUNTIME="$work/own.a" "$qnx_mac" coverage runtime --json > "$work/own.json" 2>&1
+check "coverage runtime: QNX_MAC_COVERAGE_RUNTIME is used as it is" "0 $work/own.a false no" \
+  "$? $(q "$work/own.json" '$r->{path}') $(q "$work/own.json" '$r->{built} ? "true" : "false"') $([[ -e "$work/home-own/coverage" ]] && echo yes || echo no)"
+QNX_MAC_COVERAGE_RUNTIME="$work/none.a" "$qnx_mac" coverage runtime > /dev/null 2>&1
+check "coverage runtime: a QNX_MAC_COVERAGE_RUNTIME that isn't a file: 126" 126 "$?"
 "$qnx_mac" coverage runtime --bogus >/dev/null 2>&1
 check "coverage runtime: an unknown option is a usage error" 2 "$?"
 "$qnx_mac" coverage >/dev/null 2>&1
