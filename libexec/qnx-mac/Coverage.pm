@@ -692,7 +692,7 @@ sub missing_text {
     return "$dir/binaries is missing the binar" . (@$missing == 1 ? 'y' : 'ies') . ' that some of its profiles need, so their counts are left out: '
         . join(', ', map { (defined $_->{name} ? "$_->{name} (build ID $_->{id})" : "a binary with build ID $_->{id}, which no run recorded,")
             . " for $_->{profiles} profile" . ($_->{profiles} == 1 ? '' : 's') } @$missing)
-        . '; run the program with qnx-mac run --coverage into it again, or name the binary with --object';
+        . '; run the program with qnx-mac run --coverage into it again, name the binary with --object, or start over with qnx-mac coverage clean';
 }
 
 # Why a directory has no binary to report on, when its profiles need binaries it no longer has:
@@ -837,6 +837,22 @@ sub keep_binary {
     open(my $lock, '>>', "$dir/$builds_file") or die "qnx-mac: can't write $dir/$builds_file: $!\n";
     flock($lock, Fcntl::LOCK_EX()) or die "qnx-mac: can't lock $dir/$builds_file: $!\n";
     my ($previous) = grep { $_->{path} eq $path } reverse @{ read_builds($dir) };
+    # A copy from before binaries were kept by build ID (binaries/<name>), when the directory held one
+    # program of each name: this path's earlier build, unless it is this one. It goes, and is recorded
+    # as such, so that its profiles are left out and said rather than counted as the latest build's.
+    my $flat = "$dir/binaries/$name";
+    if (-f $flat && !-l $flat) {
+        my $old = build_id($flat, $llvm);
+        if (!$previous && $old ne '' && $old ne $id) {
+            (my $escaped = $path) =~ s/([\\\t\n])/$1 eq "\t" ? '\\t' : $1 eq "\n" ? '\\n' : '\\\\'/ge;
+            seek($lock, 0, 2);
+            print $lock join("\t", $old, 'mapped', $name, $escaped, (stat $flat)[9] // time) . "\n"
+                or die "qnx-mac: can't write $dir/$builds_file: $!\n";
+            $lock->flush;
+            $previous = { id => $old, kind => 'mapped', name => $name, path => $path };
+        }
+        unlink $flat;
+    }
     if ($mapped) {
         my $to = "$dir/binaries/$id/$name";
         if (!-f $to || -s $to != -s $path) {
