@@ -393,6 +393,7 @@ default_libs=true
 dep_files=false
 dep_file=""
 dep_target_given=false
+dumpdir_given=false
 
 source_slot() {
   sources+=("$1")
@@ -436,6 +437,7 @@ while [[ $# -gt 0 ]]; do
     -nostartfiles) start_files=false ;;
     -nodefaultlibs) default_libs=false ;;
     -v) verbose=1; compile_args+=("$arg") ;;
+    -dumpdir) dumpdir_given=true; compile_args+=("$arg" "${2:?$arg needs a value}"); shift ;;
     -) source_slot "$arg" ;;
     -*)
       if takes_value "$arg"; then
@@ -456,6 +458,13 @@ done
 workdir="$(mktemp -d "${TMPDIR:-/tmp}/qnx-clang.XXXXXX")"
 trap 'rm -rf "$workdir"' EXIT
 
+# Clang, compiling and linking in one step, writes each source's auxiliary files (a -gsplit-dwarf
+# .dwo, a -ftime-trace .json) next to the output, as <output>-<source's stem>.<ext>; compiled here to
+# an object in the temporary directory, they would go there and be removed with it. -dumpdir gives
+# each compile the same prefix, unless the command line has its own.
+dumpdir=()
+[[ "$dumpdir_given" == true ]] || dumpdir=(-dumpdir "$output-")
+
 link_inputs=()
 dep_parts=()
 for item in "${link_items[@]}"; do
@@ -472,7 +481,7 @@ for item in "${link_items[@]}"; do
       dep_parts+=("$workdir/$index.d")
     fi
     run "$driver" "${compile_flags[@]}" ${compile_args[@]+"${compile_args[@]}"} ${sanitize_after[@]+"${sanitize_after[@]}"} -c \
-      ${dep_args[@]+"${dep_args[@]}"} ${lang_args[@]+"${lang_args[@]}"} "$source" -o "$object"
+      ${dumpdir[@]+"${dumpdir[@]}"} ${dep_args[@]+"${dep_args[@]}"} ${lang_args[@]+"${lang_args[@]}"} "$source" -o "$object"
     link_inputs+=("$object")
   else
     link_inputs+=("$item")

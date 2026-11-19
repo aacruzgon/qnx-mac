@@ -143,6 +143,21 @@ check "-rpath <dir> goes to the linker, and the next argument stays" rpath_link
 # Clang link for the bare-metal target with macOS's ld).
 check "-dumpdir <dir> in a link" links dumpdir a.c b.c -dumpdir ./
 check "-dumpdir before an argument that looks like an option" links dumpdir-dash a.c b.c -dumpdir -c
+# A one-step build keeps each source's auxiliary files next to the output, as Clang does
+# (<output>-<stem>.<ext>), rather than in the driver's temporary directory, which is removed: the
+# .dwo files that -gsplit-dwarf's debug information is in, and -ftime-trace's reports.
+auxiliary_files() {
+  mkdir -p aux &&
+    links aux/prog -g -gsplit-dwarf -ftime-trace a.c b.c &&
+    [[ -s aux/prog-a.dwo && -s aux/prog-b.dwo && -s aux/prog-a.json && -s aux/prog-b.json ]]
+}
+check "a one-step build keeps the .dwo and -ftime-trace files next to the output" auxiliary_files
+given_dumpdir() {
+  mkdir -p aux-given &&
+    links aux-given/prog -g -gsplit-dwarf a.c -dumpdir aux-given/mine- b.c &&
+    [[ -s aux-given/mine-a.dwo && -s aux-given/mine-b.dwo && ! -e aux-given/prog-a.dwo ]]
+}
+check "a one-step build with -dumpdir uses its prefix" given_dumpdir
 
 # Compiling without linking doesn't need lld.
 check "-c works without lld" env QNX_MAC_LLD=/nonexistent "$bin/qnx-clang" -c b.c -o no-lld.o
