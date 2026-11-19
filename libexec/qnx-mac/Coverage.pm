@@ -86,24 +86,48 @@ sub tool_output {
 sub module_info {
     my ($path, $llvm) = @_;
     my $sections = tool_output("$llvm/bin/llvm-readelf", '-S', '-W', $path) // return undef;
+    # Each section's name, address, file offset and size, from lines such as
+    # "  [17] __llvm_prf_cnts PROGBITS 0000000000013000 012000 000128 00  WA  0   0  8".
+    my %section;
+    for my $line (split /\n/, $sections) {
+        my ($name, $address, $offset, $size) = $line =~ /\]\s+(\S+)\s+\S+\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)\s/ or next;
+        $section{$name} = [hex $address, hex $offset, hex $size];
+    }
     my %info = (
         path => $path,
-        instrumented => $sections =~ /\s__llvm_prf_cnts\s/ ? 1 : 0,
-        mapping => $sections =~ /\s__llvm_covfun\s/ ? 1 : 0,
+        instrumented => exists $section{__llvm_prf_cnts} ? 1 : 0,
+        mapping => exists $section{__llvm_covfun} ? 1 : 0,
         runtime => undef,
         continuous => 0,
     );
     return \%info unless $info{instrumented};
+    # The symbols, a line at a time: a Rust test binary has hundreds of thousands.
     my $symbols = tool_output("$llvm/bin/llvm-nm", '-S', $path) // '';
-    if ($symbols =~ /\S/) {
-        $info{runtime} = $symbols =~ /^[0-9a-f]+ [0-9a-f]+ [Tt] __llvm_profile_write_file$/m ? 1 : 0;
+    my ($any, $filename);
+    for my $line (split /\n/, $symbols) {
+        $any = 1;
+        my $at = index($line, ' __llvm_profile_');
+        next if $at < 0;
+        my ($address, $size, $type, $name) = split ' ', $line;
+        next unless defined $name;
+        $info{runtime} = 1 if $name eq '__llvm_profile_write_file' && $type =~ /\A[Tt]\z/;
+        $filename = [hex $address, hex $size] if $name eq '__llvm_profile_filename' && $type =~ /\A[RrDd]\z/;
     }
-    if ($symbols =~ /^([0-9a-f]+) ([0-9a-f]+) [RrDd] __llvm_profile_filename$/m) {
-        my ($address, $size) = (hex $1, hex $2);
-        my $dump = tool_output("$llvm/bin/llvm-objdump", '-s', sprintf('--start-address=0x%x', $address),
-            sprintf('--stop-address=0x%x', $address + ($size < 2 ? 2 : $size)), $path) // '';
-        # The first line of the dump that holds the address: "<address> 2563... ".
-        $info{continuous} = 1 if $dump =~ /^\s*[0-9a-f]+ 2563/m;
+    $info{runtime} //= 0 if $any;
+    # The default profile name's first two bytes, read from the file at the symbol's offset.
+    if ($filename) {
+        my ($address) = @$filename;
+        for my $s (values %section) {
+            my ($start, $offset, $size) = @$s;
+            # Sections that aren't loaded (debug information) have the address 0.
+            next unless $start > 0 && $address >= $start && $address + 2 <= $start + $size;
+            if (open(my $f, '<:raw', $path)) {
+                my $bytes = '';
+                $info{continuous} = 1 if seek($f, $offset + $address - $start, 0) && read($f, $bytes, 2) == 2 && $bytes eq '%c';
+                close $f;
+            }
+            last;
+        }
     }
     return \%info;
 }

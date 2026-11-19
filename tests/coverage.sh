@@ -285,6 +285,26 @@ check "clean: a directory qnx-mac didn't write is left alone: 1" "1 yes" "$? $([
 report after-clean
 check "report: after clean, no profiles: 1" 1 "$(cat "$work/after-clean.status")"
 
+# ------------------------------------------------------------------------------------------ planning
+# What run --coverage reads from a binary before the run (Coverage.pm's module_info), on one the size
+# of a Rust test binary: 6,000 functions with debug information, read in seconds, not minutes, and
+# its continuous build recognised although its debug sections, at address 0, span the symbol's address.
+big="$work/big"
+mkdir -p "$big/plain" "$big/continuous"
+perl -e 'print "int f$_(int x) { return x + $_; }\n" for 1 .. 6000; print "int main(void) { return f1(0); }\n"' > "$big/big.c"
+printf 'int __llvm_profile_write_file(void) { return 0; }\n' > "$big/runtime.c"
+if (cd "$big" && "$root/bin/qnx-clang" -c runtime.c -o runtime.o &&
+    "$root/bin/qnx-clang" -g -fprofile-instr-generate -fcoverage-mapping -c big.c -o plain/big.o && "$root/bin/qnx-clang" plain/big.o runtime.o -o plain/big &&
+    "$root/bin/qnx-clang" -g -fprofile-instr-generate -fcoverage-mapping -fprofile-continuous -c big.c -o continuous/big.o &&
+    "$root/bin/qnx-clang" continuous/big.o runtime.o -o continuous/big); then
+  planned="$(LLVM="$llvm" perl -I"$root/libexec/qnx-mac" -MCoverage -e '$SIG{ALRM} = sub { print "too slow\n"; exit 1 }; alarm 20;
+    for (@ARGV) { my $i = Coverage::module_info($_, $ENV{LLVM}); print join(" ", map { $i->{$_} // "undef" } qw(instrumented mapping runtime continuous)), "\n" }' \
+    "$big/plain/big" "$big/continuous/big" | paste -sd ' ' -)"
+  check "planning: a binary of 6,000 functions, plain and continuous, within 20 seconds" "1 1 1 0 1 1 1 1" "$planned"
+else
+  check "planning: the binaries of 6,000 functions build" built failed
+fi
+
 # ---------------------------------------------------------------------------------------------- on QNX
 if [[ "$run_on_qnx" == true && -z "$runtime" ]]; then
   echo "skip: coverage on QNX: the runtime wasn't built (QNX_MAC_COVERAGE_SOURCES isn't set)"
