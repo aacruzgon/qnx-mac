@@ -77,6 +77,117 @@ sub tool_output {
     return $? == 0 ? $text : undef;
 }
 
+# Runs a tool and returns (status, its standard output and error together).
+sub tool_said {
+    my (@argv) = @_;
+    my $pid = open(my $out, '-|') // return (-1, "can't run $argv[0]: $!");
+    if (!$pid) {
+        open(STDERR, '>&', \*STDOUT);
+        exec { $argv[0] } @argv or exit 127;
+    }
+    my $text = do { local $/; <$out> } // '';
+    close $out;
+    return ($?, $text);
+}
+
+# The raw profile format that Homebrew's LLVM reads (INSTR_PROF_RAW_VERSION in its InstrProfData.inc),
+# or undef when it doesn't say.
+my %raw_version_of;
+sub raw_version_expected {
+    my ($llvm) = @_;
+    return $raw_version_of{$llvm} if exists $raw_version_of{$llvm};
+    my $version;
+    if (open(my $f, '<', "$llvm/include/llvm/ProfileData/InstrProfData.inc")) {
+        while (<$f>) {
+            if (/\A#define INSTR_PROF_RAW_VERSION (\d+)\s*\z/) { $version = $1; last }
+        }
+        close $f;
+    }
+    return $raw_version_of{$llvm} = $version;
+}
+
+# What is wrong with a raw profile's header (its first 16 bytes or more) for Homebrew's LLVM: undef
+# when nothing is, else [why, detail], why being 'not-a-profile', 'other-llvm' (another version of
+# the raw format: a runtime of another LLVM wrote it) or 'damaged'. The version is the low 32 bits of
+# the header's second word; the high ones are flags.
+sub header_problem {
+    my ($head, $llvm) = @_;
+    return ['not-a-profile', 'it has no raw profile magic number'] if substr($head, 0, 8) ne $raw_magic;
+    return ['damaged', 'its header is cut short'] if length $head < 16;
+    my $version = unpack('V', substr($head, 8, 4));
+    my $expected = raw_version_expected($llvm) // return undef;
+    return undef if $version == $expected;
+    return ['other-llvm', "raw profile format version $version; Homebrew's LLVM reads version $expected"] if $version >= 1 && $version <= 1000;
+    return ['damaged', "its header says raw profile format version $version"];
+}
+
+# What a coverage directory's profile is: { ids => [build IDs] } when llvm-profdata reads it, else
+# { why => 'other-llvm' | 'damaged' | 'not-a-profile', detail => what is wrong }.
+sub profile_info {
+    my ($path, $llvm) = @_;
+    open(my $f, '<:raw', $path) or return { why => 'damaged', detail => "it can't be read: $!" };
+    my $head = '';
+    read($f, $head, 16);
+    close $f;
+    if (my $problem = header_problem($head, $llvm)) {
+        return { why => $problem->[0], detail => $problem->[1] };
+    }
+    my ($status, $said) = tool_said("$llvm/bin/llvm-profdata", 'show', '--binary-ids', $path);
+    if ($status != 0) {
+        $said =~ s/\s+\z//;
+        my ($last) = $said =~ /([^\n]+)\z/;
+        $last //= 'llvm-profdata can\'t read it';
+        $last =~ s/\A(?:error|warning): //;
+        $last =~ s/\A\Q$path\E: //;
+        return { why => 'damaged', detail => $last };
+    }
+    my @ids;
+    @ids = $1 =~ /^([0-9a-f]+)$/mg if $said =~ /^Binary IDs:[ \t]*\n((?:[0-9a-f]+\n?)*)/m;
+    return { ids => \@ids };
+}
+
+# profile_info for each of a directory's profiles, kept in <dir>/.qnx-coverage-profiles for the next
+# time (by name, inode, size and time), since a directory may hold many: { <path> => info }.
+our $profiles_cache = '.qnx-coverage-profiles';
+sub profile_infos {
+    my ($dir, $llvm, @profiles) = @_;
+    my (%cached, %info, @lines);
+    if (open(my $c, '<', "$dir/$profiles_cache")) {
+        while (my $line = <$c>) {
+            chomp $line;
+            my ($name, $stamp, $kind, $rest) = split /\t/, $line, 4;
+            $cached{$name} = [$stamp, $kind, $rest // ''] if defined $kind;
+        }
+        close $c;
+    }
+    my $changed = 0;
+    for my $path (@profiles) {
+        my $name = File::Basename::basename($path);
+        my @st = stat $path;
+        my $stamp = @st ? join(':', @st[1, 7, 9]) : '';
+        my $c = $cached{$name};
+        my $i;
+        if ($c && $c->[0] eq $stamp) {
+            $i = $c->[1] eq 'ok' ? { ids => [grep { $_ ne '' } split /,/, $c->[2]] } : { why => $c->[1], detail => $c->[2] };
+        } else {
+            $i = profile_info($path, $llvm);
+            $changed = 1;
+        }
+        $info{$path} = $i;
+        my $detail = $i->{why} ? ($i->{detail} // '') : join(',', @{ $i->{ids} });
+        $detail =~ s/[\t\n\r]+/ /g;
+        push @lines, join("\t", $name, $stamp, $i->{why} // 'ok', $detail) . "\n";
+    }
+    if ($changed || keys %cached != @lines) {
+        my $tmp = "$dir/$profiles_cache.$$";
+        if (open(my $c, '>', $tmp)) {
+            print $c @lines;
+            close $c ? rename($tmp, "$dir/$profiles_cache") : unlink $tmp;
+        }
+    }
+    return \%info;
+}
+
 # What a binary on the Mac holds of coverage: counters (instrumented, -fprofile-instr-generate), the
 # coverage mapping llvm-cov reads (-fcoverage-mapping), the profile runtime (qnx-clang links it with
 # -fprofile-instr-generate; unknown in a binary without a symbol table) and whether it was built for
@@ -262,13 +373,13 @@ EOS
 
 # Reads collect_script's lines: give it each line after the program's end (line() says whether it
 # was one of them). A program can print the markers too (it can read the run's script), so what
-# arrives is checked: gzip data of the size announced, a raw profile of the size announced, at most
-# the cap in all.
+# arrives is checked: gzip data of the size announced, a raw profile of the size announced, in the
+# raw format Homebrew's LLVM reads, at most the cap in all.
 package Coverage::Receiver;
 
 sub new {
     my ($class, $token, $max) = @_;
-    return bless { token => $token, max => $max // Coverage::settings()->{max}, files => [], skipped => [],
+    return bless { token => $token, max => $max // Coverage::settings()->{max}, llvm => Coverage::settings()->{llvm}, files => [], skipped => [],
         current => undef, done => 0, none => 0, gzipped => 0, damaged => 0 }, $class;
 }
 
@@ -343,8 +454,13 @@ sub file_received {
         $self->{damaged}++;
         return;
     }
-    if (substr($data, 0, 8) ne $raw_magic) {
-        push @{ $self->{skipped} }, { name => $c->{name}, bytes => $c->{bytes}, why => 'not-a-profile' };
+    if (my $problem = Coverage::header_problem(substr($data, 0, 16), $self->{llvm})) {
+        my ($why, $detail) = @$problem;
+        if ($why eq 'damaged') {
+            $self->{damaged}++;
+        } else {
+            push @{ $self->{skipped} }, { name => $c->{name}, bytes => $c->{bytes}, why => $why, detail => $detail };
+        }
         return;
     }
     push @{ $self->{files} }, { name => $c->{name}, data => $data };
@@ -393,30 +509,68 @@ sub binaries_in {
     return map { "$dir/binaries/$_" } @names;
 }
 
-# Merges every profile in <dir> into <dir>/coverage.profdata. Returns (path, undef) or (undef, why).
+# Merges the profiles in <dir> that Homebrew's llvm-profdata can read into <dir>/coverage.profdata.
+# Returns (path, undef, notes) or (undef, why, notes); notes is { unreadable => [{ path, why, detail
+# }], warnings => [what to say] }. A profile that can't be read (another LLVM's raw format, a damaged
+# file: profile_info, or one llvm-profdata warns about as it merges) is left out, and said.
 sub merge {
     my ($dir, $llvm) = @_;
+    my %notes = (unreadable => [], warnings => []);
     my @profiles = profiles_in($dir);
-    return (undef, "there are no profiles in $dir") unless @profiles;
+    return (undef, "there are no profiles in $dir", \%notes) unless @profiles;
+    my $info = profile_infos($dir, $llvm, @profiles);
+    my @use;
+    for my $path (@profiles) {
+        if (my $why = $info->{$path}{why}) {
+            push @{ $notes{unreadable} }, { path => $path, why => $why, detail => $info->{$path}{detail} };
+        } else {
+            push @use, $path;
+        }
+    }
     my $out = "$dir/coverage.profdata";
-    my $tmp = "$out.$$";
-    my $err = '';
-    my $pid = open(my $from, '-|') // return (undef, "can't run llvm-profdata: $!");
-    if (!$pid) {
-        open(STDERR, '>&', \*STDOUT);
-        exec { "$llvm/bin/llvm-profdata" } "$llvm/bin/llvm-profdata", 'merge', '-sparse', '--failure-mode=all', '-o', $tmp, @profiles
-            or exit 127;
+    if (@use) {
+        my $tmp = "$out.$$";
+        my ($status, $said) = tool_said("$llvm/bin/llvm-profdata", 'merge', '-sparse', '--failure-mode=all', '-o', $tmp, @use);
+        if ($status != 0 || !-f $tmp) {
+            unlink $tmp;
+            $said =~ s/\s+\z//;
+            my ($last) = $said =~ /([^\n]+)\z/;
+            push @{ $notes{warnings} }, unreadable_warning($dir, $notes{unreadable}) if @{ $notes{unreadable} };
+            return (undef, "llvm-profdata couldn't merge the profiles in $dir" . (defined $last ? ": $last" : ''), \%notes);
+        }
+        # The files it left out as it merged: "warning: <file>: <why>".
+        my %in = map { $_ => 1 } @use;
+        for my $line (split /\n/, $said) {
+            my ($path, $why) = $line =~ /\Awarning: (.+?): (.+)\z/ or next;
+            next unless $in{$path};
+            push @{ $notes{unreadable} }, { path => $path, why => 'damaged', detail => $why };
+            delete $in{$path};
+        }
+        @use = grep { $in{$_} } @use;
+        rename($tmp, $out) or return (undef, "can't write $out: $!", \%notes);
     }
-    $err = do { local $/; <$from> } // '';
-    close $from;
-    if ($? != 0 || !-f $tmp) {
-        unlink $tmp;
-        $err =~ s/\s+\z//;
-        my ($last) = $err =~ /([^\n]+)\z/;
-        return (undef, "llvm-profdata couldn't merge the profiles in $dir" . (defined $last ? ": $last" : ''));
+    push @{ $notes{warnings} }, unreadable_warning($dir, $notes{unreadable}) if @{ $notes{unreadable} };
+    if (!@use) {
+        unlink $out;
+        return (undef, "none of the profiles in $dir can be read: qnx-mac coverage clean removes them", \%notes);
     }
-    rename($tmp, $out) or return (undef, "can't write $out: $!");
-    return ($out, undef);
+    return ($out, undef, \%notes);
+}
+
+# What to say about the profiles of a directory that were left out because they can't be read.
+sub unreadable_warning {
+    my ($dir, $unreadable) = @_;
+    my @parts;
+    for my $why ('other-llvm', 'damaged', 'not-a-profile') {
+        my @these = grep { $_->{why} eq $why } @$unreadable;
+        next unless @these;
+        my $n = @these;
+        my $what = $why eq 'other-llvm' ? 'from another LLVM version' : $why eq 'damaged' ? 'damaged' : 'not profiles';
+        my @named = map { File::Basename::basename($_->{path}) . ($_->{detail} ne '' ? " ($_->{detail})" : '') } @these[0 .. ($n > 3 ? 2 : $n - 1)];
+        push @parts, "$n profile" . ($n == 1 ? ' is' : 's are') . " $what and " . ($n == 1 ? 'was' : 'were') . ' left out: '
+            . join(', ', @named) . ($n > 3 ? ', and ' . ($n - 3) . ' more' : '');
+    }
+    return "in $dir, " . join('; ', @parts) . '; qnx-mac coverage clean removes them';
 }
 
 # A path as a POSIX extended regular expression, which llvm-cov's -ignore-filename-regex takes (LLVM's
@@ -481,16 +635,21 @@ sub export_json {
     return ($data, undef, $err);
 }
 
-# The summary of everything in a coverage directory: (summary, undef) or (undef, why).
+# The summary of everything in a coverage directory: (summary, undef, profdata, warning, notes) or
+# (undef, why, undef, warning, notes); warning is undef or what to say (profiles left out, llvm-cov's
+# mismatches), notes merge's.
 sub dir_summary {
     my ($dir, $llvm, $ignore, @extra_objects) = @_;
     my @binaries = (binaries_in($dir), @extra_objects);
     return (undef, "$dir has no binaries with a coverage mapping") unless @binaries;
-    my ($profdata, $why) = merge($dir, $llvm);
-    return (undef, $why) unless defined $profdata;
+    my ($profdata, $why, $notes) = merge($dir, $llvm);
+    my @warnings = @{ $notes->{warnings} };
+    my $warning = sub { return @warnings ? join('; ', @warnings) : undef };
+    return (undef, $why, undef, $warning->(), $notes) unless defined $profdata;
     my ($data, $error, $said) = export_json($llvm, $profdata, $ignore, \@binaries, '-summary-only');
-    return (undef, $error) unless $data;
-    return (summary_of($data->{data}[0]{totals}), undef, $profdata, llvm_cov_warning($said));
+    return (undef, $error, undef, $warning->(), $notes) unless $data;
+    push @warnings, llvm_cov_warning($said) // ();
+    return (summary_of($data->{data}[0]{totals}), undef, $profdata, $warning->(), $notes);
 }
 
 # What llvm-cov warned about, in a word for the result: functions whose profile doesn't fit the
@@ -598,7 +757,13 @@ sub finish_in {
         push @$warnings, "$too_large of the profiles " . ($too_large == 1 ? 'was' : 'were') . " larger than the run may bring back ("
             . human_size($s->{max}) . ' gzipped) and ' . ($too_large == 1 ? 'was' : 'were') . ' left on QNX, then removed' if $too_large;
         push @$warnings, "$damaged of the profiles arrived damaged and " . ($damaged == 1 ? 'was' : 'were') . ' left out' if $damaged;
-        my $other = grep { $_->{why} ne 'too-large' } @skipped;
+        my @other_llvm = grep { $_->{why} eq 'other-llvm' } @skipped;
+        if (@other_llvm) {
+            my $n = @other_llvm;
+            push @$warnings, "$n of the profiles " . ($n == 1 ? 'was' : 'were') . " written by the profile runtime of another LLVM version ($other_llvm[0]{detail}) and "
+                . ($n == 1 ? 'was' : 'were') . ' left out: build the program again with qnx-clang, which links the runtime of Homebrew\'s LLVM';
+        }
+        my $other = grep { $_->{why} ne 'too-large' && $_->{why} ne 'other-llvm' } @skipped;
         push @$warnings, "$other file" . ($other == 1 ? '' : 's') . " in the run's profile directory on QNX "
             . ($other == 1 ? "wasn't a profile" : "weren't profiles") . ' and ' . ($other == 1 ? 'was' : 'were') . ' left out' if $other;
         my $why;
@@ -617,7 +782,7 @@ sub finish_in {
         $r->{error} //= $why;
         # A timeout in continuous mode keeps the counts up to the kill, as a crash does.
         my $cut_short = defined $a{failure} && $a{failure} ne 'timeout';
-        $r->{complete} = (@{ $r->{profiles} } && !$lost && !$too_large && !$damaged && !$cut_short) ? 1 : 0;
+        $r->{complete} = (@{ $r->{profiles} } && !$lost && !$too_large && !$damaged && !@other_llvm && !$cut_short) ? 1 : 0;
         if ($lost && @{ $r->{profiles} }) {
             # A profile came back in plain mode after a crash: a child's, or one the program wrote itself.
             push @$warnings, (defined $signal ? "the program was killed by $signal" : 'the program was killed at the timeout')
@@ -626,11 +791,14 @@ sub finish_in {
     }
     my @binaries = binaries_in($dir);
     if (@binaries && profiles_in($dir)) {
-        my ($summary, $why, $profdata, $mismatch) = dir_summary($dir, $llvm, system_regex($s->{sysroot}));
+        my ($summary, $why, $profdata, $said, $notes) = dir_summary($dir, $llvm, system_regex($s->{sysroot}));
         $r->{summary} = $summary;
         $r->{profdata} = $profdata;
-        push @$warnings, $mismatch if defined $mismatch;
+        push @$warnings, $said if defined $said;
         $r->{error} //= $why if !$summary;
+        # A profile of this run's own that can't be read: its counts are missing.
+        my %own = map { $_ => 1 } @{ $r->{profiles} };
+        $r->{complete} = 0 if $notes && grep { $own{ $_->{path} } } @{ $notes->{unreadable} };
     }
 }
 
@@ -728,10 +896,11 @@ sub dir_report {
     my ($dir, $llvm, $ignore, @extra_objects) = @_;
     my @binaries = (binaries_in($dir), @extra_objects);
     return (undef, "$dir has no binaries with a coverage mapping (qnx-mac run --coverage copies them into $dir/binaries)") unless @binaries;
-    my ($profdata, $why) = merge($dir, $llvm);
-    return (undef, $why) unless defined $profdata;
+    my ($profdata, $why, $notes) = merge($dir, $llvm);
+    my @warnings = @{ $notes->{warnings} };
+    return (undef, $why, \@warnings) unless defined $profdata;
     my ($data, $error, $said) = export_json($llvm, $profdata, $ignore, \@binaries);
-    return (undef, $error) unless $data;
+    return (undef, $error, \@warnings) unless $data;
     my ($lcov, $lcov_error) = llvm_cov($llvm, 'export', '-format=lcov', object_args(@binaries), "-instr-profile=$profdata",
         ($ignore ne '' ? "-ignore-filename-regex=$ignore" : ()));
     return (undef, $lcov_error) unless defined $lcov;
@@ -742,8 +911,9 @@ sub dir_report {
         push @files, { path => $f->{filename}, summary => summary_of($f->{summary}),
             uncovered => uncovered_ranges($p->{lines}), functions => $p->{functions} };
     }
+    push @warnings, llvm_cov_warning($said) // ();
     return ({ summary => summary_of($data->{data}[0]{totals}), files => \@files, profdata => $profdata, binaries => \@binaries,
-        warning => llvm_cov_warning($said) }, undef);
+        warning => @warnings ? join('; ', @warnings) : undef }, undef, \@warnings);
 }
 
 sub human_size {

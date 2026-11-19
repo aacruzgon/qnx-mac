@@ -298,7 +298,9 @@ case "${FAKE_PROG:-exit:0}" in
   # (crash makes the directory, as the runtime does at start); junk also writes a file that isn't a
   # profile, badname one whose name has a space, link a link; big also writes 3 MB that gzip can't
   # shrink; continuous-error says what the runtime says about %c in a binary not built for it; hang
-  # writes one and waits to be killed.
+  # writes one and waits to be killed; otherllvm writes one in raw profile format version 10, as a
+  # runtime of another LLVM would, badheader one whose header's version is nonsense, and cut one cut
+  # short after its header, as a program killed as it wrote it would leave.
   coverage:*) printf '%s\n' "${LLVM_PROFILE_FILE-unset}" > "$FAKE_DIR/coverage-env"
     mode="${FAKE_PROG#coverage:}"
     echo "the program's own output"
@@ -309,6 +311,10 @@ case "${FAKE_PROG:-exit:0}" in
       ok | two | junk | badname | link | big | hang) mkdir -p "$dir"; cp "$FAKE_COVERAGE_PROFILE" "$dir/$name" ;;
       crash) mkdir -p "$dir"; exit 139 ;;
       continuous-error) echo "LLVM Profile Error: Neither __llvm_profile_counter_bias nor __llvm_profile_bitmap_bias is defined" >&2 ;;
+      cut) mkdir -p "$dir"; head -c 200 "$FAKE_COVERAGE_PROFILE" > "$dir/$name" ;;
+      otherllvm | badheader) mkdir -p "$dir"
+        perl -e 'local $/; open(my $i, "<:raw", $ARGV[0]) or die; my $d = <$i>; substr($d, 8, 4) = $ARGV[2] eq "otherllvm" ? pack("V", 10) : "\x94\xa1\xa2\xc1";
+          open(my $o, ">:raw", $ARGV[1]) or die; print $o $d' "$FAKE_COVERAGE_PROFILE" "$dir/$name" "$mode" ;;
     esac
     case "$mode" in
       two) cp "$FAKE_COVERAGE_PROFILE" "$dir/4712_0.profraw" ;;
@@ -1254,6 +1260,24 @@ coverage_oneshot_checks() {
   QNX_MAC_COVERAGE_CONSOLE_MAX=1 FAKE_QEMU=script FAKE_PROG=coverage:big run --json --coverage="$tmp/cov-big" "$tmp/cov/prog"
   check "one-shot --coverage: profiles over QNX_MAC_COVERAGE_CONSOLE_MAX are left out, and said" "0 1 false yes" \
     "$status $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{complete}') $(cov '$c->{warning} =~ /1 of the profiles was larger than the run may bring back \(1 MB gzipped\)/ ? "yes" : $c->{warning}')"
+  # A profile in another LLVM's raw format, or with a header that makes no sense: left out as it
+  # arrives, said, not complete.
+  FAKE_QEMU=script FAKE_PROG=coverage:otherllvm run --json --coverage="$tmp/cov-otherllvm" "$tmp/cov/prog"
+  check "one-shot --coverage: a profile from another LLVM's runtime is left out, said, not complete" "0 0 false yes" \
+    "$status $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{complete}') $(cov '$c->{warning} =~ /1 of the profiles was written by the profile runtime of another LLVM version \(raw profile format version 10; Homebrew.s LLVM reads version \d+\) and was left out/ ? "yes" : $c->{warning}')"
+  FAKE_QEMU=script FAKE_PROG=coverage:badheader run --json --coverage="$tmp/cov-badheader" "$tmp/cov/prog"
+  check "one-shot --coverage: a profile whose header makes no sense: damaged, left out" "0 0 false yes" \
+    "$status $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{complete}') $(cov '$c->{warning} =~ /1 of the profiles arrived damaged/ ? "yes" : $c->{warning}')"
+  # A profile of the run's own that arrives whole but can't be read: kept, said, not complete.
+  FAKE_QEMU=script FAKE_PROG=coverage:cut run --json --coverage="$tmp/cov-cut" "$tmp/cov/prog"
+  check "one-shot --coverage: the run's own profile can't be read: said, not complete" "0 1 false yes" \
+    "$status $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{complete}') $(cov '$c->{warning} =~ /1 profile is damaged and was left out: prog-[0-9-]+\.profraw \(/ ? "yes" : $c->{warning}')"
+  # A directory that holds a profile that can't be read: the run says so, and its own counts are whole.
+  FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-unreadable" "$tmp/cov/prog"
+  head -c 100 "$(cov '$c->{profiles}[0]')" > "$tmp/cov-unreadable/cut.profraw"
+  FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-unreadable" "$tmp/cov/prog"
+  check "one-shot --coverage: the directory's damaged profile is left out of the summary, and said" "1 true yes $cov_lines" \
+    "$(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{complete}') $(cov '$c->{warning} =~ /1 profile is damaged and was left out: cut\.profraw \(.+\); qnx-mac coverage clean removes them/ ? "yes" : $c->{warning}') $(cov '"$c->{summary}{lines}{count} $c->{summary}{lines}{covered} $c->{summary}{functions}{count} $c->{summary}{functions}{covered}"')"
   FAKE_BASE64_DROP=1 FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-damaged" "$tmp/cov/prog"
   check "one-shot --coverage, a line of the profile lost: damaged, left out" "0 0 yes" \
     "$status $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{warning} =~ /arrived damaged/ ? "yes" : $c->{warning}')"

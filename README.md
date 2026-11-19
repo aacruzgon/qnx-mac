@@ -1107,7 +1107,9 @@ $ qnx-mac coverage report --format html    # qnx-coverage/html/index.html
   go into `<dir>` (default `./qnx-coverage`, or `QNX_MAC_COVERAGE`), never overwriting one, with a
   copy of each binary in `binaries/`; every profile there is merged into `coverage.profdata`, so the
   runs in a directory accumulate, as `ctest` and `cargo test` need. `qnx-mac coverage clean` removes
-  them to start over. The exit status stays the program's; a program not built with coverage is
+  them to start over. A profile that Homebrew's `llvm-profdata` can't read (written by another
+  LLVM's runtime, or damaged) is left out, and the run and the report say which and why; a run whose
+  own profile is one of them isn't `complete`. The exit status stays the program's; a program not built with coverage is
   said, and runs as usual. Your own `--env LLVM_PROFILE_FILE` wins: a file name alone (`%p.profraw`)
   goes in the run's directory; a path elsewhere stays on QNX, and the result says so.
 - **What is lost.** The runtime writes the profile when the program exits. A crash, `abort()`,
@@ -1168,7 +1170,7 @@ names, and stay in your coverage directory.
 | `continuous` | Whether the program ran in continuous mode |
 | `complete` | Whether this run's counts are whole: false after a crash or a timeout without continuous mode, when a profile couldn't come back, or when there is none |
 | `error` | Why there is no profile: a program not built with coverage, a crash in plain mode, `_exit()` |
-| `warning` | What else to know: a profile left out, a binary rebuilt, plain mode instead of continuous |
+| `warning` | What else to know: a profile left out (one that can't be read, and why), a binary rebuilt, plain mode instead of continuous |
 | `summary` | `lines`, `functions`, `regions` and `branches` over every profile in the directory, each `{count, covered, percent}`; null when there is none |
 
 ## Tracing

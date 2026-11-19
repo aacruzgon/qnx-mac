@@ -17,7 +17,8 @@ qnx-mac coverage report --uncovered                       # file:first-last for 
   `qnx-mac coverage clean [<dir>]` starts over; do that after changing the code a lot, or when the
   result's `warning` says a binary was rebuilt.
 - Read `coverage` in the run's JSON: `complete` (false: the counts aren't whole), `error` (why there
-  is no profile), `warning`, and `summary.lines.percent`. The exit status stays the program's.
+  is no profile), `warning` (such as a profile left out because it can't be read: one from another
+  LLVM's runtime means the program must be built again), and `summary.lines.percent`. The exit status stays the program's.
 - `coverage report --format json` gives `files[]` with `uncovered` (`[[first, last]]` line ranges)
   and `functions[]` (`name`, `line`, `count`; 0 never ran): write tests for those. The SDP's headers
   and Rust's library are left out; `--ignore <regex>` leaves out more (such as test sources).

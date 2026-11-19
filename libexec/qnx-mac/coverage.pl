@@ -33,15 +33,21 @@ sub usage_error {
     exit 2;
 }
 
+# Exits 1 with <message>, and what to warn of (a list), if anything.
 sub fail {
-    my ($message) = @_;
+    my ($message, $warnings) = @_;
+    my @warnings = @{ $warnings // [] };
     if ($json_out) {
-        print JSON::PP->new->canonical->encode({ ok => JSON::PP::false(), error => $message }), "\n";
+        print JSON::PP->new->canonical->encode({ ok => JSON::PP::false(), error => $message,
+            (@warnings ? (warning => join('; ', @warnings)) : ()) }), "\n";
     } else {
+        warn_of(@warnings);
         print STDERR "qnx-mac: $message\n";
     }
     exit 1;
 }
+
+sub warn_of { print STDERR "qnx-mac: coverage: warning: $_\n" for @_ }
 
 # The directory: as given, or QNX_MAC_COVERAGE, or ./qnx-coverage; absolute.
 sub directory {
@@ -68,7 +74,7 @@ if ($command eq 'clean') {
         unless -f "$dir/$Coverage::marker";
     my @gone = Coverage::profiles_in($dir);
     for my $path (@gone) { unlink $path or fail("can't remove $path: $!") }
-    unlink "$dir/coverage.profdata";
+    unlink "$dir/coverage.profdata", "$dir/$Coverage::profiles_cache";
     File::Path::remove_tree("$dir/html") if -d "$dir/html" && -f "$dir/html/index.html";
     if ($json_out) {
         print JSON::PP->new->canonical->encode({ ok => JSON::PP::true(), dir => $dir, removed => scalar @gone }), "\n";
@@ -121,8 +127,9 @@ fail("$dir has no binaries with a coverage mapping (qnx-mac run --coverage copie
 my $ignore = join('|', ($all_files ? () : Coverage::system_regex($ENV{QNX_MAC_SYSROOT} // '')), map { "($_)" } @ignore);
 
 if ($format eq 'json' || $uncovered) {
-    my ($report, $why) = Coverage::dir_report($dir, $llvm, $ignore, map { File::Spec->rel2abs($_) } @objects);
-    fail($why) unless $report;
+    my ($report, $why, $warnings) = Coverage::dir_report($dir, $llvm, $ignore, map { File::Spec->rel2abs($_) } @objects);
+    fail($why, $warnings) unless $report;
+    warn_of(@$warnings) unless $format eq 'json';
     my $text;
     if ($format eq 'json') {
         my $files = [map { { path => $_->{path}, summary => $_->{summary}, uncovered => $_->{uncovered}, functions => $_->{functions} } } @{ $report->{files} }];
@@ -139,8 +146,9 @@ if ($format eq 'json' || $uncovered) {
     exit 0;
 }
 
-my ($profdata, $why) = Coverage::merge($dir, $llvm);
-fail($why) unless defined $profdata;
+my ($profdata, $why, $notes) = Coverage::merge($dir, $llvm);
+fail($why, $notes->{warnings}) unless defined $profdata;
+warn_of(@{ $notes->{warnings} });
 my @common = (Coverage::object_args(@binaries), "-instr-profile=$profdata", ($ignore ne '' ? "-ignore-filename-regex=$ignore" : ()));
 if ($format eq 'html') {
     my $to = $output // "$dir/html";

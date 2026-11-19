@@ -320,8 +320,11 @@ bug gets a case in the matching test script. Check that the case fails without t
   `--coverage-continuous`, which a binary built without `-fprofile-continuous` doesn't get: QNX's
   runtime would write nothing), removed however the run ends; a user's `--env LLVM_PROFILE_FILE`
   wins. The profiles come back after the program in both kinds of run (and after a timeout in the
-  persistent VM), checked (magic number, sizes, names, no links, a cap), into the person's coverage
-  directory, never overwriting one. The runtime and the profiles never go in the repository:
+  persistent VM), checked (magic number, the raw format's version, the transport's sizes, names, no
+  links, a cap), into the person's coverage directory, never overwriting one. A profile that
+  `llvm-profdata` can't read (another LLVM's format, damaged) is left out of the merge, named in
+  `warning` with why, and makes the run that brought it not `complete`; a profile's own sizes are
+  checked only by `llvm-profdata`. The runtime and the profiles never go in the repository:
   the runtime is built from the target files into `$QNX_MAC_HOME/coverage`, and profiles hold
   counts, build IDs and function names (`qnx-coverage/`, `*.profraw` and `*.profdata` are ignored).
   Tests build their runtime in a home of their own from `QNX_MAC_COVERAGE_SOURCES` (no network),

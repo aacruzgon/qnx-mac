@@ -318,6 +318,25 @@ check "report: the SDP's headers and Rust's library are left out by default" "ye
   "$(perl -I"$root/libexec/qnx-mac" -MCoverage -e 'my $re = Coverage::system_regex("/x/qnx 800+");
     print join(" ", map { $_ =~ /$re/ ? "yes" : "no" } "/x/qnx 800+/target/qnx/usr/include/stdio.h", "/Users/me/app/main.c",
       "/x/qnx 8000/a.h", "/h/.rustup/toolchains/x/lib/rustlib/src/rust/library/std/src/lib.rs")')"
+# Profiles that llvm-profdata can't read are left out of the report, and it says which and why: one
+# in another LLVM's raw format (version 10), one cut short.
+one_profile="$(find "$rep/qnx-coverage" -maxdepth 1 -name '*.profraw' | sort | head -1)"
+perl -e 'local $/; open(my $i, "<:raw", $ARGV[0]) or die; my $d = <$i>; substr($d, 8, 4) = pack("V", 10);
+  open(my $o, ">:raw", $ARGV[1]) or die; print $o $d' "$one_profile" "$rep/qnx-coverage/old-llvm.profraw"
+head -c 200 "$one_profile" > "$rep/qnx-coverage/cut.profraw"
+report unreadable --format json
+check "report: profiles that can't be read are left out, the rest reported, and said" "true 9 7 yes yes" \
+  "$(q "$work/unreadable.out" '($r->{ok} ? "true" : "false") . " $r->{summary}{functions}{count} $r->{summary}{functions}{covered} " . ($r->{warning} =~ /1 profile is from another LLVM version and was left out: old-llvm\.profraw \(raw profile format version 10; Homebrew.s LLVM reads version \d+\)/ ? "yes" : $r->{warning}) . " " . ($r->{warning} =~ /1 profile is damaged and was left out: cut\.profraw \(/ ? "yes" : "no")')"
+report unreadable-text
+check "report: in text too, on standard error" "0 yes" \
+  "$(cat "$work/unreadable-text.status") $(grep -q '^qnx-mac: coverage: warning: .*old-llvm\.profraw' "$work/unreadable-text.err" && echo yes)"
+mkdir -p "$rep/only-bad/binaries"
+cp "$rep/qnx-coverage/binaries"/* "$rep/only-bad/binaries/"
+mv "$rep/qnx-coverage/old-llvm.profraw" "$rep/qnx-coverage/cut.profraw" "$rep/only-bad/"
+cp "$rep/qnx-coverage/.qnx-coverage" "$rep/only-bad/"
+report only-bad only-bad --format json
+check "report: nothing that can be read: 1, saying why" "1 yes yes" \
+  "$(cat "$work/only-bad.status") $(q "$work/only-bad.out" '$r->{error} =~ /none of the profiles in .* can be read/ ? "yes" : $r->{error}') $(q "$work/only-bad.out" '$r->{warning} =~ /from another LLVM version/ ? "yes" : "no"')"
 # What can't be reported: exit 1, saying why; usage errors: exit 2.
 report missing "$work/nowhere"
 check "report: no such directory: 1" "1 yes" "$(cat "$work/missing.status") $(grep -q 'no coverage directory at' "$work/missing.err" && echo yes)"
