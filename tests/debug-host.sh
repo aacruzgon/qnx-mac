@@ -1895,6 +1895,50 @@ wrapped /p/prog >"$tmp/out" 2>"$tmp/err"
 check "the wrapper: no interpreter: 126" 126 "$?"
 check "the real wrapper file is what bin/qnx-gdb runs" "$root/libexec/qnx-mac/qnx-gdb" "$(readlink -f "$wrapper")"
 
+# tests/debug-protocol.py, which debug-tests.sh runs on QNX, fails a session by qnx-mac's status: a
+# DAP session whose GDB crashed (139) passed. A fake qnx-mac answers its DAP requests (a program that
+# exits with the number of its arguments after the first) and exits with FAKE_STATUS.
+if command -v python3 >/dev/null; then
+  cat > "$tmp/fake-dap-qnx-mac" <<'FAKE'
+#!/usr/bin/env python3
+import json, os, sys
+seq = 0
+def send(obj):
+    global seq
+    seq += 1
+    obj["seq"] = seq
+    body = json.dumps(obj).encode()
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    sys.stdout.buffer.flush()
+while True:
+    header = b""
+    while not header.endswith(b"\r\n\r\n"):
+        c = sys.stdin.buffer.read(1)
+        if not c:
+            sys.exit(int(os.environ["FAKE_STATUS"]))
+        header += c
+    request = json.loads(sys.stdin.buffer.read(int(header.split(b":")[1].split(b"\r")[0])))
+    send({"type": "response", "request_seq": request["seq"], "command": request["command"], "success": True})
+    if request["command"] == "launch":
+        send({"type": "event", "event": "initialized"})
+    elif request["command"] == "configurationDone":
+        send({"type": "event", "event": "exited", "body": {"exitCode": 0}})
+    elif request["command"] == "disconnect":
+        sys.exit(int(os.environ["FAKE_STATUS"]))
+FAKE
+  chmod +x "$tmp/fake-dap-qnx-mac"
+  protocol_status() {  # Usage: protocol_status <qnx-mac's status>: debug-protocol.py's status, and the status it saw
+    FAKE_STATUS="$1" QNX_MAC_TEST_ARGS='["count"]' python3 -I "$root/tests/debug-protocol.py" dap "$tmp/fake-dap-qnx-mac" /p/prog /p/prog.c 1 >"$tmp/out" 2>&1
+    echo "$? $(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("qnx_mac_status"))' "$tmp/out")"
+  }
+  check "debug-protocol.py: a DAP session that ends with 0 passes" "0 0" "$(protocol_status 0)"
+  check "debug-protocol.py: one that ends with 1 or 130 after qnx-mac's SIGINT passes" "0 1|0 130" "$(protocol_status 1)|$(protocol_status 130)"
+  check "debug-protocol.py: one whose GDB crashed fails" "1 139|1 134" "$(protocol_status 139)|$(protocol_status 134)"
+  check "debug-protocol.py: and says why" '"qnx-mac debug exited with 134 after the editor disconnected"' "$(grep -o '"qnx-mac debug exited with [^"]*"' "$tmp/out")"
+else
+  echo "skipped: debug-protocol.py's exit status (no python3)"
+fi
+
 if [[ $failures -gt 0 ]]; then
   echo "debug-host: $failures FAILED"
   exit 1

@@ -696,6 +696,10 @@ Two things don't work in Zed, both limits of GDB 14.2's DAP interface with QNX's
   and sends only GDB's own messages to Zed's console. Debug from the terminal or VS Code to see it,
   or have the program write to a file and read it with `qnx-mac vm shell`.
 
+To end a session, qnx-mac interrupts GDB, which can't read Zed's request otherwise while the program
+runs. GDB then sometimes ends with status 1 or 130 rather than 0, with no message (on QNX, 5 of 19
+sessions); the session has ended as asked, and nothing is left on QNX.
+
 ## Crashes and core files
 
 When a program that `qnx-mac run` started is killed by a signal that makes QNX write a core file
