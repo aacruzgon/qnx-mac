@@ -62,6 +62,10 @@ q() {
 version="$("$llvm/bin/clang" --version | head -1 | sed -n 's/.*clang version \([0-9][0-9.]*\).*/\1/p')"
 tag="llvmorg-$version"
 runtime=""
+# A git that can't fetch, for the checks without the network: nothing here is fetched.
+mkdir -p "$work/fake-bin"
+printf '#!/bin/sh\necho "fatal: unable to access '"'"'https://github.com/llvm/llvm-project.git/'"'"': Could not resolve host: github.com" >&2\nexit 128\n' > "$work/fake-bin/git"
+chmod +x "$work/fake-bin/git"
 if [[ -z "$sources" ]]; then
   echo "skip: the runtime's checks: QNX_MAC_COVERAGE_SOURCES isn't set (a checkout of llvm-project at $tag with compiler-rt/lib/profile, compiler-rt/include/profile and compiler-rt/LICENSE.TXT)"
 else
@@ -107,6 +111,29 @@ else
     "$? $(q "$work/runtime-again.json" '$r->{built} ? "true" : "false"') $(q "$work/runtime-again.json" '$r->{path}') $(cat "$work/runtime-again.err")"
   check "coverage runtime: without --json, the path" "$runtime" "$("$qnx_mac" coverage runtime 2>/dev/null)"
 
+  # Builds at once (make -j, a first cmake --build): one builds, under the lock, and the others wait
+  # for it and find it built. Four first links, then three coverage runtime --json, in a home with no
+  # runtime yet; what a build killed outright left (.build.<pid>) goes.
+  race="$work/race"
+  mkdir -p "$race/home/coverage/runtime/.build.99999/out"
+  printf 'int main(void) { return 0; }\n' > "$race/m.c"
+  for i in 1 2 3 4; do
+    (cd "$race" && QNX_MAC_HOME="$race/home" "$root/bin/qnx-clang" -fprofile-instr-generate -fcoverage-mapping m.c -o "m$i" > "link$i.log" 2>&1
+      echo "$?" > "link$i.status") &
+  done
+  wait
+  check "coverage runtime: four first links at once all link" "0 0 0 0" \
+    "$(cat "$race"/link{1,2,3,4}.status | tr '\n' ' ' | sed 's/ $//')"
+  check "coverage runtime: built once by the four" "1" "$(cat "$race"/link*.log | grep -c "^qnx-mac: built ")"
+  check "coverage runtime: a killed build's leftovers are removed" "$version" "$(ls -A "$race/home/coverage/runtime")"
+  rm -rf "$race/home/coverage/runtime"
+  for i in 1 2 3; do
+    QNX_MAC_HOME="$race/home" "$qnx_mac" coverage runtime --json > "$race/runtime$i.json" 2>/dev/null &
+  done
+  wait
+  check "coverage runtime: three coverage runtime --json at once: all ok, one built" "true true true 1" \
+    "$(for i in 1 2 3; do q "$race/runtime$i.json" '$r->{ok} ? "true" : "false"'; printf ' '; done)$(cat "$race"/runtime*.json | grep -c '"built":true')"
+
   # A tag that already has the change (LLVM took it): built as it is.
   mkdir -p "$work/upstream/compiler-rt/lib" "$work/upstream/compiler-rt/include"
   cp -R "$sources/compiler-rt/lib/profile" "$work/upstream/compiler-rt/lib/"
@@ -127,11 +154,7 @@ else
     "$? $(q "$work/changed.json" '$r->{ok} ? "true" : "false"') $(q "$work/changed.json" '$r->{error} =~ /doesn.t apply to \Q'"$tag"'\E/ ? "yes" : $r->{error}')"
 fi
 
-# Without the sources and the network: git fails, and the message says what to do. A fake git, so
-# that nothing is fetched.
-mkdir -p "$work/fake-bin"
-printf '#!/bin/sh\necho "fatal: unable to access '"'"'https://github.com/llvm/llvm-project.git/'"'"': Could not resolve host: github.com" >&2\nexit 128\n' > "$work/fake-bin/git"
-chmod +x "$work/fake-bin/git"
+# Without the sources and the network: git fails, and the message says what to do, with the fake git.
 env -u QNX_MAC_COVERAGE_SOURCES QNX_MAC_HOME="$work/home-offline" PATH="$work/fake-bin:$PATH" "$qnx_mac" coverage runtime --json > "$work/offline.json" 2>"$work/offline.err"
 check "coverage runtime: no network: 126, with git's reason and QNX_MAC_COVERAGE_SOURCES" "126 yes" \
   "$? $(q "$work/offline.json" '$r->{error} =~ /couldn.t fetch \Q'"$tag"'\E of llvm-project.*Could not resolve host.*QNX_MAC_COVERAGE_SOURCES/ ? "yes" : $r->{error}')"

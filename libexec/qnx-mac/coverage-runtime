@@ -118,18 +118,24 @@ command -v git >/dev/null || fail "git is needed to fetch and patch the profile 
 mkdir -p "$base/runtime" "$base/src" || fail "can't write $base"
 
 # The rest runs under an exclusive lock on $base/.lock, so that two builds at once (make -j) make one
-# runtime: the second finds it built.
+# runtime: the second finds it built. Perl takes the lock and becomes this script again, keeping the
+# lock's descriptor open across the exec (Perl's own descriptors are closed at an exec unless their
+# close-on-exec flag is cleared): the lock lasts until this script, and every build, has ended, and
+# goes with a build that was killed.
 if [[ "${QNX_MAC_COVERAGE_LOCKED:-}" != "$base" ]]; then
   again=()
   [[ "$json" == false ]] || again+=(--json)
   [[ "$quiet" == false ]] || again+=(--quiet)
-  QNX_MAC_COVERAGE_LOCKED="$base" exec perl -MFcntl=:flock -e '
+  QNX_MAC_COVERAGE_LOCKED="$base" exec perl -MFcntl=:DEFAULT,:flock -e '
     my $lock = shift;
     open(my $fh, ">>", $lock) or die "qnx-mac: can'"'"'t write $lock: $!\n";
     flock($fh, LOCK_EX) or die "qnx-mac: can'"'"'t lock $lock: $!\n";
+    fcntl($fh, F_SETFD, 0) or die "qnx-mac: can'"'"'t keep $lock open: $!\n";
     exec { $ARGV[0] } @ARGV or die "qnx-mac: can'"'"'t run $ARGV[0]: $!\n";' "$base/.lock" "$self" ${again[@]+"${again[@]}"}
 fi
 current && result false
+# Under the lock, no other build is running: what one that was killed (kill -9) left goes.
+rm -rf "$base/runtime"/.build.* "$out.old"
 
 # The sources: compiler-rt/lib/profile and compiler-rt/include/profile, with compiler-rt/LICENSE.TXT.
 if [[ -n "${QNX_MAC_COVERAGE_SOURCES:-}" ]]; then
@@ -153,7 +159,7 @@ else
       fail "couldn't fetch $tag of llvm-project for the profile runtime: ${said##*$'\n'}. Check the network, or set QNX_MAC_COVERAGE_SOURCES to a checkout of llvm-project at $tag"
     fi
     : > "$sources.tmp/.qnx-mac-fetched"
-    mv "$sources.tmp" "$sources"
+    mv "$sources.tmp" "$sources" || fail "couldn't write $sources"
   fi
 fi
 
@@ -226,7 +232,7 @@ rm -rf "$work/out/obj"
 printf 'tag=%s\nversion=%s\npatched=%s\nkey=%s\nsources=%s\n' "$tag" "$version" "$patched" "$key" \
   "${QNX_MAC_COVERAGE_SOURCES:-$sources}" > "$work/out/VERSION"
 rm -rf "$out.old"
-[[ ! -e "$out" ]] || mv "$out" "$out.old"
+[[ ! -e "$out" ]] || mv "$out" "$out.old" || fail "couldn't move the earlier runtime out of $out"
 mv "$work/out" "$out" || fail "couldn't write $out"
 rm -rf "$out.old"
 say "built $archive ($(wc -c < "$archive" | tr -d ' ') bytes) from $tag$([[ "$patched" == no ]] && echo ", which needs no patch for QNX") in $(($(date +%s) - started))s"
