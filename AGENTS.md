@@ -50,7 +50,7 @@ runs QNX.
 | `libexec/qnx-mac/Coverage.pm` | `run --coverage` for both back ends and `qnx-mac coverage`: what a binary holds of coverage (counters, mapping, runtime, a continuous build), the run's plan (`LLVM_PROFILE_FILE`, a user's that wins), the QNX shell text that sends the profiles back and the reader of it, the coverage directory (profiles, `binaries/<build ID>/`, the builds each program's path had in `.qnx-coverage-builds`, what each profile is in `.qnx-coverage-profiles`, `coverage.profdata` of each program's latest build, the `.qnx-coverage` marker), the summary and report from Homebrew's `llvm-cov` |
 | `libexec/qnx-mac/coverage.pl` | `qnx-mac coverage report` (text, functions, lcov, html, json, `--uncovered`) and `clean` |
 | `libexec/qnx-mac/coverage-rustc` | The rustc wrapper `cargo --coverage` gives cargo as `build.rustc-workspace-wrapper`: `-C instrument-coverage` for the workspace's crates built for QNX |
-| `tests/coverage/` | Code coverage's test programs: `covspike.c` and `covlib.c` (lines with `count:` comments: the count each must have), `check-counts.pl`, which compares llvm-cov's lcov with them, and `rust/`, a crate `tests/cargo.sh` tests with `--coverage` |
+| `tests/coverage/` | Code coverage's test programs: `covspike.c` and `covlib.c` (lines with `count:` comments: the count each must have), `check-counts.pl`, which compares llvm-cov's lcov with them, `with-build-id.pl`, which gives a macOS profile the build ID of the QNX binary it stands for, and `rust/`, a crate `tests/cargo.sh` tests with `--coverage` |
 | `libexec/qnx-mac/memcheck.pl` | Prints `Memcheck.pm`'s result for an events file, for `tests/memcheck.sh` |
 | `tests/log-host.sh`, `tests/log/`, `tests/log-probe.c`, `tests/log-compare.pl`, `tests/log-shim.c` | `qnx-mac log` with fake ssh and `qnx-mac-slog` on what the reader printed in the VM of QNX's services and `log-probe.c`, which writes slog2 entries at every severity, on several lines, with control characters, through `syslog()` and from a child, with `--daemon` children that leave its process group, `--flood` more than a one-shot run brings back, `--children` short-lived processes, `--names` buffer sets whose names hold newlines, tabs and dots, and `--forge` messages that try to pass for other processes' entries; `vm-tests.sh` and `target-tests.sh` run it on QNX, `log-compare.pl` checks the entries against `slog2info -n` there, and `log-shim.c`, preloaded into the reader there, stands in for libslog2parse with packets and failures that slogger2 can't be made to give |
 | `tests/mcp-golden.sh`, `tests/mcp-cli.sh` | Write `mcp/tests/golden/` from the real `bin/qnx-mac` with fakes; test `qnx-mac mcp` with a fake cargo |
@@ -109,6 +109,7 @@ perl -c libexec/qnx-mac/cargo-summary.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/memcheck.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/coverage.pl
 perl -c tests/coverage/check-counts.pl
+perl -c tests/coverage/with-build-id.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/trace-json.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/core-store.pl
 perl -c libexec/qnx-mac/new-project.pl
@@ -128,7 +129,8 @@ perl -c tests/vscode-dap.pl
 /bin/bash tests/log-host.sh      # qnx-mac log with fake ssh and qnx-mac-slog on recorded output; ten seconds
 /bin/bash tests/memcheck.sh      # run --memcheck's reading of librcheck's events, recorded; needs LLVM and the target files
 /bin/bash tests/coverage.sh      # the coverage runtime (with QNX_MAC_COVERAGE_SOURCES, an llvm-project checkout; skipped
-                                 # without it), the driver's link of it, coverage report and clean; needs LLVM and the target files
+                                 # without it), the driver's link of it (of a stand-in without it), the receiver, coverage
+                                 # report and clean; needs LLVM and the target files
 /bin/bash tests/run-host.sh      # qnx-mac run and vm with fake docker, QEMU, ssh and scp
 /bin/bash tests/editor.sh        # qnx-mac editor: clangd --check finds no errors; needs the target files
 /bin/bash tests/debug-host.sh    # qnx-mac debug with fake docker, QEMU and ssh; needs LLVM and the target files

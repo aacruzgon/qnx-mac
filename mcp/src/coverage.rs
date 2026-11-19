@@ -35,7 +35,7 @@ pub struct CoverageSummary {
 /// What `qnx-mac run --coverage` brought back.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RunCoverage {
-    /// The coverage directory on the Mac, where the runs accumulate.
+    /// The coverage directory on the Mac, where the runs of each program's latest build accumulate.
     pub dir: String,
     /// This run's profiles, written into `dir`: one per module (the program, each shared library).
     #[serde(default)]
@@ -62,7 +62,7 @@ pub struct RunCoverage {
 }
 
 /// `qnx-mac cargo --coverage`'s profiles, added up over the programs it ran on QNX, and the summary
-/// of every profile in the directory, which the runs accumulate in.
+/// of the directory's profiles of each program's latest build.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CargoCoverage {
     /// The coverage directory on the Mac.

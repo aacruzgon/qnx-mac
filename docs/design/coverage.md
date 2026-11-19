@@ -609,9 +609,10 @@ QEMU, in both kinds of run. Each difference from the design above, and why:
   worked in both [tested].
 - **One transport for both kinds of run**: each file gzipped and in base64 between `<token>
   coverage-file` and `coverage-file-end`, over SSH too rather than `tar`, so that one reader checks
-  every file (the raw profile's magic number, its announced sizes, a name of letters, digits and
-  `._%+-`, no links, a cap: 16 MB over the console, `QNX_MAC_COVERAGE_CONSOLE_MAX` in megabytes,
-  256 MB over SSH).
+  every file (the raw profile's magic number, the transport's announced sizes, a name of letters,
+  digits and `._%+-`, no links, a cap: 16 MB over the console, `QNX_MAC_COVERAGE_CONSOLE_MAX` in
+  megabytes, 256 MB over SSH). The raw header's own sizes aren't checked here: the audit's fixes
+  below add its version, and leave the rest to `llvm-profdata`, whose rejections are now said.
 - **One merged file per directory**, `coverage.profdata`, not `<program>.profdata`: `ctest` runs
   several programs into one directory, and `coverage report` reports on all of them; the run's
   summary is the directory's. The directory gets a `.qnx-coverage` marker (with the LLVM version),
@@ -646,11 +647,60 @@ QEMU, in both kinds of run. Each difference from the design above, and why:
   directory); `qnx_coverage_report` returns each file's `functions_not_run` too, and takes
   `include_system`; it isn't read-only, since it writes the merged profile.
 - **doctor** has a `coverage-runtime` check, always `ok` (it is optional): built, or built on first
-  use.
+  use; since the audit, also "out of date" when `coverage-runtime --check` finds the built one stale.
 - **Found on the way**, fixed in `qnx-clang` first, each with a test: a bare `-rpath <dir>`, `-dumpdir
   <prefix>` in a link, and a one-step build's auxiliary files (`.dwo`, `-ftime-trace`, gcov's notes),
   which went to the driver's temporary directory and were removed (now `-dumpdir <output>-`, as
   Clang does).
+
+**After the audit** (2026-11-19, at `c4b11c8`), each departure from the design above and from the
+first build, and why [tested: `tests/coverage.sh`, with and without the sources, and `--target` in
+both kinds of run; `tests/run-host.sh`, `tests/cargo.sh`, `tests/driver-args.sh`, the MCP client tests]:
+
+- **The runtime's lock** is the `flock` Perl takes, kept across its `exec` of the script (its
+  close-on-exec flag cleared): before, it went at the `exec`, and of four first links at once three
+  failed. Under the lock, what a build killed outright left (`runtime/.build.<pid>`) goes.
+- **The runtime's key** leaves out where the sources came from: `VERSION` keeps a checksum of the
+  sources it was built from, compared only when `QNX_MAC_COVERAGE_SOURCES` is set, so a runtime built
+  from it stays current once it is unset, offline too. A checkout that isn't at the tag is refused
+  when its `InstrProfData.inc` writes another raw format than Homebrew's LLVM reads, and used with a
+  warning otherwise.
+- **Binaries are kept by build ID** (`binaries/<build ID>/<name>`), which each raw profile names
+  (`llvm-profdata show --binary-ids`, the same as `llvm-readelf -n`), not by name: two `unit_tests`
+  from two directories in one folder replaced each other. **A rebuilt program**: a program is the path
+  it ran from (`.qnx-coverage-builds` records each path's builds), `coverage.profdata` holds only
+  the profiles of each program's latest build, and an earlier build's are kept, left out and said
+  ("N profiles from an earlier build of X were left out; qnx-mac coverage clean removes them"); its
+  copy goes. The design's "the runs in that directory accumulate" now holds per build: a rebuild
+  with a condition changed (`i % 3` to `i % 5`) kept its function's hash, and the old counts were
+  added to the new ones under a warning that said they weren't. A profile whose binary isn't in
+  `binaries/` fails `coverage report` (exit 1, naming it and its build ID), as the design said; a run
+  warns. Functions of one name and structure in two programs (two tests' `main`) still share one
+  count: an indexed profile keys a function by its name and hash.
+- **Profiles that can't be read** are said, not dropped: the receiver checks the raw header's
+  version against Homebrew's `INSTR_PROF_RAW_VERSION`, and before each merge each profile is read
+  with `llvm-profdata show` (kept in `.qnx-coverage-profiles`), so one from another LLVM or a damaged
+  one is named in `warning` with why, and makes its run not `complete`; `llvm-profdata merge`'s own
+  warnings are kept too.
+- **The markers carry a nonce** that the run's script makes after the program's group is killed
+  (`<token> coverage-begin <nonce>`, then `<token>.<nonce> ...`): a child that called `setsid()`
+  can read the token in the script, and its fake markers made the real profiles be ignored. A second
+  `coverage-begin` leaves the run's profiles out, with a warning.
+- **Nothing is written on QNX while sending**: each file is gzipped twice (its size, then its data)
+  instead of into `.qnx-mac-z` in the folder, where the program could leave a link.
+- **The copy over SSH** lasts as long as its data keeps coming (60 s with nothing new,
+  `QNX_MAC_COVERAGE_SSH_IDLE`, or an hour), not 120 s: QNX's `base64` sends about 0.4 MB of gzipped
+  data a second, so 256 MB take about 11 minutes [tested: 20 MB in 108 s, 40 MB in 208 s, which
+  failed before]. Files of at most 1 MB go first, and a copy that stops keeps the files that came
+  whole.
+- **Profile folders a daemon wrote again** are removed by the next run in the persistent VM, unless
+  their run is still going (its token in `run.*/token` on the Mac), and by `vm start`.
+- **Before the run**, a person's `LLVM_PROFILE_FILE` name that couldn't come back (another character,
+  a leading dot, more than 255 bytes filled in, `%t`) and a coverage folder that can't be written are
+  refused with 126, and the VM doesn't boot.
+- **`cargo --json`'s `coverage.warning`** holds each run's warning, after its test binary's name.
+- **The MCP server** removes `QNX_MAC_COVERAGE` from the environment of each `qnx-mac` it runs:
+  exported, it turned coverage on for every `qnx_run`.
 
 What the build settled from [Not verified](#not-verified): a one-shot run brings the profiles back
 through its own script after the program; `cargo test` through the wrapper, run on QNX, gave every

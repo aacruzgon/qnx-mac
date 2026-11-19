@@ -152,7 +152,7 @@ if (@checked) {
 }
 
 # qnx-mac cargo --coverage: what the runs brought back (each run's own coverage), and the summary of
-# every profile in the directory, which the runs accumulate in: null without --coverage.
+# the directory's profiles of each program's latest build: null without --coverage.
 my $coverage_dir = $ENV{QNX_MAC_CARGO_COVERAGE} // '';
 if ($coverage_dir ne '' && ($command eq 'run' || $command eq 'test' || $command eq 'bench')) {
   require Coverage;
