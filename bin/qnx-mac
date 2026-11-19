@@ -658,8 +658,14 @@ doctor() {
   # Optional: the profile runtime of code coverage, built for Homebrew's Clang on first use.
   local llvm_version
   llvm_version="$("$QNX_MAC_LLVM/bin/clang" --version 2>/dev/null | head -1 | sed -n 's/.*clang version \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')" || llvm_version=""
-  if [[ -n "$llvm_version" && -f "$QNX_MAC_HOME/coverage/runtime/$llvm_version/libclang_rt.profile.a" ]]; then
-    check coverage-runtime ok "built for LLVM $llvm_version"
+  if [[ -n "${QNX_MAC_COVERAGE_RUNTIME:-}" ]]; then
+    check coverage-runtime ok "QNX_MAC_COVERAGE_RUNTIME: $QNX_MAC_COVERAGE_RUNTIME"
+  elif [[ -n "$llvm_version" && -f "$QNX_MAC_HOME/coverage/runtime/$llvm_version/libclang_rt.profile.a" ]]; then
+    if "$root/libexec/qnx-mac/coverage-runtime" --check >/dev/null 2>&1; then
+      check coverage-runtime ok "built for LLVM $llvm_version"
+    else
+      check coverage-runtime ok "built for LLVM $llvm_version, but out of date (optional: built again at the next link with -fprofile-instr-generate, or by qnx-mac coverage runtime)"
+    fi
   else
     check coverage-runtime ok "not built (optional: built at the first link with -fprofile-instr-generate, or by qnx-mac coverage runtime)"
   fi

@@ -110,6 +110,7 @@ else
   check "coverage runtime: built once" "0 false $runtime " \
     "$? $(q "$work/runtime-again.json" '$r->{built} ? "true" : "false"') $(q "$work/runtime-again.json" '$r->{path}') $(cat "$work/runtime-again.err")"
   check "coverage runtime: without --json, the path" "$runtime" "$("$qnx_mac" coverage runtime 2>/dev/null)"
+  check "coverage runtime: --check: current" 0 "$("$root/libexec/qnx-mac/coverage-runtime" --check >/dev/null 2>&1; echo $?)"
 
   # Builds at once (make -j, a first cmake --build): one builds, under the lock, and the others wait
   # for it and find it built. Four first links, then three coverage runtime --json, in a home with no
@@ -133,6 +134,31 @@ else
   wait
   check "coverage runtime: three coverage runtime --json at once: all ok, one built" "true true true 1" \
     "$(for i in 1 2 3; do q "$race/runtime$i.json" '$r->{ok} ? "true" : "false"'; printf ' '; done)$(cat "$race"/runtime*.json | grep -c '"built":true')"
+
+  # Where the sources came from doesn't count: built from QNX_MAC_COVERAGE_SOURCES, the runtime stays
+  # current without it, offline too (a fake git that can't fetch).
+  env -u QNX_MAC_COVERAGE_SOURCES QNX_MAC_HOME="$race/home" PATH="$work/fake-bin:$PATH" "$qnx_mac" coverage runtime --json > "$race/unset.json" 2>/dev/null
+  check "coverage runtime: QNX_MAC_COVERAGE_SOURCES unset, offline: still current" "0 true false" \
+    "$? $(q "$race/unset.json" '($r->{ok} ? "true" : "false") . " " . ($r->{built} ? "true" : "false")')"
+  (cd "$race" && env -u QNX_MAC_COVERAGE_SOURCES QNX_MAC_HOME="$race/home" PATH="$work/fake-bin:$PATH" \
+    "$root/bin/qnx-clang" -fprofile-instr-generate -fcoverage-mapping m.c -o unset > unset.log 2>&1)
+  check "coverage runtime: QNX_MAC_COVERAGE_SOURCES unset, offline: a link still links" "0 " "$? $(cat "$race/unset.log")"
+  # Other sources at the same place: built again. A copy that isn't a git checkout of the tag is used
+  # with a warning when its raw profile format is Homebrew's LLVM's, and refused when it isn't.
+  mkdir -p "$race/other/compiler-rt/lib" "$race/other/compiler-rt/include"
+  cp -R "$sources/compiler-rt/lib/profile" "$race/other/compiler-rt/lib/"
+  cp -R "$sources/compiler-rt/include/profile" "$race/other/compiler-rt/include/"
+  cp "$sources/compiler-rt/LICENSE.TXT" "$race/other/compiler-rt/"
+  echo '/* changed */' >> "$race/other/compiler-rt/lib/profile/InstrProfiling.c"
+  QNX_MAC_HOME="$race/home" QNX_MAC_COVERAGE_SOURCES="$race/other" "$root/libexec/qnx-mac/coverage-runtime" --check
+  check "coverage runtime: --check: other sources than it was built from: not current" 1 "$?"
+  QNX_MAC_HOME="$race/home" QNX_MAC_COVERAGE_SOURCES="$race/other" "$qnx_mac" coverage runtime --json > "$race/other.json" 2> "$race/other.err"
+  check "coverage runtime: sources that aren't a checkout of the tag, in its format: built, with a warning" "0 true yes" \
+    "$? $(q "$race/other.json" '$r->{built} ? "true" : "false"') $(grep -q "isn't a git checkout of $tag; its raw profile format (version [0-9]*) is the one Homebrew's LLVM reads" "$race/other.err" && echo yes)"
+  sed -i '' 's/^#define INSTR_PROF_RAW_VERSION [0-9]*$/#define INSTR_PROF_RAW_VERSION 999/' "$race/other/compiler-rt/include/profile/InstrProfData.inc"
+  QNX_MAC_HOME="$race/home" QNX_MAC_COVERAGE_SOURCES="$race/other" "$qnx_mac" coverage runtime --json > "$race/format.json" 2>/dev/null
+  check "coverage runtime: sources in another raw profile format: refused with 126" "126 yes" \
+    "$? $(q "$race/format.json" '$r->{error} =~ /raw profiles of format version 999, and Homebrew.s LLVM \S+ reads version \d+/ ? "yes" : $r->{error}')"
 
   # A tag that already has the change (LLVM took it): built as it is.
   mkdir -p "$work/upstream/compiler-rt/lib" "$work/upstream/compiler-rt/include"

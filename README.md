@@ -1151,8 +1151,10 @@ the format Homebrew's `llvm-profdata` reads, with three small changes for QNX
 a tag that already has them is built as it is). It does so at the first link that needs it, or with
 `qnx-mac coverage runtime`, into `~/.qnx-mac/coverage/runtime/<version>` with compiler-rt's license,
 and again after `brew upgrade llvm`. The first build fetches a sparse, shallow clone of about 30 MB
-from GitHub, once per LLVM version; `QNX_MAC_COVERAGE_SOURCES` names a checkout to use instead, and
-`QNX_MAC_COVERAGE_RUNTIME` an archive built some other way. The runtime is compiled against the SDP's
+from GitHub, once per LLVM version; `QNX_MAC_COVERAGE_SOURCES` names a checkout to use instead (of
+that tag, or of another commit whose raw profile format is the one Homebrew's LLVM reads, with a
+warning), and a runtime built from it stays current once the variable is unset, offline too;
+`QNX_MAC_COVERAGE_RUNTIME` names an archive built some other way. The runtime is compiled against the SDP's
 headers, so it stays on your Mac, like the target files; profiles hold counts, build IDs and function
 names, and stay in your coverage directory.
 
