@@ -940,8 +940,9 @@ boots QNX.
 
 Reports on a coverage directory that `qnx_run` or `qnx_cargo_test` filled with `coverage`. Calls
 `qnx-mac coverage report --format json [--ignore=<re>]... [--all-files] <dir>`, which merges the
-directory's profiles and reads them, with the copies of the binaries they need, with Homebrew's
-llvm-cov on the Mac, within 120 seconds (`limits::COVERAGE_REPORT_TIMEOUT`). Needs no VM.
+directory's profiles of each program's latest build and reads them, with the copies of the binaries
+they need, with Homebrew's llvm-cov on the Mac, within 120 seconds
+(`limits::COVERAGE_REPORT_TIMEOUT`). Needs no VM.
 
 - **Input**: `dir` (a path inside a root, an existing directory), `ignore` (at most 8 POSIX
   extended regular expressions of 1 to 256 bytes without control characters, for source paths to

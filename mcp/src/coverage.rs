@@ -40,7 +40,7 @@ pub struct RunCoverage {
     /// This run's profiles, written into `dir`: one per module (the program, each shared library).
     #[serde(default)]
     pub profiles: Vec<String>,
-    /// Every profile in `dir`, merged; null when there is none.
+    /// The profiles in `dir` of each program's latest build, merged; null when there is none.
     #[serde(default)]
     pub profdata: Option<String>,
     /// Whether the program ran in continuous mode (`--coverage-continuous`).
@@ -51,10 +51,12 @@ pub struct RunCoverage {
     /// Why this run has no profile (a program not built with coverage, a crash in plain mode).
     #[serde(default)]
     pub error: Option<String>,
-    /// What else to know: a profile left out, a binary rebuilt since the directory's earlier runs.
+    /// What else to know: a profile left out (one that can't be read; one of an earlier build of a
+    /// program, whose counts are never added to the latest build's), a binary missing from `dir`.
     #[serde(default)]
     pub warning: Option<String>,
-    /// The summary of every profile in `dir`; null when there is none.
+    /// The summary of the profiles of each program's latest build in `dir`; null when there is
+    /// none.
     #[serde(default)]
     pub summary: Option<CoverageSummary>,
 }
@@ -75,10 +77,11 @@ pub struct CargoCoverage {
     pub programs_without_profile: Vec<String>,
     /// Whether every run's counts are whole.
     pub complete: bool,
-    /// Every profile in `dir`, merged; null when there is none.
+    /// The profiles in `dir` of each program's latest build, merged; null when there is none.
     #[serde(default)]
     pub profdata: Option<String>,
-    /// The summary of every profile in `dir`; null when there is none.
+    /// The summary of the profiles of each program's latest build in `dir`; null when there is
+    /// none.
     #[serde(default)]
     pub summary: Option<CoverageSummary>,
     /// Why there is no summary.

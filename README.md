@@ -1105,9 +1105,14 @@ $ qnx-mac coverage report --format html    # qnx-coverage/html/index.html
   the program has ended, however it ended, brings the profiles back (over SSH, or the console in a
   one-shot run, at most 16 MB gzipped, `QNX_MAC_COVERAGE_CONSOLE_MAX`) and removes them from QNX. They
   go into `<dir>` (default `./qnx-coverage`, or `QNX_MAC_COVERAGE`), never overwriting one, with a
-  copy of each binary in `binaries/`; every profile there is merged into `coverage.profdata`, so the
-  runs in a directory accumulate, as `ctest` and `cargo test` need. `qnx-mac coverage clean` removes
-  them to start over. A profile that Homebrew's `llvm-profdata` can't read (written by another
+  copy of each binary under its build ID (`binaries/<build ID>/<name>`), so that two programs of one
+  name from two directories (`ctest`'s) are both kept. The profiles of each program's latest build
+  are merged into `coverage.profdata`, so the runs of a build accumulate, as `ctest` and `cargo test`
+  need. A program is the path it ran from: rebuilt, its earlier build's profiles are kept but left
+  out of the counts, never added to the new build's, and the run and the report say how many.
+  `qnx-mac coverage clean` removes the profiles to start over. Functions of one name and the same
+  structure in two programs (two tests' `main`, say) share one count in the report: LLVM's profiles
+  know a function by its name and structure. A profile that Homebrew's `llvm-profdata` can't read (written by another
   LLVM's runtime, or damaged) is left out, and the run and the report say which and why; a run whose
   own profile is one of them isn't `complete`. The exit status stays the program's; a program not built with coverage is
   said, and runs as usual. Your own `--env LLVM_PROFILE_FILE` wins: a file name alone (`%p.profraw`)
@@ -1128,8 +1133,8 @@ $ qnx-mac coverage report --format html    # qnx-coverage/html/index.html
   (into `<dir>/html`) or `json` (the summary, and per file its summary, its uncovered line ranges and
   its functions' counts); `--uncovered` lists the lines never run; `--output <path>`, `--object
   <file>` (another binary), `--ignore <regex>`. The SDP's headers and Rust's standard library are
-  left out unless `--all-files`. A binary rebuilt since earlier profiles in the directory is said:
-  their counts fit only where its code didn't change.
+  left out unless `--all-files`. A profile whose binary isn't in `binaries/` (removed by hand) makes
+  the report fail with 1, naming the binary and its build ID; `--object` gives it.
 
 **Rust.** `qnx-mac cargo --coverage test` builds the workspace's own crates with `-C
 instrument-coverage` (the standard library can't be, and dependencies aren't yours), Rust's profile
@@ -1170,7 +1175,7 @@ names, and stay in your coverage directory.
 | `continuous` | Whether the program ran in continuous mode |
 | `complete` | Whether this run's counts are whole: false after a crash or a timeout without continuous mode, when a profile couldn't come back, or when there is none |
 | `error` | Why there is no profile: a program not built with coverage, a crash in plain mode, `_exit()` |
-| `warning` | What else to know: a profile left out (one that can't be read, and why), a binary rebuilt, plain mode instead of continuous |
+| `warning` | What else to know: a profile left out (one that can't be read, and why; one of an earlier build of a program), a binary missing from `binaries/`, plain mode instead of continuous |
 | `summary` | `lines`, `functions`, `regions` and `branches` over every profile in the directory, each `{count, covered, percent}`; null when there is none |
 
 ## Tracing

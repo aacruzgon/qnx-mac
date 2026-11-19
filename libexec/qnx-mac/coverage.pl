@@ -75,6 +75,13 @@ if ($command eq 'clean') {
     my @gone = Coverage::profiles_in($dir);
     for my $path (@gone) { unlink $path or fail("can't remove $path: $!") }
     unlink "$dir/coverage.profdata", "$dir/$Coverage::profiles_cache";
+    # The copies of builds that are no program's latest: no profile needs them now.
+    my ($current) = Coverage::builds_of($dir);
+    for my $b (@{ Coverage::read_builds($dir) }) {
+        next if $current->{ $b->{id} };
+        unlink "$dir/binaries/$b->{id}/$b->{name}";
+        rmdir "$dir/binaries/$b->{id}";
+    }
     File::Path::remove_tree("$dir/html") if -d "$dir/html" && -f "$dir/html/index.html";
     if ($json_out) {
         print JSON::PP->new->canonical->encode({ ok => JSON::PP::true(), dir => $dir, removed => scalar @gone }), "\n";
@@ -122,7 +129,7 @@ for my $object (@objects) {
 my @binaries = (Coverage::binaries_in($dir), map { File::Spec->rel2abs($_) } @objects);
 fail("there are no profiles in $dir: run a program built with -fprofile-instr-generate -fcoverage-mapping with qnx-mac run --coverage")
     unless Coverage::profiles_in($dir);
-fail("$dir has no binaries with a coverage mapping (qnx-mac run --coverage copies them into $dir/binaries); name them with --object")
+fail(Coverage::missing_why($dir, $llvm) // "$dir has no binaries with a coverage mapping (qnx-mac run --coverage copies them into $dir/binaries); name them with --object")
     unless @binaries;
 my $ignore = join('|', ($all_files ? () : Coverage::system_regex($ENV{QNX_MAC_SYSROOT} // '')), map { "($_)" } @ignore);
 
@@ -146,9 +153,11 @@ if ($format eq 'json' || $uncovered) {
     exit 0;
 }
 
-my ($profdata, $why, $notes) = Coverage::merge($dir, $llvm);
-fail($why, $notes->{warnings}) unless defined $profdata;
-warn_of(@{ $notes->{warnings} });
+my ($profdata, $why, $notes) = Coverage::merge($dir, $llvm, map { File::Spec->rel2abs($_) } @objects);
+my @warnings = @{ $notes->{warnings} };
+fail($why, \@warnings) unless defined $profdata;
+fail(Coverage::missing_text($dir, $notes->{missing}), \@warnings) if @{ $notes->{missing} };
+warn_of(@warnings);
 my @common = (Coverage::object_args(@binaries), "-instr-profile=$profdata", ($ignore ne '' ? "-ignore-filename-regex=$ignore" : ()));
 if ($format eq 'html') {
     my $to = $output // "$dir/html";

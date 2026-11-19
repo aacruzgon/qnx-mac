@@ -413,8 +413,7 @@ elif [[ "$run_on_qnx" == true ]]; then
   counts() {
     local name="$1" dir="$2"
     shift 2
-    "$llvm/bin/llvm-cov" export -format=lcov "$dir/binaries/covspike" -object "$dir/binaries/libcovlib.so" \
-      -instr-profile="$dir/coverage.profdata" > "$work/$name.lcov" 2>/dev/null
+    "$qnx_mac" coverage report "$dir" --format lcov > "$work/$name.lcov" 2>/dev/null
     perl "$programs/check-counts.pl" "$work/$name.lcov" "$@" "$programs/covspike.c" "$programs/covlib.c" > "$work/$name.counts"
     local verdict=$?
     awk '{ printf "%s=%s ", $2, $8 }' "$work/$name.counts" | sed 's/ $//'
@@ -494,6 +493,44 @@ elif [[ "$run_on_qnx" == true ]]; then
     > "$work/env.json" 2>"$work/env.err")
   check "QNX: QNX_MAC_COVERAGE turns coverage on, into its directory" "$work/from-env 2" \
     "$(q "$work/env.json" '"$r->{coverage}{dir} " . scalar(@{ $r->{coverage}{profiles} })')"
+  # Builds, told apart by their build IDs. Two programs named unit_tests, from two directories, into
+  # one directory (ctest's case): both are kept, and each one's counts are reported.
+  mkdir -p "$qnx/ctA" "$qnx/ctB" "$qnx/rebuilt"
+  printf 'static volatile int s;\nvoid fa(int i) { s += i; }\nint main(void) { for (int i = 0; i < 11; i++) fa(i); return 0; }\n' > "$qnx/ctA/test_a.c"
+  printf 'static volatile int s;\nvoid fb(int i) { s += i; }\nint main(void) { for (int i = 0; i < 13; i++) fb(i); return 0; }\n' > "$qnx/ctB/test_b.c"
+  if ! (cd "$qnx/ctA" && "$root/bin/qnx-clang" "${cov[@]}" test_a.c -o unit_tests && cd "$qnx/ctB" && "$root/bin/qnx-clang" "${cov[@]}" test_b.c -o unit_tests); then
+    echo "FAIL: building the unit_tests programs"
+    exit 1
+  fi
+  for t in ctA ctB; do
+    (cd "$qnx/$t" && QNX_MAC_HOME="$caller_home" "$qnx_mac" run --json --no-core --coverage="$work/ct-cov" ./unit_tests > "$work/$t.json" 2>/dev/null)
+  done
+  "$qnx_mac" coverage report "$work/ct-cov" --format lcov > "$work/ct.lcov" 2>/dev/null
+  check "QNX: two programs named unit_tests into one directory: both kept, both counted, no warning" "2 FNDA:11,fa FNDA:13,fb null" \
+    "$(find "$work/ct-cov/binaries" -type f -name unit_tests | wc -l | tr -d ' ') $(grep -E '^FNDA:[0-9]+,f[ab]$' "$work/ct.lcov" | sort | tr '\n' ' ' | sed 's/ $//') $(q "$work/ctB.json" '$r->{coverage}{warning}')"
+  # One binary missing from binaries/: the report fails, naming it.
+  rm -f "$(find "$work/ct-cov/binaries" -type f -name unit_tests | head -1)"
+  "$qnx_mac" coverage report "$work/ct-cov" --format json > "$work/ct-missing.json" 2>/dev/null
+  check "QNX: a binary missing from binaries/: the report fails, naming it" "1 yes" \
+    "$? $(q "$work/ct-missing.json" '$r->{error} =~ /binaries is missing the binary that some of its profiles need.*unit_tests \(build ID [0-9a-f]+\) for 1 profile/ ? "yes" : $r->{error}')"
+  # A program rebuilt with one condition changed (i % 3 to i % 5), which keeps classify()'s hash: the
+  # earlier build's counts are left out, never added to the new ones, and said. The library didn't
+  # change: its counts add up over the three runs.
+  cp "$qnx/atomic/libcovlib.so" "$qnx/rebuilt/"
+  (cd "$qnx/rebuilt" && "$root/bin/qnx-clang" "${cov[@]}" -O0 -DCOVSPIKE_PROFILE -fprofile-update=atomic -I "$programs" "$programs/covspike.c" -L. -lcovlib -o covspike) ||
+    { echo "FAIL: building covspike for the rebuild"; exit 1; }
+  qrun rebuilt-1 rebuilt --coverage=rebuilt-cov covspike all
+  qrun rebuilt-2 rebuilt --coverage=rebuilt-cov covspike all
+  sed 's/i % 3 == 0/i % 5 == 0/' "$programs/covspike.c" > "$qnx/rebuilt/covspike.c"
+  (cd "$qnx/rebuilt" && "$root/bin/qnx-clang" "${cov[@]}" -O0 -DCOVSPIKE_PROFILE -fprofile-update=atomic -I "$programs" covspike.c -L. -lcovlib -o covspike) ||
+    { echo "FAIL: rebuilding covspike"; exit 1; }
+  qrun rebuilt-3 rebuilt --coverage=rebuilt-cov covspike all
+  check "QNX: a rebuilt program: the earlier build's 2 profiles left out, and said" "0 yes" \
+    "$(cat "$work/rebuilt-3.status") $(q "$work/rebuilt-3.json" '$r->{coverage}{warning} =~ /\A2 profiles from an earlier build of covspike were left out; qnx-mac coverage clean removes them\z/ ? "yes" : $r->{coverage}{warning}')"
+  "$qnx_mac" coverage report "$qnx/rebuilt/rebuilt-cov" --format lcov > "$work/rebuilt.lcov" 2>/dev/null
+  check "QNX: a rebuilt program: the new build's counts alone, the library's of all three runs" "odd-three=200 lib-five=1200 ok" \
+    "$(perl "$programs/check-counts.pl" "$work/rebuilt.lcov" --only odd-three,lib-five --expect odd-three=200 --expect lib-five=1200 "$qnx/rebuilt/covspike.c" "$programs/covlib.c" > "$work/rebuilt.counts"; v=$?
+      awk '{ printf "%s=%s ", $2, $8 }' "$work/rebuilt.counts" | sed 's/ $//'; [[ $v == 0 ]] && printf ' ok' || printf ' DIFFERS')"
   # Without --json: the summary after the exit status.
   (cd "$qnx/atomic" && QNX_MAC_HOME="$caller_home" "$qnx_mac" run --no-core --coverage=text-cov --file libcovlib.so covspike never \
     > "$work/text.out" 2>"$work/text.err")

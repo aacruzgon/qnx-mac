@@ -11,8 +11,11 @@
 # sends every file back (collect_script), gzipped and in base64, between markers that Receiver reads,
 # and removes the directory. On the Mac, finish() writes them into the coverage directory
 # (./qnx-coverage by default), copies the binaries that hold the coverage mapping into its binaries/
-# directory, merges every profile there into coverage.profdata (the runs in a directory accumulate)
-# and summarises them with Homebrew's llvm-cov. Profiles hold counts, build IDs and function names:
+# directory, one directory per build ID (binaries/<build ID>/<name>), records which build each
+# program's path had (.qnx-coverage-builds), merges the profiles of each program's latest build into
+# coverage.profdata (the runs of a build accumulate; an earlier build's profiles are kept, left out
+# and said, so that old and new counts never add up) and summarises them with Homebrew's llvm-cov.
+# Each raw profile names its module's build ID. Profiles hold counts, build IDs and function names:
 # they are the user's data, kept in their directory, never in qnx-mac's.
 package Coverage;
 use strict;
@@ -20,7 +23,9 @@ use warnings;
 use File::Basename ();
 use File::Copy ();
 use File::Path ();
+use File::Spec ();
 use Cwd ();
+use Digest::SHA ();
 use Fcntl ();
 use JSON::PP ();
 use POSIX ();
@@ -33,7 +38,8 @@ use RunResult qw(json_string);
 #   QNX_MAC_COVERAGE_QNX_DIR     the run's directory on QNX, where the profiles are written
 #   QNX_MAC_COVERAGE_CONTINUOUS  1 for --coverage-continuous
 #   QNX_MAC_COVERAGE_PROGRAM     the program's name, for the profiles' names
-#   QNX_MAC_COVERAGE_BINARIES    the binaries on the Mac with a coverage mapping, one per line
+#   QNX_MAC_COVERAGE_BINARIES    the binaries on the Mac with a coverage mapping, one per line (absolute)
+#   QNX_MAC_COVERAGE_UNMAPPED    the binaries with counters but no coverage mapping, one per line
 #   QNX_MAC_COVERAGE_COLLECT     0 when nothing is collected (a program not built with coverage)
 #   QNX_MAC_COVERAGE_ERROR       why there will be no profile, known before the run
 #   QNX_MAC_COVERAGE_WARNING     what to say about the run, known before it
@@ -48,6 +54,7 @@ sub settings {
         continuous => ($ENV{QNX_MAC_COVERAGE_CONTINUOUS} // '') eq '1',
         program => $ENV{QNX_MAC_COVERAGE_PROGRAM} // 'program',
         binaries => [grep { $_ ne '' } split /\n/, $ENV{QNX_MAC_COVERAGE_BINARIES} // ''],
+        unmapped => [grep { $_ ne '' } split /\n/, $ENV{QNX_MAC_COVERAGE_UNMAPPED} // ''],
         collect => ($ENV{QNX_MAC_COVERAGE_COLLECT} // '1') ne '0',
         error => ($ENV{QNX_MAC_COVERAGE_ERROR} // '') eq '' ? undef : $ENV{QNX_MAC_COVERAGE_ERROR},
         warning => ($ENV{QNX_MAC_COVERAGE_WARNING} // '') eq '' ? undef : $ENV{QNX_MAC_COVERAGE_WARNING},
@@ -254,13 +261,16 @@ sub plan {
     my ($dir, $qnx_dir, $continuous, $max, $user, @paths) = @_;
     my $llvm = $ENV{QNX_MAC_LLVM} || '/opt/homebrew/opt/llvm';
     my $program = File::Basename::basename($paths[0]);
-    my (@binaries, @instrumented, @no_runtime, @no_mapping, @not_continuous);
+    my (@binaries, @unmapped, @instrumented, @no_runtime, @no_mapping, @not_continuous);
     for my $path (@paths) {
         my $info = module_info($path, $llvm) or next;
         next unless $info->{instrumented};
         my $name = File::Basename::basename($path);
         push @instrumented, $name;
-        if ($info->{mapping}) { push @binaries, $path } else { push @no_mapping, $name }
+        # The path the program is run from, which says which program a build is of: absolute.
+        my $where = Cwd::realpath(File::Basename::dirname($path));
+        my $absolute = defined $where ? "$where/$name" : File::Spec->rel2abs($path);
+        if ($info->{mapping}) { push @binaries, $absolute } else { push @no_mapping, $name; push @unmapped, $absolute }
         push @no_runtime, $name if defined $info->{runtime} && !$info->{runtime};
         push @not_continuous, $name unless $info->{continuous};
     }
@@ -316,6 +326,7 @@ sub plan {
         QNX_MAC_COVERAGE_CONTINUOUS => $continuous ? 1 : 0,
         QNX_MAC_COVERAGE_PROGRAM => $program,
         QNX_MAC_COVERAGE_BINARIES => join("\n", @binaries),
+        QNX_MAC_COVERAGE_UNMAPPED => join("\n", @unmapped),
         QNX_MAC_COVERAGE_COLLECT => $collect ? 1 : 0,
         QNX_MAC_COVERAGE_ERROR => $error // '',
         QNX_MAC_COVERAGE_WARNING => join('; ', @warnings),
@@ -500,33 +511,111 @@ sub profiles_in {
     return map { "$dir/$_" } @names;
 }
 
-# The binaries a directory's runs recorded, as their copies in <dir>/binaries.
-sub binaries_in {
+# The builds a directory's runs recorded, oldest first, from <dir>/.qnx-coverage-builds: one line per
+# time a program's path had a new build, "<build ID> <mapped|unmapped> <name> <path> <epoch>" with
+# tabs between, the path with \\, \t and \n escaped. A binary with no build ID is recorded under
+# "sha-" and its checksum, for its copy's place. Returns [{ id, kind, name, path, time }].
+our $builds_file = '.qnx-coverage-builds';
+sub read_builds {
     my ($dir) = @_;
-    opendir(my $d, "$dir/binaries") or return ();
-    my @names = sort grep { !/\A\./ && -f "$dir/binaries/$_" && !-l "$dir/binaries/$_" } readdir $d;
-    closedir $d;
-    return map { "$dir/binaries/$_" } @names;
+    my @builds;
+    open(my $f, '<', "$dir/$builds_file") or return \@builds;
+    while (my $line = <$f>) {
+        chomp $line;
+        my ($id, $kind, $name, $path, $time) = split /\t/, $line, -1;
+        next unless defined $time && $id =~ /\A(?:sha-)?[0-9a-f]{2,128}\z/ && $kind =~ /\A(?:un)?mapped\z/
+            && $name ne '' && $name !~ m{/} && $name !~ /\A\./;
+        $path =~ s/\\(.)/$1 eq 't' ? "\t" : $1 eq 'n' ? "\n" : $1/ge;
+        push @builds, { id => $id, kind => $kind, name => $name, path => $path, time => $time };
+    }
+    close $f;
+    return \@builds;
 }
 
-# Merges the profiles in <dir> that Homebrew's llvm-profdata can read into <dir>/coverage.profdata.
-# Returns (path, undef, notes) or (undef, why, notes); notes is { unreadable => [{ path, why, detail
-# }], warnings => [what to say] }. A profile that can't be read (another LLVM's raw format, a damaged
-# file: profile_info, or one llvm-profdata warns about as it merges) is left out, and said.
+# The directory's builds: the latest of each path (current) and the others (earlier), each
+# { <build ID> => build }. A build that is a path's latest is current, whatever other paths had.
+sub builds_of {
+    my ($dir) = @_;
+    my $builds = read_builds($dir);
+    my (%latest, %current, %earlier);
+    $latest{ $_->{path} } = $_ for @$builds;
+    $current{ $_->{id} } = $_ for values %latest;
+    for my $b (@$builds) { $earlier{ $b->{id} } //= $b unless $current{ $b->{id} } }
+    return (\%current, \%earlier);
+}
+
+# The binaries a directory's runs recorded, for llvm-cov: the copy of each program's latest build
+# (<dir>/binaries/<build ID>/<name>), and files directly in <dir>/binaries, used as they are (a
+# directory written by hand).
+sub binaries_in {
+    my ($dir) = @_;
+    my @binaries;
+    if (opendir(my $d, "$dir/binaries")) {
+        push @binaries, map { "$dir/binaries/$_" } sort grep { !/\A\./ && -f "$dir/binaries/$_" && !-l "$dir/binaries/$_" } readdir $d;
+        closedir $d;
+    }
+    my ($current) = builds_of($dir);
+    for my $b (sort { $a->{name} cmp $b->{name} || $a->{id} cmp $b->{id} } values %$current) {
+        my $copy = "$dir/binaries/$b->{id}/$b->{name}";
+        push @binaries, $copy if $b->{kind} eq 'mapped' && -f $copy && !-l $copy;
+    }
+    return @binaries;
+}
+
+# Merges the profiles in <dir> that Homebrew's llvm-profdata can read into <dir>/coverage.profdata,
+# of each program's latest build only. Returns (path, undef, notes) or (undef, why, notes); notes is
+# { unreadable => [{ path, why, detail }], earlier => { <name> => count }, missing => [{ id, name,
+# profiles }], warnings => [what to say] }. A profile that can't be read (another LLVM's raw format, a
+# damaged file: profile_info, or one llvm-profdata warns about as it merges) is left out, and so is
+# one of an earlier build of a program (a path whose build changed since): each is said. A profile
+# whose binary the directory doesn't have (missing) is merged; the caller says so (missing_text):
+# a run warns, a report fails.
+# <objects> are binaries the person names too (--object), whose profiles aren't missing.
+# Usage: merge(<dir>, <llvm>, <objects>...)
 sub merge {
-    my ($dir, $llvm) = @_;
-    my %notes = (unreadable => [], warnings => []);
+    my ($dir, $llvm, @objects) = @_;
+    my %notes = (unreadable => [], earlier => {}, missing => [], warnings => []);
     my @profiles = profiles_in($dir);
     return (undef, "there are no profiles in $dir", \%notes) unless @profiles;
     my $info = profile_infos($dir, $llvm, @profiles);
-    my @use;
+    my ($current, $earlier) = builds_of($dir);
+    # Binaries that are there whatever the builds file says: files directly in binaries/, --object's.
+    my %present;
+    for my $binary ((grep { File::Basename::dirname($_) eq "$dir/binaries" } binaries_in($dir)), @objects) {
+        my $id = build_id($binary, $llvm);
+        $present{$id} = 1 if $id ne '';
+    }
+    my (@use, %missing);
     for my $path (@profiles) {
-        if (my $why = $info->{$path}{why}) {
-            push @{ $notes{unreadable} }, { path => $path, why => $why, detail => $info->{$path}{detail} };
+        my $i = $info->{$path};
+        if (my $why = $i->{why}) {
+            push @{ $notes{unreadable} }, { path => $path, why => $why, detail => $i->{detail} };
+            next;
+        }
+        my @ids = @{ $i->{ids} };
+        my @known = grep { $current->{$_} || $present{$_} } @ids;
+        if (!@ids || @known) {
+            for my $id (@known) {
+                my $b = $current->{$id};
+                next if $present{$id} || !$b || $b->{kind} ne 'mapped' || -f "$dir/binaries/$id/$b->{name}";
+                $missing{$id}{name} = $b->{name};
+                $missing{$id}{profiles}++;
+            }
+            push @use, $path;
+        } elsif (my ($old) = grep { $earlier->{$_} } @ids) {
+            $notes{earlier}{ $earlier->{$old}{name} }++;
         } else {
+            $missing{ $ids[0] }{profiles}++;
             push @use, $path;
         }
     }
+    $notes{missing} = [map { { id => $_, name => $missing{$_}{name}, profiles => $missing{$_}{profiles} } } sort keys %missing];
+    for my $name (sort keys %{ $notes{earlier} }) {
+        my $n = $notes{earlier}{$name};
+        push @{ $notes{warnings} }, "$n profile" . ($n == 1 ? '' : 's') . " from an earlier build of $name " . ($n == 1 ? 'was' : 'were')
+            . ' left out; qnx-mac coverage clean removes them';
+    }
+
     my $out = "$dir/coverage.profdata";
     if (@use) {
         my $tmp = "$out.$$";
@@ -555,6 +644,23 @@ sub merge {
         return (undef, "none of the profiles in $dir can be read: qnx-mac coverage clean removes them", \%notes);
     }
     return ($out, undef, \%notes);
+}
+
+# What to say about profiles whose binary <dir>/binaries doesn't have.
+sub missing_text {
+    my ($dir, $missing) = @_;
+    return "$dir/binaries is missing the binar" . (@$missing == 1 ? 'y' : 'ies') . ' that some of its profiles need, so their counts are left out: '
+        . join(', ', map { (defined $_->{name} ? "$_->{name} (build ID $_->{id})" : "a binary with build ID $_->{id}, which no run recorded,")
+            . " for $_->{profiles} profile" . ($_->{profiles} == 1 ? '' : 's') } @$missing)
+        . '; run the program with qnx-mac run --coverage into it again, or name the binary with --object';
+}
+
+# Why a directory has no binary to report on, when its profiles need binaries it no longer has:
+# missing_text, or undef.
+sub missing_why {
+    my ($dir, $llvm) = @_;
+    my (undef, undef, $notes) = merge($dir, $llvm);
+    return @{ $notes->{missing} } ? missing_text($dir, $notes->{missing}) : undef;
 }
 
 # What to say about the profiles of a directory that were left out because they can't be read.
@@ -641,9 +747,10 @@ sub export_json {
 sub dir_summary {
     my ($dir, $llvm, $ignore, @extra_objects) = @_;
     my @binaries = (binaries_in($dir), @extra_objects);
-    return (undef, "$dir has no binaries with a coverage mapping") unless @binaries;
-    my ($profdata, $why, $notes) = merge($dir, $llvm);
+    return (undef, missing_why($dir, $llvm) // "$dir has no binaries with a coverage mapping") unless @binaries;
+    my ($profdata, $why, $notes) = merge($dir, $llvm, @extra_objects);
     my @warnings = @{ $notes->{warnings} };
+    push @warnings, missing_text($dir, $notes->{missing}) if @{ $notes->{missing} };
     my $warning = sub { return @warnings ? join('; ', @warnings) : undef };
     return (undef, $why, undef, $warning->(), $notes) unless defined $profdata;
     my ($data, $error, $said) = export_json($llvm, $profdata, $ignore, \@binaries, '-summary-only');
@@ -674,23 +781,47 @@ sub write_new {
     die "qnx-mac: can't find a free name for a profile in $dir\n";
 }
 
-# Copies a binary into <dir>/binaries, replacing an earlier copy, and returns a warning when the
-# earlier one was another build: the directory's older profiles then count only for code that
-# didn't change.
+# Keeps a binary of the run in <dir>: a copy of one with a coverage mapping in
+# <dir>/binaries/<build ID>/<name>, and, when its path had another build before, a line in
+# .qnx-coverage-builds. The copy of the path's earlier build goes, unless another path's latest
+# build is that one: its profiles are left out from now on. Under a lock on the builds file, for runs
+# at once into one directory. Usage: keep_binary(<dir>, <path>, <llvm>, <mapped 0|1>)
 sub keep_binary {
-    my ($dir, $path, $llvm) = @_;
+    my ($dir, $path, $llvm, $mapped) = @_;
     my $name = File::Basename::basename($path);
-    my $to = "$dir/binaries/$name";
-    my $warning;
-    if (-f $to) {
-        my ($old, $new) = (build_id($to, $llvm), build_id($path, $llvm));
-        $warning = "$name was rebuilt since earlier profiles in $dir: they count only where its code didn't change (qnx-mac coverage clean starts over)"
-            if $old ne $new && profiles_in($dir) > 0;
+    my $id = build_id($path, $llvm);
+    if ($id eq '') {
+        my $sha = eval { Digest::SHA->new(256)->addfile($path, 'b')->hexdigest } // die "qnx-mac: can't read $path: $!\n";
+        $id = 'sha-' . substr($sha, 0, 32);
     }
-    my $tmp = "$dir/binaries/.$name.$$";
-    File::Copy::copy($path, $tmp) or die "qnx-mac: can't copy $path to $dir/binaries: $!\n";
-    rename($tmp, $to) or die "qnx-mac: can't write $to: $!\n";
-    return $warning;
+    open(my $lock, '>>', "$dir/$builds_file") or die "qnx-mac: can't write $dir/$builds_file: $!\n";
+    flock($lock, Fcntl::LOCK_EX()) or die "qnx-mac: can't lock $dir/$builds_file: $!\n";
+    my ($previous) = grep { $_->{path} eq $path } reverse @{ read_builds($dir) };
+    if ($mapped) {
+        my $to = "$dir/binaries/$id/$name";
+        if (!-f $to || -s $to != -s $path) {
+            File::Path::make_path("$dir/binaries/$id");
+            my $tmp = "$dir/binaries/$id/.$name.$$";
+            File::Copy::copy($path, $tmp) or die "qnx-mac: can't copy $path to $dir/binaries: $!\n";
+            rename($tmp, $to) or die "qnx-mac: can't write $to: $!\n";
+        }
+    }
+    if (!$previous || $previous->{id} ne $id || $previous->{kind} ne ($mapped ? 'mapped' : 'unmapped')) {
+        (my $escaped = $path) =~ s/([\\\t\n])/$1 eq "\t" ? '\\t' : $1 eq "\n" ? '\\n' : '\\\\'/ge;
+        seek($lock, 0, 2);
+        print $lock join("\t", $id, $mapped ? 'mapped' : 'unmapped', $name, $escaped, time) . "\n"
+            or die "qnx-mac: can't write $dir/$builds_file: $!\n";
+        $lock->flush;
+        if ($previous && $previous->{id} ne $id && $previous->{kind} eq 'mapped') {
+            my ($current) = builds_of($dir);
+            if (!$current->{ $previous->{id} }) {
+                unlink "$dir/binaries/$previous->{id}/$previous->{name}";
+                rmdir "$dir/binaries/$previous->{id}";
+            }
+        }
+    }
+    close $lock;
+    return undef;
 }
 
 # The result of a run's coverage, once the program has ended and the profiles are in (or not):
@@ -747,10 +878,8 @@ sub finish_in {
         for my $file (@{ $receiver ? $receiver->{files} : [] }) {
             push @{ $r->{profiles} }, write_new($dir, $base . (@{ $receiver->{files} } > 1 ? '-' . $n++ : ''), $file->{data});
         }
-        for my $path (@{ $s->{binaries} }) {
-            my $warning = keep_binary($dir, $path, $llvm);
-            push @$warnings, $warning if defined $warning;
-        }
+        keep_binary($dir, $_, $llvm, 1) for @{ $s->{binaries} };
+        keep_binary($dir, $_, $llvm, 0) for @{ $s->{unmapped} };
         my @skipped = $receiver ? @{ $receiver->{skipped} } : ();
         my $too_large = grep { $_->{why} eq 'too-large' } @skipped;
         my $damaged = $receiver ? $receiver->{damaged} : 0;
@@ -896,9 +1025,10 @@ sub dir_report {
     my ($dir, $llvm, $ignore, @extra_objects) = @_;
     my @binaries = (binaries_in($dir), @extra_objects);
     return (undef, "$dir has no binaries with a coverage mapping (qnx-mac run --coverage copies them into $dir/binaries)") unless @binaries;
-    my ($profdata, $why, $notes) = merge($dir, $llvm);
+    my ($profdata, $why, $notes) = merge($dir, $llvm, @extra_objects);
     my @warnings = @{ $notes->{warnings} };
     return (undef, $why, \@warnings) unless defined $profdata;
+    return (undef, missing_text($dir, $notes->{missing}), \@warnings) if @{ $notes->{missing} };
     my ($data, $error, $said) = export_json($llvm, $profdata, $ignore, \@binaries);
     return (undef, $error, \@warnings) unless $data;
     my ($lcov, $lcov_error) = llvm_cov($llvm, 'export', '-format=lcov', object_args(@binaries), "-instr-profile=$profdata",

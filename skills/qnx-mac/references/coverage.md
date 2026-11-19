@@ -13,9 +13,10 @@ qnx-mac coverage report --uncovered                       # file:first-last for 
 
 - Use `-fprofile-update=atomic` for a threaded program: plain counters race and lose counts.
 - `--coverage=<dir>` (or `QNX_MAC_COVERAGE`) picks the directory. Runs into one directory
-  accumulate: every profile there is merged and reported together. Run each test, then report once.
-  `qnx-mac coverage clean [<dir>]` starts over; do that after changing the code a lot, or when the
-  result's `warning` says a binary was rebuilt.
+  accumulate, for each program's latest build: run each test, then report once. Programs of one name
+  from different directories are kept apart (by build ID). After a rebuild, the earlier build's
+  profiles are left out, never added to the new counts, and `warning` says how many: run the tests
+  again for the whole picture, and `qnx-mac coverage clean [<dir>]` removes the old ones.
 - Read `coverage` in the run's JSON: `complete` (false: the counts aren't whole), `error` (why there
   is no profile), `warning` (such as a profile left out because it can't be read: one from another
   LLVM's runtime means the program must be built again), and `summary.lines.percent`. The exit status stays the program's.
