@@ -664,7 +664,8 @@ ends the session crashes it (see [When GDB crashes](#when-gdb-crashes)). Nor doe
 than 3 seconds apart before a stop comes, whoever asked: the extension asks again for the pause it
 makes to add a breakpoint 3 seconds after the first, as qnx-mac does, and when both SIGINTs reached
 GDB together, GDB gave up the program as if it had exited (in 2 of 32 sessions). A pause asked for
-again while a SIGINT is on its way waits for that one. With the program above, through the
+again while a SIGINT is on its way waits for that one, and one that comes once GDB has reported the
+program stopped (the extension's second request can cross the stop) gets no SIGINT: GDB reads it. With the program above, through the
 extension's adapter (two pauses, a breakpoint added while it ran, Stop; 32 sessions each), 29
 sessions passed, 27 when two SIGINTs could go together, and 12 with no SIGINT sent again (15
 hung at a lost pause).

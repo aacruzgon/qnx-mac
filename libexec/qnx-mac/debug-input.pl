@@ -30,7 +30,10 @@
 # of an MI session, and an interrupt asked for while one is on its way gets none of its own. An
 # interrupt asked for here is answered by the program's stop, or else by GDB's reply to a command of
 # qnx-mac's own that follows it (an interrupt asked for with the program stopped is never answered by
-# a stop; GDB reads that command once the program has stopped, and the commands after it).
+# a stop; GDB reads that command once the program has stopped, and the commands after it). Nor does
+# one asked for while GDB's replies say the program is stopped get a SIGINT, which would reach GDB at
+# its prompt: VS Code's debugger may ask again just as the re-send's stop comes. If GDB
+# resumes the program before it reads qnx-mac's command, GDB is signalled once it says so (^running).
 #
 # A crash of GDB (MI only): after a fatal signal, or an internal error it quits for, GDB may stay until
 # it reads another line. Seen in its replies, GDB gets a harmless command of qnx-mac's own, and if it is
@@ -287,6 +290,14 @@ sub replies {
                 my $on_its_way = ($want_stop || $exit_signalled) && defined $signalled_at && time - $signalled_at < RESEND;
                 $want_stop = 1;
                 next if $on_its_way || $exited;
+                if (!$gdb_running) {
+                    # GDB has the program stopped, as its replies say, and reads the request anyway: a
+                    # SIGINT would reach it at its prompt, or at the next command (the end of the
+                    # session, which it crashes). If GDB resumes the program before it reads the command
+                    # after the interrupt, it is signalled at once then (see $resend_at).
+                    undef $signalled_at;
+                    next;
+                }
                 $signalled_at = time;
                 signal_gdb();
                 next;
@@ -300,8 +311,9 @@ sub replies {
     };
     # Whether GDB is to be signalled again, and when.
     my $resend_at = sub {
-        return undef unless ($want_stop || $exit_signalled) && $gdb_running && !$exited && !defined $fatal_at && defined $signalled_at;
-        return $signalled_at + RESEND;
+        return undef unless ($want_stop || $exit_signalled) && $gdb_running && !$exited && !defined $fatal_at;
+        # An interrupt held while the program was stopped: now.
+        return defined $signalled_at ? $signalled_at + RESEND : time;
     };
     my $resend = sub {
         my $at = $resend_at->();
