@@ -1121,7 +1121,9 @@ $ qnx-mac coverage report --format html    # qnx-coverage/html/index.html
   LLVM's runtime, or damaged) is left out, and the run and the report say which and why; a run whose
   own profile is one of them isn't `complete`. The exit status stays the program's; a program not built with coverage is
   said, and runs as usual. Your own `--env LLVM_PROFILE_FILE` wins: a file name alone (`%p.profraw`)
-  goes in the run's directory; a path elsewhere stays on QNX, and the result says so.
+  goes in the run's directory; a path elsewhere stays on QNX, and the result says so. Such a name
+  comes back only if it holds letters, digits and `. _ % + -`, doesn't start with a dot and is at most
+  255 bytes once `%m` and `%p` are filled in (and has no `%t`); another is refused before the run.
 - **What is lost.** The runtime writes the profile when the program exits. A crash, `abort()`,
   `_exit()`, a kill or a timeout leaves nothing, and the run says so. **Continuous mode** keeps the
   counters in the profile file itself: build with `-fprofile-continuous` too and run with

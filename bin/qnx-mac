@@ -1511,6 +1511,13 @@ coverage_directory() {
     rm -f "$probe"
   done
   coverage_dir="$(cd "$dir" && pwd)"
+  # The person's LLVM_PROFILE_FILE, a file name alone, must be one that can come back.
+  local pair problem
+  for pair in ${envs[@]+"${envs[@]}"}; do
+    [[ "${pair%%=*}" == LLVM_PROFILE_FILE ]] || continue
+    problem="$(perl -I"$root/libexec/qnx-mac" -MCoverage -e 'print Coverage::profile_name_problem($ARGV[0]) // ""' "${pair#*=}")"
+    [[ -z "$problem" ]] || run_fail "$problem"
+  done
 }
 
 # Sets up --coverage for a run whose profiles go in <dir on QNX>: the program's LLVM_PROFILE_FILE

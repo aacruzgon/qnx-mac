@@ -1273,6 +1273,12 @@ coverage_oneshot_checks() {
   FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-user2" --env 'LLVM_PROFILE_FILE=/data/mine/%m.profraw' "$tmp/cov/prog"
   check "one-shot --coverage --env LLVM_PROFILE_FILE=<path>: theirs, and said that none comes back" "/data/mine/%m.profraw 0 yes" \
     "$(cat "$tmp/coverage-env") $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{error} =~ /brings back only those in its own directory/ ? "yes" : $c->{error}')"
+  # A name of the person's own that can't come back: refused with the rule, before the VM boots.
+  for name in 'a b %m.profraw' '.hidden-%m.profraw' "%m$(printf 'a%.0s' $(seq 1 240)).profraw" '%t%m.profraw'; do
+    FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-names" --env "LLVM_PROFILE_FILE=$name" "$tmp/cov/prog"
+    check "one-shot --coverage --env LLVM_PROFILE_FILE=${name:0:24}: refused before the boot, with the rule" "126 yes no" \
+      "$status $(json_field error | grep -q 'come back only with names of letters, digits and . _ % + -, not starting with a dot, of at most 255 bytes' && echo yes) $([[ -e "$tmp/qemu-pid" ]] && echo yes || echo no)"
+  done
   # A coverage directory, or its binaries/, that can't be written: refused before the VM boots.
   mkdir -p "$tmp/cov-ro" "$tmp/cov-ro-bin/binaries"
   chmod 555 "$tmp/cov-ro" "$tmp/cov-ro-bin/binaries"

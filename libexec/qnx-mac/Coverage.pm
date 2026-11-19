@@ -250,6 +250,24 @@ sub module_info {
     return \%info;
 }
 
+# Why the person's LLVM_PROFILE_FILE (<name>, a file name alone: one with a directory is plan's to
+# say) can't come back, or undef. collect_script sends only names of letters, digits and ._%+-, not
+# starting with a dot (its glob doesn't see those), and a name is at most 255 bytes once the runtime
+# has filled in its patterns: %m (a signature of up to 20 digits and _<n>), %p (a process id), %h
+# (the host name), %b (the binary's build ID); %t would put the file in $TMPDIR.
+sub profile_name_problem {
+    my ($name) = @_;
+    return undef if $name eq '' || $name =~ m{/};
+    my $rule = 'the profiles come back only with names of letters, digits and . _ % + -, not starting with a dot, '
+        . 'of at most 255 bytes once the runtime has filled in %m and %p (such as %m-%p.profraw)';
+    return "--env LLVM_PROFILE_FILE=$name: $rule" if $name =~ /[^A-Za-z0-9._%+-]/ || $name =~ /\A\./;
+    return "--env LLVM_PROFILE_FILE=$name: %t puts the profiles in \$TMPDIR, from where they don't come back; $rule" if $name =~ /%t/;
+    (my $grown = $name) =~ s/%(?:\d*m|p|h|b)/my $p = $&; $p =~ m{m\z} ? 'x' x 24 : $p eq '%p' ? 'x' x 10 : $p eq '%h' ? 'x' x 64 : 'x' x 40/ge;
+    $grown =~ s/%c//g;
+    return "--env LLVM_PROFILE_FILE=$name: it can be " . length($grown) . " bytes once filled in; $rule" if length $grown > 255;
+    return undef;
+}
+
 # Plans a run's coverage, for bin/qnx-mac's coverage_setup: which binaries hold a coverage mapping,
 # what LLVM_PROFILE_FILE the program gets, and what the run's helper reads. Prints NUL-separated
 # NAME=value lines: PROFILE_FILE (empty: none is set), WARNING (said before the run), and the
