@@ -137,7 +137,8 @@ pub struct Ended {
 pub enum ProgramFate {
     /// GDB killed the program it started.
     Killed,
-    /// GDB detached from the process it attached to, which keeps running.
+    /// GDB detached from the process: one it attached to keeps running; one it started, which GDB
+    /// couldn't kill (it had lost the program's threads), is ended by qnx-mac's teardown.
     Detached,
     /// There was no program to stop: it had exited, it was a core file, or it never started.
     None,
@@ -1276,6 +1277,23 @@ fn says_target_lost(text: &str) -> bool {
     TARGET_LOST.iter().any(|words| text.contains(words))
 }
 
+/// What GDB says it did with the program as the session ends: `[Inferior 1 (pid 77) killed]` after
+/// the kill qnx-mac sends before `-gdb-exit`, or `[Inferior 1 (pid 77) detached]` when it detached
+/// instead (as after the kill failed with "Process 77 has no active threads!").
+fn inferior_fate(text: &str) -> Option<ProgramFate> {
+    let rest = text.strip_prefix("[Inferior ")?;
+    let (number, rest) = rest.split_once(" (pid ")?;
+    let (pid, word) = rest.split_once(") ")?;
+    if !number.bytes().all(|b| b.is_ascii_digit()) || !pid.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match word.trim_end() {
+        "killed]" => Some(ProgramFate::Killed),
+        "detached]" => Some(ProgramFate::Detached),
+        _ => None,
+    }
+}
+
 impl Machine {
     /// A session that has just started its child.
     pub fn new(mode: Mode, now: Instant, idle_timeout: Duration) -> Self {
@@ -1600,6 +1618,15 @@ impl Machine {
             } if !self.prompt_seen => {
                 if self.start_log.len() < limits::START_LOG_BYTES {
                     self.start_log.push_str(text);
+                }
+            }
+            Record::Stream {
+                kind: StreamKind::Console,
+                text,
+            } if self.exiting_with_program() && inferior_fate(text).is_some() => {
+                // The stop report says what GDB did, rather than what it was asked to do.
+                if let (Some(stopping), Some(fate)) = (&mut self.stopping, inferior_fate(text)) {
+                    stopping.program = fate;
                 }
             }
             Record::Stream { kind, text } => {
@@ -2032,6 +2059,18 @@ impl Machine {
                 actions.push(Action::Reply(id, Err(refusal.clone())));
             }
         }
+    }
+
+    /// GDB has been told to exit, with a program to kill or detach from.
+    fn exiting_with_program(&self) -> bool {
+        matches!(
+            &self.stopping,
+            Some(Stopping {
+                step: StopStep::WaitingExit { .. } | StopStep::Terminated { .. },
+                program: ProgramFate::Killed | ProgramFate::Detached,
+                ..
+            })
+        )
     }
 
     fn program_fate(&self) -> ProgramFate {

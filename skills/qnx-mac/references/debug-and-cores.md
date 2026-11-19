@@ -53,6 +53,15 @@ rebuild can replace; a program at a project's top (`.git`, `CMakeLists.txt`, `Ca
 outside the project (`vendor -> ../vendorlib`) have the folder that holds them mounted, or a lone one
 its own copy; a source in a dot-folder or `~/Library` never is. If the first session after a rebuild that removed the program's directory says
 `<program>: No such file or directory`, start another one.
+A program the session started ends with it: with `--interpreter mi2`, `-gdb-exit` or the end of
+input kills a program that `-exec-run` (or `run`, `start`, `starti`) started (`[Inferior 1 (pid N)
+killed]`), and leaves a process attached with `--attach`, `-target-attach` or `attach` running; in a terminal, `quit` alone detaches from it and the
+session's teardown kills it a moment later, so send `kill` before `quit` to end it under GDB.
+`--attach` leaves the process running. With `--interpreter mi2`, `-thread-info` while the program
+runs gets an answer at once, listing its threads with `state="running"` and no frames (GDB itself
+can't answer until the program stops); interrupt it (`-exec-interrupt`) for frames. Thread lists
+leave out a thread that has ended; when QNX gives its id to a new thread, which GDB takes for the old
+one, a `=thread-created` record names that thread again.
 
 ## Crashes: core files
 

@@ -178,6 +178,23 @@ def wait_exit():
         return None
 
 
+# qnx-mac debug's status at the end of a session: GDB's. With MI, GDB ends with 0. With DAP, qnx-mac
+# sends GDB a SIGINT for every disconnect, which it needs while the program runs (GDB's DAP reads nothing
+# then, and the session never ends without it), and GDB, with no message, sometimes ends with 1 or 130
+# after it instead of 0: on QNX, 2 of 13 sessions that disconnected from a running program gave 1, and 3
+# of 6 that disconnected at a breakpoint gave 130, against 0 of 6 with the SIGINT left out. Anything
+# else, such as a crash of GDB (134, 139), or a session that never ended (None), fails.
+ENDED = {"mi2": (0,), "vscode": (0,), "dap": (0, 1, 130)}
+
+
+def check_status(status, after):
+    result["qnx_mac_status"] = status
+    if status is None:
+        fail(f"qnx-mac debug did not exit after {after}")
+    elif status not in ENDED[mode]:
+        fail(f"qnx-mac debug exited with {status} after {after}")
+
+
 if mode in ("mi2", "vscode"):
     # GDB's own -x session, its messages and the program's output are stream records; each line of the
     # MI protocol starts with one of these, optionally after a token.
@@ -348,16 +365,10 @@ if mode in ("mi2", "vscode"):
         def finish():
             write_log()
             proc.stdin.close()
-            status = wait_exit()
-            result["qnx_mac_status"] = status
+            check_status(wait_exit(), "-gdb-exit")
             result["stderr"] = "".join(stderr_lines)[-2000:]
             # qnx-mac resumed a program that GDB left stopped when a thread ended (debug-input.pl).
             result["resumed_after_lost_thread"] = sum(1 for l in record if l and l.startswith('&"qnx-mac: a thread ended'))
-            if status is None:
-                fail("qnx-mac debug did not exit after -gdb-exit")
-            elif status != 0:
-                # GDB's status after -gdb-exit: anything else is GDB ending badly, such as a crash.
-                fail(f"qnx-mac debug exited with {status} after -gdb-exit")
             result["failures"] = failures
             report(result)
             sys.exit(1 if failures or not result["clean"] else 0)
@@ -479,10 +490,7 @@ if mode in ("mi2", "vscode"):
         send("-gdb-exit")
         until(r"^\^exit", 30)
         proc.stdin.close()
-        status = wait_exit()
-        result["qnx_mac_status"] = status
-        if status != 0:
-            fail(f"qnx-mac debug exited with {status} after -gdb-exit")
+        check_status(wait_exit(), "-gdb-exit")
         result["failures"] = failures
         report(result)
         sys.exit(1 if failures or not result["clean"] else 0)
@@ -506,8 +514,7 @@ if mode in ("mi2", "vscode"):
     send("-gdb-exit")
     until(r"^\^exit", 30)
     proc.stdin.close()
-    if wait_exit() not in (0, None):
-        fail(f"qnx-mac debug exited with {proc.returncode} after -gdb-exit")
+    check_status(wait_exit(), "-gdb-exit")
 else:
     messages = queue.Queue()
 
@@ -595,8 +602,7 @@ else:
         if result["exit_code"] != len(extra_args) - 1:
             fail(f"the program got other arguments: exit code {result['exit_code']}, not {len(extra_args) - 1}")
         request("disconnect", {"terminateDebuggee": True})
-        status = wait_exit()
-        result["qnx_mac_status"] = status
+        check_status(wait_exit(), "the editor disconnected")
         result["failures"] = failures
         report(result)
         sys.exit(1 if failures or not result["clean"] else 0)
@@ -609,8 +615,7 @@ else:
         # GDB's DAP can't pause this target, but ending a session whose program is still running must work.
         time.sleep(6)
         request("disconnect", {"terminateDebuggee": True})
-        status = wait_exit()
-        result["qnx_mac_status"] = status
+        check_status(wait_exit(), "the editor disconnected")
         result["failures"] = failures
         report(result)
         sys.exit(1 if failures or not result["clean"] else 0)
@@ -647,12 +652,9 @@ else:
         fail("no step")
     seq[0] += 1
     send("disconnect", {"terminateDebuggee": True})
+    check_status(wait_exit(), "the editor disconnected")
 
-status = wait_exit()
-result["qnx_mac_status"] = status
 result["stderr"] = "".join(stderr_lines)[-2000:]
-if status is None:
-    fail("qnx-mac debug did not exit after the editor disconnected")
 result["failures"] = failures
 report(result)
 sys.exit(1 if failures or not result["clean"] else 0)

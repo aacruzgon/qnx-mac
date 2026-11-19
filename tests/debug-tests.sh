@@ -452,6 +452,35 @@ for mode in mi2 dap; do
   nothing_left "pause, $mode"
 done
 
+# ---------------------------------------------------------------- the end of an MI session: qnx-mac's kill
+# The SDP's GDB detaches from a program it started as an MI session ends, rather than kill it: qnx-mac
+# has GDB kill it first, at -gdb-exit or the end of input, with the program running or stopped. A
+# process attached to in a session that started nothing is left running. (The teardown kills a
+# detached program a moment later, so only GDB's own line tells qnx-mac's kill from it.)
+end_field() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]) or "")' "$1" "$2" 2>/dev/null; }
+for how in exit-running exit-stopped eof-running eof-stopped; do
+  python3 "$root/tests/debug-end.py" "$qnx_mac" "$threads" "$how" >"$out/end-$how.json" 2>&1
+  check "MI, $how: the session ends" 0 "$?"
+  check "MI, $how: GDB kills the program it started" killed "$(end_field "$out/end-$how.json" fate)"
+  pid="$(end_field "$out/end-$how.json" pid)"
+  check "MI, $how: the program is gone" gone "$(vm_quiet "kill -0 ${pid:-0} 2>/dev/null && echo alive || echo gone")"
+  grep -q '"failures": \[\]' "$out/end-$how.json" || sed 's/^/    /' "$out/end-$how.json" | head -30
+  nothing_left "MI, $how"
+done
+"$qnx_mac" run --timeout 60 "$threads" wait >"$out/end-attach.run" 2>/dev/null &
+runner=$!
+for _ in $(seq 1 60); do
+  grep -q 'waiting pid=' "$out/end-attach.run" 2>/dev/null && break
+  sleep 1
+done
+pid="$(sed -n 's/^waiting pid=//p' "$out/end-attach.run")"
+python3 "$root/tests/debug-end.py" "$qnx_mac" "$threads" attach "${pid:-0}" >"$out/end-attach.json" 2>&1
+check "MI, -target-attach in a session that started nothing: GDB detaches" detached "$(end_field "$out/end-attach.json" fate)"
+check "MI, -target-attach: the process goes on running" alive "$(vm_quiet "kill -0 ${pid:-0} && echo alive")"
+vm_quiet "kill -KILL ${pid:-0}" >/dev/null
+wait "$runner" 2>/dev/null
+nothing_left "MI, -target-attach"
+
 # ---------------------------------------------------------------- the terminal
 python3 "$root/tests/debug-tty.py" "$qnx_mac" "$threads" >"$out/tty.out" 2>&1
 check "a terminal: stops at main, readline completes and recalls, Ctrl-C stops the program, the hint (simulated) appears once, quit ends the session" 0 "$?"
