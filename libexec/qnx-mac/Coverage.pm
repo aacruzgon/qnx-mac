@@ -343,8 +343,10 @@ sub plan {
 # that would take the gzipped total over <max> is announced as "<token> coverage-skipped <bytes>
 # too-large <name>" instead. The end is "<token> coverage-end", or "<token> coverage-none" when there
 # is no directory: the program never started its runtime. Names with characters other than letters,
-# digits and ._%+- are skipped (only the runtime's and the user's file names are expected).
-# Usage: collect_script(<token>, <qnx dir>, <max>)
+# digits and ._%+- are skipped (only the runtime's and the user's file names are expected). Each
+# file is gzipped twice, once to count its size and once to send it, so that nothing is written on
+# QNX: a temporary file would be one that the program, or a process it left, could have put a link
+# at. Usage: collect_script(<token>, <qnx dir>, <max>)
 sub collect_script {
     my ($token, $dir, $max) = @_;
     return <<EOS;
@@ -355,17 +357,15 @@ if [ -d '$dir' ]; then
     n=\${f##*/}
     b=\$((\$(wc -c <"\$f")))
     case "\$n" in
-      .qnx-mac-z) continue ;;
       *[!A-Za-z0-9._%+-]*) echo "$token coverage-skipped \$b bad-name -"; continue ;;
     esac
-    if gzip -1 -c "\$f" >'$dir/.qnx-mac-z'; then
-      z=\$((\$(wc -c <'$dir/.qnx-mac-z')))
+    if z=\$(gzip -1 -c "\$f" | wc -c) && z=\$((z)) && [ \$z -gt 0 ]; then
       if [ \$((t + z)) -gt $max ]; then
         echo "$token coverage-skipped \$b too-large \$n"
       else
         t=\$((t + z))
         echo "$token coverage-file \$b \$z \$n"
-        base64 <'$dir/.qnx-mac-z' | sed 's/^/:/'
+        gzip -1 -c "\$f" | base64 | sed 's/^/:/'
         echo "$token coverage-file-end"
       fi
     else

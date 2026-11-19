@@ -317,7 +317,8 @@ case "${FAKE_PROG:-exit:0}" in
   # shrink; continuous-error says what the runtime says about %c in a binary not built for it; hang
   # writes one and waits to be killed; otherllvm writes one in raw profile format version 10, as a
   # runtime of another LLVM would, badheader one whose header's version is nonsense, and cut one cut
-  # short after its header, as a program killed as it wrote it would leave.
+  # short after its header, as a program killed as it wrote it would leave; zlink one, and links
+  # to $FAKE_DIR/victim where a temporary file of the collection might go.
   coverage:*) printf '%s\n' "${LLVM_PROFILE_FILE-unset}" > "$FAKE_DIR/coverage-env"
     mode="${FAKE_PROG#coverage:}"
     echo "the program's own output"
@@ -325,7 +326,7 @@ case "${FAKE_PROG:-exit:0}" in
     dir="${target%/*}" name="${target##*/}"
     name="${name//%c/}" name="${name//%m/4711_0}" name="${name//%p/$$}"
     case "$mode" in
-      ok | two | junk | badname | link | big | hang) mkdir -p "$dir"; cp "$FAKE_COVERAGE_PROFILE" "$dir/$name" ;;
+      ok | two | junk | badname | link | big | hang | zlink) mkdir -p "$dir"; cp "$FAKE_COVERAGE_PROFILE" "$dir/$name" ;;
       crash) mkdir -p "$dir"; exit 139 ;;
       continuous-error) echo "LLVM Profile Error: Neither __llvm_profile_counter_bias nor __llvm_profile_bitmap_bias is defined" >&2 ;;
       cut) mkdir -p "$dir"; head -c 200 "$FAKE_COVERAGE_PROFILE" > "$dir/$name" ;;
@@ -338,6 +339,7 @@ case "${FAKE_PROG:-exit:0}" in
       junk) echo "not a profile" > "$dir/junk.profraw" ;;
       badname) cp "$FAKE_COVERAGE_PROFILE" "$dir/bad name.profraw" ;;
       link) ln -s "$FAKE_COVERAGE_PROFILE" "$dir/linked.profraw" ;;
+      zlink) for z in "$dir/.qnx-mac-z" "$dir.z" "$dir/.z" "$dir.gz"; do ln -s "$FAKE_DIR/victim" "$z"; done ;;
       big) head -c 3000000 /dev/urandom > "$dir/big.profraw" ;;
       hang) echo "$$" > "$FAKE_DIR/fake-prog-pid"; sleep 120 ;;
     esac ;;
@@ -1272,6 +1274,11 @@ coverage_oneshot_checks() {
   FAKE_QEMU=script FAKE_PROG=coverage:badname run --json --coverage="$tmp/cov-badname" "$tmp/cov/prog"
   check "one-shot --coverage: a file with another kind of name is left out" "1 yes" \
     "$(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{warning} =~ /wasn.t a profile/ ? "yes" : $c->{warning}')"
+  echo "the victim's own text" > "$tmp/victim"
+  FAKE_QEMU=script FAKE_PROG=coverage:zlink run --json --coverage="$tmp/cov-zlink" "$tmp/cov/prog"
+  check "one-shot --coverage: nothing is written through links the program left" "1 the victim's own text" \
+    "$(cov 'scalar @{ $c->{profiles} }') $(cat "$tmp/victim")"
+  rm -f "$tmp/oneshot-coverage.z" "$tmp/oneshot-coverage.gz"
   FAKE_QEMU=script FAKE_PROG=coverage:link run --json --coverage="$tmp/cov-link" "$tmp/cov/prog"
   check "one-shot --coverage: a link isn't followed" "1 null" "$(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{warning}')"
   QNX_MAC_COVERAGE_CONSOLE_MAX=1 FAKE_QEMU=script FAKE_PROG=coverage:big run --json --coverage="$tmp/cov-big" "$tmp/cov/prog"
