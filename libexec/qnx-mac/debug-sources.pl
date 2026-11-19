@@ -15,8 +15,8 @@
 #     directory under another name, /System/Volumes/Data/private; the top of any disk), or a system
 #     directory, by its path or its real one;
 #   - for the sources inside a root, the deepest directory that holds all of them and the program's
-#     directory's parent (when that is inside the root, and the program's directory doesn't hold
-#     .git) is mounted whole, never anything above the root (see below for why not each source's own
+#     directory's parent (when that is inside the root, and the program's directory isn't a project's
+#     top: no .git, CMakeLists.txt, Cargo.toml and the like) is mounted whole, never anything above the root (see below for why not each source's own
 #     directory);
 #   - any other source is mounted as that one file, and so is a source inside a root whose real path
 #     leads out of it (through a symbolic link to a directory elsewhere): the container sees the link,
@@ -297,14 +297,17 @@ for my $link (sort keys %linked) {
 # gave a container that mounted that directory the removed one, without the program mounted inside
 # it. A file that was replaced (a new file) inside a mounted directory was always seen as it is now.
 # The program's directory's parent keeps the program's directory out of the mounts when it is inside
-# the root; when it is the root, it is the root that is mounted. Not when the program's directory
-# holds .git: the top of a checkout, which a rebuild doesn't remove (cd ~/Documents && qnx-mac debug
-# proj/prog would mount ~/Documents).
+# the root; when it is the root, it is the root that is mounted. Not when the program's directory is
+# the top of a project, which a rebuild doesn't remove (cd ~/Documents && qnx-mac debug proj/prog would
+# mount ~/Documents): a checkout's .git (a directory, or a worktree's or submodule's file), or a build
+# system's file that a build doesn't write into a build directory. Not a Makefile, which CMake and
+# configure write into build/, the directory a rebuild replaces.
+my @project_tops = qw(.git .hg .svn .jj CMakeLists.txt meson.build Cargo.toml configure.ac);
 my %tops;
 for my $root (@roots) {
     my @dirs = map { dirname($_) } grep { under($_, $root) } keys %in_root;
     next unless @dirs;
-    push @dirs, dirname($program_dir) if under($program_dir, $root) && !-e "$program_dir/.git";
+    push @dirs, dirname($program_dir) if under($program_dir, $root) && !grep { -e "$program_dir/$_" } @project_tops;
     my $top = common(@dirs);
     $top = $root unless under($top, $root);
     $tops{$top} = 1 if may_mount($top) && !home_private("$top/x");

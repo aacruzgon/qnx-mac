@@ -1068,6 +1068,23 @@ check "the program at the project's top, run from above: the folder above" "$fh/
 mkdir "$fh/Documents/top/.git"
 check "the program at the top of a git checkout, run from above: only its sources" "$fh/Documents/top/src" \
   "$(printf '%s\n' "$fh/Documents/top/src/a.c" | perl "$sources" "$fh" "$fh/Documents/top" "$fh/Documents")"
+# Other marks of a project's top do the same, but not a Makefile, which CMake writes into build/: a
+# program built there, with a source generated beside it, still has build/'s parent mounted.
+for mark in CMakeLists.txt Cargo.toml meson.build .hg; do
+  mkdir -p "$fh/Documents/top-$mark/src"
+  touch "$fh/Documents/top-$mark/src/a.c" "$fh/Documents/top-$mark/$mark"
+  check "the program at the top of a project with $mark, run from above: only its sources" "$fh/Documents/top-$mark/src" \
+    "$(printf '%s\n' "$fh/Documents/top-$mark/src/a.c" | perl "$sources" "$fh" "$fh/Documents/top-$mark" "$fh/Documents")"
+done
+mkdir -p "$fh/Documents/top-make/src"
+touch "$fh/Documents/top-make/src/a.c" "$fh/Documents/top-make/Makefile"
+check "a Makefile isn't a mark of a project's top: the folder above" "$fh/Documents" \
+  "$(printf '%s\n' "$fh/Documents/top-make/src/a.c" | perl "$sources" "$fh" "$fh/Documents/top-make" "$fh/Documents")"
+mkdir -p "$fh/Documents/cm/src" "$fh/Documents/cm/build"
+touch "$fh/Documents/cm/CMakeLists.txt" "$fh/Documents/cm/src/a.c" "$fh/Documents/cm/build/Makefile" \
+  "$fh/Documents/cm/build/CMakeCache.txt" "$fh/Documents/cm/build/gen.c"
+check "a CMake build directory, with its Makefile and a generated source: the project, not build/" "$fh/Documents/cm" \
+  "$(printf '%s\n' "$fh/Documents/cm/build/gen.c" | perl "$sources" "$fh" "$fh/Documents/cm/build" "$fh/Documents/cm")"
 # Sources only in the build directory, the program in a directory of it: the build directory, which
 # rm -rf build replaces (README says so).
 mkdir -p "$fh/Documents/proj/build/bin"

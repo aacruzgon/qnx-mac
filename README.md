@@ -417,8 +417,10 @@ chooses, so qnx-mac doesn't trust them to say what to mount:
 - for the sources inside a root, the deepest folder that holds all of them, and the program's
   directory's parent when that is inside the root, is mounted whole, never anything above the root:
   `cd ~/Documents && qnx-mac debug proj/build/prog` mounts `~/Documents/proj`, not `~/Documents`.
-  The parent is left out when the program's directory holds `.git`, the top of a checkout, which a
-  rebuild doesn't remove;
+  The parent is left out when the program's directory is the top of a project, which a rebuild
+  doesn't remove: it holds `.git` (or `.hg`, `.svn`, `.jj`), `CMakeLists.txt`, `meson.build`,
+  `Cargo.toml` or `configure.ac`. A `Makefile` doesn't count, since CMake and `configure` write one
+  into the build directory;
 - any other source file is mounted alone, as that one file, up to 256 of them, and so is a source in
   the project reached through a symbolic link to a folder outside it; two or more sources through the
   same link (`vendor -> ../vendorlib`) have instead the deepest folder that holds them mounted, from
@@ -440,8 +442,9 @@ it out of the dot-folder, or copy it into the project, and build again. For VS C
 directory is qnx-mac's `bin`, so sources outside the program's directory are mounted file by file.
 A folder that is mounted whole holds everything in it, read-only, dot-folders such as `.git` and
 files such as `.env` included: GDB's container (and GDB's `shell`) can read them. If the program sits
-at the top of a project that isn't a git checkout, its directory's parent is mounted when you run
-from there: `cd ~/Documents && qnx-mac debug proj/prog` mounts `~/Documents`, so run it from `proj`.
+at the top of a project with none of those files (a plain `Makefile` project, say), its directory's
+parent is mounted when you run from there: `cd ~/Documents && qnx-mac debug proj/prog` mounts
+`~/Documents`, so run it from `proj`.
 
 The project's folder is mounted, not each source's own: a rebuild that removes a directory and
 makes it again (`rm -rf build`, with the program and sources it generated in it) replaces the
