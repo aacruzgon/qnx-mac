@@ -71,6 +71,8 @@ write() {
         $v =~ s/\b(prog|threads)-\d{8}-\d{6}-\d+/$1-20260101-000000-4242/g if defined $v && !ref $v;
         # A coverage profile'"'"'s name: the program, the time and the helper'"'"'s process id.
         $v =~ s/\b(prog)-\d{9,11}-\d+((?:-\d+)?\.profraw)\b/$1-1767225600-4242$2/g if defined $v && !ref $v;
+        # A kept binary'"'"'s build ID, which its debug information (the build'"'"'s directory) decides.
+        $v =~ s{/binaries/[0-9a-f]{16,64}/}{/binaries/0123456789abcdef0123456789abcdef/}g if defined $v && !ref $v;
         return $v;
     }
     print $json->encode(walk($value));
