@@ -2102,6 +2102,15 @@ coverage_persistent_checks() {
   check "persistent --coverage, a copy that stops coming: the small profile kept, said, not complete" "0 1 false yes yes" \
     "$status $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{complete}') $(cov '$c->{warning} =~ /only 1 of the run.s profiles came back before the copy stopped \(couldn.t copy the profiles from the VM \(nothing came for 2s, after \d+s\)\); the rest were lost/ ? "yes" : $c->{warning}') $(cmp -s "$(cov '$c->{profiles}[0]')" "$FAKE_COVERAGE_PROFILE" && echo yes)"
   check "persistent --coverage, a copy that stops coming: nothing left on QNX" "" "$(memcheck_left)"
+  # A profile directory whose run is gone (a process the program left wrote it again) goes at the
+  # next run; one of a run still going (its directory on the Mac, with its token) stays.
+  mkdir -p "$tmp/remote/qnx-mac-00000000deadbeef.coverage" "$tmp/remote/qnx-mac-1111111111111111.coverage" "$vm/run.$$.live"
+  : > "$tmp/remote/qnx-mac-00000000deadbeef.coverage/1_0.profraw"
+  echo qnx-mac-1111111111111111 > "$vm/run.$$.live/token"
+  FAKE_PROG=exit:0 run --json "$tmp/prog"
+  check "persistent run: another run's profile directory: gone if that run is, kept if not" "qnx-mac-1111111111111111.coverage" \
+    "$(find "$tmp/remote" -mindepth 1 -maxdepth 1 -name '*.coverage' -exec basename {} \; | sort | tr '\n' ' ' | sed 's/ $//')"
+  rm -rf "$tmp/remote/qnx-mac-1111111111111111.coverage" "$vm/run.$$.live"
   # The copy fails: said, not fatal, and the profiles are removed from QNX all the same.
   FAKE_COVERAGE_COPY=fail FAKE_PROG=coverage:ok run --json --coverage="$tmp/pcov-fail" "$tmp/cov/prog"
   check "persistent --coverage, the copy fails: said, the program's status" "0 yes" \
@@ -2667,9 +2676,9 @@ check "the lock is held for the VM's life" left "$(lock)"
 # vm stop says how many runs and debug sessions it ends (their directories on QNX), and vm start
 # removes what runs and sessions that ended with an earlier VM left in /tmp, which is on the
 # persistent disk.
-mkdir -p "$tmp/remote/qnx-mac-1111" "$tmp/remote/qnx-mac-2222" "$tmp/remote/other"
+mkdir -p "$tmp/remote/qnx-mac-1111" "$tmp/remote/qnx-mac-2222" "$tmp/remote/other" "$tmp/remote/qnx-mac-3333.coverage"
 vm_cmd stop
-check "vm stop: says it ends runs in progress" 1 "$(grep -c 'ending 2 runs or debug sessions' "$tmp/err")"
+check "vm stop: says it ends runs in progress, not what is left beside one" 1 "$(grep -c 'ending 2 runs or debug sessions' "$tmp/err")"
 FAKE_QEMU=hang vm_cmd start
 check "vm start: removes directories left in /tmp" other "$(ls "$tmp/remote")"
 rm -rf "$tmp/remote/other"

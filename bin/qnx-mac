@@ -2022,6 +2022,8 @@ run_in_vm() {
   run_dir="$(mktemp -d "$VM_P/run.$$.XXXXXX")"
   RUN_STAGE="$run_dir"
   mkdir "$run_dir/files"
+  # The run's token, by which a later run knows that this one's profile directory on QNX is in use.
+  printf '%s\n' "$token" > "$run_dir/token"
   for file in ${program:+"$program"} ${files[@]+"${files[@]}"}; do
     cp "$file" "$run_dir/files/"
   done
@@ -2058,6 +2060,14 @@ run_in_vm() {
   # without a terminal, a program killed by a signal) stay out of the program's stderr.
   local remote
   remote="d='$remote_dir'; cd \"\$d\" || exit 126; echo \$\$ > .qnx-mac-shell; exec 3>&2 2>/dev/null; set -m; "
+  # A profile directory whose run is gone, which a process that a program left running (setsid())
+  # wrote again after its run removed it, goes: every run but those whose directory on the Mac is
+  # still there (run_remove_stale_dirs has removed those whose qnx-mac is gone) is over.
+  local live="" token_file
+  for token_file in "$VM_P"/run.*/token; do
+    [[ -f "$token_file" ]] && live+=" $(tr -dc 'a-z0-9-' < "$token_file").coverage"
+  done
+  remote+="for c in /tmp/qnx-mac-*.coverage; do [ -d \"\$c\" ] || continue; case ' $live ' in *\" \${c##*/} \"*) ;; *) rm -rf \"\$c\" ;; esac; done; "
   # The environment is a one-shot run's: without what sshd adds, and with the libraries installed
   # with the program first on QNX's usual library path.
   remote+="unset SSH_CLIENT SSH_CONNECTION SSH_TTY SSH_AUTH_SOCK SSH_ORIGINAL_COMMAND USER LOGNAME SHELL MAIL; "
@@ -2878,8 +2888,9 @@ vm_stop() {
     if [[ -f "$VM_STATE" ]]; then
       sed 's/^state=.*/state=stopping/' "$VM_STATE" > "$VM_STATE.$$" && mv -f "$VM_STATE.$$" "$VM_STATE"
     fi
-    # Each run or debug session in progress has its directory in /tmp (vm start removed older ones).
-    if active="$(vm_ssh 'ls -d /tmp/qnx-mac-* 2>/dev/null | wc -l' </dev/null 2>/dev/null)"; then
+    # Each run or debug session in progress has its directory in /tmp (vm start removed older ones);
+    # what sits beside one (<dir>.coverage, <dir>.memcheck) isn't another.
+    if active="$(vm_ssh 'ls -d /tmp/qnx-mac-* 2>/dev/null | grep -v "[.][a-z]*\$" | wc -l' </dev/null 2>/dev/null)"; then
       active="$(printf '%s' "$active" | tr -dc 0-9)"
       active="${active:-0}"
     else

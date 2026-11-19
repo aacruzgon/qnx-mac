@@ -318,8 +318,10 @@ bug gets a case in the matching test script. Check that the case fails without t
   interfaces like the rest. The exit status stays the program's. The program alone gets
   `LLVM_PROFILE_FILE`, in a directory of the run's own on QNX (`%m`, or `%c%m` for
   `--coverage-continuous`, which a binary built without `-fprofile-continuous` doesn't get: QNX's
-  runtime would write nothing), removed however the run ends; a user's `--env LLVM_PROFILE_FILE`
-  wins. The profiles come back after the program in both kinds of run (and after a timeout in the
+  runtime would write nothing), removed however the run ends, though a process the program left
+  running (`setsid()`) can write it again later: the next run in the persistent VM removes the
+  profile directories of runs that are gone (the live ones' tokens are in their `run.*/token` on the
+  Mac), and `vm start` all of them; a user's `--env LLVM_PROFILE_FILE` wins. The profiles come back after the program in both kinds of run (and after a timeout in the
   persistent VM), checked (magic number, the raw format's version, the transport's sizes, names, no
   links, a cap), into the person's coverage directory, never overwriting one. A profile that
   `llvm-profdata` can't read (another LLVM's format, damaged) is left out of the merge, named in
