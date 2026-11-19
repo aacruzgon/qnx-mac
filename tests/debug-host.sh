@@ -985,6 +985,20 @@ check "nothing in ~//Library" "" "$(plan "$fh//Library/Keychains/login.keychain-
 # directory as the current directory.
 ln -s "$fh/.ssh/known_hosts" "$fh/other/k.c"
 check "a source that is a link into ~/.ssh is skipped" "" "$(plan "$fh/other/k.c")"
+# ~/Library has no dot, so only its real path keeps out a link into it from outside the project: a
+# file link to the keychain, and a source reached through a link to ~/Library.
+ln -s "$fh/Library/Keychains/login.keychain-db" "$fh/other/kc.c"
+ln -s "$fh/Library" "$fh/other/libl"
+check "a source that is a link into ~/Library is skipped" "" "$(plan "$fh/other/kc.c")"
+check "nothing through a link to ~/Library" "" "$(plan "$fh/other/libl/Keychains/login.keychain-db")"
+# Outside the home directory too, a dot-directory by its real path: a file link into one, and a source
+# reached through a link to one.
+mkdir -p "$tmp/dots/.secret" "$tmp/el"
+touch "$tmp/dots/.secret/s.c"
+ln -s "$tmp/dots/.secret/s.c" "$tmp/el/sec.c"
+ln -s "$tmp/dots/.secret" "$tmp/el/secdir"
+check "a source that is a link into a dot-directory is skipped" "" "$(plan "$tmp/el/sec.c")"
+check "nothing through a link to a dot-directory" "" "$(plan "$tmp/el/secdir/s.c")"
 ln -s "$fh" "$tmp/home-link"
 check "a link to the home directory isn't a root" "$tmp/home-link/Documents/d.c" \
   "$(printf '%s\n' "$tmp/home-link/Documents/d.c" | perl "$sources" "$fh" "$tmp/home-link" "$tmp/home-link")"
@@ -1041,11 +1055,29 @@ check "\$TMPDIR isn't a root, named without /private" "${tmp#/private}/t/src/t.c
   "$(printf '%s\n' "${tmp#/private}/t/src/t.c" | env -u TMPDIR perl "$sources" /Users/nobody-fake "${tmpdir#/private}" "${tmpdir#/private}")"
 check "but a directory in it is" "$tmp/t" \
   "$(printf '%s\n' "$tmp/t/src/t.c" | TMPDIR="$tmpdir/" perl "$sources" /Users/nobody-fake "$tmp/t" "$tmp/t")"
+# A TMPDIR of the user's own, outside /var/folders, which no pattern names: by the variable.
+mkdir -p "$tmp/mytmp"
+touch "$tmp/mytmp/m.c"
+check "a TMPDIR outside /var/folders isn't a root" "$tmp/mytmp/m.c" \
+  "$(printf '%s\n' "$tmp/mytmp/m.c" | TMPDIR="$tmp/mytmp" perl "$sources" /Users/nobody-fake "$tmp/mytmp" "$tmp/mytmp")"
+# A current directory that is a link to $TMPDIR, or to /Users/Shared: by its real path. The program's
+# directory, inside the link, is a root of its own, mounted whole; its parent, the link, is what the
+# current directory would mount.
+ln -s "$tmpdir" "$tmp/tdlink"
+check "a link to \$TMPDIR isn't a root" "$tmp/tdlink/$(basename "$tmp")" \
+  "$(printf '%s\n' "$tmp/tdlink/$(basename "$tmp")/t/src/t.c" |
+    TMPDIR="$tmpdir/" perl "$sources" /Users/nobody-fake "$tmp/tdlink/$(basename "$tmp")" "$tmp/tdlink")"
+check "a link to \$TMPDIR isn't a root, by its pattern" "$tmp/tdlink/$(basename "$tmp")" \
+  "$(printf '%s\n' "$tmp/tdlink/$(basename "$tmp")/t/src/t.c" |
+    env -u TMPDIR perl "$sources" /Users/nobody-fake "$tmp/tdlink/$(basename "$tmp")" "$tmp/tdlink")"
 if [[ -f /Users/Shared/.localized ]]; then
   check "/Users/Shared isn't a root" /Users/Shared/.localized \
     "$(printf '%s\n' /Users/Shared/.localized | perl "$sources" "$fh" /Users/Shared /Users/Shared)"
   check "/Users isn't a root, even when the home directory is elsewhere" /Users/Shared/.localized \
     "$(printf '%s\n' /Users/Shared/.localized | perl "$sources" "$fh" /Users/Shared /Users)"
+  ln -s /Users/Shared "$tmp/shl"
+  check "a link to /Users/Shared isn't a root" "$tmp/shl/.localized" \
+    "$(printf '%s\n' "$tmp/shl/.localized" | perl "$sources" "$fh" "$tmp/shl" "$tmp/shl")"
 else
   echo "skipped: /Users/Shared as a root (no /Users/Shared/.localized)"
 fi
