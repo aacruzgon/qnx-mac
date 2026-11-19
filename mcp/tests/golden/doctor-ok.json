@@ -44,6 +44,11 @@
          "detail" : "QEMU emulator version 99.0.0",
          "name" : "qemu",
          "status" : "ok"
+      },
+      {
+         "detail" : "not built (optional: built at the first link with -fprofile-instr-generate, or by qnx-mac coverage runtime)",
+         "name" : "coverage-runtime",
+         "status" : "ok"
       }
    ],
    "ok" : true

@@ -277,6 +277,18 @@ Usage:
   qnx-mac core export <id> <directory>
                                    Copy a kept core, its binaries and info.json to
                                    <directory>/<id>, for a bug report: it holds the process's memory
+  qnx-mac coverage runtime [--json]
+                                   Build compiler-rt's profile runtime for QNX, which a link with
+                                   -fprofile-instr-generate needs, now rather than at that first
+                                   link: from the llvm-project sources at the tag of Homebrew's
+                                   Clang, fetched once per LLVM version from GitHub (a sparse clone
+                                   of about 30 MB; QNX_MAC_COVERAGE_SOURCES names a checkout to use
+                                   instead), with qnx-mac's changes for QNX, into
+                                   $QNX_MAC_HOME/coverage/runtime/<version>, in a few seconds.
+                                   Prints its path (--json: ok, path, version, tag, patched, built,
+                                   error). Each coverage command exits 0, 1 when it couldn't do
+                                   what was asked, 2 for a usage error, or 126 when the runtime
+                                   couldn't be built
   qnx-mac cargo [options] <cargo command> [cargo arguments...]
                                    Run cargo for QNX 8.0 aarch64le (aarch64-unknown-qnx): std built
                                    from the toolchain's rust-src, linked by qnx-clang, C code from
@@ -591,6 +603,15 @@ doctor() {
     check qemu ok "$(qemu-system-aarch64 --version | head -1)"
   else
     check qemu warn "not found; needed to run programs in a QNX virtual machine" "brew install qemu"
+  fi
+
+  # Optional: the profile runtime of code coverage, built for Homebrew's Clang on first use.
+  local llvm_version
+  llvm_version="$("$QNX_MAC_LLVM/bin/clang" --version 2>/dev/null | head -1 | sed -n 's/.*clang version \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')" || llvm_version=""
+  if [[ -n "$llvm_version" && -f "$QNX_MAC_HOME/coverage/runtime/$llvm_version/libclang_rt.profile.a" ]]; then
+    check coverage-runtime ok "built for LLVM $llvm_version"
+  else
+    check coverage-runtime ok "not built (optional: built at the first link with -fprofile-instr-generate, or by qnx-mac coverage runtime)"
   fi
 
   local i failed=false
@@ -4663,6 +4684,30 @@ new_command() {
   QNX_MAC_SYSROOT="$QNX_MAC_SYSROOT" exec perl "$root/libexec/qnx-mac/new-project.pl" "$root" "$@"
 }
 
+# -------------------------------------------------------------------------------------------- coverage
+
+# qnx-mac coverage: the profile runtime that source-based coverage links (libexec/qnx-mac/coverage-runtime).
+coverage_usage() {
+  usage | sed -n '/^  qnx-mac coverage /,/^  qnx-mac cargo \[options\]/p' | sed '$d'
+}
+coverage_command() {
+  case "${1:-}" in
+    runtime)
+      shift
+      local arg json=()
+      for arg in "$@"; do
+        case "$arg" in
+          --json) json=(--json) ;;
+          *) printf 'qnx-mac: unknown coverage runtime option: %s\n' "$arg" >&2; coverage_usage >&2; exit 2 ;;
+        esac
+      done
+      exec "$root/libexec/qnx-mac/coverage-runtime" ${json[@]+"${json[@]}"} ;;
+    -h | --help) coverage_usage ;;
+    "") coverage_usage >&2; exit 2 ;;
+    *) printf 'qnx-mac: unknown coverage command: %s\n' "$1" >&2; coverage_usage >&2; exit 2 ;;
+  esac
+}
+
 # ------------------------------------------------------------------------------------------- commands
 
 # Sourced by a test that calls the internal functions directly: don't run a command.
@@ -4679,6 +4724,7 @@ case "${1:-help}" in
   serial) shift; serial_command "$@" ;;
   debug) shift; debug_command "$@" ;;
   core) shift; core_command "$@" ;;
+  coverage) shift; coverage_command "$@" ;;
   cargo) shift; cargo_command "$@" ;;
   editor) shift; editor "$@" ;;
   mcp) shift; mcp_command "$@" ;;

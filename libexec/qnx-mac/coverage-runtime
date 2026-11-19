@@ -1,0 +1,221 @@
+#!/bin/bash
+# Builds compiler-rt's profile runtime (libclang_rt.profile.a), which programs built with Clang's
+# source-based coverage (-fprofile-instr-generate -fcoverage-mapping) need, for QNX 8.0 aarch64le with
+# qnx-clang, and prints its path. Homebrew's LLVM has the runtime for macOS only, and the SDP has
+# none for Clang (GCC's libgcov serves qcc's gcov-style coverage only).
+#
+# Usage: coverage-runtime [--json] [--quiet]
+#   --json   print one JSON result instead of the path: ok, path, version, tag, patched, built, error
+#   --quiet  say nothing on standard error unless it fails
+# Exits 0 with the runtime built (now or before), or 126 when it couldn't be built, saying why.
+#
+# The runtime is built from the llvm-project sources at the tag of Homebrew's Clang (llvmorg-<the
+# version clang --version gives>), so that its profiles are in the format Homebrew's llvm-profdata
+# reads, into $QNX_MAC_HOME/coverage/runtime/<version>/ with compiler-rt's LICENSE.TXT and a VERSION
+# file. The sources are a sparse, shallow clone of compiler-rt/lib/profile and include/profile (about
+# 30 MB with git's data), fetched once per version from GitHub into $QNX_MAC_HOME/coverage/src/<tag>,
+# or taken from QNX_MAC_COVERAGE_SOURCES, a directory that holds them (an llvm-project checkout), for
+# a Mac without the network and for qnx-mac's tests. qnx-mac's patch for QNX
+# (share/qnx-mac/coverage/qnx-profile-runtime.patch) is applied to a copy, unless the tag already has
+# it. The build takes a few seconds, with no CMake: the sources compile_profile_sources lists, with
+# the definitions compiler-rt's CMake would derive for QNX. A runtime is built again when anything
+# that decides it changes (its key: the patch, this script, qnx-clang, Clang's version, the SDP's).
+# The runtime is compiled against the SDP's headers, so it stays on this Mac, like the target files:
+# never in a repository.
+set -euo pipefail
+
+self="$(readlink -f "${BASH_SOURCE[0]}")"
+# shellcheck source=config.sh
+source "$(dirname "$self")/config.sh"
+prefix="${self%/libexec/qnx-mac/*}"
+
+json=false quiet=false
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --json) json=true ;;
+    --quiet) quiet=true ;;
+    -h | --help) sed -n '2,25p' "$self" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) printf 'coverage-runtime: unknown option: %s\n' "$1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+json_string() {
+  printf '%s' "$1" | perl -0777 -ne '
+    s/(["\\])/\\$1/g; s/\n/\\n/g; s/\t/\\t/g; s/([\x00-\x1f\x7f])/sprintf("\\u%04x", ord $1)/ge; print "\"$_\""'
+}
+
+version="" tag=""
+fail() {
+  if [[ "$json" == true ]]; then
+    printf '{"ok":false,"path":null,"version":%s,"tag":%s,"error":%s}\n' \
+      "$([[ -n "$version" ]] && json_string "$version" || echo null)" \
+      "$([[ -n "$tag" ]] && json_string "$tag" || echo null)" "$(json_string "$1")"
+  fi
+  printf 'qnx-mac: %s\n' "$1" >&2
+  exit 126
+}
+say() {
+  [[ "$quiet" == true ]] || printf 'qnx-mac: %s\n' "$*" >&2
+}
+
+clang="$QNX_MAC_LLVM/bin/clang"
+[[ -x "$clang" ]] || fail "Clang not found at $clang. Install it with: brew install llvm lld"
+[[ -f "$QNX_MAC_SYSROOT/target/qnx/aarch64le/lib/crt1.o" ]] ||
+  fail "QNX target files not found in $QNX_MAC_SYSROOT. Run: qnx-mac setup"
+
+version_line="$("$clang" --version 2>/dev/null | head -1)" || version_line=""
+# A release prints "... clang version 23.1.5"; a build from a commit adds "git" or a hash.
+version="$(printf '%s\n' "$version_line" | sed -n 's/.*clang version \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)\( .*\)\{0,1\}$/\1/p')"
+[[ -n "$version" ]] ||
+  fail "Clang at $clang says '$version_line', which isn't a release of LLVM, so there is no llvm-project tag to fetch the profile runtime's sources from. Set QNX_MAC_COVERAGE_SOURCES to an llvm-project checkout of the commit it was built from"
+tag="llvmorg-$version"
+
+patch="$prefix/share/qnx-mac/coverage/qnx-profile-runtime.patch"
+[[ -f "$patch" ]] || fail "qnx-mac's patch for the profile runtime is missing: $patch"
+base="$QNX_MAC_HOME/coverage"
+out="$base/runtime/$version"
+archive="$out/libclang_rt.profile.a"
+
+# The key: a checksum of what decides the archive.
+runtime_key() {
+  {
+    cat "$patch" "$self" "$prefix/libexec/qnx-mac/qnx-clang"
+    printf '%s\n' "$version_line" "${QNX_MAC_COVERAGE_SOURCES:-}"
+    cat "$QNX_MAC_SYSROOT/target/qnx/etc/qversion" 2>/dev/null || true
+  } | shasum -a 256 | cut -c1-16
+}
+key="$(runtime_key)"
+
+result() {
+  local built="$1" patched
+  patched="$(sed -n 's/^patched=//p' "$out/VERSION" 2>/dev/null)"
+  if [[ "$json" == true ]]; then
+    printf '{"ok":true,"path":%s,"version":%s,"tag":%s,"patched":%s,"built":%s,"error":null}\n' \
+      "$(json_string "$archive")" "$(json_string "$version")" "$(json_string "$tag")" \
+      "$([[ "$patched" == yes ]] && echo true || echo false)" "$built"
+  else
+    printf '%s\n' "$archive"
+  fi
+  exit 0
+}
+current() { [[ -f "$archive" && "$(sed -n 's/^key=//p' "$out/VERSION" 2>/dev/null)" == "$key" ]]; }
+current && result false
+
+command -v git >/dev/null || fail "git is needed to fetch and patch the profile runtime's sources: xcode-select --install"
+mkdir -p "$base/runtime" "$base/src" || fail "can't write $base"
+
+# The rest runs under an exclusive lock on $base/.lock, so that two builds at once (make -j) make one
+# runtime: the second finds it built.
+if [[ "${QNX_MAC_COVERAGE_LOCKED:-}" != "$base" ]]; then
+  again=()
+  [[ "$json" == false ]] || again+=(--json)
+  [[ "$quiet" == false ]] || again+=(--quiet)
+  QNX_MAC_COVERAGE_LOCKED="$base" exec perl -MFcntl=:flock -e '
+    my $lock = shift;
+    open(my $fh, ">>", $lock) or die "qnx-mac: can'"'"'t write $lock: $!\n";
+    flock($fh, LOCK_EX) or die "qnx-mac: can'"'"'t lock $lock: $!\n";
+    exec { $ARGV[0] } @ARGV or die "qnx-mac: can'"'"'t run $ARGV[0]: $!\n";' "$base/.lock" "$self" ${again[@]+"${again[@]}"}
+fi
+current && result false
+
+# The sources: compiler-rt/lib/profile and compiler-rt/include/profile, with compiler-rt/LICENSE.TXT.
+if [[ -n "${QNX_MAC_COVERAGE_SOURCES:-}" ]]; then
+  sources="$QNX_MAC_COVERAGE_SOURCES"
+  [[ -d "$sources/compiler-rt/lib/profile" && -d "$sources/compiler-rt/include/profile" && -f "$sources/compiler-rt/LICENSE.TXT" ]] ||
+    fail "QNX_MAC_COVERAGE_SOURCES ($sources) doesn't hold compiler-rt/lib/profile, compiler-rt/include/profile and compiler-rt/LICENSE.TXT"
+  have="$(git -C "$sources" describe --tags --exact-match 2>/dev/null || true)"
+  [[ -z "$have" || "$have" == "$tag" ]] ||
+    fail "QNX_MAC_COVERAGE_SOURCES ($sources) is at $have, but Homebrew's Clang is $version: its profiles need the runtime of $tag"
+else
+  sources="$base/src/$tag"
+  if [[ ! -f "$sources/.qnx-mac-fetched" ]]; then
+    say "fetching compiler-rt's profile runtime at $tag from https://github.com/llvm/llvm-project, once per LLVM version (a sparse, shallow clone of about 30 MB), for coverage"
+    rm -rf "$sources" "$sources.tmp"
+    said=""
+    if ! said="$(git clone --quiet --depth 1 --filter=blob:none --sparse --branch "$tag" \
+        https://github.com/llvm/llvm-project.git "$sources.tmp" 2>&1 &&
+      git -C "$sources.tmp" sparse-checkout set --no-cone \
+        /compiler-rt/lib/profile /compiler-rt/include/profile /compiler-rt/LICENSE.TXT 2>&1)"; then
+      rm -rf "$sources.tmp"
+      fail "couldn't fetch $tag of llvm-project for the profile runtime: ${said##*$'\n'}. Check the network, or set QNX_MAC_COVERAGE_SOURCES to a checkout of llvm-project at $tag"
+    fi
+    : > "$sources.tmp/.qnx-mac-fetched"
+    mv "$sources.tmp" "$sources"
+  fi
+fi
+
+say "building compiler-rt's profile runtime for QNX from $tag, for coverage"
+work="$base/runtime/.build.$$"
+rm -rf "$work"
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/src/compiler-rt/lib" "$work/src/compiler-rt/include" "$work/out/obj"
+cp -R "$sources/compiler-rt/lib/profile" "$work/src/compiler-rt/lib/"
+cp -R "$sources/compiler-rt/include/profile" "$work/src/compiler-rt/include/"
+cp "$sources/compiler-rt/LICENSE.TXT" "$work/out/LICENSE.TXT"
+
+# git apply in a directory with no repository above it (GIT_CEILING_DIRECTORIES), where it patches
+# files as they are: inside a repository it would leave out the paths outside the current directory.
+apply() {
+  (cd "$work/src" && GIT_CEILING_DIRECTORIES="$work" git apply "$@" "$patch" 2>&1)
+}
+patched=yes
+if apply --reverse --check >/dev/null; then
+  # The tag already has qnx-mac's changes: LLVM took them.
+  patched=no
+elif ! said="$(apply --check)"; then
+  fail "qnx-mac's patch for QNX ($patch) doesn't apply to $tag: ${said%%$'\n'*}. qnx-mac needs an update for this LLVM"
+else
+  apply >/dev/null || fail "couldn't apply $patch to $tag"
+fi
+
+# The sources compiler-rt's CMake builds the library from on a system with a file system: its
+# PROFILE_SOURCES list, and the list it adds when the build isn't for bare metal (not the Windows
+# one). A CMake file that no longer reads that way fails the build, rather than leave a source out.
+cmake_list="$work/src/compiler-rt/lib/profile/CMakeLists.txt"
+list="$(perl -0777 -ne '
+  my @files;
+  push @files, split " ", $1 if /\bset\(PROFILE_SOURCES\b([^)]*)\)/;
+  push @files, split " ", $1 if /if \(NOT COMPILER_RT_PROFILE_BAREMETAL\).*?list\(APPEND PROFILE_SOURCES\b([^)]*)\)/s;
+  print "$_\n" for grep { /\A[A-Za-z0-9_]+\.(?:c|cpp)\z/ } @files;' "$cmake_list")"
+[[ "$list" == *InstrProfiling.c* && "$list" == *InstrProfilingFile.c* && "$list" == *InstrProfilingRuntime.cpp* ]] ||
+  fail "can't read the profile runtime's list of sources from $tag's compiler-rt/lib/profile/CMakeLists.txt: qnx-mac needs an update for this LLVM"
+
+# The definitions compiler-rt's CMake derives from its checks on QNX: atomics, fcntl() locks (which
+# make %m's merging of several processes' profiles safe; without them each process writes without a
+# lock, and one's counts can be lost) and uname(). flock() isn't checked: the runtime uses it only
+# without fcntl() locks. The C files compile in Clang's default GNU mode, where QNX declares fcntl();
+# a strict -std would hide it (compile_profile_sources checks that the archive calls it).
+flags=(-c -O2 -fPIC -Wno-pedantic -DCOMPILER_RT_HAS_ATOMICS=1 -DCOMPILER_RT_HAS_FCNTL_LCK=1
+  -DCOMPILER_RT_HAS_UNAME=1 -I "$work/src/compiler-rt/lib" -I "$work/src/compiler-rt/include")
+started="$(date +%s)"
+while IFS= read -r file; do
+  [[ -n "$file" ]] || continue
+  source="$work/src/compiler-rt/lib/profile/$file"
+  [[ -f "$source" ]] || fail "$tag's compiler-rt/lib/profile/CMakeLists.txt names $file, which isn't there"
+  if [[ "$file" == *.cpp ]]; then
+    # As compiler-rt's CMake compiles it: no C++ library, exceptions or RTTI.
+    said="$("$prefix/bin/qnx-clang++" "${flags[@]}" -std=c++17 -fno-exceptions -fno-rtti "$source" -o "$work/out/obj/${file%.*}.o" 2>&1)" ||
+      fail "couldn't compile $file of the profile runtime: ${said##*$'\n'}"
+  else
+    said="$("$prefix/bin/qnx-clang" "${flags[@]}" "$source" -o "$work/out/obj/${file%.*}.o" 2>&1)" ||
+      fail "couldn't compile $file of the profile runtime: ${said##*$'\n'}"
+  fi
+done <<< "$list"
+# The lock that %m's merging takes is fcntl()'s: with it compiled out, lprofLockFd() would do
+# nothing, silently.
+undefined="$("$QNX_MAC_LLVM/bin/llvm-nm" -u "$work/out/obj/InstrProfilingUtil.o" 2>/dev/null)" || undefined=""
+calls_fcntl=$'(^|\n) *U fcntl(\n|$)'
+[[ "$undefined" =~ $calls_fcntl ]] ||
+  fail "the profile runtime was built without fcntl() file locking (InstrProfilingUtil.o doesn't call fcntl), which %m's merging needs"
+rm -f "$work/out/libclang_rt.profile.a"
+"$prefix/bin/qnx-ar" rcs "$work/out/libclang_rt.profile.a" "$work"/out/obj/*.o || fail "couldn't archive the profile runtime"
+rm -rf "$work/out/obj"
+printf 'tag=%s\nversion=%s\npatched=%s\nkey=%s\nsources=%s\n' "$tag" "$version" "$patched" "$key" \
+  "${QNX_MAC_COVERAGE_SOURCES:-$sources}" > "$work/out/VERSION"
+rm -rf "$out.old"
+[[ ! -e "$out" ]] || mv "$out" "$out.old"
+mv "$work/out" "$out" || fail "couldn't write $out"
+rm -rf "$out.old"
+say "built $archive ($(wc -c < "$archive" | tr -d ' ') bytes) from $tag$([[ "$patched" == no ]] && echo ", which needs no patch for QNX") in $(($(date +%s) - started))s"
+result true

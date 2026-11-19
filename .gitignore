@@ -13,5 +13,9 @@ qnx800/
 
 # qnx-mac editor writes it with paths to your own target files.
 /.clangd
+# Code coverage: profiles are the user's data, and the runtime is built from the target files.
+qnx-coverage/
+*.profraw
+*.profdata
 # Recordings of serial devices are the user's data; the tests make their own at run time.
 *.pcapng
