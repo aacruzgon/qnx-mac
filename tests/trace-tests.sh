@@ -201,6 +201,11 @@ check "a timeout: 124, with a trace" "124 yes" "$status $(query "$result" 'defin
 # idle, 2.4 s with every CPU busy), so the trace, and the wait in it, can be under 4 s of the 6.
 check "a timeout: main blocked on the mutex for the rest of the run" "MUTEX 10 yes yes" \
   "$(query "$out/hang.json" 'my ($m) = grep { $_->{name} eq "thread_name" && $_->{args}{name} =~ /^main-hang\b/ } @e; my ($s) = sort { $b->{dur} <=> $a->{dur} } grep { $_->{ph} eq "X" && $_->{cat} eq "state" && $_->{pid} == $m->{pid} && $_->{tid} == $m->{tid} } @e; my ($w) = grep { $_->{ph} eq "i" && $_->{pid} == $m->{pid} && $_->{name} =~ /main: waiting for the mutex/ } @e; my $end = 0; for (@e) { my $x = ($_->{ts} // 0) + ($_->{dur} // 0); $end = $x if $x > $end } "$s->{name} " . ($w && $s->{ts} >= $w->{ts} && $s->{ts} - $w->{ts} < 1e4 ? "yes" : "no: from $s->{ts}, waiting at " . ($w ? $w->{ts} : "none")) . " " . (abs($s->{ts} + $s->{dur} - $end) < 1 ? "yes" : "no: to " . ($s->{ts} + $s->{dur}) . ", the trace to $end")')"
+# The check above passes a trace that is cut short (1 s after the wait), so the trace must also last
+# to the timeout: it starts after the deploy and ends as the timeout tells tracelogger to stop, within
+# a second (5.7 s of trace after a 0.4 s deploy idle, 5.25 after 0.86 s under load).
+check "a timeout: the trace lasts until the timeout" yes \
+  "$(query "$result" 'my $want = 6 - $j->{deploy_seconds} - 1; $t->{seconds} >= $want ? "yes" : "no: $t->{seconds} s, the timeout less the deploy and a second $want s"')"
 check "a timeout: the summary is about the program, main longest in MUTEX" "trace-probe MUTEX" \
   "$(query "$result" 'my $p = $t->{process}; ref $p ? "$p->{name} " . (thread("main-hang") // {})->{longest_blocked}{state} : "null"')"
 check "a timeout: nothing left in the VM" "" "$(vm_left)"
