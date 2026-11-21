@@ -2995,9 +2995,10 @@ vm_stop() {
     if [[ -f "$VM_STATE" ]]; then
       sed 's/^state=.*/state=stopping/' "$VM_STATE" > "$VM_STATE.$$" && mv -f "$VM_STATE.$$" "$VM_STATE"
     fi
-    # Each run or debug session in progress has its directory in /tmp (vm start removed older ones);
-    # what sits beside one (<dir>.coverage, <dir>.memcheck) isn't another.
-    if active="$(vm_ssh 'ls -d /tmp/qnx-mac-* 2>/dev/null | grep -v "[.][a-z]*\$" | wc -l' </dev/null 2>/dev/null)"; then
+    # Each run or debug session in progress has its directory in /tmp (vm start removed older ones),
+    # /tmp/qnx-mac-<hex>; what sits beside one (<dir>.coverage, <dir>.memcheck, a claim <dir>.claim.run.1)
+    # or a pdebug's mark (<hex>.pdebug) isn't another.
+    if active="$(vm_ssh 'ls -d /tmp/qnx-mac-* 2>/dev/null | grep "^/tmp/qnx-mac-[0-9a-f]*\$" | wc -l' </dev/null 2>/dev/null)"; then
       active="$(printf '%s' "$active" | tr -dc 0-9)"
       active="${active:-0}"
     else

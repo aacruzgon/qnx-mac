@@ -3043,9 +3043,11 @@ check "the lock is held for the VM's life" left "$(lock)"
 # vm stop says how many runs and debug sessions it ends (their directories on QNX), and vm start
 # removes what runs and sessions that ended with an earlier VM left in /tmp, which is on the
 # persistent disk.
-mkdir -p "$tmp/remote/qnx-mac-1111" "$tmp/remote/qnx-mac-2222" "$tmp/remote/other" "$tmp/remote/qnx-mac-3333.coverage"
+mkdir -p "$tmp/remote/qnx-mac-1111" "$tmp/remote/qnx-mac-2222" "$tmp/remote/other" "$tmp/remote/qnx-mac-3333.coverage" \
+  "$tmp/remote/qnx-mac-1111.claim.run.1" "$tmp/remote/qnx-mac-4444.claim.core.2" "$tmp/remote/qnx-mac-5555.pdebug"
 vm_cmd stop
-check "vm stop: says it ends runs in progress, not what is left beside one" 1 "$(grep -c 'ending 2 runs or debug sessions' "$tmp/err")"
+check "vm stop: says it ends runs in progress, not what is left beside one, claims and pdebug's marks included" 1 \
+  "$(grep -c 'ending 2 runs or debug sessions' "$tmp/err")"
 FAKE_QEMU=hang vm_cmd start
 check "vm start: removes directories left in /tmp" other "$(ls "$tmp/remote")"
 rm -rf "$tmp/remote/other"
