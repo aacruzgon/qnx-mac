@@ -1389,6 +1389,11 @@ coverage_oneshot_checks() {
   check "one-shot --coverage, a program whose file is gone: its latest build still counts, nothing said" "4 1 null" \
     "$("$llvm_bin/llvm-profdata" show --function=main "$tmp/cov-ct/coverage.profdata" | sed -n 's/^ *Function count: //p') $(cov 'my @p = $c->{warning} =~ m{1 profile from an earlier build of \S+/cov/ct/[abc]/prog was left out; qnx-mac coverage clean removes them}g; @p == 3 ? 1 : $c->{warning}') $(cov '$c->{warning} =~ m{ct/b/prog (?:was rebuilt|is older)} ? $c->{warning} : undef')"
   mv "$tmp/cov/ct/b/prog.moved" "$tmp/cov/ct/b/prog"
+  # For cargo --json (its runner sets it), a run's warning leaves out what the directory's summary
+  # says, which cargo's summary says once.
+  QNX_MAC_COVERAGE_SUMMARY_WARNING=0 FAKE_COVERAGE_PROFILE="$tmp/cov/ct/a/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-ct" "$tmp/cov/ct/a/prog"
+  check "one-shot --coverage, QNX_MAC_COVERAGE_SUMMARY_WARNING=0: the directory's warnings left out, its summary there" "null yes" \
+    "$(cov '$c->{warning}') $(cov '$c->{summary}{lines}{count} > 0 ? "yes" : "no"')"
   # One binary run through a link and by its real path is one program: after a rebuild, the run
   # through the link is its earlier build, left out.
   mkdir -p "$tmp/cov/sym/real" "$tmp/cov/sym/link"

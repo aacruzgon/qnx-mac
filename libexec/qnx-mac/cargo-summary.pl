@@ -161,7 +161,8 @@ if ($coverage_dir ne '' && ($command eq 'run' || $command eq 'test' || $command 
     programs_without_profile => [map { $_->{program} } grep { !@{ $_->{coverage}{profiles} // [] } } @covered],
     complete => (@covered && !grep { !$_->{coverage}{complete} } @covered) ? JSON::PP::true : JSON::PP::false,
     profdata => undef, summary => undef, error => undef, warning => undef);
-  # The warning: each run's, with its program's name, then the directory's summary's; each once.
+  # The warning: each run's, with its program's name (the runner leaves the directory's summary out
+  # of them, since each run saw the directory as it was then), then the directory's summary's, once.
   my (@warnings, %said);
   for my $run (@covered) {
     my $w = $run->{coverage}{warning};

@@ -1158,8 +1158,9 @@ $ qnx-mac coverage report --format html    # qnx-coverage/html/index.html
 instrument-coverage` (the standard library can't be, and dependencies aren't yours), Rust's profile
 runtime crate `profiler_builtins` with the same compiler-rt archive, and runs each test binary with
 `--coverage`, into `./qnx-coverage` of the project: `qnx-mac coverage report` then covers every test
-binary together, and `--json`'s `coverage` sums them up (its `warning` holds each run's, after the
-test binary's name). A profile's format changes with LLVM's
+binary together, and `--json`'s `coverage` sums them up (its `warning` holds what each run said of
+itself, after the test binary's name, then what the directory's summary says, once: each run's own
+`coverage.warning` in `runs` leaves the directory's out). A profile's format changes with LLVM's
 major version and Homebrew's `llvm-cov` reads only its own, so a toolchain whose LLVM has another
 major version is refused, naming the installed ones that would do (`rustc -vV` says a toolchain's).
 Building `profiler_builtins` the first time makes cargo fetch the `cc` crate for its build script.

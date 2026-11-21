@@ -46,6 +46,8 @@ use RunResult qw(json_string);
 #   QNX_MAC_COVERAGE_ERROR       why there will be no profile, known before the run
 #   QNX_MAC_COVERAGE_WARNING     what to say about the run, known before it
 #   QNX_MAC_COVERAGE_MAX         the most gzipped bytes the profiles may take to come back
+#   QNX_MAC_COVERAGE_SUMMARY_WARNING  0: the run's warning leaves out what the directory's summary
+#                                says (cargo-runner's for cargo --json, whose summary says it once)
 #   QNX_MAC_LLVM                 Homebrew's LLVM (llvm-profdata, llvm-cov, llvm-readelf, llvm-nm)
 #   QNX_MAC_SYSROOT              the target files, whose sources the summary leaves out
 sub settings {
@@ -63,6 +65,7 @@ sub settings {
         max => $max =~ /\A[1-9][0-9]{0,11}\z/ ? $max : 16777216,
         llvm => $ENV{QNX_MAC_LLVM} || '/opt/homebrew/opt/llvm',
         sysroot => $ENV{QNX_MAC_SYSROOT} // '',
+        summary_warning => ($ENV{QNX_MAC_COVERAGE_SUMMARY_WARNING} // '') ne '0',
     };
 }
 sub enabled { return settings()->{dir} ne '' }
@@ -1109,7 +1112,7 @@ sub finish_in {
         my ($summary, $why, $profdata, $said, $notes) = dir_summary($dir, $llvm, system_regex($s->{sysroot}));
         $r->{summary} = $summary;
         $r->{profdata} = $profdata;
-        push @$warnings, $said if defined $said;
+        push @$warnings, $said if defined $said && $s->{summary_warning};
         $r->{error} //= $why if !$summary;
         # A profile of this run's own that can't be read, or was left out (its program changed during
         # the run): its counts are missing.

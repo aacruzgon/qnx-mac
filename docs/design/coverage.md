@@ -725,6 +725,11 @@ suites, and `tests/cargo.sh --target`]:
   begin always came first: the collection waits until the daemon closes the stderr it inherited).
   Every `<token>.<nonce> coverage-...` line, and the base64 lines of a file one announces, are now
   the collection's, whatever the nonce.
+- **`cargo --json`'s `coverage.warning`** said the directory's messages two or three times: each
+  run's warning ends with what its merge said of the directory, then the summary's said it again.
+  `cargo-runner` now runs each program with `QNX_MAC_COVERAGE_SUMMARY_WARNING=0` (only with
+  `--results`, cargo `--json`), which leaves the directory's summary out of the run's warning: the
+  directory changes with each run, and cargo's summary says its state once, after the last.
 - **doctor's `coverage-runtime` line** said "built again at the next link" of a runtime that the
   next link couldn't build: offline with no sources here, or with `QNX_MAC_COVERAGE_SOURCES` in a raw
   format the build refuses (126). `coverage-runtime --check` now prints what a build would take
