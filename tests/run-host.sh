@@ -2891,7 +2891,10 @@ check "started in en_GB, status in de_DE: running" running "$(vm_field state)"
 sed -i '' "s/^started=.*/started=$(LC_ALL=en_GB.UTF-8 ps -p "$pid" -o lstart=)/" "$vm/state"
 LC_ALL=en_GB.UTF-8 vm_cmd status --json
 check "a start time recorded in the locale's format: running" running "$(vm_field state)"
-vm_cmd stop
+# Stopped in that locale too: only there is a time in its format recognised (in C, or under env -i,
+# the stop would leave the QEMU, and its lock, to the checks below).
+LC_ALL=en_GB.UTF-8 vm_cmd stop
+check "a start time recorded in the locale's format: stopped in that locale" stopped "$(qemu_left2 "$pid")"
 # A reboot: the state survives, its process is gone (a Mac that restarted, with reused pids).
 { echo state=running; echo "pid=$$"; echo "started=Mon  1 Jan 00:00:00 2024"; echo "ssh_port=1"; } > "$vm/state"
 vm_cmd status --json
