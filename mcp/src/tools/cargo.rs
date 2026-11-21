@@ -166,7 +166,8 @@ pub struct CargoResult {
     /// With `memcheck`: the errors and leaks of all the runs, and the programs that had them.
     pub memcheck: Option<CargoMemcheck>,
     /// With `coverage`: the profiles of all the runs, the programs that brought none back, and the
-    /// summary of every profile in the coverage directory.
+    /// summary of the coverage directory's profiles of each program's latest build (a test rebuilt,
+    /// or older than its sources, since it last ran counts for nothing until it runs again).
     pub coverage: Option<Box<crate::coverage::CargoCoverage>>,
     /// rustdoc's doctest report, when there is one.
     pub output: Option<String>,

@@ -46,7 +46,8 @@ pub struct CoverageReportResult {
     pub ok: bool,
     /// The coverage directory.
     pub dir: Option<String>,
-    /// How many profiles it holds: one per module per run, which accumulate.
+    /// How many profiles it holds: one per module per run, of every build (the report counts
+    /// those of each program's latest build).
     pub profiles: Option<u64>,
     /// The summary over every file reported on: lines, functions, regions and branches, each with
     /// its count, how many ran, and the percentage.
@@ -112,8 +113,9 @@ impl Server {
     /// Reports on a coverage directory that `qnx_run` or `qnx_cargo_test` filled with `coverage`:
     /// the summary (lines, functions, regions, branches), then the source files with the most
     /// lines never run, with those lines' ranges and the functions that never ran: where tests are
-    /// missing. Merges the directory's profiles (they accumulate over runs) and reads them with
-    /// Homebrew's llvm-cov on the Mac; needs no VM. A second or two.
+    /// missing. Merges the profiles of each program's latest build (its runs add up; an earlier
+    /// build's, and a program's whose file changed since it ran, are left out and said in
+    /// `warning`) and reads them with Homebrew's llvm-cov on the Mac; needs no VM. A second or two.
     #[tool(
         name = "qnx_coverage_report",
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false),

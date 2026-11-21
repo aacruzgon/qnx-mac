@@ -150,7 +150,8 @@ pub struct RunParams {
     pub log: bool,
     /// Bring the program's code coverage profiles back once it ends, for a program (or `files`
     /// library) built with `-fprofile-instr-generate -fcoverage-mapping`: into `coverage_dir`,
-    /// where runs accumulate, with a summary in `coverage`; `qnx_coverage_report` then lists what
+    /// where the runs of each program's latest build add up, with a summary in `coverage`
+    /// (an earlier build's counts are left out, and said); `qnx_coverage_report` then lists what
     /// never ran. A program that crashes, is killed or times out writes no profile, unless
     /// `coverage_continuous`. Threads' counters race unless built with `-fprofile-update=atomic`.
     #[serde(default)]
@@ -256,8 +257,9 @@ pub struct RunResult {
     pub log: Option<Box<crate::log::RunLog>>,
     /// With `coverage`: the coverage directory, this run's profiles (one per module), whether its
     /// counts are whole (`complete`: false after a crash or timeout without continuous mode),
-    /// `error` (why there is no profile), `warning`, and the summary of every profile in the
-    /// directory (lines, functions, regions and branches: count, covered, percent). Null without
+    /// `error` (why there is no profile), `warning`, and the summary of the directory's profiles of
+    /// each program's latest build (lines, functions, regions and branches: count, covered,
+    /// percent). Null without
     /// `coverage`.
     pub coverage: Option<Box<crate::coverage::RunCoverage>>,
 }
