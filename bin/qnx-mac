@@ -2168,11 +2168,11 @@ run_in_vm() {
 # start (another one is running: QNX allows one), it says so, with its last line, and the run ends
 # there. $w is its status if it already ended. In ring mode the ring is the kernel's buffers, -k per
 # CPU of about 16 KB each, so --max-mb is divided among QNX's CPUs.
-# Whether tracelogger still runs is tracelogger_runs: it has a thread, which pidin lists. kill -0
-# isn't enough: a tracelogger that ended by itself (-s, -S) stays a process without threads for a
-# while, which kill -0 still finds, at times until after the program has ended (1 run in 20 of a
-# --ring --seconds 1 trace of a 3-second program), and the trace would not be called cut short.
-# When pidin can't say, kill -0 decides.
+# tracelogger_runs says whether tracelogger is still there after the header: kill -0 finds it and
+# pidin lists a thread of it (when pidin can't say, kill -0 decides). kill -0 alone isn't enough: a
+# tracelogger that has failed, or ended a short --seconds, can stay a process without threads for a
+# while. Only its "ended" is relied on: a tracelogger that is ending can still have threads in pidin
+# (MUTEX?, REPLY) for seconds under load, which is why the stop step doesn't ask it.
 # Usage: trace_start_script <token>
 trace_start_script() {
   local token="$1" options="$trace_options"
@@ -2193,17 +2193,16 @@ trace_start_script() {
 }
 
 # The QNX shell text that stops tracelogger once the program has ended: SIGINT makes it write what it
-# holds and exit. One that had already stopped (--max-mb, --seconds, an error) cut the recording
-# short, unless there is no program. It prints tracelogger's status and its last line, which says
-# what went wrong when the status isn't 0. Usage: trace_stop_script <token>
+# holds and exit; one that has already stopped by itself (--max-mb, --seconds, an error) is only
+# waited for. Whether it stopped before the program ended is the trace's to say (vm-run.pl): the
+# program's end isn't in it. The shell can't tell: a tracelogger that is ending still has threads in
+# pidin, for seconds under load, and kill -0 finds it for longer. It prints tracelogger's status and
+# its last line, which says what went wrong when the status isn't 0. Usage: trace_stop_script <token>
 trace_stop_script() {
-  local early=1
-  [[ "$trace_system" == 0 ]] || early=0
-  printf '%s' "if [ -n \"\$w\" ]; then e=$early; ts=\$w; "
-  printf '%s' "elif tracelogger_runs; then e=0; kill -INT \$t 2>/dev/null; wait \$t; ts=\$?; "
-  printf '%s' "else e=$early; wait \$t; ts=\$?; fi; m=; "
+  printf '%s' "if [ -n \"\$w\" ]; then ts=\$w; "
+  printf '%s' "else kill -0 \$t 2>/dev/null && kill -INT \$t 2>/dev/null; wait \$t; ts=\$?; fi; m=; "
   printf '%s' "while IFS= read -r l; do m=\$l; done < .qnx-mac-tracelogger.log; "
-  printf '%s' "echo \"$1 trace \$ts \$e \$m\" >&3;"
+  printf '%s' "echo \"$1 trace \$ts \$m\" >&3;"
 }
 
 # Says why a trace's output file can't be written there, or nothing if it can. Usage: trace_path_problem <file>

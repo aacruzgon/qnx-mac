@@ -19,7 +19,7 @@
       "cpus" : 2,
       "cycles_per_second" : 1000000,
       "error" : null,
-      "events" : 110,
+      "events" : 111,
       "interrupts" : true,
       "kernel_calls" : true,
       "kev_path" : null,

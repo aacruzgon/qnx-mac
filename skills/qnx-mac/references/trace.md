@@ -23,6 +23,7 @@ QEMU emulates the CPU, so compare orders, states and priorities, never durations
 `trace.path` is the file for the person: tell them to open it in https://ui.perfetto.dev (Open trace
 file); `trace.warning`, when set, says the file is large enough (over about 500 MB) that Perfetto may
 struggle: then trace again with `--seconds` or a lower `--max-mb`. Other options: `--max-mb <n>` (default 64; `truncated` says the recording was cut, `truncated_by`
-why: `max_mb`, `seconds`, `memory`, `tracelogger` with `tracelogger_error`, or `ring`), `--ring`
+why: `max_mb`, `seconds`, `memory`, `tracelogger` with `tracelogger_error`, or `ring`; the first
+three mean the program's end isn't in the trace), `--ring`
 (only the last part; `--max-mb` at most 384), `--fast`, `--no-kernel-calls`, `--no-interrupts`, `-o <file>`. Exit 126 with
 `tracelogger is already running` means another trace is being recorded: wait and retry.

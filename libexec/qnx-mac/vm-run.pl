@@ -117,8 +117,9 @@ $log = { entries => [], error => $ENV{QNX_MAC_RUN_LOG_ERROR} } if ($ENV{QNX_MAC_
 # <remote dir>/.qnx-mac-tracelogger. If tracelogger can't start, the command prints
 # "<token> trace-failed <status> <tracelogger's last line>" and ends before the program starts.
 # Otherwise, once the program has ended, it stops tracelogger and prints "<token> trace <tracelogger's
-# status> <1 if it had already stopped, cut by --max-mb or --seconds, else 0> <its last line>" before
-# the exit line. A status other than 0 is tracelogger's error: its last line says what it was.
+# status> <its last line>" before the exit line. A status other than 0 is tracelogger's error: its
+# last line says what it was. Whether tracelogger stopped by itself before the program ended
+# (--max-mb, --seconds, a full /dev/shmem) is the trace's to say: the program's end isn't in it.
 # Then the .kev file is copied to the Mac and removed from QNX, decoded with the argv in
 # <run dir>/decode (traceprinter in the container, which writes <run dir>/trace.txt) and converted by
 # trace-json.pl into QNX_MAC_TRACE_OUTPUT. The .kev file is removed from QNX however the run ends. A
@@ -127,7 +128,7 @@ $log = { entries => [], error => $ENV{QNX_MAC_RUN_LOG_ERROR} } if ($ENV{QNX_MAC_
 # what runs, for --seconds.
 my $trace_kev = $mode eq 'stop' || $mode eq 'trace' ? ($ENV{QNX_MAC_TRACE_KEV} // '') : '';
 my $trace_system = ($ENV{QNX_MAC_TRACE_SYSTEM} // '') eq '1';
-my ($trace_early, $trace_summary, $trace_error, $trace_kept, $trace_refused, $trace_logger_error);
+my ($trace_summary, $trace_error, $trace_kept, $trace_refused, $trace_logger_error);
 # With --json the output is kept in files in <run dir> (RunResult::Spool), not in memory. What the
 # messages and the retries need is kept here: whether there was standard output, and the end of
 # standard error.
@@ -395,12 +396,8 @@ sub on_stderr_line {
                 : "tracelogger couldn't start" . ($message ne '' ? ": $message" : " (status $code)");
             $status = 126;
             $trace_refused = 1;
-        } elsif ($rest =~ /^ (\d+) ([01]) ?(.*?)\r?\n?\z/) {
-            $trace_early = $2;
-            if ($1 != 0) {
-                $trace_early = 1;
-                $trace_logger_error = "tracelogger stopped with status $1" . ($3 ne '' ? ": $3" : '');
-            }
+        } elsif ($rest =~ /^ (\d+) ?(.*?)\r?\n?\z/ && $1 != 0) {
+            $trace_logger_error = "tracelogger stopped with status $1" . ($2 ne '' ? ": $2" : '');
         }
         $line = substr($line, 0, $at_trace);
         return if $line eq '';
@@ -731,16 +728,17 @@ sub human_bytes {
     return $n >= 1048576 ? sprintf('%.1f MB', $n / 1048576) : $n >= 1024 ? sprintf('%d KB', $n / 1024) : "$n bytes";
 }
 
-# Why tracelogger stopped before the program ended: its own error; else, in a ring, --seconds; else a
-# file that reached --max-mb (within its last buffers), or --seconds; else /dev/shmem filled up first,
-# which tracelogger doesn't report (it exits 0, with nothing on its output).
+# Why tracelogger stopped by itself, if the program's end isn't in the trace: in a ring, --seconds
+# (nothing else stops one), or nothing if there was no --seconds; else a file that reached --max-mb
+# (within its last buffers), or --seconds; else /dev/shmem filled up first, which tracelogger doesn't
+# report (it exits 0, with nothing on its output).
 sub cut_by {
     my ($bytes) = @_;
-    return 'tracelogger' if defined $trace_logger_error;
-    return 'seconds' if ($ENV{QNX_MAC_TRACE_RING} // '') eq '1';
+    my $seconds = ($ENV{QNX_MAC_TRACE_SECONDS} // '') ne '';
+    return $seconds ? 'seconds' : undef if ($ENV{QNX_MAC_TRACE_RING} // '') eq '1';
     my $max = ($ENV{QNX_MAC_TRACE_MAX_MB} || 64) * 1048576;
     return 'max_mb' if $bytes >= 0.9 * $max;
-    return ($ENV{QNX_MAC_TRACE_SECONDS} // '') ne '' ? 'seconds' : 'memory';
+    return $seconds ? 'seconds' : 'memory';
 }
 
 # After the program: copies the trace to the Mac, removes it from QNX, decodes and converts it. Sets
@@ -786,12 +784,16 @@ sub make_trace {
         my $last = $err =~ /([^\n]+)\z/ ? ": $1" : '';
         $failed_step = !defined $code ? "traceprinter didn't decode the trace within 600s" : "traceprinter couldn't decode the trace$last";
     } else {
+        # tracelogger failed; or it stopped by itself if the program's end isn't in the trace, which is
+        # what can say so: a tracelogger that is ending still has threads in pidin, for seconds under
+        # load. Not after a timeout, which stops tracelogger before it kills the program.
+        my $cut = !$trace_system && !defined $failure && defined $program_pid ? cut_by($bytes) : undef;
         my @convert = ($^X, File::Basename::dirname(__FILE__) . '/trace-json.pl',
             '--output', $ENV{QNX_MAC_TRACE_OUTPUT}, '--path', $ENV{QNX_MAC_TRACE_OUTPUT}, '--summary', "$run_dir/trace-summary.json",
             '--bytes-kev', $bytes, (defined $trace_kept ? ('--kev-path', $trace_kept) : ()),
             (!$trace_system && defined $program_pid ? ('--pid', $program_pid) : ()),
-            ($trace_early ? ('--cut-by', cut_by($bytes)) : ()),
-            (defined $trace_logger_error ? ('--tracelogger-error', $trace_logger_error) : ()),
+            (defined $trace_logger_error ? ('--cut-by', 'tracelogger', '--tracelogger-error', $trace_logger_error)
+                : defined $cut ? ('--cut-if-unended', $cut) : ()),
             (($ENV{QNX_MAC_TRACE_RING} // '') eq '1' ? '--ring' : ()),
             "$run_dir/trace.txt");
         print STDERR "qnx-mac: converting the trace\n" unless $json;

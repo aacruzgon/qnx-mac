@@ -385,10 +385,14 @@ bug gets a case in the matching test script. Check that the case fails without t
   `libexec/qnx-mac/trace-json.pl`, which reads only `traceprinter`'s text and counts what it doesn't
   understand in `unparsed_lines`; its test fixture is written by hand, never saved SDP output.
   `qnx_trace_query` reads the trace file a line at a time, so keep one event per line.
-  Whether tracelogger still records, when the program ends, is `tracelogger_runs` in the run's
-  script: it has a thread that `pidin` lists. Never `kill -0` alone: a tracelogger that ended by
-  itself (`-s`, `-S`) stays a process without threads that `kill -0` finds, at times past the
-  program's end, and the trace would not be called cut short.
+  Whether tracelogger stopped by itself before the program ended (`--max-mb`, `--seconds`, a full
+  `/dev/shmem`) is the trace's to say: the program's end (its `PROCDESTROY`) isn't in it
+  (`trace-json.pl --cut-if-unended`; not after a timeout, which stops tracelogger before it kills the
+  program). Never ask QNX whether tracelogger still runs: one that has stopped recording can stay a
+  process without threads that `kill -0` finds, or keep threads that `pidin` lists (`MUTEX?`,
+  `REPLY`) for seconds under load, past the program's end, and the trace would not be called cut
+  short. The stop step only sends SIGINT when `kill -0` finds it; `tracelogger_runs` (a thread in
+  `pidin`) is used only for its "ended", after the file's header.
 - `qnx-mac skill install` links the user's skills folders (`~/.claude/skills/qnx-mac`,
   `~/.agents/skills/qnx-mac`) to this checkout's `skills/qnx-mac`: it makes a link only where nothing
   is, replaces a link that leads elsewhere only with `--force`, and never removes or replaces a

@@ -213,6 +213,21 @@ check "ring, without the program's start: truncated by the ring" "true ring" "$(
 # A ring stopped by --seconds: it has the program's start; the end is what is missing.
 input="$out/ring-cut.txt" convert ring-seconds --pid 8200 --ring --cut-by seconds
 check "ring stopped by --seconds: truncated by seconds" "true seconds" "$(query "$out/ring-seconds.summary.json" 'b($j->{truncated}) . " " . b($j->{truncated_by})')"
+# Whether tracelogger stopped by itself first is the trace's to say: the program's end (its
+# PROCDESTROY) is missing. The fixture has the loader's end (8201), not the program's.
+convert unended --pid 8200 --cut-if-unended seconds
+check "the program's end missing: cut, for the reason given" "true seconds" "$(query "$out/unended.summary.json" 'b($j->{truncated}) . " " . b($j->{truncated_by})')"
+{ cat "$fixture"; echo 'E 1800 0 PROCESS|PROCDESTROY| ppid:77 pid:8200'; } > "$out/ended.txt"
+input="$out/ended.txt" convert ended --pid 8200 --cut-if-unended max_mb
+check "the program's end in the trace: not cut" "false null" "$(query "$out/ended.summary.json" 'b($j->{truncated}) . " " . b($j->{truncated_by})')"
+# In a ring: the end missing outranks the start missing; with the end there, the ring's rule decides.
+input="$out/ring-cut.txt" convert ring-unended --pid 8200 --ring --cut-if-unended seconds
+check "ring, the program's start and end missing: cut by seconds" "true seconds" "$(query "$out/ring-unended.summary.json" 'b($j->{truncated}) . " " . b($j->{truncated_by})')"
+grep -v 'PROCCREATE.*pid:8200' "$out/ended.txt" > "$out/ring-ended.txt"
+input="$out/ring-ended.txt" convert ring-ended --pid 8200 --ring --cut-if-unended seconds
+check "ring, the program's end there and its start missing: cut by the ring" "true ring" "$(query "$out/ring-ended.summary.json" 'b($j->{truncated}) . " " . b($j->{truncated_by})')"
+convert unended-bad --pid 8200 --cut-if-unended tracelogger
+check "--cut-if-unended takes only a reason tracelogger stops for by itself" 2 "$status"
 
 # A system-wide trace: the busiest processes, the kernel's idle threads not counted.
 convert system --kev-path /tmp/x.kev

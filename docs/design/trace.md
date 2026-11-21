@@ -430,6 +430,15 @@ kernel calls included, and the trace in the current directory (no store, no list
   `--seconds`, `seconds`; else `memory`. In a ring an early stop is `--seconds`, and the trace has the
   program's start and lacks its end, not the reverse as the text output said before. The summary's
   `truncated_by` gives the reason, with `tracelogger_error` when tracelogger failed.
+- **Whether a trace was cut** is the trace's to say: the program's `PROCDESTROY` isn't in it
+  (`trace-json.pl --cut-if-unended`), since qnx-mac stops tracelogger only after the program has
+  ended. Asking QNX whether tracelogger still ran at the program's end gave wrong answers under load
+  [tested: with 11 busy CPUs on the Mac, `--ring --seconds 1` of a 3-second program said not cut in 2
+  of 15 runs]: a tracelogger that has stopped recording can stay a process without threads that
+  `kill -0` finds, or keep threads that `pidin` lists, in states such as `MUTEX?` and `REPLY`, for
+  seconds. With the trace deciding, 0 of 32 such runs failed, and 32 of 32 traces of a program that
+  ended first (wide and `--fast`) had its `PROCDESTROY` and weren't called cut [tested]. Not after a
+  timeout, which tells tracelogger to stop before it kills the program.
 - **traceprinter's container** is named `<run token>-traceprinter`: killing docker's client (at an
   interrupt, or a timeout while it decodes) leaves the container running, so qnx-mac `docker kill`s
   it by name [tested: before, it ran 8 to 10 seconds after the run had exited 130].

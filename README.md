@@ -1312,7 +1312,9 @@ sent, the C library's to QNX's servers included. `user_events` keeps the first 2
 `text` when it holds one and its words as `values` (`trace_logi`'s two numbers; QNX's tools can't
 always tell a short string from numbers, so both are given). `text` is rebuilt from the words as
 UTF-8, so quotes, accents, tabs and newlines come through as the program logged them. `truncated` says the recording was cut,
-and `truncated_by` why: `max_mb`, `seconds` (the end is missing, in a ring too), `memory` (QNX's
+and `truncated_by` why. A recording that tracelogger stopped by itself is one whose trace lacks the
+program's end (its `PROCDESTROY`; qnx-mac stops tracelogger only after the program has ended, and
+QNX can still list a tracelogger that has stopped as running, for seconds): `max_mb`, `seconds` (the end is missing, in a ring too), `memory` (QNX's
 `/dev/shmem`, which is RAM, filled up first: `tracelogger` stops without an error then, so qnx-mac
 tells it from `--max-mb` by the file's size), `tracelogger` (it failed; `tracelogger_error` has its
 message), or `ring` (the ring lost the program's start). Without a program, `process` is

@@ -159,10 +159,14 @@ if [[ "$*" == *"coreinfo -l"* ]]; then
 fi
 [[ "$*" != *gdb-session.sh* ]] || exec perl "$FAKE_DIR/fake-gdb-mi"
 # qnx-mac trace's decode: traceprinter's output is tests/trace/traceprinter.txt, whose program (pid
-# 8200) becomes the traced fake program, so that the summary describes it.
+# 8200) becomes the traced fake program, so that the summary describes it, with the program's end
+# (its PROCDESTROY) when the fake tracelogger recorded it.
 if [[ "$*" == *traceprinter* ]]; then
   dir="${*: -1}"
   sed "s/pid:8200/pid:$(cat "$FAKE_DIR/fake-prog-pid" 2>/dev/null || echo 8200)/g" "$FAKE_TRACE_FIXTURE" > "$dir/trace.txt"
+  ended="$(cat "$FAKE_DIR/tracelogger-saw-end" 2>/dev/null)"
+  rm -f "$FAKE_DIR/tracelogger-saw-end"
+  [[ -z "$ended" ]] || echo "E 1800 0 PROCESS|PROCDESTROY| ppid:77 pid:$ended" >> "$dir/trace.txt"
   exit 0
 fi
 sleep "${FAKE_DOCKER_SLEEP:-0}"
@@ -345,7 +349,8 @@ while (my $line = <STDIN>) {
 EOF
 # QNX's tracelogger, for qnx-mac trace (as in tests/run-host.sh): writes a header to its -f file,
 # and the rest when SIGINT stops it or -s runs out; FAKE_TRACELOGGER=busy fails as QNX does when
-# another one runs.
+# another one runs. A SIGINT after the program has ended (the pid in the run's .qnx-mac-pid is
+# gone) records the program's end, in tracelogger-saw-end, for the fake traceprinter.
 cat > "$tmp/bin/tracelogger" <<'EOF'
 #!/bin/bash
 file="" seconds=""
@@ -355,7 +360,14 @@ while [[ $# -gt 0 ]]; do
 done
 [[ "${FAKE_TRACELOGGER:-record}" != busy ]] || { echo "tracelogger: tracelog_acquire: Resource busy" >&2; exit 255; }
 printf 'KEV header' > "$file"
-trap 'printf ", then events" >> "$file"; exit 0' INT
+stopped() {
+  local p
+  p="$(cat .qnx-mac-pid 2>/dev/null)"
+  printf ", then events" >> "$file"
+  [[ -z "$p" ]] || kill -0 "$p" 2>/dev/null || echo "$p" > "$FAKE_DIR/tracelogger-saw-end"
+  exit 0
+}
+trap stopped INT
 if [[ -n "$seconds" ]]; then sleep "$seconds"; printf ', then events' >> "$file"; exit 0; fi
 while :; do sleep 0.05 & wait $!; done
 EOF

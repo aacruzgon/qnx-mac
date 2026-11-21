@@ -15,6 +15,10 @@
 #   --cut-by <reason>    tracelogger stopped before the program ended, and why: max_mb (the file
 #                        reached --max-mb), seconds (--seconds ran out), memory (QNX's /dev/shmem
 #                        filled up first) or tracelogger (it failed: --tracelogger-error says how)
+#   --cut-if-unended <reason>  The trace is cut, for this reason (max_mb, seconds or memory), if the
+#                        program's end (its PROCDESTROY) isn't in it: tracelogger stopped first. The
+#                        trace is what can say so: qnx-mac stops tracelogger only after the program
+#                        has ended
 #   --tracelogger-error <text>  tracelogger's own error, when it failed
 #   --ring               The trace was recorded in ring mode: it is cut if the program's start is
 #                        missing from it (reason: ring)
@@ -59,8 +63,9 @@ sub fail { print STDERR $_[0]; exit 1 }
 
 my %opt;
 Getopt::Long::GetOptions(\%opt, 'output=s', 'summary=s', 'pid=i', 'path=s', 'kev-path=s', 'bytes-kev=i',
-    'cut-by=s', 'tracelogger-error=s', 'ring') && @ARGV == 1 && defined $opt{output}
+    'cut-by=s', 'cut-if-unended=s', 'tracelogger-error=s', 'ring') && @ARGV == 1 && defined $opt{output}
     && (!defined $opt{'cut-by'} || $opt{'cut-by'} =~ /^(?:max_mb|seconds|memory|tracelogger)$/)
+    && (!defined $opt{'cut-if-unended'} || $opt{'cut-if-unended'} =~ /^(?:max_mb|seconds|memory)$/)
     or do { print STDERR "usage: trace-json.pl --output <file> [--summary <file>] [--pid <n>] [options] <traceprinter output>\n"; exit 2 };
 my $input = $ARGV[0];
 
@@ -179,7 +184,7 @@ sub thread_event {
 
 # The first pass: the header, and the final name of every process and thread, so that tracks and the
 # CPU slices written before a thread named itself still carry its name.
-my ($cps, $cpu_count, $logger_args, %proc_name, %thread_name, %created, %parent);
+my ($cps, $cpu_count, $logger_args, %proc_name, %thread_name, %created, %destroyed, %parent);
 open(my $in, '<', $input) or fail("trace-json: can't read $input: $!\n");
 while (my $line = <$in>) {
     if ($line =~ /^E /) {
@@ -196,6 +201,8 @@ while (my $line = <$in>) {
             $created{$p->{pid}} = 1;
             $parent{$p->{pid}} //= $p->{ppid} if defined $p->{ppid};
             $proc_name{$p->{pid}} = $name if defined $name;
+        } elsif ($event eq 'PROCDESTROY' && defined $p->{pid}) {
+            $destroyed{$p->{pid}} = 1;
         } elsif ($event eq 'PROCTHREAD_NAME' && defined $p->{pid} && defined $p->{tid}) {
             my ($track) = thread_track($p->{pid}, $p->{tid}, 'NAME');
             $thread_name{"$p->{pid}:$track"} = $name if defined $name;
@@ -501,8 +508,11 @@ if (defined $opt{pid}) {
     emit(sprintf '{"ph":"M","pid":%d,"name":"process_sort_index","args":{"sort_index":-2}}', $opt{pid});
 }
 my $seconds = seconds_between($first, $last);
-# Why the trace is cut, if it is: tracelogger stopped first, or a ring lost the program's start.
-my $truncated_by = $opt{'cut-by'} // ($opt{ring} && defined $opt{pid} && !$created{$opt{pid}} ? 'ring' : undef);
+# Why the trace is cut, if it is: tracelogger stopped first (it failed, or the program's end isn't in
+# the trace), or a ring lost the program's start.
+my $truncated_by = $opt{'cut-by'}
+    // (defined $opt{'cut-if-unended'} && defined $opt{pid} && !$destroyed{$opt{pid}} ? $opt{'cut-if-unended'} : undef)
+    // ($opt{ring} && defined $opt{pid} && !$created{$opt{pid}} ? 'ring' : undef);
 my $json = JSON::PP->new->canonical->utf8;
 # Who the trace is about, for a reader of the file (qnx_trace_query reads it too).
 my %other = (source => 'qnx-mac trace', timing => 'emulated', mode => $mode, cpus => $cpu_count // scalar(keys %cpus),

@@ -94,8 +94,9 @@ case "$1" in
 esac
 echo "$*" >> "$FAKE_DIR/docker-args"
 # qnx-mac trace's decode: traceprinter writes <run dir>/trace.txt from the <run dir>/trace.kev it was
-# given (the last argument), here tests/trace/traceprinter.txt; FAKE_TRACEPRINTER=fail fails as on a
-# damaged file, slow takes a minute, in a container of its own (named with --name).
+# given (the last argument), here tests/trace/traceprinter.txt, with the program's end (its
+# PROCDESTROY) when the fake tracelogger recorded it; FAKE_TRACEPRINTER=fail fails as on a damaged
+# file, slow takes a minute, in a container of its own (named with --name).
 if [[ "$*" == *traceprinter* ]]; then
   dir="${*: -1}"
   [[ -s "$dir/trace.kev" ]] || { echo "traceprinter: no $dir/trace.kev" >&2; exit 1; }
@@ -111,6 +112,8 @@ if [[ "$*" == *traceprinter* ]]; then
     exit 1
   fi
   cp "$FAKE_TRACE_FIXTURE" "$dir/trace.txt"
+  ended="$(cat "$FAKE_DIR/tracelogger-saw-end" 2>/dev/null)"
+  [[ -z "$ended" ]] || echo "E 1800 0 PROCESS|PROCDESTROY| ppid:77 pid:$ended" >> "$dir/trace.txt"
   exit 0
 fi
 # qnx-mac vm start asks whether the SDP has sshd-auth, separately from the image build.
@@ -461,7 +464,12 @@ EOF
 # stuck ignores SIGINT, as one stopped with slay -s STOP does, until it is killed; nomem writes the
 # header and fails, as a ring QNX can't allocate does; dies writes the header and fails a second
 # later, with the program running; lingers ends its -s recording and then, as a real one's process
-# can, stays two seconds without threads (fake pidin lists none), which kill -0 still finds.
+# can, stays two seconds without threads (fake pidin lists none), which kill -0 still finds; ending
+# ends its recording (-s, or as early does) and then, as a real one can under load, stays two
+# seconds with a thread that pidin lists (MUTEX?), not answering SIGINT. A SIGINT that stops the
+# recording after the program has ended (the pid in the run's directory's .qnx-mac-pid is gone)
+# records the program's end, in tracelogger-saw-end, which the fake traceprinter gives as the
+# program's PROCDESTROY.
 cat > "$tmp/bin/tracelogger" <<'EOF'
 #!/bin/bash
 echo "$*" > "$FAKE_DIR/tracelogger-args"
@@ -471,19 +479,31 @@ while [[ $# -gt 0 ]]; do
   case "$1" in -f) file="$2"; shift ;; -s) seconds="$2"; shift ;; esac
   shift
 done
+# Ending by itself: as ending, the process stays a while, with a thread in pidin.
+ended() {
+  [[ "${FAKE_TRACELOGGER:-record}" != ending* ]] || { touch "$FAKE_DIR/tracelogger-ending"; trap '' INT; sleep 2; }
+  exit 0
+}
 case "${FAKE_TRACELOGGER:-record}" in
   busy) echo "tracelogger: tracelog_acquire: Resource busy" >&2; exit 255 ;;
-  early) printf 'KEV header, then events' > "$file"; head -c "${FAKE_TRACE_BYTES:-0}" /dev/zero >> "$file"; exit 0 ;;
+  early|ending-early) printf 'KEV header, then events' > "$file"; head -c "${FAKE_TRACE_BYTES:-0}" /dev/zero >> "$file"; ended ;;
   nomem) printf 'KEV header' > "$file"; echo "Enabling events"; echo "tracelogger: tracelog_start: Not enough memory" >&2; exit 255 ;;
   dies) printf 'KEV header' > "$file"; sleep 1; echo "tracelogger: write: No space left on device" >&2; exit 255 ;;
 esac
 printf 'KEV header' > "$file"
-trap 'printf ", then events" >> "$file"; exit 0' INT
+stopped() {
+  local p
+  p="$(cat .qnx-mac-pid 2>/dev/null)"
+  printf ", then events" >> "$file"
+  [[ -z "$p" ]] || kill -0 "$p" 2>/dev/null || echo "$p" > "$FAKE_DIR/tracelogger-saw-end"
+  exit 0
+}
+trap stopped INT
 [[ "${FAKE_TRACELOGGER:-record}" != stuck ]] || trap '' INT
 if [[ -n "$seconds" ]]; then
   sleep "$seconds"; printf ', then events' >> "$file"
   [[ "${FAKE_TRACELOGGER:-record}" != lingers ]] || { touch "$FAKE_DIR/tracelogger-ended"; trap '' INT; sleep 2; }
-  exit 0
+  ended
 fi
 while :; do sleep 0.05 & wait $!; done
 EOF
@@ -566,6 +586,7 @@ case "$*" in
   "-p "*" -F %J")
     pid="${2:-}"; echo 'STATE'
     if [ "$pid" = "$(cat "$FAKE_DIR/tracelogger-pid" 2>/dev/null)" ] && [ -e "$FAKE_DIR/tracelogger-ended" ]; then exit 0; fi
+    if [ "$pid" = "$(cat "$FAKE_DIR/tracelogger-pid" 2>/dev/null)" ] && [ -e "$FAKE_DIR/tracelogger-ending" ]; then echo 'MUTEX?'; exit 0; fi
     kill -0 "$pid" 2>/dev/null && echo 'NANOSLEEP' ;;
   *) exit 1 ;;
 esac
@@ -2468,7 +2489,7 @@ check "concurrent runs: no directory left" "" "$(ls "$tmp/remote")"
 # qnx-mac trace, with a fake tracelogger and traceprinter: the options, the lock, a busy tracelogger,
 # and the .kev file removed from QNX's /dev/shmem however the trace ends.
 trace() {
-  rm -f "$tmp/tracelogger-args" "$tmp/tracelogger-pid" "$tmp/tracelogger-ended" "$tmp/fake-prog-pid" "$tmp/decoded.kev"
+  rm -f "$tmp/tracelogger-args" "$tmp/tracelogger-pid" "$tmp/tracelogger-ended" "$tmp/tracelogger-ending" "$tmp/tracelogger-saw-end" "$tmp/fake-prog-pid" "$tmp/decoded.kev"
   (cd "$tmp/traces" && QNX_MAC_HOME="$home" "$root/bin/qnx-mac" trace "$@" >"$tmp/out" 2>"$tmp/err")
   status=$?
 }
@@ -2491,7 +2512,8 @@ check "trace: the program's status" 3 "$status"
 check "trace: one JSON result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
 check "trace: the trace's path, by default in the current directory" "$tmp/traces/prog-trace.json" "$(trace_field path)"
 check "trace: the trace is written" valid "$(valid_json "$tmp/traces/prog-trace.json")"
-check "trace: the summary" "$(grep -c '^E ' "$FAKE_TRACE_FIXTURE") wide emulated false null" \
+# The fixture's events and the program's end, which tracelogger recorded as it was stopped after it.
+check "trace: the summary" "$(($(grep -c '^E ' "$FAKE_TRACE_FIXTURE") + 1)) wide emulated false null" \
   "$(for f in events mode timing truncated error; do printf '%s ' "$(trace_field "$f")"; done | sed 's/ $//')"
 check "trace: the .kev file came back for traceprinter" "KEV header, then events" "$(cat "$tmp/decoded.kev")"
 check "trace: tracelogger's options by default" "-w -c -S 64M -f" "$(sed 's/ \/.*//' "$tmp/tracelogger-args")"
@@ -2531,6 +2553,26 @@ for mode in "" --ring; do
     "$status $(trace_field truncated) $(trace_field truncated_by) $([[ -e "$tmp/tracelogger-ended" ]] && echo yes || echo no)"
 done
 check "trace --seconds, tracelogger ended but not yet gone: nothing left" "" "$(trace_left)"
+# A tracelogger that has ended its recording but is still ending when the program ends, with a thread
+# that pidin lists (MUTEX?, as on QNX under load): the program's end isn't in the trace, so it is cut,
+# with each reason as tracelogger's own stop gives it.
+for mode in "" --ring; do
+  FAKE_TRACELOGGER=ending FAKE_PROG=nap trace --json ${mode:+"$mode"} --seconds 0.5 "$tmp/prog"
+  check "trace ${mode:+$mode }--seconds, tracelogger still ending with a thread: cut by --seconds" "0 true seconds yes" \
+    "$status $(trace_field truncated) $(trace_field truncated_by) $([[ -e "$tmp/tracelogger-ending" ]] && echo yes || echo no)"
+done
+FAKE_TRACE_BYTES=1000000 FAKE_TRACELOGGER=ending-early FAKE_PROG=nap trace --json --max-mb 1 "$tmp/prog"
+check "trace --max-mb, tracelogger still ending with a thread: cut by --max-mb" "0 true max_mb yes" \
+  "$status $(trace_field truncated) $(trace_field truncated_by) $([[ -e "$tmp/tracelogger-ending" ]] && echo yes || echo no)"
+FAKE_TRACELOGGER=ending-early FAKE_PROG=nap trace --json "$tmp/prog"
+check "trace, tracelogger stopping short of --max-mb and still ending: memory" "0 true memory" \
+  "$status $(trace_field truncated) $(trace_field truncated_by)"
+check "trace, tracelogger still ending: nothing left" "" "$(trace_left)"
+# A ring without --seconds stops only when told: the program's end is in it, and the start, which the
+# fixture doesn't have, is what is missing.
+FAKE_PROG=nap trace --json --ring "$tmp/prog"
+check "trace --ring, stopped after the program: cut by the ring alone" "0 true ring" \
+  "$status $(trace_field truncated) $(trace_field truncated_by)"
 FAKE_TRACE_BYTES=1000000 FAKE_TRACELOGGER=early FAKE_PROG=nap trace --json --max-mb 1 "$tmp/prog"
 check "trace: tracelogger stopping at --max-mb cuts the trace" "0 true max_mb" "$status $(trace_field truncated) $(trace_field truncated_by)"
 FAKE_TRACE_BYTES=1000000 FAKE_TRACELOGGER=early FAKE_PROG=nap trace --max-mb 1 "$tmp/prog"
