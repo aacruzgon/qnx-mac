@@ -1567,7 +1567,7 @@ their names can only use letters, digits and `. _ + -`. The program runs in a pr
 own, as in the persistent VM: once it exits, whatever it started that is still in that group is
 killed, so output from a background process it started is lost after that. A program that stops
 (`raise(SIGSTOP)`, or a stop signal from another process) ends the run as it does in the persistent
-VM: nothing would continue it, so qnx-mac ends it with its group at once, and the run reports it as
+VM: qnx-mac ends it with its group as soon as it stops, and the run reports it as
 one killed by that signal: exit status 128 plus the signal's number (151 for SIGSTOP, 152 SIGTSTP, 154
 SIGTTIN, 155 SIGTTOU), `"signal":"SIGSTOP"` and `"signal_source":"stop"` with `--json`, and a line
 that says so on standard error ([below](#exit-statuses)). A stopped program writes no coverage
@@ -1851,13 +1851,15 @@ gives 139. For such a status qnx-mac names the signal it probably was, for examp
 probable, because a program that calls `exit(139)` gives the same status.
 
 A program that a stop signal stops (`raise(SIGSTOP)`, `kill(getpid(), SIGTSTP)`, or another process's
-`kill`) would never finish: nothing in a run can continue it. qnx-mac ends it with its process
-group, as soon as it stops, and reports it as a program killed by that signal, with QNX's numbers:
+`kill`) would usually never finish, since qnx-mac gives it no terminal and no job control to continue
+it. qnx-mac ends it with its process group as soon as it stops, even if something (a child of its
+own, say) would have continued it later, and reports it as a program killed by that signal, with
+QNX's numbers:
 
 ```console
 $ qnx-mac run ./stops
 qnx-mac: exit status 151 (SIGSTOP) after 0.2s
-qnx-mac: the program was stopped by SIGSTOP (by itself or another process), and nothing would continue it, so qnx-mac ended it
+qnx-mac: the program was stopped by SIGSTOP (by itself or another process), so qnx-mac ended it as soon as it stopped
 ```
 
 That is 151 for SIGSTOP, 152 for SIGTSTP, 154 for SIGTTIN and 155 for SIGTTOU, in both kinds of run,

@@ -994,7 +994,7 @@ done
 rm -f "$tmp/fake-jobs"
 FAKE_QEMU=script FAKE_PROG=stop:STOP run "$tmp/prog"
 check "one-shot, stopped: says so" "151 qnx-mac: exit status 151 (SIGSTOP) after
-qnx-mac: the program was stopped by SIGSTOP (by itself or another process), and nothing would continue it, so qnx-mac ended it" \
+qnx-mac: the program was stopped by SIGSTOP (by itself or another process), so qnx-mac ended it as soon as it stopped" \
   "$status $(grep -E '^qnx-mac: (exit status|the program was stopped)' "$tmp/err" | sed 's/after [0-9.]*s$/after/')"
 rm -f "$tmp/fake-jobs"
 FAKE_QEMU=script FAKE_PROG=exit:151 run --json "$tmp/prog"
@@ -1928,7 +1928,7 @@ done
 rm -f "$tmp/fake-jobs"
 FAKE_PROG=stop:TTIN run "$tmp/prog"
 check "persistent, stopped: says so" "154 qnx-mac: exit status 154 (SIGTTIN) after
-qnx-mac: the program was stopped by SIGTTIN (by itself or another process), and nothing would continue it, so qnx-mac ended it" \
+qnx-mac: the program was stopped by SIGTTIN (by itself or another process), so qnx-mac ended it as soon as it stopped" \
   "$status $(grep -E '^qnx-mac: (exit status|the program was stopped)' "$tmp/err" | sed 's/after [0-9.]*s$/after/')"
 rm -f "$tmp/fake-jobs"
 FAKE_PROG=exit:151 run --json "$tmp/prog"

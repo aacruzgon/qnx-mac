@@ -208,8 +208,9 @@ bug gets a case in the matching test script. Check that the case fails without t
 - `qnx-mac run` exits with the program's status, or 124 (timeout), 125 (QEMU stopped) or 126
   (qnx-mac couldn't run the program), in a one-shot boot and in a persistent VM alike. Keep those
   three meanings. A program that a stop signal stops (SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU) is ended
-  with its group at once, nothing being able to continue it, and reported as killed by that signal:
-  128 + QNX's number, `signal_source` `stop`, and a line on standard error. QNX's ksh returns 0 from
+  with its group as soon as it stops, even if something (a child of its own) would continue it later,
+  and reported as killed by that signal: 128 + QNX's number, `signal_source` `stop`, and a line on
+  standard error. QNX's ksh returns 0 from
   `wait` for a stopped job and names the signal only in `jobs -l` (pdksh's messages), which
   `stop_status_script` in `bin/qnx-mac` reads, in both kinds of run. SIGINT, SIGTERM and SIGHUP
   give 130, 143 and 129, after the program has been stopped (on QNX too), with exactly one JSON

@@ -168,8 +168,8 @@ sub stop_signal {
 # The line that says so, for the run's text output.
 sub stopped_text {
     my ($signal) = @_;
-    return "qnx-mac: the program was stopped by $signal (by itself or another process), and nothing would continue it, "
-        . "so qnx-mac ended it\n";
+    return "qnx-mac: the program was stopped by $signal (by itself or another process), so qnx-mac ended it as soon as it "
+        . "stopped\n";
 }
 
 # qnx-mac run --max-output, which qnx-mac gives its helpers in QNX_MAC_RUN_MAX_OUTPUT; undef without it.

@@ -147,7 +147,7 @@ same status as `exit_code`, so `$?` works in scripts too.
 | `ok` | true only when the program exited 0 |
 | `exit_code` | The program's exit status, or 124, 125, 126 or an interrupt's status below |
 | `signal` | For a status of 128 plus a signal number, the signal it probably was (`"SIGSEGV"` for 139), else null |
-| `signal_source` | `"core"` when a core file confirms `signal`, `"status"` when it is only inferred from the status, `"memcheck"` for a crash that librcheck caught under `--memcheck` (it ends the program with SIGABRT; `signal` is the program's own), `"stop"` for a program that a stop signal (SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU) stopped, which qnx-mac then ended: nothing in a run would continue it, null without a signal |
+| `signal_source` | `"core"` when a core file confirms `signal`, `"status"` when it is only inferred from the status, `"memcheck"` for a crash that librcheck caught under `--memcheck` (it ends the program with SIGABRT; `signal` is the program's own), `"stop"` for a program that a stop signal (SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU) stopped, which qnx-mac ends as soon as it stops, even if something would continue it later, null without a signal |
 | `core` | The crash's core file, kept on the Mac with the binary that crashed: `id` (for `qnx-mac core show <id>`), `path`, `bytes`, `pid`, `build_id`; or `skipped`, why it wasn't kept, with `id` null. Null when there was no core. See [references/debug-and-cores.md](references/debug-and-cores.md) |
 | `vm` | Where it ran: `"persistent"` (deployed into a running VM from `qnx-mac vm start`) or `"one-shot"` (booted for this run) |
 | `boot_seconds`, `run_seconds` | Time to boot QNX (0 in a persistent VM) and time the program ran; null if it didn't get that far |

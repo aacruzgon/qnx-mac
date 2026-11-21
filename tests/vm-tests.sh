@@ -269,7 +269,7 @@ for probe_case in "stop STOP 151" "stop TSTP 152" "stop TTIN 154" "stop TTOU 155
 done
 "$qnx_mac" run --timeout 60 "$probe" stop STOP >/dev/null 2>"$out/vm-tests.err"
 check "a stopped program: the text says so" \
-  "qnx-mac: the program was stopped by SIGSTOP (by itself or another process), and nothing would continue it, so qnx-mac ended it" \
+  "qnx-mac: the program was stopped by SIGSTOP (by itself or another process), so qnx-mac ended it as soon as it stopped" \
   "$(grep 'was stopped by' "$out/vm-tests.err")"
 left_probes="$("$qnx_mac" vm shell -- /bin/sh -c 'pidin -F "%N" | grep -c vm-probe')"
 check "a stopped program: nothing of it is left on QNX" "0 []" "$left_probes [$(deploy_dirs)]"

@@ -26,8 +26,9 @@ Usage:
                                    (QEMU stopped), 126 (qnx-mac couldn't run the program), or
                                    130, 143 or 129 (interrupted by SIGINT, SIGTERM or SIGHUP),
                                    or 141 (standard output closed: nobody read the result). A
-                                   program that a stop signal stops is ended at once and exits as
-                                   if killed by it: 151 SIGSTOP, 152 SIGTSTP, 154 SIGTTIN, 155
+                                   program that a stop signal stops is ended as soon as it stops,
+                                   even if something would continue it later, and exits as if
+                                   killed by it: 151 SIGSTOP, 152 SIGTSTP, 154 SIGTTIN, 155
                                    SIGTTOU (--json's signal_source "stop"). A
                                    program built with -fsanitize=undefined gets UBSan's runtime
                                    (libubsan.so.1, libstdc++.so.6) from the target files, and its
