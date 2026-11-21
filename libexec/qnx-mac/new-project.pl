@@ -395,9 +395,11 @@ if ($configure) {
 }
 
 # The editor files, from qnx-mac editor itself: .clangd, VS Code's, and Zed's with --zed. Its
-# "wrote" lines are summed up in one; its notes and warnings pass through.
-my %editor = (clangd => 0, vscode => 0, zed => 0);
-my ($editor_error, @editor_notes);
+# "wrote" lines are summed up in one; its notes and warnings pass through. What became of the target
+# files' .clangd, outside the project, it says in QNX_MAC_EDITOR_TARGET_RESULT: "ok" when it is this
+# checkout's, else "left" and its warning, which is the JSON's clangd_target_warning.
+my %editor = (clangd => 0, vscode => 0, zed => 0, clangd_target => 0);
+my ($editor_error, $clangd_target_warning, @editor_notes);
 sub first_line {
   my ($file) = @_;
   return '' if -l $file || !-f $file;
@@ -408,7 +410,16 @@ sub first_line {
 if ($editor) {
   my $program = $manifest->{programs} && @{$manifest->{programs}} ? substitute($manifest->{programs}[0]) : $name;
   my @command = ($qnx_mac, 'editor', '--vscode', ($zed ? '--zed' : ()), '--program', "build/$program", '--', $absolute);
+  require File::Temp;
+  my $result = File::Temp->new(TEMPLATE => 'qnx-mac-editor-XXXXXX', TMPDIR => 1);
+  local $ENV{QNX_MAC_EDITOR_TARGET_RESULT} = $result->filename;
   my ($status, $output) = capture(@command);
+  if (open(my $r, '<', $result->filename)) {
+    my ($what, $warning) = (scalar(<$r>) // '', scalar(<$r>) // '');
+    chomp($what, $warning);
+    $editor{clangd_target} = $what eq 'ok' ? 1 : 0;
+    $clangd_target_warning = $warning if $what eq 'left' && $warning ne '';
+  }
   # Its lines about the project's own files are summed up below; the rest pass through, among them
   # the one that says it wrote the target files' .clangd, which is outside the project.
   @editor_notes = grep { !/\Aqnx-mac: (wrote |.* is up to date)\Q$absolute\E\// && !/\Aqnx-mac: \Q$absolute\E\/.* is up to date/ }
@@ -447,7 +458,8 @@ if ($json_mode) {
     kept => \@kept,
     configured => $configured ? JSON::PP::true : JSON::PP::false,
     configure_error => defined $configure_error ? text($configure_error) : undef,
-    editor => \object(map { ($_ => $editor{$_} ? JSON::PP::true : JSON::PP::false) } qw(clangd vscode zed)),
+    editor => \object((map { ($_ => $editor{$_} ? JSON::PP::true : JSON::PP::false) } qw(clangd vscode zed clangd_target)),
+      clangd_target_warning => defined $clangd_target_warning ? text($clangd_target_warning) : undef),
     editor_error => defined $editor_error ? text($editor_error) : undef,
     next => \@next,
   ), "\n";

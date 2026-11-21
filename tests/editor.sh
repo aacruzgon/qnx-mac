@@ -349,7 +349,7 @@ linked_sysroot() {
   [[ $status == 0 ]] || { echo "qnx-mac editor exited $status"; return 1; }
   [[ "$(cat "$real/.clangd")" == "$before" ]] || { echo "$real/.clangd was rewritten"; return 1; }
   [[ "$(ls -A "$real")" == "$listing" ]] || { echo "files were added to $real"; return 1; }
-  grep -q "^qnx-mac: left the target files' .clangd as it is: .* is a symbolic link, so .* would be written in $real," linked.log &&
+  grep -q "^qnx-mac: warning: left the target files' .clangd as it is: .* is a symbolic link, so .* would be written in $real," linked.log &&
     grep -q "QNX_MAC_SYSROOT=$real\. A home for tests" linked.log &&
     [[ -f "$homes/project-$layout/.clangd" ]]
 }
@@ -385,10 +385,26 @@ own_linked_sysroot() {
   QNX_MAC_SYSROOT="$homes/mine-link/.qnx-mac/qnx800" /bin/bash -c 'own="$2" && source "$1" && own_sysroot() { printf "%s" "$own"; } &&
     write_sysroot_clangd' _ "$root/bin/qnx-mac" "$homes/mine-link/.qnx-mac/qnx800" 2> own.log
   cat own.log
-  grep -q "^qnx-mac: left the target files' .clangd as it is: $homes/mine-link is a symbolic link" own.log &&
+  grep -q "^qnx-mac: warning: left the target files' .clangd as it is: $homes/mine-link is a symbolic link" own.log &&
     [[ ! -e "$homes/disk/qnx800/.clangd" ]]
 }
 check "the person's own ~/.qnx-mac/qnx800, a link of theirs, gets its .clangd" own_linked_sysroot
+# The refusal's advice to name the real path in QNX_MAC_SYSROOT is left out when the real path is the
+# person's own ~/.qnx-mac/qnx800 (own_sysroot, replaced here): following it there is what rewrote
+# their file on 2026-11-15.
+own_real_advice() {
+  rm -rf "$homes" && mkdir -p "$homes/scratch" "$homes/project-own" &&
+    fake_target_files "$homes/mine/.qnx-mac/qnx800" && ln -s "$homes/mine/.qnx-mac/qnx800" "$homes/scratch/qnx800" || return 1
+  local before
+  before="$(cat "$homes/mine/.qnx-mac/qnx800/.clangd")"
+  QNX_MAC_SYSROOT="$homes/scratch/qnx800" /bin/bash -c 'own="$2" && source "$1" && own_sysroot() { printf "%s" "$own"; } &&
+    editor "$3"' _ "$root/bin/qnx-mac" "$homes/mine/.qnx-mac/qnx800" "$homes/project-own" 2> own.log || return 1
+  cat own.log
+  [[ "$(cat "$homes/mine/.qnx-mac/qnx800/.clangd")" == "$before" ]] &&
+    grep -q "^qnx-mac: warning: left the target files' .clangd as it is: $homes/scratch/qnx800 is a symbolic link, so .* would be written in $homes/mine/.qnx-mac/qnx800, your own ~/.qnx-mac/qnx800," own.log &&
+    ! grep -q "QNX_MAC_SYSROOT=" own.log
+}
+check "a link to the person's own target files: no advice to name them in QNX_MAC_SYSROOT" own_real_advice
 # A .. after a link leads to the link's parent, not the text's: with no folder where the text leads,
 # cd falls back on that real path. The path as given is checked too.
 dotdot_sysroot() {
@@ -399,7 +415,7 @@ dotdot_sysroot() {
   env "QNX_MAC_SYSROOT=$homes/l/../qnx800" "$root/bin/qnx-mac" editor "$homes/project-dotdot" 2> dotdot.log || status=$?
   cat dotdot.log
   [[ $status == 0 && "$(cat "$homes/other/qnx800/.clangd")" == "$before" && ! -e "$homes/qnx800" ]] &&
-    grep -q "^qnx-mac: left the target files' .clangd as it is: $homes/l is a symbolic link, so $homes/other/qnx800/.clangd would be written" dotdot.log &&
+    grep -q "^qnx-mac: warning: left the target files' .clangd as it is: $homes/l is a symbolic link, so $homes/other/qnx800/.clangd would be written" dotdot.log &&
     [[ -f "$homes/project-dotdot/.clangd" ]]
 }
 check "a .. after a link in QNX_MAC_SYSROOT doesn't hide the link" dotdot_sysroot
@@ -411,6 +427,29 @@ dotdot_plain() {
   grep -q "^qnx-mac: wrote $homes/qnx800/.clangd, so that" dotdot.log
 }
 check "a .. without a link in QNX_MAC_SYSROOT: the .clangd is written" dotdot_plain
+
+# qnx-mac new says in --json whether the target files' .clangd is this checkout's, and why not.
+# Usage: new_target <case>: qnx-mac new with target files whose .clangd is that case's.
+new_target() {
+  local case="$1" out
+  rm -rf "$homes" && mkdir -p "$homes" && fake_target_files "$homes/qnx800" || return 1
+  case "$case" in
+    linked) mv "$homes/qnx800" "$homes/real" && ln -s "$homes/real" "$homes/qnx800" ;;
+    written) rm "$homes/qnx800/.clangd" ;;
+  esac
+  out="$(env "QNX_MAC_SYSROOT=$homes/qnx800" PATH=/usr/bin:/bin "$root/bin/qnx-mac" new --json --no-configure resmgr probe "$homes/probe" 2> new.log)" || return 1
+  cat new.log
+  printf '%s\n' "$out"
+  printf '%s' "$out" | perl -MJSON::PP -e '
+    my $e = decode_json(do { local $/; <STDIN> })->{editor};
+    my ($case, $homes) = @ARGV;
+    my $w = $e->{clangd_target_warning};
+    exit(!($e->{clangd} && ($case eq "written"
+      ? $e->{clangd_target} && !defined $w
+      : !$e->{clangd_target} && defined $w && index($w, "$homes/qnx800 is a symbolic link") >= 0)))' "$case" "$homes"
+}
+check "new --json: the target files' .clangd written" new_target written
+check "new --json: the target files' .clangd behind a link, with the warning" new_target linked
 unknown_option() {
   ! "$root/bin/qnx-mac" editor --bogus 2> /dev/null
 }

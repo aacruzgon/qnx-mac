@@ -410,8 +410,9 @@ bug gets a case in the matching test script. Check that the case fails without t
   except the person's own `~/.qnx-mac/qnx800` (`own_sysroot`, `~` from the user database) when that
   folder is the only link: on 2026-11-15 a scratch home whose `qnx800` was a link to the person's
   rewrote their `.clangd` with a worktree's paths. The path is checked as given too, since `cd`
-  hides a link before a `..`. A scratch home gets a real `qnx800` folder with links inside it, as
-  `tests/editor.sh` makes one.
+  hides a link before a `..`. Every file it leaves is a `qnx-mac: warning:` line, exit 0, and `new
+  --json`'s `editor.clangd_target` false with `clangd_target_warning`. A scratch home gets a real
+  `qnx800` folder with links inside it, as `tests/editor.sh` makes one.
 
 ## Commits and pull requests
 

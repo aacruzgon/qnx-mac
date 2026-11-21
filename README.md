@@ -243,9 +243,14 @@ wrote into an existing one is removed again, the error naming it. `--no-configur
            "cmake/qnx-mac.cmake", "cmake/qnx-mac.local.cmake", "include/temp-logger/temp-logger.h",
            "src/temp-logger.c", "tests/temp-logger_test.c"],
  "kept": [], "configured": true, "configure_error": null,
- "editor": {"clangd": true, "vscode": true, "zed": false}, "editor_error": null,
+ "editor": {"clangd": true, "vscode": true, "zed": false, "clangd_target": true,
+            "clangd_target_warning": null}, "editor_error": null,
  "next": ["cmake --build --preset qnx", "qnx-mac vm start", "ctest --preset qnx"]}
 ```
+
+`editor.clangd_target` says whether the `.clangd` at the root of the target files, for the SDP's
+headers ([Editors](#editors)), is this checkout's, and `editor.clangd_target_warning` why
+not when `qnx-mac editor` left it as it is (a symbolic link on the target files' path, a file that isn't qnx-mac's, target files that aren't writable). Neither makes `new` fail.
 
 `qnx-mac new --list --json` gives `{"ok": true, "templates": [{"name", "version", "description",
 "programs", "tests"}]}`; a refusal is `{"ok": false, "error": "..."}`.
@@ -279,17 +284,23 @@ prints, to each file by its extension: the target, QNX's predefined macros (`__Q
 - clangd matches extensions without regard to case on macOS, so `.C` and `.H` files are read as C.
 
 qnx-mac then writes a `.clangd` at the root of the target files too, so that the SDP's headers that
-go to definition opens are read with QNX's flags. If the target files aren't writable, it warns and
-carries on: the project's `.clangd` works without it. It doesn't write that file through a symbolic
-link on the target files' path (the `qnx800` folder itself, or a folder above it, such as a
-`QNX_MAC_HOME` that is a link, also before a `..` in `QNX_MAC_SYSROOT`): the file would land in the folder the link leads to, which may be
-another qnx-mac home's target files, and give its editors this checkout's paths. It says so and
-carries on. The one link it writes through is your own `~/.qnx-mac/qnx800` (`~` from the user
-database, not `$HOME`) when that folder is the only link on the path, as when you keep the target
-files on another disk. For any other link, if the target files are yours alone, run `qnx-mac editor
---force` with `QNX_MAC_SYSROOT` set to their real path. A scratch `QNX_MAC_HOME` for tests needs a
-`qnx800` folder of its own, with links to the libraries inside it, as `tests/editor.sh` makes one.
-macOS's own links (`/var` and `/tmp` lead into `/private`) are root's and don't count.
+go to definition opens are read with QNX's flags. Whenever it leaves that file as it is, it says why
+in a line that starts with `qnx-mac: warning:` and carries on, with exit status 0: the project's
+`.clangd` works without it.
+
+- **Not writable**: make the target files writable and run `qnx-mac editor --force` again.
+- **A symbolic link on the path**: it doesn't write the file through a link on the target files'
+  path (the `qnx800` folder itself, or a folder above it, such as a `QNX_MAC_HOME` that is a link,
+  also before a `..` in `QNX_MAC_SYSROOT`): the file would land in the folder the link leads to,
+  which may be another qnx-mac home's target files, and give its editors this checkout's paths. The
+  one link it writes through is your own `~/.qnx-mac/qnx800` (`~` from the user database, not
+  `$HOME`) when that folder is the only link on the path, as when you keep the target files on
+  another disk. For any other link, if the target files are yours alone, run `qnx-mac editor
+  --force` with `QNX_MAC_SYSROOT` set to their real path; the warning leaves that advice out when
+  the real path is your own `~/.qnx-mac/qnx800`. A scratch `QNX_MAC_HOME` for tests needs a `qnx800`
+  folder of its own, with links to the libraries inside it, as `tests/editor.sh` makes one. macOS's
+  own links (`/var` and `/tmp` lead into `/private`) are root's and don't count.
+- **Not qnx-mac's**: a `.clangd` without qnx-mac's first line is yours, and is never replaced.
 
 - **Single files and Make projects** need nothing else. If a Makefile passes flags of its own, such
   as `-Iinclude` or `-DDEBUG`, list them one per line in a `compile_flags.txt` next to the
@@ -1997,7 +2008,8 @@ so that `list` in a std frame shows its lines.
   pulse program, static assertions on QNX's macros and type sizes, C and C++ headers, a file of
   every C++ extension, the SDP's headers and a CMake project have no errors, in paths with a `'`,
   and that clangd sees exactly the drivers' macros. It also checks `--print`, existing, linked and
-  read-only files, and the note on Apple's clangd.
+  read-only files, the target files' `.clangd` left as it is behind a link (also before a `..`),
+  `qnx-mac new --json`'s `clangd_target`, and the note on Apple's clangd.
 - `tests/gonogo.cpp` and `tests/gonogo.c` exercise what a mismatched toolchain tends to break: static
   constructors, C++ exceptions, libc++ containers, threads, thread-local storage, floating point,
   math, QNX message passing (`MsgSend`, `MsgReceive`, `MsgReply`), FIFO scheduling and

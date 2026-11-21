@@ -21,10 +21,15 @@ editor runs Apple's clangd (`/usr/bin/clangd`, C++14 by default): point it at Ho
 Microsoft C/C++ extension's IntelliSense off) unless the person has one of their own.
 
 `qnx-mac editor` also writes a `.clangd` at the root of the target files, for the SDP's headers.
-It doesn't write it through a symbolic link on that path (a `qnx800` or `QNX_MAC_HOME` that is a
-link, or one before a `..` in `QNX_MAC_SYSROOT`), except the person's own `~/.qnx-mac/qnx800` when that folder alone is one: it says so, and the
-project's `.clangd` still works. Never make a scratch `QNX_MAC_HOME`'s `qnx800` a link to the
-person's: give it a real `qnx800` folder with links to `target/qnx/aarch64le` and `gcc` inside it.
+When it leaves that file as it is, it says why on a `qnx-mac: warning:` line and still exits 0 (the
+project's `.clangd` still works), and `qnx-mac new --json` gives `editor.clangd_target: false` with
+the warning in `editor.clangd_target_warning`:
+- a symbolic link is on that path (a `qnx800` or `QNX_MAC_HOME` that is a link, or one before a `..`
+  in `QNX_MAC_SYSROOT`), except the person's own `~/.qnx-mac/qnx800` when that folder alone is one;
+- it isn't qnx-mac's, or the target files aren't writable.
+
+Never make a scratch `QNX_MAC_HOME`'s `qnx800` a link to the person's: give it a real `qnx800` folder
+with links to `target/qnx/aarch64le` and `gcc` inside it, and set `QNX_MAC_SYSROOT` to it.
 
 Other options: `--headers c|c++` (read `.h` files as C or C++; the default is C++ when the project
 has C++ files), `--zed` (also `.zed/debug.json`, a debug configuration for Zed) and
