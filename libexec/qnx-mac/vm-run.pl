@@ -217,8 +217,10 @@ sub retry_ssh {
 }
 
 # The shell text that starts attempt <n> of a claimed step: it makes the directory <claim>.<n> on
-# QNX, and ends if it can't (the directory is there, or what holds it is gone). mkdir is atomic, so
-# an attempt and the check of it (claim_attempt) can't both make it.
+# QNX, and ends (126) if it can't. mkdir is atomic, so an attempt and the check of it (claim_attempt)
+# can't both make it. A claim is beside the run's directory, where a program doesn't reach by
+# accident, and stays there until the run's end: an attempt that removed it as it ended would let a
+# check take it for one that never started, and run it again.
 sub claim_prefix {
     my ($claim, $n) = @_;
     return "mkdir '$claim.$n' 2>/dev/null || exit 126; ";
@@ -227,8 +229,8 @@ sub claim_prefix {
 # After attempt <n> of a claimed step failed with nothing to show: whether it never started, asked
 # over a new connection that makes the attempt's directory itself, so that the attempt can't start
 # later either. Returns "claimed" (it hadn't started: another attempt is safe), "started" (it had, or
-# its directory is gone, as when the run's directory has been removed), or "" (no connection could
-# tell). The check is itself safe to repeat: a directory it made says so inside.
+# its directory can't be made), or "" (no connection could tell). The check is itself safe to repeat:
+# a directory it made says so inside.
 sub claim_attempt {
     my ($claim, $n, $limit) = @_;
     my $check = join(' ', qq{c='$claim.$n';},
@@ -254,25 +256,27 @@ sub claim_attempt {
 
 # Runs <command> over SSH as run_until does, and again when ssh failed with nothing to show
 # (retry_ssh), up to 4 times within <limit>. Without <claim>, the command must be safe to run twice.
-# With a <claim> (a path on QNX), it runs once at most: each attempt starts with claim_prefix, and one
-# that failed is tried again only if claim_attempt finds it never started. The claim's directories
-# are removed by the attempt that ran, or at the run's end when none could ($claims_left). <err> is a
-# reference for standard error; <interruptible> as run_until's.
-my $claims_left;
+# With a <claim> (a path on QNX beside the run's directory, <remote dir>.claim.<step>), it runs once at
+# most: each attempt starts with claim_prefix, and one that failed is tried again only if
+# claim_attempt finds it never started. The claims stay until the run's end, when the last cleanup
+# removes them all. <err> is a reference for standard error, which says why when ssh said nothing;
+# <interruptible> as run_until's.
 sub ssh_step {
     my (%a) = @_;
-    my ($code, $err);
+    my ($code, $err, $claimed);
     for my $attempt (1 .. 4) {
         $err = '';
         my $command = $a{command};
-        $command = claim_prefix($a{claim}, $attempt) . "($command); qnx_mac_s=\$?; rm -rf '$a{claim}'.*; exit \$qnx_mac_s"
-            if defined $a{claim};
+        $command = claim_prefix($a{claim}, $attempt) . $command if defined $a{claim};
         $code = run_until($a{limit}, \$err, $a{interruptible} // 1, ssh_argv($command));
         last unless retry_ssh($code, $err, $stdout_to) && $attempt < 4 && !stopping() && time < $a{limit};
-        last if defined $a{claim} && claim_attempt($a{claim}, $attempt, $a{limit}) ne 'claimed';
+        $claimed = defined $a{claim} ? claim_attempt($a{claim}, $attempt, $a{limit}) : '';
+        last if defined $a{claim} && $claimed ne 'claimed';
         sleep 0.5 * $attempt;
     }
-    $claims_left = 1 if defined $a{claim} && (!defined $code || $code == 255);
+    if (defined $code && $code == 255 && $err !~ /\S/) {
+        $err = 'ssh failed without a message' . (($claimed // '') eq 'started' ? ', after the command had started' : '');
+    }
     ${ $a{err} } = $err if $a{err};
     return $code;
 }
@@ -528,10 +532,10 @@ sub on_stderr {
     }
 }
 
-# The remote command's attempts are claimed (claim_prefix) in the run's directory, which the command
-# removes at its end: a connection that failed with nothing to show is tried again only when a new
-# one finds that the attempt never started, so that the program never runs twice.
-my $run_claim = "$remote_dir/.qnx-mac-attempt";
+# The remote command's attempts are claimed (claim_prefix) beside the run's directory, not in it,
+# where the program works: a connection that failed with nothing to show is tried again only when a
+# new one finds that the attempt never started, so that the program never runs twice.
+my $run_claim = "$remote_dir.claim.run";
 
 sub start_ssh {
     my ($attempt) = @_;
@@ -970,16 +974,15 @@ if (deploy()) {
     $status = 126;
     $failure = "couldn't copy the program to the VM";
 }
-# The remote command removed the directory itself when the program finished. On a failure before the
-# program's status came back, remove whatever is left, if the VM is still there.
-ssh_step(limit => time + 10, interruptible => 0, command => "rm -rf '$remote_dir' '$remote_dir'.claim.*" . ($trace_kev ne '' ? "; rm -f '$trace_kev'" : '')
+# The claims of the run's attempts and steps (ssh_step) go now that nothing will check them. The
+# remote command removed the run's directory itself when the program finished; on a failure before
+# the program's status came back, whatever is left goes too, if the VM is still there.
+ssh_step(limit => time + 10, interruptible => 0, command => "rm -rf '$remote_dir'.claim.*" . (!defined $failure ? ''
+    : "; rm -rf '$remote_dir'" . ($trace_kev ne '' ? "; rm -f '$trace_kev'" : '')
     . ($memcheck_file ne '' ? "; rm -f '$memcheck_file' '$memcheck_file.k'" : '')
     . ($log_file ne '' ? "; rm -f $log_files" : '')
-    . ($coverage_dir ne '' ? "; rm -rf '$coverage_dir'" : ''))
-    if defined $failure && $status != 125;
-# A claimed step that was cut short or lost left its claim.
-ssh_step(limit => time + 10, interruptible => 0, command => "rm -rf '$remote_dir'.claim.*")
-    if $claims_left && !defined $failure;
+    . ($coverage_dir ne '' ? "; rm -rf '$coverage_dir'" : '')))
+    unless defined $failure && $status == 125;
 # --coverage: the profiles that came back, written into the coverage directory and summarised.
 if ($coverage_on && !orphaned()) {
     $coverage = Coverage::finish(

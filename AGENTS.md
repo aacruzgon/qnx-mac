@@ -222,11 +222,13 @@ bug gets a case in the matching test script. Check that the case fails without t
   it twice is safe: QEMU's user network resets connections opened at the same instant (a backlog of
   one), and ssh at `LogLevel=ERROR` prints nothing for a reset, before or after its command started
   (`Connection reset by` and `Connection closed by` are INFO). A run's own command never runs twice:
-  each attempt starts with `mkdir` of a claim in the run's directory, and a failed one is tried again
-  only when a new connection can make that claim itself (`claim_attempt` in `vm-run.pl`); the copies
-  back after the program (core, librcheck's events, the log, the profiles) are claimed the same way,
-  next to the run's directory (`<remote dir>.claim.<step>.<n>`). An interactive `vm shell` and its
-  `--` command are never tried again.
+  each attempt starts with `mkdir` of a claim beside the run's directory (`<remote dir>.claim.run.<n>`,
+  never in it: the program works there), and a failed one is tried again only when a new connection
+  can make that claim itself (`claim_attempt` in `vm-run.pl`); the copies back after the program
+  (core, librcheck's events, the log, the profiles) are claimed the same way
+  (`<remote dir>.claim.<step>.<n>`). No attempt removes its claim, since a check would then take a
+  finished attempt for one that never started: the run's last ssh call removes them all.
+  An interactive `vm shell` and its `--` command are never tried again.
 - The persistent VM's state is `$QNX_MAC_HOME/vm/persistent/state`, one `key=value` per line (`state`:
   `starting`, `running` or `stopping`; `pid`, `started`, `owner` and `owner_started` while starting,
   `ssh_port`, `ssh_user`, `ssh_key`, `known_hosts`, `image`, `console`). A `starting` state whose

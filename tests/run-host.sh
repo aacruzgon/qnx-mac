@@ -195,7 +195,12 @@ EOF
 # the first n as a reset of QEMU's backlog of one does (status 255, and at LogLevel=ERROR nothing
 # printed), FAKE_SSH_LOSE=1 loses the run's own connection as silently once its command has started
 # (the command goes on, its output lost), and a deployed
-# file named prog becomes $FAKE_DIR/fake-prog, a script standing in for the QNX program.
+# file named prog becomes $FAKE_DIR/fake-prog, a script standing in for the QNX program. For the first
+# connection whose command holds a given text: FAKE_SSH_RESET_ON=<text> resets it as silently, before
+# its command runs; FAKE_SSH_DROP=<text> runs its command to its end, then fails as silently, its
+# output lost; FAKE_SSH_LATE=<text> fails as silently at once, and its command starts
+# FAKE_SSH_LATE_SECONDS later, as one that QNX's sshd took up late (a pid in $FAKE_DIR/late-pids), with
+# every connection for FAKE_SSH_BLACKOUT seconds after it failing as silently.
 cat > "$tmp/bin/ssh" <<'EOF'
 #!/bin/bash
 # One line per connection: a remote command can hold a newline (an --env value).
@@ -229,6 +234,11 @@ fi
 silent="$(cat "$FAKE_DIR/silent" 2>/dev/null || echo 0)"
 if [[ "$silent" -lt "${FAKE_SSH_SILENT:-0}" ]]; then
   echo $((silent + 1)) > "$FAKE_DIR/silent"
+  exit 255
+fi
+[[ "$(date +%s)" -ge "$(cat "$FAKE_DIR/blackout" 2>/dev/null || echo 0)" ]] || exit 255
+if [[ -n "${FAKE_SSH_RESET_ON:-}" && "$remote" == *"$FAKE_SSH_RESET_ON"* && ! -e "$FAKE_DIR/reset-on" ]]; then
+  printf '%s\n' "$remote" > "$FAKE_DIR/reset-on"
   exit 255
 fi
 [[ "$forward" == 0 ]] || { trap 'exit 0' TERM; while :; do sleep 0.05 & wait $!; done; }
@@ -272,6 +282,19 @@ if [[ "${FAKE_SSH_LOSE:-0}" == 1 && "$remote" == *'echo $$ > .qnx-mac-shell'* &&
   touch "$FAKE_DIR/lost"
   perl -MPOSIX -e 'POSIX::setsid(); exec "/bin/sh", "-c", $ARGV[0]' "$remote" </dev/null >/dev/null 2>&1 &
   sleep 0.5
+  exit 255
+fi
+if [[ -n "${FAKE_SSH_DROP:-}" && "$remote" == *"$FAKE_SSH_DROP"* && ! -e "$FAKE_DIR/dropped" ]]; then
+  touch "$FAKE_DIR/dropped"
+  /bin/sh -c "$remote" </dev/null >/dev/null 2>&1
+  exit 255
+fi
+if [[ -n "${FAKE_SSH_LATE:-}" && "$remote" == *"$FAKE_SSH_LATE"* && ! -e "$FAKE_DIR/late" ]]; then
+  touch "$FAKE_DIR/late"
+  echo $(($(date +%s) + ${FAKE_SSH_BLACKOUT:-0})) > "$FAKE_DIR/blackout"
+  perl -MPOSIX -e 'POSIX::setsid(); select(undef, undef, undef, $ARGV[1]); exec "/bin/sh", "-c", $ARGV[0]' \
+    "$remote" "${FAKE_SSH_LATE_SECONDS:-1}" </dev/null >/dev/null 2>&1 &
+  echo "$!" >> "$FAKE_DIR/late-pids"
   exit 255
 fi
 # The jobs that QNX's ksh would list for a stopped program (FAKE_PROG=stop:*), which kill -0 still finds.
@@ -381,6 +404,8 @@ case "${FAKE_PROG:-exit:0}" in
     printf '[1] + %s %-20s ./prog\n' "$$" "$said" > "$FAKE_DIR/fake-jobs" ;;
   # Each run of it counted, for the checks that a program never runs twice.
   count) echo run >> "$FAKE_DIR/runs"; echo counted; sleep "${FAKE_COUNT_SLEEP:-0}" ;;
+  # The same, for a program that removes files of qnx-mac's that it finds in its directory.
+  countrm) rm -rf ./.qnx-mac-attempt.*; echo run >> "$FAKE_DIR/runs"; echo counted; sleep "${FAKE_COUNT_SLEEP:-0}" ;;
   streams) echo "to stdout"; echo "to stderr" >&2; exit 3 ;;
   bytes) printf 'a\377\001b\n' ;;
   sleep) echo "$$" > "$FAKE_DIR/fake-prog-pid"; echo waiting; sleep 120 ;;
@@ -2375,6 +2400,78 @@ run --json "$tmp/ub/prog"
 check "persistent, a UBSan program, the runtime not in the target files: 126, says so" "126 yes" \
   "$status $(if [[ "$(json_field error)" == *"needs libstdc++.so.6 (UBSan's runtime"*"qnx-mac setup --sync-only"* ]]; then echo yes; else json_field error; fi)"
 echo stdcxx > "$tmp/sysroot/target/qnx/aarch64le/lib/libstdc++.so.6"
+
+# The claims of a run's attempts (vm-run.pl's claim_prefix) stay until the run's end, beside its
+# directory: a step lost silently once it had run is never run again (a new connection can't take a
+# finished attempt for one that never started), and a program can't remove its own run's claim.
+claims_reset() {
+  rm -f "$tmp/ssh-log" "$tmp/dropped" "$tmp/reset-on" "$tmp/silent" "$tmp/runs" "$tmp/lost" "$tmp/late" \
+    "$tmp/blackout" "$tmp/late-pids"
+}
+# How many connections' commands held <text>, and the claims left on QNX.
+sent() { grep -c -- "$1" "$tmp/ssh-log"; }
+claims_left() { find "$tmp/remote" -maxdepth 1 -name '*.claim.*' 2>/dev/null | sed 's#.*/##' | tr '\n' ' '; }
+# shellcheck disable=SC2016  # the remote commands' own text
+{
+  claims_reset; rm -rf "$tmp/dumper"
+  FAKE_SSH_DROP='rm -f "$f"' FAKE_PROG=crash run --json --no-core "$tmp/prog"
+  check "--no-core, the core's removal lost once it had run: not run again" "139 1 1" \
+    "$status $(sent 'rm -f "$f"') $(sent "mkdir \"\$c\"")"
+  check "--no-core, the core's removal lost once it had run: no claim left" "" "$(claims_left)"
+  claims_reset; rm -rf "$tmp/dumper"
+  FAKE_SSH_RESET_ON='rm -f "$f"' FAKE_PROG=crash run --json --no-core "$tmp/prog"
+  check "--no-core, the core's removal reset before it ran: claimed, run again" "139 --no-core 2" \
+    "$status $(core_field skipped) $(sent 'rm -f "$f"')"
+  check "--no-core, the core's removal reset before it ran: no claim left" "" "$(claims_left)"
+  claims_reset; rm -rf "$tmp/dumper" "$home/cores"
+  FAKE_SSH_DROP='exec cat "$f.run"' FAKE_PROG=crash run --json "$tmp/prog"
+  skipped="$(core_field skipped)"
+  [[ "$skipped" != "couldn't copy it from QNX: ssh failed without a message, after the command had started; it is still at /data/var/dumper/prog-"* ]] ||
+    skipped=said
+  check "a core's copy lost once it had run: not run again, said, given back" "139 1 said yes" \
+    "$status $(sent 'exec cat "$f.run"') $skipped $([[ -n "$(ls "$tmp/dumper" 2>/dev/null)" ]] && echo yes || echo no)"
+  rm -rf "$tmp/dumper"
+  claims_reset
+  FAKE_SSH_DROP="grep -v -E '^EV=" FAKE_PROG=rcheck:errors run --json --memcheck "$tmp/prog"
+  check "--memcheck, the events' copy lost once it had run: not run again, said" "0 1 yes" \
+    "$status $(sent "grep -v -E '^EV=") $(mc '$m->{error} =~ /\Acouldn.t copy librcheck.s events from the VM: ssh failed without a message/ ? "yes" : $m->{error}')"
+  check "--memcheck, the events' copy lost: nothing left on QNX" "" "$(memcheck_left)"
+  claims_reset
+  FAKE_SSH_DROP=coverage-file-end FAKE_PROG=coverage:ok run --json --coverage="$tmp/pcov-drop" "$tmp/cov/prog"
+  check "--coverage, the profiles' copy lost once it had run: not run again, said" "0 1 false yes" \
+    "$status $(sent coverage-file-end) $(cov '$c->{complete}') $(cov '$c->{error} =~ /ssh failed without a message/ ? "yes" : $c->{error}')"
+  check "--coverage, the profiles' copy lost: nothing left on QNX" "" "$(memcheck_left)"
+  claims_reset; log_reset
+  FAKE_SSH_DROP=".slog'; s=" FAKE_PROG=slog run --json --log "$tmp/prog"
+  check "--log, the capture's copy lost once it had run: not run again, said" "0 1 couldn't copy the system log's entries from the VM: ssh failed without a message, after the command had started" \
+    "$status $(sent ".slog'; s=") $(log_field '$l->{error}')"
+  check "--log, the capture's copy lost: nothing left on QNX" "" "$(memcheck_left)"
+  claims_reset; log_reset
+  FAKE_SSH_RESET_ON=".slog'; s=" FAKE_PROG=slog run --json --log "$tmp/prog"
+  check "--log, the capture's copy reset before it ran: claimed, run again" "0 2 2" \
+    "$status $(sent ".slog'; s=") $(log_field '$l->{matched}')"
+  check "--log, the capture's copy reset: nothing left on QNX" "" "$(memcheck_left)"
+  rm -rf "$tmp/shmem/slogger2" "$tmp/slog-lines"
+}
+# The run's own claim is beside its directory: a program that removes what qnx-mac keeps in its
+# directory, and whose connection is then lost silently, still runs once.
+claims_reset
+FAKE_SSH_LOSE=1 FAKE_COUNT_SLEEP=2 FAKE_PROG=countrm run --json "$tmp/prog"
+check "run: a program that removes qnx-mac's files in its directory, then a silent loss: 126, started" \
+  "126 lost the connection to the VM (ssh failed without a message, after the program had started)" "$status $(json_field error)"
+sleep 2.5
+check "run: a program that removes qnx-mac's files in its directory: ran once" 1 "$(cat "$tmp/runs" 2>/dev/null | grep -c run)"
+check "run: a program that removes qnx-mac's files in its directory: nothing left behind" "" "$(ls -A "$tmp/remote")"
+# An attempt whose command QNX's sshd starts only after its connection failed silently, with no
+# connection getting through for a while: a check that can't be made gives up (126); the program
+# never runs, since the run's directory was removed before the attempt started.
+claims_reset
+FAKE_SSH_LATE='.qnx-mac-shell' FAKE_SSH_LATE_SECONDS=7 FAKE_SSH_BLACKOUT=4 FAKE_PROG=count run --json "$tmp/prog"
+check "run: an attempt started late, after the checks failed: 126" "126 lost the connection to the VM (ssh failed without a message, and a new connection couldn't tell whether the program had started)" \
+  "$status $(json_field error)"
+while read -r late; do while kill -0 "$late" 2>/dev/null; do sleep 0.2; done; done < "$tmp/late-pids"
+check "run: an attempt started late, after the checks failed: never ran" 0 "$(cat "$tmp/runs" 2>/dev/null | grep -c run)"
+rm -rf "${tmp:?}/remote"/qnx-mac-*.claim.*
 
 # What the program leaves running in its process group is killed when it exits.
 rm -f "$tmp/fake-orphan-pid"

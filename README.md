@@ -1595,6 +1595,18 @@ qnx-mac vm stop                        # clean shutdown; leaves no QEMU behind
 `--json`); a run it ends exits 125. `vm start` removes the directories that runs and sessions which
 ended with an earlier VM left in its `/tmp`.
 
+**When a connection is reset.** QEMU's user network takes one new connection at a time on the VM's
+SSH port, so connections opened at the same instant (several runs at once) are sometimes reset, and
+`ssh` says nothing about it: it says the same nothing for a connection lost after its command
+started. So qnx-mac tries a connection again only where that can't do anything twice. Each attempt
+of a run, and of each copy after the program (the core, librcheck's events, the log, the profiles),
+first makes a directory beside the run's (`/tmp/qnx-mac-<unique>.claim.<step>.<n>`), out of the
+program's way, and a failed attempt is tried again only when a new connection can make that
+directory itself: then the attempt never started, and now can't. The directories stay until the
+run's end, so a finished attempt is never taken for one that never started. A run that can't tell
+exits 126 with `lost the connection to the VM (ssh failed without a message, after the program had
+started)`, or `... couldn't tell whether the program had started`.
+
 **When SSH refuses connections.** The VM's `sshd` writes its own log to `/dev/null`, so that its
 connections don't push programs' entries out of [the system log](#the-system-log). qnx-mac prints
 `ssh`'s last line when a connection fails. For the whole client side, run `ssh -v` with the VM's
