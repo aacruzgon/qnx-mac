@@ -14,6 +14,8 @@ set -uo pipefail
 trap 'exit 130' INT
 # The person's own core store isn't this test's: its scratch QNX_MAC_HOME holds one.
 unset QNX_MAC_CORE_STORE
+# doctor's coverage-runtime line says what building the runtime would take, which these name.
+unset QNX_MAC_COVERAGE_SOURCES QNX_MAC_COVERAGE_RUNTIME
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 qnx_mac="$root/bin/qnx-mac"
