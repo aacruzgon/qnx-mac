@@ -663,7 +663,7 @@ elif [[ "$run_on_qnx" == true ]]; then
     { echo "FAIL: rebuilding covspike"; exit 1; }
   qrun rebuilt-3 rebuilt --coverage=rebuilt-cov covspike all
   check "QNX: a rebuilt program: the earlier build's 2 profiles left out, and said" "0 yes" \
-    "$(cat "$work/rebuilt-3.status") $(q "$work/rebuilt-3.json" '$r->{coverage}{warning} =~ /\A2 profiles from an earlier build of covspike were left out; qnx-mac coverage clean removes them\z/ ? "yes" : $r->{coverage}{warning}')"
+    "$(cat "$work/rebuilt-3.status") $(q "$work/rebuilt-3.json" '$r->{coverage}{warning} =~ m{\A2 profiles from an earlier build of \S+/rebuilt/covspike were left out; qnx-mac coverage clean removes them\z} ? "yes" : $r->{coverage}{warning}')"
   "$qnx_mac" coverage report "$qnx/rebuilt/rebuilt-cov" --format lcov > "$work/rebuilt.lcov" 2>/dev/null
   check "QNX: a rebuilt program: the new build's counts alone, the library's of all three runs" "odd-three=200 lib-five=1200 ok" \
     "$(perl "$programs/check-counts.pl" "$work/rebuilt.lcov" --only odd-three,lib-five --expect odd-three=200 --expect lib-five=1200 "$qnx/rebuilt/covspike.c" "$programs/covlib.c" > "$work/rebuilt.counts"; v=$?

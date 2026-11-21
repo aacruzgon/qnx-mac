@@ -696,7 +696,7 @@ sub binaries_in {
 
 # Merges the profiles in <dir> that Homebrew's llvm-profdata can read into <dir>/coverage.profdata,
 # of each program's latest build only. Returns (path, undef, notes) or (undef, why, notes); notes is
-# { unreadable => [{ path, why, detail }], earlier => { <name> => count }, stale => [{ path,
+# { unreadable => [{ path, why, detail }], earlier => { <program's path> => count }, stale => [{ path,
 # why, source, profiles }], left_out => [profiles], missing => [{ id, name, profiles }], warnings =>
 # [what to say] }. A profile that can't be read (another LLVM's raw format, a damaged file:
 # profile_info, or one llvm-profdata warns about as it merges) is left out, and so is one of an
@@ -750,7 +750,7 @@ sub merge {
             $stale_profiles{ $stale_path{$changed} }++;
             push @{ $notes{left_out} }, $path;
         } elsif (my ($old) = grep { $earlier->{$_} } @ids) {
-            $notes{earlier}{ $earlier->{$old}{name} }++;
+            $notes{earlier}{ $earlier->{$old}{path} }++;
             push @{ $notes{left_out} }, $path;
         } else {
             $missing{ $ids[0] }{profiles}++;
@@ -758,9 +758,9 @@ sub merge {
         }
     }
     $notes{missing} = [map { { id => $_, name => $missing{$_}{name}, profiles => $missing{$_}{profiles} } } sort keys %missing];
-    for my $name (sort keys %{ $notes{earlier} }) {
-        my $n = $notes{earlier}{$name};
-        push @{ $notes{warnings} }, "$n profile" . ($n == 1 ? '' : 's') . " from an earlier build of $name " . ($n == 1 ? 'was' : 'were')
+    for my $program (sort keys %{ $notes{earlier} }) {
+        my $n = $notes{earlier}{$program};
+        push @{ $notes{warnings} }, "$n profile" . ($n == 1 ? '' : 's') . " from an earlier build of $program " . ($n == 1 ? 'was' : 'were')
             . ' left out; qnx-mac coverage clean removes them';
     }
     $stale_notes->();
