@@ -143,7 +143,7 @@ CPU showing which thread ran.
 | `THREAD` state changes (`THRUNNING`, `THREADY`, `THMUTEX`, `THREPLY`, ...) | `X` slices on the thread's track, named `<STATE> <priority>`, with `cpu` and `priority` arguments | 5,688 |
 | `THRUNNING`, per CPU | `X` slices on the CPU's track, named `process/thread` | 2,198 |
 | `PROCCREATE_NAME`, `PROCTHREAD_NAME` | `process_name`, `thread_name` metadata | 114 |
-| `COMM` `SND_MESSAGE` → `REC_MESSAGE` → `REPLY_MESSAGE` | flow arrows sender → receiver and back, matched by `rcvid` and by the replied-to thread | 736 flows |
+| `COMM` `SND_MESSAGE` → `REC_MESSAGE` → `REPLY_MESSAGE` | flow arrows sender → receiver and back, matched by the receiving process and `rcvid` (an rcvid is unique only within its server) and by the replied-to thread; a send whose receive the trace doesn't hold gets no arrow | 736 flows |
 | other `COMM` (`SND_PULSE*`, `REC_PULSE`, `SIGNAL`, `MSG_ERROR`) | instants on the running thread | 1,437 instants |
 | `USREVENT` | instants named `user <code>: <string>` | 17 |
 | `INTERRUPT` `INT_DELIVER` | instants on the CPU's track | 168 |

@@ -196,8 +196,11 @@ check "a ring QNX can't allocate: nothing left in the VM" "" "$(vm_left)"
 # shows where it was stuck: main blocked on the mutex until the end.
 trace --timeout 6 -o hang.json "$probe" hang
 check "a timeout: 124, with a trace" "124 yes" "$status $(query "$result" 'defined $t->{path} ? "yes" : "no"')"
-check "a timeout: main blocked on the mutex for the rest of the run" "MUTEX 10 yes" \
-  "$(query "$out/hang.json" 'my ($m) = grep { $_->{name} eq "thread_name" && $_->{args}{name} =~ /^main-hang\b/ } @e; my ($s) = sort { $b->{dur} <=> $a->{dur} } grep { $_->{ph} eq "X" && $_->{cat} eq "state" && $_->{pid} == $m->{pid} && $_->{tid} == $m->{tid} } @e; "$s->{name} " . ($s->{dur} > 4e6 ? "yes" : "no: $s->{dur}")')"
+# Main's longest state is MUTEX, from the moment it says it waits (within 10 ms) to the trace's end.
+# Not a length: the timeout counts from the deploy's start, which a loaded Mac makes slower (0.4 s
+# idle, 2.4 s with every CPU busy), so the trace, and the wait in it, can be under 4 s of the 6.
+check "a timeout: main blocked on the mutex for the rest of the run" "MUTEX 10 yes yes" \
+  "$(query "$out/hang.json" 'my ($m) = grep { $_->{name} eq "thread_name" && $_->{args}{name} =~ /^main-hang\b/ } @e; my ($s) = sort { $b->{dur} <=> $a->{dur} } grep { $_->{ph} eq "X" && $_->{cat} eq "state" && $_->{pid} == $m->{pid} && $_->{tid} == $m->{tid} } @e; my ($w) = grep { $_->{ph} eq "i" && $_->{pid} == $m->{pid} && $_->{name} =~ /main: waiting for the mutex/ } @e; my $end = 0; for (@e) { my $x = ($_->{ts} // 0) + ($_->{dur} // 0); $end = $x if $x > $end } "$s->{name} " . ($w && $s->{ts} >= $w->{ts} && $s->{ts} - $w->{ts} < 1e4 ? "yes" : "no: from $s->{ts}, waiting at " . ($w ? $w->{ts} : "none")) . " " . (abs($s->{ts} + $s->{dur} - $end) < 1 ? "yes" : "no: to " . ($s->{ts} + $s->{dur}) . ", the trace to $end")')"
 check "a timeout: the summary is about the program, main longest in MUTEX" "trace-probe MUTEX" \
   "$(query "$result" 'my $p = $t->{process}; ref $p ? "$p->{name} " . (thread("main-hang") // {})->{longest_blocked}{state} : "null"')"
 check "a timeout: nothing left in the VM" "" "$(vm_left)"

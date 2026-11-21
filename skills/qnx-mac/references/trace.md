@@ -16,7 +16,9 @@ it through a mutex or a message; a new thread also starts at its creator's prior
 its own, so that one isn't inheritance), and `longest_blocked`. A thread id QNX reused for a later thread (created after an earlier one ended)
 appears once per thread. `user_events` holds the program's own
 `trace_logf()`/`trace_logi()` markers (`<sys/trace.h>`) with their times: add some around the code in
-question. A hung program still gets its trace at the timeout (exit 124), ending where it was stuck.
+question. A hung program still gets its trace at the timeout (exit 124), ending where it was stuck; the
+timeout counts from the deploy's start, so the trace covers less than `--timeout` (seconds less on a
+busy Mac).
 QEMU emulates the CPU, so compare orders, states and priorities, never durations with real hardware.
 `trace.path` is the file for the person: tell them to open it in https://ui.perfetto.dev (Open trace
 file); `trace.warning`, when set, says the file is large enough (over about 500 MB) that Perfetto may

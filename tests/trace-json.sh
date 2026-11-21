@@ -116,6 +116,28 @@ check "the message's flow" "s:8200:8200:1281,f:300:300:1286" \
 check "the reply's flow" "s:300:300:1409,f:8200:8200:1409" \
   "$(query "$trace" 'map { "$_->{ph}:$_->{pid}:$_->{tid}:$_->{ts}" } grep { $_->{ph} =~ /^[sf]$/ && $_->{name} eq "reply" } @e')"
 check "the flow's end binds to the enclosing slice" "e,e" "$(query "$trace" 'map { $_->{bp} } grep { $_->{ph} eq "f" } @e')"
+# An rcvid is unique only within its server: here procnto (pid 1) and the program's server-25 are
+# given the same one at once (the second sender is io-sock's thread 2, on the track of its second
+# creation), and each receive ends its own sender's flow. A send whose receive comes after the trace
+# stopped, as the shell's last one to procnto does in a real trace, gets no flow rather than a start
+# with no end. REC_MESSAGE's pid is the receiver's own, as in every receive of real traces.
+{ cat "$fixture"
+  printf 'E 1810 0 THREAD|THRUNNING| pid:8200 tid:1 priority:10 policy:2\n'
+  printf 'E 1811 0 COMM|SND_MESSAGE| rcvid:0x00000011 pid:1\n'
+  printf 'E 1812 1 THREAD|THRUNNING| pid:300 tid:2 priority:21 policy:2\n'
+  printf 'E 1812 1 COMM|SND_MESSAGE| rcvid:0x00000011 pid:8200\n'
+  printf 'E 1813 0 THREAD|THRUNNING| pid:1 tid:1 priority:10 policy:1\n'
+  printf 'E 1813 0 COMM|REC_MESSAGE| rcvid:0x00000011 pid:1\n'
+  printf 'E 1814 1 THREAD|THRUNNING| pid:8200 tid:4 priority:25 policy:1\n'
+  printf 'E 1814 1 COMM|REC_MESSAGE| rcvid:0x00000011 pid:8200\n'
+  printf 'E 1820 0 THREAD|THRUNNING| pid:8200 tid:1 priority:10 policy:2\n'
+  printf 'E 1821 0 COMM|SND_MESSAGE| rcvid:0x00000012 pid:1\n'; } > "$out/flows.txt"
+input="$out/flows.txt" convert flows --pid 8200
+check "flows: each receive ends its own server's message, and a send never received has none" \
+  "8200:8200:1281>300:300:1286 8200:8200:2065>1:1:2067 300:1000002:2066>8200:4:2068 unmatched:0" \
+  "$(query "$out/flows.json" 'my %f; for (grep { $_->{ph} =~ /^[sf]$/ && $_->{name} eq "message" } @e) { $f{$_->{id}}{$_->{ph}} = "$_->{pid}:$_->{tid}:$_->{ts}" } join(" ", map { "$_->{s}>$_->{f}" } sort { (split /:/, $a->{s})[2] <=> (split /:/, $b->{s})[2] } grep { $_->{s} && $_->{f} } values %f) . " unmatched:" . scalar(grep { !$_->{s} || !$_->{f} } values %f)')"
+check "flows: the sends are still on the senders' tracks" "2065 2066 2081" \
+  "$(query "$out/flows.json" 'join " ", map { $_->{ts} } grep { $_->{ph} eq "i" && $_->{name} eq "send" && $_->{ts} > 2000 } @e')"
 
 # Instants: the pulse, the interrupt, user events, kernel calls and the failed one.
 check "the pulse received by server-25" "rec_pulse:8200:4" \

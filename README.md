@@ -1219,7 +1219,8 @@ names, and stay in your coverage directory.
 and writes a trace you open in [ui.perfetto.dev](https://ui.perfetto.dev) or `chrome://tracing`: each
 thread's states over time (`RUNNING`, `READY`, `MUTEX`, `SEND`, `REPLY`, `RECEIVE`, ...) with its
 priority, which thread each CPU ran, arrows from each message to its receiver and from the reply
-back, pulses, signals, interrupts, kernel calls, and the program's own events.
+back (a message sent just as the recording stopped, whose receive isn't in the trace, has its send
+but no arrow), pulses, signals, interrupts, kernel calls, and the program's own events.
 
 ```text
 $ qnx-mac vm start
@@ -1270,7 +1271,10 @@ nothing when nobody is tracing.
 
 `trace` exits with the program's status, or with `run`'s 124, 125, 126, 129, 130, 141 and 143. A
 **timeout** tells `tracelogger` to stop, kills the program, and still writes the trace: a hung
-program's trace ends with its threads where they were stuck (`MUTEX`, `REPLY`, ...). Ctrl-C kills
+program's trace ends with its threads where they were stuck (`MUTEX`, `REPLY`, ...). As for `run` in
+the persistent VM, the timeout counts from the deploy's start, so the trace covers a little less than
+`--timeout`, and seconds less when the Mac is busy (copying the program took 0.4 s on an idle Mac and
+2.4 s with every CPU busy). Ctrl-C kills
 both at once and writes nothing. Everything that could keep the trace from being made is checked before the program
 starts, with status 126: the persistent VM must be running (`qnx-mac vm start`; one-shot runs don't
 trace), the container runtime too (the SDP's `traceprinter` decodes the trace in it), and only one

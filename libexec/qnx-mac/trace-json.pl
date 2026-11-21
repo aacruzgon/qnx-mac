@@ -412,21 +412,28 @@ while (my $line = <$in>) {
     my ($pid, $tid) = current($cpu);
     if ($class eq 'COMM') {
         my $p = params($rest);
-        # SND_MESSAGE names the rcvid the receiver will see; REC_MESSAGE that rcvid again, in the
-        # receiver; REPLY_MESSAGE the thread the reply goes to.
+        # SND_MESSAGE names the rcvid the receiver will see and the receiving process; REC_MESSAGE
+        # that rcvid again, in the receiver, with the receiver's own pid; REPLY_MESSAGE the thread
+        # the reply goes to. An rcvid is only unique within its server (procnto and io-sock hand out
+        # the same one at once), so a message waits for its receive under both. Its flow is written
+        # at the receive, both ends at once: a send whose receive comes after tracelogger stopped
+        # (the shell's last message to procnto, as it waits for tracelogger) gets no flow, rather
+        # than a start with no end.
         if ($event eq 'SND_MESSAGE') {
             $messages_sent{$pid}++;
             instant($pid, $tid, $ts, 'send', 'ipc', args_json($p));
             if (defined $p->{rcvid}) {
-                my $id = ++$flows;
-                $flow{"rcv:$p->{rcvid}"} = $id;
-                $flow{"reply:$pid:$tid"} = $id;
-                flow('s', $id, $pid, $tid, $ts, 'message');
+                $flow{"rcv:" . ($p->{pid} // '') . ":$p->{rcvid}"} = [$pid, $tid, $ts];
+                $flow{"reply:$pid:$tid"} = 1;
             }
         } elsif ($event eq 'REC_MESSAGE') {
             instant($pid, $tid, $ts, 'receive', 'ipc', args_json($p));
-            my $id = defined $p->{rcvid} ? delete $flow{"rcv:$p->{rcvid}"} : undef;
-            flow('f', $id, $pid, $tid, $ts, 'message') if defined $id;
+            my $from = defined $p->{rcvid} ? delete $flow{"rcv:" . ($p->{pid} // '') . ":$p->{rcvid}"} : undef;
+            if ($from) {
+                my $id = ++$flows;
+                flow('s', $id, @$from, 'message');
+                flow('f', $id, $pid, $tid, $ts, 'message');
+            }
         } elsif ($event eq 'REPLY_MESSAGE') {
             instant($pid, $tid, $ts, 'reply', 'ipc', args_json($p));
             my $to = defined $p->{pid} && defined $p->{tid} ? track_of($p->{pid}, $p->{tid}) : undef;
