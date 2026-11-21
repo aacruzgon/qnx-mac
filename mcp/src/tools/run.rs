@@ -216,7 +216,9 @@ pub struct RunResult {
     /// The signal the status probably means, for a status above 128, such as SIGSEGV for 139.
     pub signal: Option<String>,
     /// `core` when the crash's core file confirms the signal, `status` when it is only inferred
-    /// from the status.
+    /// from the status, `memcheck` for a crash that librcheck caught under `memcheck`, `stop` for a
+    /// program that a stop signal (SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU) stopped, which qnx-mac then
+    /// ended: nothing would have continued it, and `exit_code` is 128 + the signal's number.
     pub signal_source: Option<String>,
     /// The core file the crash left: when its `id` is set, call `qnx_core_show` with it to see
     /// where every thread was, or `qnx_debug_start` with `mode` core and `core_id` to inspect it.

@@ -147,7 +147,7 @@ same status as `exit_code`, so `$?` works in scripts too.
 | `ok` | true only when the program exited 0 |
 | `exit_code` | The program's exit status, or 124, 125, 126 or an interrupt's status below |
 | `signal` | For a status of 128 plus a signal number, the signal it probably was (`"SIGSEGV"` for 139), else null |
-| `signal_source` | `"core"` when a core file confirms `signal`, `"status"` when it is only inferred from the status, `"memcheck"` for a crash that librcheck caught under `--memcheck` (it ends the program with SIGABRT; `signal` is the program's own), null without a signal |
+| `signal_source` | `"core"` when a core file confirms `signal`, `"status"` when it is only inferred from the status, `"memcheck"` for a crash that librcheck caught under `--memcheck` (it ends the program with SIGABRT; `signal` is the program's own), `"stop"` for a program that a stop signal (SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU) stopped, which qnx-mac then ended: nothing in a run would continue it, null without a signal |
 | `core` | The crash's core file, kept on the Mac with the binary that crashed: `id` (for `qnx-mac core show <id>`), `path`, `bytes`, `pid`, `build_id`; or `skipped`, why it wasn't kept, with `id` null. Null when there was no core. See [references/debug-and-cores.md](references/debug-and-cores.md) |
 | `vm` | Where it ran: `"persistent"` (deployed into a running VM from `qnx-mac vm start`) or `"one-shot"` (booted for this run) |
 | `boot_seconds`, `run_seconds` | Time to boot QNX (0 in a persistent VM) and time the program ran; null if it didn't get that far |
@@ -165,6 +165,7 @@ same status as `exit_code`, so `$?` works in scripts too.
 | Exit status | Meaning | What to do |
 | --- | --- | --- |
 | The program's | It ran and exited with that status | Read `output` |
+| 151, 152, 154, 155 with `signal_source` `"stop"` | A stop signal (SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU) stopped the program, by itself or from another process, and qnx-mac ended it: status 128 + QNX's number, as if killed by that signal | Find what stops it (`raise(SIGSTOP)`, a job-control call); a stopped program writes no coverage profile without `--coverage-continuous` |
 | 124 | The timeout passed, counted from the start of the image build | Look for a hang or deadlock in the program; raise `--timeout` only if it's slow on purpose |
 | 125 | QEMU stopped before the program finished, or `qnx-mac vm stop` stopped the persistent VM during the run | Read `error` and `console_tail`; the program may have shut down or rebooted QNX |
 | 126 | qnx-mac couldn't run it: bad option, VM busy, Docker not running, image build failed | Read `error`; for "another qnx-mac run ... is using the virtual machine", wait and retry, don't kill it |

@@ -158,6 +158,20 @@ sub signal_name {
     return $status > 128 ? $signal_names[$status - 128] : undef;
 }
 
+# A program that a stop signal stopped (the run's script says "<token> stopped <number>"): the
+# number, if it is a stop signal's (SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU), else undef.
+sub stop_signal {
+    my ($number) = @_;
+    return defined $number && $number =~ /\A(?:23|24|26|27)\z/ ? $number + 0 : undef;
+}
+
+# The line that says so, for the run's text output.
+sub stopped_text {
+    my ($signal) = @_;
+    return "qnx-mac: the program was stopped by $signal (by itself or another process), and nothing would continue it, "
+        . "so qnx-mac ended it\n";
+}
+
 # qnx-mac run --max-output, which qnx-mac gives its helpers in QNX_MAC_RUN_MAX_OUTPUT; undef without it.
 sub max_output {
     my $max = $ENV{QNX_MAC_RUN_MAX_OUTPUT};

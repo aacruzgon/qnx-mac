@@ -239,6 +239,10 @@ remote="${remote//\/tmp\/qnx-mac-/$FAKE_DIR/remote/qnx-mac-}"
 remote="${remote//\/data\/var\/dumper/$FAKE_DIR/dumper}"
 remote="${remote//\/data\/qnx-mac/$FAKE_DIR/data/qnx-mac}"
 remote="${remote//\/dev\/shmem\//$FAKE_DIR/shmem/}"
+# The jobs that QNX's ksh would list for a stopped program (FAKE_PROG=stop), which kill -0 still
+# finds, as in tests/run-host.sh.
+# shellcheck disable=SC2016  # the remote shell's own text
+remote='jobs() { if [ -f "$FAKE_DIR/fake-jobs" ]; then cat "$FAKE_DIR/fake-jobs"; else builtin jobs "$@"; fi; }; kill() { if [ "$1" = -0 ] && [ -f "$FAKE_DIR/fake-jobs" ] && grep -q " $2 " "$FAKE_DIR/fake-jobs"; then return 0; fi; builtin kill "$@"; }; '"$remote"
 exec perl -MPOSIX -e 'POSIX::setsid(); exec "/bin/sh", "-c", $ARGV[0]' "$remote"
 EOF
 cat > "$tmp/bin/scp" <<'EOF'
@@ -291,6 +295,8 @@ case "${FAKE_PROG:-exit:0}" in
     echo logged ;;
   libpath) printf '%s\n%s\n' "$PWD" "$LD_LIBRARY_PATH" ;;
   lines) for ((i = 1; i <= 400; i++)); do echo "line $i"; done ;;
+  # A program that SIGSTOP stopped, as QNX's ksh shows it: wait gives 0, jobs -l names the signal.
+  stop) echo stopping; printf '[1] + %s Stopped (signal)     ./prog\n' "$$" > "$FAKE_DIR/fake-jobs" ;;
   # A core named as dumper names it, and the status of a program killed by SIGSEGV.
   crash) mkdir -p "$FAKE_DIR/dumper"; echo "core of $$" > "$FAKE_DIR/dumper/prog-$$.core"; exit 139 ;;
   # As a program built with coverage (run --coverage), as in tests/run-host.sh: its profile where
@@ -487,6 +493,9 @@ FAKE_PROG=lines qm run --json --max-output 1024 "$tmp/prog"
 write run-persistent-max-output "$tmp/out"
 FAKE_PROG=crash qm run --json "$tmp/prog" crash
 write run-persistent-core "$tmp/out"
+FAKE_PROG=stop qm run --json "$tmp/prog"
+write run-persistent-stopped "$tmp/out"
+rm -f "$tmp/fake-jobs"
 FAKE_PROG=memcheck qm run --json --memcheck --memcheck-status 3 "$tmp/ub/prog"
 write run-persistent-memcheck "$tmp/out"
 FAKE_PROG=memcheck-crash qm run --json --memcheck "$tmp/prog"

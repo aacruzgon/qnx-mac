@@ -849,7 +849,8 @@ image's fingerprint: the first `vm start` after updating qnx-mac rebuilds the im
 
 **With `--json`**, `run`'s result has `signal_source`, `core` when a core file confirms the signal,
 `status` when it is only inferred from 128 + N, `memcheck` for a crash that librcheck caught under
-`--memcheck` ([A crash under --memcheck](#a-crash-under---memcheck)), null without a signal, and `core`:
+`--memcheck` ([A crash under --memcheck](#a-crash-under---memcheck)), `stop` for a program that a stop
+signal stopped and qnx-mac ended ([Exit statuses](#exit-statuses)), null without a signal, and `core`:
 
 ```json
 {"ok": false, "exit_code": 139, "signal": "SIGSEGV", "signal_source": "core", "vm": "persistent",
@@ -1565,9 +1566,12 @@ with it;
 their names can only use letters, digits and `. _ + -`. The program runs in a process group of its
 own, as in the persistent VM: once it exits, whatever it started that is still in that group is
 killed, so output from a background process it started is lost after that. A program that stops
-itself (`raise(SIGSTOP)`) ends the run as it does in the persistent VM: QNX's shell takes the stop
-for its end, the run reports exit status 0 at once, and the stopped program is killed with its
-group (before, a one-shot run waited for the timeout, 124). Its group isn't the console's
+(`raise(SIGSTOP)`, or a stop signal from another process) ends the run as it does in the persistent
+VM: nothing would continue it, so qnx-mac ends it with its group at once, and the run reports it as
+one killed by that signal: exit status 128 plus the signal's number (151 for SIGSTOP, 152 SIGTSTP, 154
+SIGTTIN, 155 SIGTTOU), `"signal":"SIGSTOP"` and `"signal_source":"stop"` with `--json`, and a line
+that says so on standard error ([below](#exit-statuses)). A stopped program writes no coverage
+profile (only `--coverage-continuous` keeps its counts) and librcheck doesn't look for its leaks. Its group isn't the console's
 foreground group, but the console isn't a controlling terminal either way, so terminal calls on it
 fail with `ENOTTY` and never stop the program with `SIGTTOU`. One virtual
 machine runs at a time, and Ctrl-C stops it, also while the image is being built. The image and
@@ -1812,6 +1816,8 @@ running VM keeps the image it booted; `vm status` says if a new one is due
 (`image_stale`); `vm stop` then `vm start` rebuilds it. `vm start --timeout <seconds>` (default 120)
 limits the image build and the boot together.
 
+#### Exit statuses
+
 qnx-mac exits with the program's exit status, or with one of its own:
 
 | Status | Meaning |
@@ -1827,6 +1833,20 @@ QNX's shell gives a program killed by a signal the status 128 plus the signal nu
 gives 139. For such a status qnx-mac names the signal it probably was, for example
 `exit status 139 (probably SIGSEGV)`, and `--json` gives `"signal":"SIGSEGV"`. It can only be
 probable, because a program that calls `exit(139)` gives the same status.
+
+A program that a stop signal stops (`raise(SIGSTOP)`, `kill(getpid(), SIGTSTP)`, or another process's
+`kill`) would never finish: nothing in a run can continue it. qnx-mac ends it with its process
+group, as soon as it stops, and reports it as a program killed by that signal, with QNX's numbers:
+
+```console
+$ qnx-mac run ./stops
+qnx-mac: exit status 151 (SIGSTOP) after 0.2s
+qnx-mac: the program was stopped by SIGSTOP (by itself or another process), and nothing would continue it, so qnx-mac ended it
+```
+
+That is 151 for SIGSTOP, 152 for SIGTSTP, 154 for SIGTTIN and 155 for SIGTTOU, in both kinds of run,
+and with `--json` `"signal":"SIGSTOP"` and `"signal_source":"stop"`: the signal isn't a guess there,
+since QNX's shell said the program stopped. (Before, such a run exited 0.)
 
 ### CMake
 

@@ -377,7 +377,8 @@ pub struct RunReport {
     /// The signal the status probably means, for a status above 128.
     #[serde(default)]
     pub signal: Option<String>,
-    /// `core` when a core file confirms the signal, `status` when it is inferred from 128 + N.
+    /// `core` when a core file confirms the signal, `status` when it is inferred from 128 + N,
+    /// `memcheck` for a crash librcheck caught, `stop` for a program a stop signal stopped.
     #[serde(default)]
     pub signal_source: Option<String>,
     /// The core file the crash left, or null.

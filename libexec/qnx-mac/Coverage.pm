@@ -1000,6 +1000,7 @@ sub keep_binary {
 # The result of a run's coverage, once the program has ended and the profiles are in (or not):
 #   receiver      the Receiver that read them (undef: they never came)
 #   status        the program's exit status, signal its signal's name (undef if none)
+#   stopped       1 if that signal stopped the program, which qnx-mac then ended
 #   failure       'timeout', 'interrupted', 'lost' (the VM or connection went), or undef
 #   why           what to say when the profiles couldn't come back (instead of the receiver)
 #   messages      the profile runtime's lines from the program's standard error
@@ -1028,6 +1029,8 @@ sub finish_in {
     my $llvm = $s->{llvm};
     my $receiver = $a{receiver};
     my $signal = $a{signal};
+    # How the program's end is told: killed by its signal, or stopped by it and then ended.
+    my $killed = defined $signal && $a{stopped} ? "stopped by $signal and ended by qnx-mac" : defined $signal ? "killed by $signal" : undef;
     my $lost = !$s->{continuous} && (defined $signal || ($a{failure} // '') eq 'timeout');
     my @messages = @{ $a{messages} // [] };
     my $not_continuous = grep { /Neither __llvm_profile_counter_bias nor __llvm_profile_bitmap_bias is defined/ } @messages;
@@ -1095,10 +1098,10 @@ sub finish_in {
         } elsif (!@{ $r->{profiles} }) {
             $why = $not_continuous
                 ? "the program wasn't built with -fprofile-continuous, which --coverage-continuous needs: QNX's profile runtime wrote nothing"
-                : $lost ? (defined $signal ? "the program was killed by $signal" : 'the program was killed at the timeout')
+                : $lost ? (defined $signal ? "the program was $killed" : 'the program was killed at the timeout')
                     . ' before it could write its profile: build with -fprofile-continuous and run with --coverage-continuous to keep the counts'
                 : ($a{failure} // '') eq 'timeout' ? 'the program was killed at the timeout, and wrote no profile'
-                : defined $signal ? "the program was killed by $signal, and wrote no profile"
+                : defined $signal ? "the program was $killed, and wrote no profile"
                 : $receiver->{none} ? "the program wrote no profile: its profile runtime didn't start (a program that never reached main, or ended with _exit())"
                 : "the program wrote no profile: it ended with _exit() or abort(), or exec'd another program, which skip the profile runtime's write at exit; continuous mode keeps the counts";
         }
@@ -1109,7 +1112,7 @@ sub finish_in {
             && !($receiver && $receiver->{forged})) ? 1 : 0;
         if ($lost && @{ $r->{profiles} }) {
             # A profile came back in plain mode after a crash: a child's, or one the program wrote itself.
-            push @$warnings, (defined $signal ? "the program was killed by $signal" : 'the program was killed at the timeout')
+            push @$warnings, (defined $signal ? "the program was $killed" : 'the program was killed at the timeout')
                 . ' before it could write its own profile: these counts are its children\'s, or what it wrote itself';
         }
     }

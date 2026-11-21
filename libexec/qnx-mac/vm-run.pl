@@ -109,6 +109,9 @@ $after_seconds = $ENV{QNX_MAC_TEST_AFTER_SECONDS} if ($ENV{QNX_MAC_TEST_AFTER_SE
 # Whether the remote command said the program ended, and then that it was done ("exit"); whether the
 # VM was going away when the program ended (vm stop's guest shutdown ends it with SIGTERM).
 my ($ended, $exited, $after_cut, $ended_by_stop);
+# The stop signal's number, when a stop signal stopped the program (its script says "<token> stopped
+# <number>"): its status is then 128 + that, and qnx-mac ended it.
+my $stopped;
 # A run whose log can't be captured (qnx-mac's reader couldn't be built) says why.
 $log = { entries => [], error => $ENV{QNX_MAC_RUN_LOG_ERROR} } if ($ENV{QNX_MAC_RUN_LOG} // '') eq '1' && ($ENV{QNX_MAC_RUN_LOG_ERROR} // '') ne '';
 
@@ -478,6 +481,13 @@ sub on_stderr_line {
             }
         }
         $line = substr($line, 0, $at_trace);
+        return if $line eq '';
+    }
+    my $at_stop = index($line, "$token stopped ");
+    if ($at_stop >= 0 && !defined $status) {
+        ($stopped) = substr($line, $at_stop + length("$token stopped ")) =~ /\A(\d+)/;
+        $stopped = RunResult::stop_signal($stopped);
+        $line = substr($line, 0, $at_stop);
         return if $line eq '';
     }
     for my $what ('ended', 'exit') {
@@ -975,6 +985,7 @@ if ($coverage_on && !orphaned()) {
     $coverage = Coverage::finish(
         receiver => $coverage_in,
         signal => !defined $failure && $status > 128 ? signal_name($status) : undef,
+        stopped => !defined $failure && program_stopped(),
         failure => !defined $failure ? undef : $status == 124 ? 'timeout' : defined $interrupted ? 'interrupted' : 'lost',
         why => $coverage_why // (defined $interrupted ? 'the run was interrupted before the profiles came back'
             : defined $failure && $status != 124 ? "the run ended before the profiles came back: $failure" : undef),
@@ -1019,6 +1030,9 @@ sub trace_text {
     return $text;
 }
 
+# Whether a stop signal stopped the program, which qnx-mac then ended: its status says that signal.
+sub program_stopped { return defined $stopped && defined $status && $status == 128 + $stopped ? 1 : 0 }
+
 # --log: a run that ended before the log was read says so.
 $log //= { entries => [], error => 'the run ended before the system log was read' } if $log_file ne '';
 # --memcheck: a run that found nothing to report, because it ended first, still says why.
@@ -1028,7 +1042,8 @@ $memcheck //= Memcheck::result(text => undef, why => "the run ended before librc
 my $qnx_signal;
 ($status, $qnx_signal) = Memcheck::signal_status($memcheck, $status) unless defined $failure;
 $signal = !defined $failure ? signal_name($status) : undef;
-my $signal_source = !defined $signal ? undef : defined $qnx_signal ? 'memcheck' : $core ? 'core' : 'status';
+my $was_stopped = !defined $failure && program_stopped();
+my $signal_source = !defined $signal ? undef : $was_stopped ? 'stop' : defined $qnx_signal ? 'memcheck' : $core ? 'core' : 'status';
 my $program_status = $status;
 $status = Memcheck::apply_status($memcheck, $status) unless defined $failure;
 my $end = time;
@@ -1070,7 +1085,8 @@ if ($json) {
 } else {
     if (!$trace_system) {
         printf STDERR "qnx-mac: exit status %d%s after %.1fs\n", $program_status,
-            Memcheck::signal_text($signal, $core, $qnx_signal), ($program_ended // $end) - $program_started;
+            $was_stopped ? " ($signal)" : Memcheck::signal_text($signal, $core, $qnx_signal), ($program_ended // $end) - $program_started;
+        print STDERR RunResult::stopped_text($signal) if $was_stopped;
     }
     print STDERR CoreStore::run_report_text($core);
     print STDERR Memcheck::report_text($memcheck, $core), $ubsan->report_text;

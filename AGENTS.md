@@ -207,8 +207,13 @@ bug gets a case in the matching test script. Check that the case fails without t
   control characters.
 - `qnx-mac run` exits with the program's status, or 124 (timeout), 125 (QEMU stopped) or 126
   (qnx-mac couldn't run the program), in a one-shot boot and in a persistent VM alike. Keep those
-  three meanings. SIGINT, SIGTERM and SIGHUP give 130, 143 and 129, after the program has been
-  stopped (on QNX too), with exactly one JSON result. A standard output whose reader is gone gives
+  three meanings. A program that a stop signal stops (SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU) is ended
+  with its group at once, nothing being able to continue it, and reported as killed by that signal:
+  128 + QNX's number, `signal_source` `stop`, and a line on standard error. QNX's ksh returns 0 from
+  `wait` for a stopped job and names the signal only in `jobs -l` (pdksh's messages), which
+  `stop_status_script` in `bin/qnx-mac` reads, in both kinds of run. SIGINT, SIGTERM and SIGHUP
+  give 130, 143 and 129, after the program has been stopped (on QNX too), with exactly one JSON
+  result. A standard output whose reader is gone gives
   141, as SIGPIPE would: at the first write that fails without `--json` (the program is stopped),
   or when the result can't be printed with it. The helpers run in the background so that
   the traps run at once (`run_wait`); don't put redirections on a function call whose command may

@@ -156,7 +156,9 @@ if [[ "$FAKE_QEMU" == exit:* || "$FAKE_QEMU" == unterminated* || "$FAKE_QEMU" ==
     sed -e "s#'/system/qnx-mac/prog'#'$FAKE_DIR/fake-prog'#" -e "s#/tmp/.qnx-mac-#$FAKE_DIR/oneshot-#g" \
       -e "s#/data/var/dumper#$FAKE_DIR/dumper#g" -e "s#/system/bin/env #/usr/bin/env #g" -e "s#/dev/shmem/#$FAKE_DIR/shmem/#g" \
       -e "s#/system/qnx-mac/.qnx-mac-slog#$QNX_MAC_HOME/vm/payload/.qnx-mac-slog#g" \
-      "$QNX_MAC_HOME/vm/payload/.qnx-mac-run" > "$FAKE_DIR/oneshot-run"
+      -e '1i\
+jobs() { if [ -f "$FAKE_DIR/fake-jobs" ]; then cat "$FAKE_DIR/fake-jobs"; else builtin jobs "$@"; fi; }; kill() { if [ "$1" = -0 ] && [ -f "$FAKE_DIR/fake-jobs" ] && grep -q " $2 " "$FAKE_DIR/fake-jobs"; then return 0; fi; builtin kill "$@"; }
+' "$QNX_MAC_HOME/vm/payload/.qnx-mac-run" > "$FAKE_DIR/oneshot-run"
     # Without the variations below, the console is written as the script runs, as QEMU writes it
     # (a copy in $FAKE_DIR/oneshot-console).
     if [[ -z "${FAKE_CONSOLE_NOISE:-}${FAKE_CONSOLE_CUT:-}" ]]; then
@@ -272,6 +274,9 @@ if [[ "${FAKE_SSH_LOSE:-0}" == 1 && "$remote" == *'echo $$ > .qnx-mac-shell'* &&
   sleep 0.5
   exit 255
 fi
+# The jobs that QNX's ksh would list for a stopped program (FAKE_PROG=stop:*), which kill -0 still finds.
+# shellcheck disable=SC2016  # the remote shell's own text
+remote='jobs() { if [ -f "$FAKE_DIR/fake-jobs" ]; then cat "$FAKE_DIR/fake-jobs"; else builtin jobs "$@"; fi; }; kill() { if [ "$1" = -0 ] && [ -f "$FAKE_DIR/fake-jobs" ] && grep -q " $2 " "$FAKE_DIR/fake-jobs"; then return 0; fi; builtin kill "$@"; }; '"$remote"
 # The remote command runs in a session of its own, as under sshd. Like ssh, the fake can be killed
 # without that stopping the remote command, and when the VM (QEMU) stops, the session goes with it
 # and the connection closes.
@@ -366,6 +371,14 @@ case "${FAKE_PROG:-exit:0}" in
     esac ;;
   args) for a in "$@"; do printf '[%s]\n' "$a"; done ;;
   exit:*) exit "${FAKE_PROG#exit:}" ;;
+  # As a program that a stop signal stops (stop:STOP, TSTP, TTIN, TTOU) leaves QNX's ksh: wait returns
+  # 0, and jobs -l names the signal as pdksh does. macOS's sh can't show that (its wait doesn't return
+  # for a stopped job), so the fakes give the run's shell a jobs function that prints this file.
+  stop:*) case "${FAKE_PROG#stop:}" in
+      STOP) said="Stopped (signal)" ;; TSTP) said="Stopped" ;; TTIN) said="Stopped (tty input)" ;; TTOU) said="Stopped (tty output)" ;;
+    esac
+    echo "stopping"
+    printf '[1] + %s %-20s ./prog\n' "$$" "$said" > "$FAKE_DIR/fake-jobs" ;;
   # Each run of it counted, for the checks that a program never runs twice.
   count) echo run >> "$FAKE_DIR/runs"; echo counted; sleep "${FAKE_COUNT_SLEEP:-0}" ;;
   streams) echo "to stdout"; echo "to stderr" >&2; exit 3 ;;
@@ -935,6 +948,22 @@ FAKE_QEMU=script FAKE_PROG=exit:139 run --json "$tmp/prog"
 check "one-shot 139 without a core: core null" "139 null status" "$status $(json_field core) $(json_field signal_source)"
 FAKE_QEMU=script FAKE_PROG=exit:0 run --json "$tmp/prog"
 check "one-shot success: no core, no signal" "0 null null" "$status $(json_field core) $(json_field signal_source)"
+# A program that a stop signal stopped: QNX's ksh returns 0 from wait, and its jobs name the signal.
+# The run reports it as killed by that signal (128 + QNX's number), says so, and the script ends it.
+for pair in STOP:151 TSTP:152 TTIN:154 TTOU:155; do
+  rm -f "$tmp/fake-jobs"
+  FAKE_QEMU=script FAKE_PROG="stop:${pair%%:*}" run --json "$tmp/prog"
+  check "one-shot, stopped by SIG${pair%%:*}: its status, signal and source" "${pair#*:} false SIG${pair%%:*} stop stopping" \
+    "$status $(json_field ok) $(json_field signal) $(json_field signal_source) $(json_field stdout)"
+done
+rm -f "$tmp/fake-jobs"
+FAKE_QEMU=script FAKE_PROG=stop:STOP run "$tmp/prog"
+check "one-shot, stopped: says so" "151 qnx-mac: exit status 151 (SIGSTOP) after
+qnx-mac: the program was stopped by SIGSTOP (by itself or another process), and nothing would continue it, so qnx-mac ended it" \
+  "$status $(grep -E '^qnx-mac: (exit status|the program was stopped)' "$tmp/err" | sed 's/after [0-9.]*s$/after/')"
+rm -f "$tmp/fake-jobs"
+FAKE_QEMU=script FAKE_PROG=exit:151 run --json "$tmp/prog"
+check "one-shot exit 151 of its own: not a stop" "151 SIGSTOP status" "$status $(json_field signal) $(json_field signal_source)"
 # --no-core, a core too large for the console, and a transfer cut short: the program's status, and why.
 before="$(core_ids)"
 FAKE_QEMU=script FAKE_PROG=crash run --json --no-core "$tmp/prog"
@@ -1849,6 +1878,21 @@ FAKE_PROG=exit:139 run --json "$tmp/prog"
 check "persistent 139 without a core: core null" "139 null status" "$status $(json_field core) $(json_field signal_source)"
 FAKE_PROG=exit:0 run --json "$tmp/prog"
 check "persistent success: no core" "0 null null" "$status $(json_field core) $(json_field signal_source)"
+# A program that a stop signal stopped, in the persistent VM: as in a one-shot run.
+for pair in STOP:151 TSTP:152 TTIN:154 TTOU:155; do
+  rm -f "$tmp/fake-jobs"
+  FAKE_PROG="stop:${pair%%:*}" run --json "$tmp/prog"
+  check "persistent, stopped by SIG${pair%%:*}: its status, signal and source" "${pair#*:} false SIG${pair%%:*} stop stopping" \
+    "$status $(json_field ok) $(json_field signal) $(json_field signal_source) $(json_field stdout)"
+done
+rm -f "$tmp/fake-jobs"
+FAKE_PROG=stop:TTIN run "$tmp/prog"
+check "persistent, stopped: says so" "154 qnx-mac: exit status 154 (SIGTTIN) after
+qnx-mac: the program was stopped by SIGTTIN (by itself or another process), and nothing would continue it, so qnx-mac ended it" \
+  "$status $(grep -E '^qnx-mac: (exit status|the program was stopped)' "$tmp/err" | sed 's/after [0-9.]*s$/after/')"
+rm -f "$tmp/fake-jobs"
+FAKE_PROG=exit:151 run --json "$tmp/prog"
+check "persistent exit 151 of its own: not a stop" "151 SIGSTOP status" "$status $(json_field signal) $(json_field signal_source)"
 before="$(core_ids)"
 FAKE_PROG=crash run --json --no-core "$tmp/prog"
 check "persistent --no-core: skipped" "139 --no-core core" "$status $(core_field skipped) $(json_field signal_source)"
@@ -2534,6 +2578,13 @@ check "trace: the .kev file is in QNX's /dev/shmem" yes \
   "$([[ "$(cat "$tmp/tracelogger-args")" == *" -f $tmp/shmem/qnx-mac-"*.kev ]] && echo yes || echo no)"
 check "trace: nothing left" "" "$(trace_left)"
 check "trace: the run fields are run's" "persistent 3" "$(json_field vm) $(json_field exit_code)"
+# A traced program that a stop signal stops: its status says the signal, and the trace is made, from
+# tracelogger's own status (the run's script keeps tracelogger's process id apart from the stop's).
+rm -f "$tmp/fake-jobs"
+FAKE_PROG=stop:TSTP trace --json "$tmp/prog"
+check "trace of a stopped program: its status and signal, the trace made" "152 SIGTSTP stop $tmp/traces/prog-trace.json false" \
+  "$status $(json_field signal) $(json_field signal_source) $(trace_field path) $(trace_field truncated)"
+rm -f "$tmp/fake-jobs"
 FAKE_PROG=exit:0 trace --fast --no-kernel-calls --no-interrupts --max-mb 8 -o fast.json --kev raw.kev "$tmp/prog"
 check "trace --fast --no-kernel-calls --no-interrupts --max-mb 8: tracelogger's options" "0 -c -S 8M -F1 -F2 -f" \
   "$status $(sed 's/ \/.*//' "$tmp/tracelogger-args")"

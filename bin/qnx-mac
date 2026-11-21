@@ -26,6 +26,9 @@ Usage:
                                    (QEMU stopped), 126 (qnx-mac couldn't run the program), or
                                    130, 143 or 129 (interrupted by SIGINT, SIGTERM or SIGHUP),
                                    or 141 (standard output closed: nobody read the result). A
+                                   program that a stop signal stops is ended at once and exits as
+                                   if killed by it: 151 SIGSTOP, 152 SIGTSTP, 154 SIGTTIN, 155
+                                   SIGTTOU (--json's signal_source "stop"). A
                                    program built with -fsanitize=undefined gets UBSan's runtime
                                    (libubsan.so.1, libstdc++.so.6) from the target files, and its
                                    reports are --json's ubsan
@@ -1759,6 +1762,7 @@ set -m
 p=\$!
 wait \$p
 s=\$?
+$(stop_status_script "$token")
 echo \$s >/tmp/.qnx-mac-status
 echo "$token ended \$s"
 $LOG_AFTER
@@ -1776,8 +1780,8 @@ EOF
     # console as its standard error. The command is on lines of its own (an argument may hold a
     # newline), between "exec" and the closing parenthesis.
     # shellcheck disable=SC2016  # expanded by QNX's shell
-    printf 'cd /tmp 2>/dev/null || cd /\n%s\nexport LD_LIBRARY_PATH\nexec 3>&2 2>/dev/null\n%s\nset -m\n(\nexec </dev/null 2>&3 3>&-\n%sexec %s %s\n) &\np=$!\nwait $p\ns=$?\necho "%s ended $s"\n%s\nkill -KILL -- -$p 2>/dev/null\nset +m\n%s\n' \
-      "$library_path" "$LOG_BEFORE" "$exports" "$pid_wrapper" "$command_line" "$token" "$LOG_AFTER" "$(oneshot_core_script "$token" "$name" "$core" "$memcheck_file" "$log_file")" > "$vm/payload/.qnx-mac-run"
+    printf 'cd /tmp 2>/dev/null || cd /\n%s\nexport LD_LIBRARY_PATH\nexec 3>&2 2>/dev/null\n%s\nset -m\n(\nexec </dev/null 2>&3 3>&-\n%sexec %s %s\n) &\np=$!\nwait $p\ns=$?\n%s\necho "%s ended $s"\n%s\nkill -KILL -- -$p 2>/dev/null\nset +m\n%s\n' \
+      "$library_path" "$LOG_BEFORE" "$exports" "$pid_wrapper" "$command_line" "$(stop_status_script "$token")" "$token" "$LOG_AFTER" "$(oneshot_core_script "$token" "$name" "$core" "$memcheck_file" "$log_file")" > "$vm/payload/.qnx-mac-run"
   fi
 
   local entry
@@ -2084,6 +2088,26 @@ run_remove_stale_dirs() {
   find "$VM_P" -mindepth 1 -maxdepth 1 -type d -name 'run.??????' -mtime +0 -exec rm -rf {} + 2>/dev/null || true
 }
 
+# The QNX shell text that, after "wait $p" has set s, finds whether the program (job $p) has stopped
+# rather than ended, and then makes s 128 + the stop signal's number and says "<token> stopped
+# <number>" (with <redirect>, as "ended" is said). QNX's ksh returns from wait when a job stops, with
+# status 0, and leaves no way to continue it: nothing else reads the run's terminal. Its jobs say
+# which signal stopped it, as pdksh's do: "Stopped (signal)" SIGSTOP, "Stopped" SIGTSTP, "Stopped (tty
+# input)" SIGTTIN, "Stopped (tty output)" SIGTTOU (QNX's numbers 23, 24, 26 and 27), as waitpid's
+# WSTOPSIG gives them. The program is then killed with its group, as after any end. jobs is asked
+# only when the program is still there after wait, as a stopped one is: jobs also reports the jobs
+# that ended (tracelogger's, say), and a shell may then lose their status for a later wait. Its
+# variable is qs: t is tracelogger's process id in a trace's script.
+# Usage: stop_status_script <token> [<redirect>]
+stop_status_script() {
+  # shellcheck disable=SC2016  # expanded by QNX's shell
+  printf '%s' 'qs=; if kill -0 "$p" 2>/dev/null; then case "$(jobs -l 2>/dev/null)" in *" $p Stopped (signal)"*) qs=23 ;; '
+  # shellcheck disable=SC2016
+  printf '%s' '*" $p Stopped (tty input)"*) qs=26 ;; *" $p Stopped (tty output)"*) qs=27 ;; *" $p Stopped"*) qs=24 ;; esac; fi; '
+  # shellcheck disable=SC2016
+  printf '[ -z "$qs" ] || { s=$((128 + qs)); echo "%s stopped $qs"%s; }' "$1" "${2:+ $2}"
+}
+
 # Deploys the program and files into the running VM and runs it, through vm-run.pl. The run's
 # directory on the Mac holds the files to copy (files/) and vm-run.pl's mark that it gave a result.
 run_in_vm() {
@@ -2169,7 +2193,7 @@ run_in_vm() {
   else
     # The --env variables are assignments before the command, so they are the program's alone.
     # shellcheck disable=SC2016  # $d is expanded by the QNX shell
-    remote+="${LOG_BEFORE:+$LOG_BEFORE }$(env_assignments '"$d"' ${MEMCHECK_ENVS[@]+"${MEMCHECK_ENVS[@]}"} ${envs[@]+"${envs[@]}"})$command_line </dev/null 2>&3 3>&- & p=\$!; echo \$p > .qnx-mac-pid; wait \$p; s=\$?; "
+    remote+="${LOG_BEFORE:+$LOG_BEFORE }$(env_assignments '"$d"' ${MEMCHECK_ENVS[@]+"${MEMCHECK_ENVS[@]}"} ${envs[@]+"${envs[@]}"})$command_line </dev/null 2>&3 3>&- & p=\$!; echo \$p > .qnx-mac-pid; wait \$p; s=\$?; $(stop_status_script "$token" '>&3'); "
   fi
   # The program's status is said as soon as it has ended, so that what comes after (run --log's
   # capture, which has a time limit of its own, the group's kill, tracelogger's stop) counts neither

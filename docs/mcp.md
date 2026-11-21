@@ -788,7 +788,8 @@ QNX.
   started it, it would turn coverage on for every run, and a tool call that wants coverage asks.
 - **Output**: a job reply; `result` has `run --json`'s fields: `ok`, `exit_code`, `signal`,
   `signal_source` (`core` when a core file confirms the signal, `status` when it is inferred from
-  the status, `memcheck` for a crash librcheck caught), `vm` (`one-shot` or `persistent`), `boot_seconds`, `run_seconds`, `deploy_seconds?`,
+  the status, `memcheck` for a crash librcheck caught, `stop` for a program that a stop signal
+  stopped and qnx-mac ended, with `exit_code` 128 + its number), `vm` (`one-shot` or `persistent`), `boot_seconds`, `run_seconds`, `deploy_seconds?`,
   `output` (stdout and stderr interleaved; for writes to both within a few milliseconds of each other
   the order is best effort, since they come back on two channels), `stdout`, `stderr`, `error?`,
   `console_tail?`, `core` (the crash's core file, kept with

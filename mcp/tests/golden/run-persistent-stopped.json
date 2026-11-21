@@ -1,0 +1,18 @@
+{
+   "boot_seconds" : 0,
+   "core" : null,
+   "coverage" : null,
+   "deploy_seconds" : 0.25,
+   "exit_code" : 151,
+   "log" : null,
+   "memcheck" : null,
+   "ok" : false,
+   "output" : "stopping",
+   "run_seconds" : 0.5,
+   "signal" : "SIGSTOP",
+   "signal_source" : "stop",
+   "stderr" : "",
+   "stdout" : "stopping",
+   "ubsan" : null,
+   "vm" : "persistent"
+}
