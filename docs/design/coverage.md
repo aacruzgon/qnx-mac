@@ -730,6 +730,11 @@ suites, and `tests/cargo.sh --target`]:
   `cargo-runner` now runs each program with `QNX_MAC_COVERAGE_SUMMARY_WARNING=0` (only with
   `--results`, cargo `--json`), which leaves the directory's summary out of the run's warning: the
   directory changes with each run, and cargo's summary says its state once, after the last.
+- **Runs at once into one folder** (`ctest -j`): a run wrote its profiles, then recorded its
+  binaries, and a merge read the builds file, then listed the profiles. Another run's merge in
+  between took the new build's profile for one of a build no run recorded, which fails `coverage
+  report`: a merge looping beside 60 runs of new builds saw 59 of them so [tested]. A run now records
+  its binaries first, and a merge lists the profiles before it reads the builds: 0 of 120.
 - **doctor's `coverage-runtime` line** said "built again at the next link" of a runtime that the
   next link couldn't build: offline with no sources here, or with `QNX_MAC_COVERAGE_SOURCES` in a raw
   format the build refuses (126). `coverage-runtime --check` now prints what a build would take

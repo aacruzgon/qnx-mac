@@ -712,6 +712,9 @@ sub binaries_in {
 sub merge {
     my ($dir, $llvm, @objects) = @_;
     my %notes = (unreadable => [], earlier => {}, stale => [], left_out => [], missing => [], warnings => []);
+    # The profiles before the builds: a run records its binaries before it writes its profiles, so
+    # each profile listed here has its build in the builds file read after it.
+    my @profiles = profiles_in($dir);
     my ($current, $earlier, $stale) = builds_of($dir, $llvm);
     my %stale_path = map { $stale->{$_}{build}{id} => $_ } grep { !$current->{ $stale->{$_}{build}{id} } } sort keys %$stale;
     my %stale_profiles;
@@ -720,7 +723,6 @@ sub merge {
             grep { $stale->{$_}{build}{kind} eq 'mapped' || $stale_profiles{$_} } sort keys %$stale];
         push @{ $notes{warnings} }, map { stale_text($_) } @{ $notes{stale} };
     };
-    my @profiles = profiles_in($dir);
     if (!@profiles) {
         $stale_notes->();
         return (undef, "there are no profiles in $dir", \%notes);
@@ -1050,13 +1052,16 @@ sub finish_in {
             push @$warnings, 'a process that the program left running (one that called setsid()) printed coverage markers too, so what came back '
                 . 'can\'t be told from what it made up, and was left out';
         }
+        # The binaries are recorded before the profiles are written: another run's merge into this
+        # directory meanwhile would take a profile of a build no run recorded for one whose binary is
+        # missing (and coverage report would fail).
+        push @$warnings, keep_binary($dir, $_, $llvm, 1) // () for @{ $s->{binaries} };
+        push @$warnings, keep_binary($dir, $_, $llvm, 0) // () for @{ $s->{unmapped} };
         my $base = sprintf('%s-%d-%d', $s->{program}, time, $$);
         my $n = 0;
         for my $file (@{ $receiver ? $receiver->{files} : [] }) {
             push @{ $r->{profiles} }, write_new($dir, $base . (@{ $receiver->{files} } > 1 ? '-' . $n++ : ''), $file->{data});
         }
-        push @$warnings, keep_binary($dir, $_, $llvm, 1) // () for @{ $s->{binaries} };
-        push @$warnings, keep_binary($dir, $_, $llvm, 0) // () for @{ $s->{unmapped} };
         my @skipped = $receiver ? @{ $receiver->{skipped} } : ();
         my $too_large = grep { $_->{why} eq 'too-large' } @skipped;
         my $damaged = $receiver ? $receiver->{damaged} : 0;

@@ -480,6 +480,48 @@ written="$(perl -I"$root/libexec/qnx-mac" -MCoverage -e 'print Coverage::write_n
 check "write_new: never over a file that is there" "$work/write-new/prog-1-1.profraw an earlier profile new" \
   "$written $(cat "$work/write-new/prog-1.profraw") $(cat "$work/write-new/prog-1-1.profraw" 2>/dev/null)"
 
+# ---------------------------------------------------------------------------------------- runs at once
+# A run's merge while another run into the directory finishes (ctest -j): the other's new build must
+# never look like a profile of a build no run recorded, which makes coverage report fail. A run that
+# finishes (Coverage::finish, as a run's helper calls it) ten new builds one after another, while
+# another process merges the directory over and over.
+at_once="$work/at-once"
+mkdir -p "$at_once"
+printf 'int f(int x) { return x + N; }\nint main(int argc, char **argv) { (void)argv; return f(argc) > 100; }\n' > "$at_once/p.c"
+printf 'void __llvm_profile_write_file(void) {}\n' > "$at_once/rt.c"
+if ! (cd "$at_once" && "$root/bin/qnx-clang" -c rt.c -o rt.o && "$llvm/bin/clang" -fprofile-instr-generate -fcoverage-mapping -DN=1 p.c -o mac &&
+    LLVM_PROFILE_FILE="$at_once/mac.profraw" ./mac); then
+  echo "FAIL: building the programs for the runs at once"
+  exit 1
+fi
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  mkdir -p "$at_once/b$i"
+  (cd "$at_once/b$i" && "$root/bin/qnx-clang" -fprofile-instr-generate -fcoverage-mapping "-DN=$i" -c ../p.c -o p.o && "$root/bin/qnx-clang" p.o ../rt.o -o prog &&
+    perl "$programs/with-build-id.pl" ../mac.profraw "$("$llvm/bin/llvm-readelf" -n prog | sed -n 's/^ *Build ID: //p')" prog.profraw) ||
+    { echo "FAIL: building b$i for the runs at once"; exit 1; }
+done
+QNX_MAC_LLVM="$llvm" perl -I"$root/libexec/qnx-mac" -MCoverage -e '
+  my ($dir) = @ARGV;
+  while (!-e "$dir/done") {
+    next unless -d "$dir/cov";
+    my (undef, undef, $notes) = Coverage::merge("$dir/cov", $ENV{QNX_MAC_LLVM});
+    print "$_->{id}\n" for grep { !defined $_->{name} } @{ $notes->{missing} };
+  }' "$at_once" > "$at_once/unrecorded" &
+merger=$!
+QNX_MAC_LLVM="$llvm" perl -I"$root/libexec/qnx-mac" -MCoverage -e '
+  my ($dir) = @ARGV;
+  for my $i (1 .. 10) {
+    open(my $f, "<:raw", "$dir/b$i/prog.profraw") or die; my $data = do { local $/; <$f> }; close $f;
+    local $ENV{QNX_MAC_COVERAGE_DIR} = "$dir/cov"; local $ENV{QNX_MAC_COVERAGE_QNX_DIR} = "/x";
+    local $ENV{QNX_MAC_COVERAGE_PROGRAM} = "prog"; local $ENV{QNX_MAC_COVERAGE_BINARIES} = "$dir/b$i/prog";
+    Coverage::finish(receiver => bless({ files => [{ name => "p.profraw", data => $data }], skipped => [], done => 1, none => 0,
+      damaged => 0, forged => 0 }, "Coverage::Receiver"));
+  }' "$at_once"
+touch "$at_once/done"
+wait "$merger"
+check "runs at once: another run's new builds never seen as unrecorded (10 builds)" "0 10" \
+  "$(sort -u "$at_once/unrecorded" | wc -l | tr -d ' ') $(find "$at_once/cov" -maxdepth 1 -name '*.profraw' | wc -l | tr -d ' ')"
+
 # ------------------------------------------------------------------------------------------ planning
 # What run --coverage reads from a binary before the run (Coverage.pm's module_info), on one the size
 # of a Rust test binary: 6,000 functions with debug information, read in seconds, not minutes, and
