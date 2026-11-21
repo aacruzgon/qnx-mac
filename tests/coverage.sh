@@ -62,6 +62,15 @@ q() {
 version="$("$llvm/bin/clang" --version | head -1 | sed -n 's/.*clang version \([0-9][0-9.]*\).*/\1/p')"
 tag="llvmorg-$version"
 runtime=""
+# doctor's coverage-runtime line, with a docker that isn't running (doctor's other checks don't
+# matter here): doctor_says <environment assignments...>.
+mkdir -p "$work/no-docker"
+printf '#!/bin/sh\nexit 1\n' > "$work/no-docker/docker"
+chmod +x "$work/no-docker/docker"
+doctor_says() {
+  env "$@" PATH="$work/no-docker:$PATH" "$qnx_mac" doctor --json 2>/dev/null |
+    perl -MJSON::PP -e 'local $/; my ($c) = grep { $_->{name} eq "coverage-runtime" } @{ decode_json(<STDIN>)->{checks} }; print "$c->{status}: $c->{detail}"'
+}
 # A git that can't fetch, for the checks without the network: nothing here is fetched.
 mkdir -p "$work/fake-bin"
 printf '#!/bin/sh\necho "fatal: unable to access '"'"'https://github.com/llvm/llvm-project.git/'"'"': Could not resolve host: github.com" >&2\nexit 128\n' > "$work/fake-bin/git"
@@ -159,6 +168,18 @@ else
   QNX_MAC_HOME="$race/home" QNX_MAC_COVERAGE_SOURCES="$race/other" "$qnx_mac" coverage runtime --json > "$race/format.json" 2>/dev/null
   check "coverage runtime: sources in another raw profile format: refused with 126" "126 yes" \
     "$? $(q "$race/format.json" '$r->{error} =~ /raw profiles of format version 999, and Homebrew.s LLVM \S+ reads version \d+/ ? "yes" : $r->{error}')"
+  # doctor says what building an out-of-date runtime again would take: here, sources the build
+  # refuses; without QNX_MAC_COVERAGE_SOURCES, a fetch (the race's home has no sources of its own);
+  # with sources it takes, a build at the next link.
+  check "coverage runtime: --check, sources it refuses: 1, saying why" "1 yes" \
+    "$(QNX_MAC_HOME="$race/home" QNX_MAC_COVERAGE_SOURCES="$race/other" "$root/libexec/qnx-mac/coverage-runtime" --check > "$race/check.out" 2>/dev/null; echo $?) $(grep -q '^refused: .*format version 999' "$race/check.out" && echo yes)"
+  check "doctor: out of date, sources it refuses: says it can't be built, and why" "yes" \
+    "$([[ "$(doctor_says QNX_MAC_HOME="$race/home" QNX_MAC_COVERAGE_SOURCES="$race/other")" == "ok: built for LLVM $version, but out of date, and can't be built: QNX_MAC_COVERAGE_SOURCES ($race/other) isn't a checkout of $tag: it writes raw profiles of format version 999"* ]] && echo yes)"
+  sed -i '' 's/^key=.*/key=0/' "$race/home/coverage/runtime/$version/VERSION"
+  check "doctor: out of date, no sources here: says the build fetches them, and what to do offline" "yes" \
+    "$([[ "$(doctor_says -u QNX_MAC_COVERAGE_SOURCES QNX_MAC_HOME="$race/home")" == "ok: built for LLVM $version, but out of date (optional: built again at the next link with -fprofile-instr-generate, or by qnx-mac coverage runtime, once its sources are fetched from GitHub; offline, set QNX_MAC_COVERAGE_SOURCES to an llvm-project checkout at $tag)" ]] && echo yes)"
+  check "doctor: out of date, with sources it takes: built again at the next link" "yes" \
+    "$([[ "$(doctor_says QNX_MAC_HOME="$race/home" QNX_MAC_COVERAGE_SOURCES="$sources")" == "ok: built for LLVM $version, but out of date (optional: built again at the next link with -fprofile-instr-generate, or by qnx-mac coverage runtime)" ]] && echo yes)"
 
   # A tag that already has the change (LLVM took it): built as it is.
   mkdir -p "$work/upstream/compiler-rt/lib" "$work/upstream/compiler-rt/include"
@@ -185,6 +206,8 @@ env -u QNX_MAC_COVERAGE_SOURCES QNX_MAC_HOME="$work/home-offline" PATH="$work/fa
 check "coverage runtime: no network: 126, with git's reason and QNX_MAC_COVERAGE_SOURCES" "126 yes" \
   "$? $(q "$work/offline.json" '$r->{error} =~ /couldn.t fetch \Q'"$tag"'\E of llvm-project.*Could not resolve host.*QNX_MAC_COVERAGE_SOURCES/ ? "yes" : $r->{error}')"
 check "coverage runtime: no network: nothing left behind" "" "$(ls -A "$work/home-offline/coverage/src" 2>/dev/null)"
+check "doctor: not built, no sources here: says the build fetches them, and what to do offline" "yes" \
+  "$([[ "$(doctor_says -u QNX_MAC_COVERAGE_SOURCES QNX_MAC_HOME="$work/home-offline")" == "ok: not built (optional: built at the first link with -fprofile-instr-generate, or by qnx-mac coverage runtime, once its sources are fetched from GitHub; offline, set QNX_MAC_COVERAGE_SOURCES to an llvm-project checkout at $tag)" ]] && echo yes)"
 # A Clang built from a commit has no tag to fetch.
 mkdir -p "$work/fake-llvm/bin"
 printf '#!/bin/sh\necho "clang version 24.0.0git (https://github.com/llvm/llvm-project 0123abcd)"\n' > "$work/fake-llvm/bin/clang"

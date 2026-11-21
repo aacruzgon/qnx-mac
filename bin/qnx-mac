@@ -666,14 +666,22 @@ doctor() {
   llvm_version="$("$QNX_MAC_LLVM/bin/clang" --version 2>/dev/null | head -1 | sed -n 's/.*clang version \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')" || llvm_version=""
   if [[ -n "${QNX_MAC_COVERAGE_RUNTIME:-}" ]]; then
     check coverage-runtime ok "QNX_MAC_COVERAGE_RUNTIME: $QNX_MAC_COVERAGE_RUNTIME"
-  elif [[ -n "$llvm_version" && -f "$QNX_MAC_HOME/coverage/runtime/$llvm_version/libclang_rt.profile.a" ]]; then
-    if "$root/libexec/qnx-mac/coverage-runtime" --check >/dev/null 2>&1; then
+  else
+    # What building it would take (coverage-runtime --check): the sources here, a fetch from GitHub
+    # (which fails offline), or sources that QNX_MAC_COVERAGE_SOURCES names and the build refuses.
+    local need="" what="not built" when="at the first link"
+    if [[ -n "$llvm_version" ]] && need="$("$root/libexec/qnx-mac/coverage-runtime" --check 2>/dev/null)"; then
       check coverage-runtime ok "built for LLVM $llvm_version"
     else
-      check coverage-runtime ok "built for LLVM $llvm_version, but out of date (optional: built again at the next link with -fprofile-instr-generate, or by qnx-mac coverage runtime)"
+      if [[ -n "$llvm_version" && -f "$QNX_MAC_HOME/coverage/runtime/$llvm_version/libclang_rt.profile.a" ]]; then
+        what="built for LLVM $llvm_version, but out of date" when="again at the next link"
+      fi
+      case "$need" in
+        fetch) check coverage-runtime ok "$what (optional: built $when with -fprofile-instr-generate, or by qnx-mac coverage runtime, once its sources are fetched from GitHub; offline, set QNX_MAC_COVERAGE_SOURCES to an llvm-project checkout at llvmorg-$llvm_version)" ;;
+        "refused: "*) check coverage-runtime ok "$what, and can't be built: ${need#refused: } (optional: only links with -fprofile-instr-generate need it)" ;;
+        *) check coverage-runtime ok "$what (optional: built $when with -fprofile-instr-generate, or by qnx-mac coverage runtime)" ;;
+      esac
     fi
-  else
-    check coverage-runtime ok "not built (optional: built at the first link with -fprofile-instr-generate, or by qnx-mac coverage runtime)"
   fi
 
   local i failed=false

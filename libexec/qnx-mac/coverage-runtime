@@ -7,7 +7,10 @@
 # Usage: coverage-runtime [--json] [--quiet] [--check]
 #   --json   print one JSON result instead of the path: ok, path, version, tag, patched, built, error
 #   --quiet  say nothing on standard error unless it fails
-#   --check  build nothing: exit 0 if the runtime is built and current, 1 if it isn't (qnx-mac doctor)
+#   --check  build nothing: exit 0 if the runtime is built and current, 1 if it isn't (qnx-mac doctor),
+#            then printing what building it would take: "build" (the sources are here), "fetch" (they
+#            must be fetched first: offline, the build fails) or "refused: <why>" (the build would
+#            refuse QNX_MAC_COVERAGE_SOURCES)
 # Exits 0 with the runtime built (now or before), or 126 when it couldn't be built, saying why.
 #
 # The runtime is built from the llvm-project sources at the tag of Homebrew's Clang (llvmorg-<the
@@ -134,9 +137,41 @@ current() {
   [[ -f "$archive" && "$(sed -n 's/^key=//p' "$out/VERSION" 2>/dev/null)" == "$key" ]] || return 1
   [[ -z "${QNX_MAC_COVERAGE_SOURCES:-}" ]] || [[ -n "$sources_now" && "$(sed -n 's/^sources_sum=//p' "$out/VERSION" 2>/dev/null)" == "$sources_now" ]]
 }
+# Why QNX_MAC_COVERAGE_SOURCES (<dir>) can't be built from, on standard output; nothing when it can.
+# A checkout that isn't at the tag (another commit, or not a git checkout) must write the raw profile
+# format Homebrew's llvm-profdata reads, or every profile would be left out of the reports.
+raw_version() { sed -n 's/^#define INSTR_PROF_RAW_VERSION \([0-9][0-9]*\)$/\1/p' "$1" 2>/dev/null | head -1; }
+sources_refusal() {
+  local sources="$1" have theirs ours
+  if [[ ! -d "$sources/compiler-rt/lib/profile" || ! -d "$sources/compiler-rt/include/profile" || ! -f "$sources/compiler-rt/LICENSE.TXT" ]]; then
+    echo "QNX_MAC_COVERAGE_SOURCES ($sources) doesn't hold compiler-rt/lib/profile, compiler-rt/include/profile and compiler-rt/LICENSE.TXT"
+    return
+  fi
+  have="$(git -C "$sources" describe --tags --exact-match 2>/dev/null || true)"
+  if [[ -n "$have" && "$have" != "$tag" ]]; then
+    echo "QNX_MAC_COVERAGE_SOURCES ($sources) is at $have, but Homebrew's Clang is $version: its profiles need the runtime of $tag"
+  elif [[ -z "$have" ]]; then
+    theirs="$(raw_version "$sources/compiler-rt/include/profile/InstrProfData.inc")"
+    ours="$(raw_version "$QNX_MAC_LLVM/include/llvm/ProfileData/InstrProfData.inc")"
+    if [[ -z "$theirs" ]]; then
+      echo "QNX_MAC_COVERAGE_SOURCES ($sources) isn't a checkout of $tag, and its compiler-rt/include/profile/InstrProfData.inc doesn't say its raw profile format: use a checkout of $tag"
+    elif [[ -n "$ours" && "$theirs" != "$ours" ]]; then
+      echo "QNX_MAC_COVERAGE_SOURCES ($sources) isn't a checkout of $tag: it writes raw profiles of format version $theirs, and Homebrew's LLVM $version reads version $ours, so its profiles couldn't be reported on. Use a checkout of $tag"
+    fi
+  fi
+}
 if [[ "$check" == true ]]; then
-  current
-  exit $?
+  current && exit 0
+  # Not current: what building it again would take, for qnx-mac doctor to say.
+  if [[ -n "${QNX_MAC_COVERAGE_SOURCES:-}" ]]; then
+    refusal="$(sources_refusal "$QNX_MAC_COVERAGE_SOURCES")"
+    if [[ -n "$refusal" ]]; then echo "refused: $refusal"; else echo build; fi
+  elif [[ -f "$base/src/$tag/.qnx-mac-fetched" ]]; then
+    echo build
+  else
+    echo fetch
+  fi
+  exit 1
 fi
 current && result false
 
@@ -166,22 +201,11 @@ rm -rf "$base/runtime"/.build.* "$out.old"
 # The sources: compiler-rt/lib/profile and compiler-rt/include/profile, with compiler-rt/LICENSE.TXT.
 if [[ -n "${QNX_MAC_COVERAGE_SOURCES:-}" ]]; then
   sources="$QNX_MAC_COVERAGE_SOURCES"
-  [[ -d "$sources/compiler-rt/lib/profile" && -d "$sources/compiler-rt/include/profile" && -f "$sources/compiler-rt/LICENSE.TXT" ]] ||
-    fail "QNX_MAC_COVERAGE_SOURCES ($sources) doesn't hold compiler-rt/lib/profile, compiler-rt/include/profile and compiler-rt/LICENSE.TXT"
-  have="$(git -C "$sources" describe --tags --exact-match 2>/dev/null || true)"
-  [[ -z "$have" || "$have" == "$tag" ]] ||
-    fail "QNX_MAC_COVERAGE_SOURCES ($sources) is at $have, but Homebrew's Clang is $version: its profiles need the runtime of $tag"
-  if [[ -z "$have" ]]; then
-    # Not at a tag (another commit, or not a git checkout): its raw profile format must be the one
-    # Homebrew's llvm-profdata reads, or every profile would be left out of the reports.
-    raw_version() { sed -n 's/^#define INSTR_PROF_RAW_VERSION \([0-9][0-9]*\)$/\1/p' "$1" 2>/dev/null | head -1; }
+  refusal="$(sources_refusal "$sources")"
+  [[ -z "$refusal" ]] || fail "$refusal"
+  if [[ -z "$(git -C "$sources" describe --tags --exact-match 2>/dev/null || true)" ]]; then
     theirs="$(raw_version "$sources/compiler-rt/include/profile/InstrProfData.inc")"
     ours="$(raw_version "$QNX_MAC_LLVM/include/llvm/ProfileData/InstrProfData.inc")"
-    if [[ -z "$theirs" ]]; then
-      fail "QNX_MAC_COVERAGE_SOURCES ($sources) isn't a checkout of $tag, and its compiler-rt/include/profile/InstrProfData.inc doesn't say its raw profile format: use a checkout of $tag"
-    elif [[ -n "$ours" && "$theirs" != "$ours" ]]; then
-      fail "QNX_MAC_COVERAGE_SOURCES ($sources) isn't a checkout of $tag: it writes raw profiles of format version $theirs, and Homebrew's LLVM $version reads version $ours, so its profiles couldn't be reported on. Use a checkout of $tag"
-    fi
     printf 'qnx-mac: %s\n' "warning: QNX_MAC_COVERAGE_SOURCES ($sources) isn't a git checkout of $tag$([[ -n "$ours" ]] && echo "; its raw profile format (version $theirs) is the one Homebrew's LLVM reads" || echo ", and Homebrew's LLVM has no InstrProfData.inc to compare its raw profile format (version $theirs) with"), so it is used" >&2
   fi
 else

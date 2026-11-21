@@ -720,6 +720,11 @@ suites, and `tests/cargo.sh --target`]:
 - **A binary without a build ID** (`-Wl,--build-id=none` overrides `qnx-clang`'s `--build-id=md5`)
   writes profiles that name no build, which are always merged: when a build of it replaces another,
   the run warns that their counts are added together and that the earlier copy was replaced.
+- **doctor's `coverage-runtime` line** said "built again at the next link" of a runtime that the
+  next link couldn't build: offline with no sources here, or with `QNX_MAC_COVERAGE_SOURCES` in a raw
+  format the build refuses (126). `coverage-runtime --check` now prints what a build would take
+  (`build`, `fetch`, or `refused: <why>`), and doctor says that: the fetch from GitHub and what to set
+  offline, or why the sources are refused.
 
 What the build settled from [Not verified](#not-verified): a one-shot run brings the profiles back
 through its own script after the program; `cargo test` through the wrapper, run on QNX, gave every
