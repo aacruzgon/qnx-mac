@@ -1819,7 +1819,7 @@ qnx-mac exits with the program's exit status, or with one of its own:
 | 124 | The timeout passed. It counts from the start of the image build. |
 | 125 | QEMU stopped before the program finished. If QNX didn't finish booting, qnx-mac also shows the last console lines. In a persistent VM, also when `qnx-mac vm stop` shut it down during the run. |
 | 124 (persistent VM) | The timeout passed; it counts from the start of the deploy. The program is killed on QNX and the VM stays up. |
-| 126 | qnx-mac couldn't run the program: a bad option, a busy virtual machine, Docker not running, a failed image build, and so on. With `--json`, it prints `{"ok":false,"exit_code":126,"error":"..."}`. |
+| 126 | qnx-mac couldn't run the program: a bad option, a busy virtual machine, Docker not running, a failed image build, an image that booted another run's script ([Running programs](#running-programs)), and so on. With `--json`, it prints `{"ok":false,"exit_code":126,"error":"..."}`. |
 | 141 | qnx-mac's standard output was closed: whatever read it is gone (`qnx-mac run prog \| head -1`). Without `--json` the run stops at the first line that can't be written, and the program is stopped, on QNX too; with `--json` the program runs to its end and the result can't be printed. |
 | 130, 143, 129 | qnx-mac was interrupted by SIGINT (Ctrl-C), SIGTERM or SIGHUP. The program and everything in its process group are stopped, on QNX too, and its directory in a persistent VM is removed. With `--json`, the one result says `"error":"interrupted"` (or `"interrupted by SIGTERM"`, `"interrupted by SIGHUP"`) and has the output so far. |
 

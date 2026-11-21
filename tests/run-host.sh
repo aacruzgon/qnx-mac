@@ -141,6 +141,12 @@ echo $$ > "$FAKE_DIR/qemu-pid"
 printf '%s\n' "$@" > "$FAKE_DIR/qemu-args"
 [[ "$FAKE_QEMU" == die ]] && exit 1
 trap 'trap - TERM; kill -TERM $$' TERM
+# stale: boots an image built for another run, as when the image build read an earlier run's files: its
+# start marker has another token, and this run's program is never found.
+if [[ "$FAKE_QEMU" == stale ]]; then
+  for arg in "$@"; do [[ "$arg" == file:* ]] && console="${arg#file:}"; done
+  printf 'booting\r\nqnx-mac-0123456789abcdef start\r\nqnx-mac-0123456789abcdef err sh: /system/qnx-mac/other: cannot execute - No such file\r\n' > "$console"
+fi
 if [[ "$FAKE_QEMU" == exit:* || "$FAKE_QEMU" == unterminated* || "$FAKE_QEMU" == script ]]; then
   for arg in "$@"; do [[ "$arg" == file:* ]] && console="${arg#file:}"; done
   token="$(sed -n 's/^echo "\(qnx-mac-[0-9a-f]*\) start"$/\1/p' \
@@ -1661,6 +1667,22 @@ check "timeout counted from the build" yes "$([[ $((SECONDS - start)) -le 4 ]] &
 check "timeout: QEMU stopped" stopped "$(qemu_left)"
 check "timeout: lock removed" removed "$(lock)"
 check "timeout: no job message from bash" "" "$(grep -i terminated "$tmp/err")"
+
+# An image that boots another run's script (its start marker has another token) never gives this
+# run's start marker: the run stops at once with 126, rather than at its timeout.
+start=$SECONDS
+FAKE_QEMU=stale run --json --timeout 60 "$tmp/prog"
+check "another run's image: 126" 126 "$status"
+check "another run's image: at once, not at the timeout" yes "$([[ $((SECONDS - start)) -le 10 ]] && echo yes || echo no)"
+check "another run's image: says so" 1 "$(json_field error | grep -c "^QNX booted an image that holds another run's script (qnx-mac-0123456789abcdef, not this run's qnx-mac-[0-9a-f]\{16\})")"
+check "another run's image: the console's last lines" 1 "$(json_field console_tail | grep -c '^qnx-mac-0123456789abcdef start$')"
+check "another run's image: not booted" null "$(json_field boot_seconds)"
+check "another run's image: QEMU stopped" stopped "$(qemu_left)"
+check "another run's image: lock removed" removed "$(lock)"
+FAKE_QEMU=stale run --timeout 60 "$tmp/prog"
+check "another run's image, text: 126" 126 "$status"
+check "another run's image, text: says so" 1 "$(grep -c "^qnx-mac: QNX booted an image that holds another run's script" "$tmp/err")"
+check "another run's image, text: nothing on standard output" "" "$(cat "$tmp/out")"
 
 # A one-shot run interrupted while booting, or while the image is built: one JSON result with the
 # signal's status, and QEMU stopped. Usage: interrupt_oneshot <signal> group|process|watcher <seconds> [run options...]
