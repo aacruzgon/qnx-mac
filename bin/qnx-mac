@@ -906,13 +906,59 @@ build() {
 
 # mkqnximage can't build in a directory whose path has a space, which $QNX_MAC_HOME may have. In the
 # container, the image builds reach $QNX_MAC_HOME/vm through this link instead, and the files they
-# add to the image are named by it. Usage: in_container ... -- bash -c "$VM_BUILD_SCRIPT" _ <vm dir> <mkqnximage options>
+# add to the image are named by it.
+#
+# A container can see a file the Mac has just written as it was before, for a moment: in loops of
+# one-shot runs, now and then mkqnximage read the last run's post_start and system_files snippets,
+# written a second before, so that QNX booted the last run's script and the run waited for its timeout.
+# A file rewritten in place showed its earlier modification time, so mkqnximage, which copies a
+# snippet only when its copy in output/option_files is older, kept its copy; one in a directory made
+# anew showed its earlier bytes. So the build is given the SHA-256 of every file qnx-mac wrote for it
+# (image_manifest), in its arguments rather than in a file, and waits up to <seconds> until it sees
+# them all as written, or fails saying which it doesn't. Then it copies the snippets into
+# local/snippets itself, after removing mkqnximage's copies, so that the copy is made whatever the
+# files' times say.
+# Usage: in_container ... -- bash -c "$VM_BUILD_SCRIPT" _ <vm dir> <snippets dir> <manifest> <seconds>
+#        <mkqnximage options>
 CONTAINER_VM=/tmp/qnx-mac-vm
+# How long an image build waits for the container to see the files qnx-mac wrote for it.
+VM_BUILD_SYNC_SECONDS=30
 # shellcheck disable=SC2016  # expanded in the container
 VM_BUILD_SCRIPT='ln -sfn "$1" '"$CONTAINER_VM"' && cd "'"$CONTAINER_VM"'${PWD#"$1"}" || exit 1
-shift
+snippets="'"$CONTAINER_VM"'${2#"$1"}" manifest="$3" seconds="$4"
+shift 4
+start=$SECONDS checks=1 first=""
+while ! seen="$(printf "%s\n" "$manifest" | (cd '"$CONTAINER_VM"' && sha256sum --check --strict --quiet - 2>&1))"; do
+  [ -n "$first" ] || first="$(printf "%s\n" "$seen" | sed -n "s/: FAILED.*//p" | tr "\n" " ")"
+  if [ $((SECONDS - start)) -ge "$seconds" ]; then
+    echo "qnx-mac: after ${seconds}s, the container still sees these files of the image as they were before qnx-mac wrote them:"
+    printf "%s\n" "$seen"
+    exit 1
+  fi
+  sleep 0.2
+  checks=$((checks + 1))
+done
+[ "$checks" = 1 ] || echo "qnx-mac: the container saw the files qnx-mac wrote for the image as written at check $checks (at first, not: ${first% })"
+mkdir -p local/snippets || exit 1
+for snippet in "$snippets"/*; do
+  [ -f "$snippet" ] || continue
+  rm -f "output/option_files/${snippet##*/}" && cp "$snippet" local/snippets/ || exit 1
+done
 source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null
 exec mkqnximage "$@"'
+
+# Makes anew the directory that holds what qnx-mac writes for an image build (the dumper script, and
+# the snippets in snippets/), and prints its path. Usage: image_input_dir <dir>
+image_input_dir() {
+  rm -rf "${1:?}/image-files"
+  mkdir -p "$1/image-files/snippets" && printf '%s\n' "$1/image-files"
+}
+
+# Prints the SHA-256 of each file under the given paths, relative to <dir>, as sha256sum --check reads
+# it, for VM_BUILD_SCRIPT. Usage: image_manifest <dir> <path relative to dir>...
+image_manifest() {
+  (cd "$1" && shift && find "$@" -type f -print0 | xargs -0 shasum -a 256)
+}
 
 # Where QNX's dumper writes the core file of a crashed program run as root, in both images.
 VM_CORE_DIR=/data/var/dumper
@@ -1780,15 +1826,17 @@ EOF
       "$library_path" "$LOG_BEFORE" "$exports" "$pid_wrapper" "$command_line" "$token" "$LOG_AFTER" "$(oneshot_core_script "$token" "$name" "$core" "$memcheck_file" "$log_file")" > "$vm/payload/.qnx-mac-run"
   fi
 
-  local entry
-  mkdir -p "$vm/image-files"
-  vm_dumper_script > "$vm/image-files/dumper.sh"
-  echo "[perms=755] $VM_DUMPER_SCRIPT=$CONTAINER_VM/image-files/dumper.sh" > "$vm/image/local/snippets/system_files.custom"
+  # The snippets go in a directory of this build's own, from which the build copies them into the
+  # image directory (VM_BUILD_SCRIPT says why).
+  local entry input
+  input="$(image_input_dir "$vm")" || run_fail "couldn't write the image's files in $vm/image-files"
+  vm_dumper_script > "$input/dumper.sh"
+  echo "[perms=755] $VM_DUMPER_SCRIPT=$CONTAINER_VM/image-files/dumper.sh" > "$input/snippets/system_files.custom"
   # With --log, qnx-mac's reader of the system log goes in too (log_setup).
   for entry in "$vm/payload"/* "$vm/payload/.qnx-mac-run" ${LOG_AFTER:+"$vm/payload/.qnx-mac-slog"}; do
-    echo "[perms=755] qnx-mac/$(basename "$entry")=$CONTAINER_VM/payload/$(basename "$entry")" >> "$vm/image/local/snippets/system_files.custom"
+    echo "[perms=755] qnx-mac/$(basename "$entry")=$CONTAINER_VM/payload/$(basename "$entry")" >> "$input/snippets/system_files.custom"
   done
-  cat > "$vm/image/local/snippets/post_start.custom" <<EOF
+  cat > "$input/snippets/post_start.custom" <<EOF
 # Written by qnx-mac run: restarts dumper for core files, then runs the program once QNX has started,
 # between markers the Mac watches for.
 sh /system/$VM_DUMPER_SCRIPT
@@ -1797,8 +1845,12 @@ sh /system/qnx-mac/.qnx-mac-run
 echo "$token exit \$?"
 EOF
 
-  # mkqnximage refuses a directory that isn't an image yet unless it's empty, and the snippets above
-  # are already in it on the first run.
+  # What the build must see as written here before it starts (VM_BUILD_SCRIPT).
+  local manifest
+  manifest="$(image_manifest "$vm" payload image-files)" || run_fail "couldn't read back the image's files in $vm"
+
+  # mkqnximage refuses a directory that isn't an image yet unless it's empty, and the snippets are
+  # already in it on the first run.
   local force=()
   [[ -f "$vm/image/local/options" ]] || force=(--force)
   # The timeout counts from here, so it includes the image build as well as the boot.
@@ -1809,7 +1861,7 @@ EOF
   # building. With --init and this setting, tini passes it to all of them.
   local build_status=0
   run_wait --log "$vm/image-build.log" in_container --init -e TINI_KILL_PROCESS_GROUP=1 --mount "$(bind_mount "$vm" "$vm")" -w "$vm/image" -- bash -c \
-    "$VM_BUILD_SCRIPT" _ "$vm" \
+    "$VM_BUILD_SCRIPT" _ "$vm" "$input/snippets" "$manifest" "$VM_BUILD_SYNC_SECONDS" \
     --type=qemu --arch=aarch64le --noprompt --ssh-ident=none --hostname=qnx-mac ${force[@]+"${force[@]}"} --build \
     || build_status=$?
   # docker then exits 130 rather than dying of the signal, so bash wouldn't stop by itself.
@@ -2531,12 +2583,18 @@ vm_build_image() {
   [[ $status != 1 ]] || vm_fail "the SDP in volume $QNX_MAC_VOLUME has no aarch64le/usr/libexec/sshd-auth, which SSH into the VM needs. Add the OpenSSH package to the SDP, then run qnx-mac vm start again."
   [[ $status == 0 ]] || vm_fail "couldn't check the SDP in volume $QNX_MAC_VOLUME for sshd-auth (docker exit status $status)"
 
-  mkdir -p "$VM_P/image/local/snippets" "$VM_P/image-files"
-  local snippet
+  # The snippets go in a directory of this build's own, from which the build copies them into the
+  # image directory (VM_BUILD_SCRIPT says why).
+  mkdir -p "$VM_P/image/local/snippets"
+  local snippet input
+  input="$(image_input_dir "$VM_P")" || vm_fail "couldn't write the image's files in $VM_P/image-files"
   for snippet in "${VM_SNIPPETS[@]}"; do
-    vm_snippet "$snippet" > "$VM_P/image/local/snippets/$snippet"
+    vm_snippet "$snippet" > "$input/snippets/$snippet"
   done
-  vm_dumper_script > "$VM_P/image-files/dumper.sh"
+  vm_dumper_script > "$input/dumper.sh"
+  local manifest
+  manifest="$(image_manifest "$VM_HOME" persistent/image-files persistent/id_ed25519.pub)" ||
+    vm_fail "couldn't read back the image's files in $VM_P"
   local force=()
   [[ -f "$VM_P/image/local/options" ]] || force=(--force)
   # docker waits in the background so that vm start's traps can interrupt it; see run_program.
@@ -2546,7 +2604,7 @@ vm_build_image() {
   (
     exec </dev/null >"$VM_P/image-build.log" 2>&1 6>&- 7>&- 9>&-
     in_container --init -e TINI_KILL_PROCESS_GROUP=1 --mount "$(bind_mount "$VM_HOME" "$VM_HOME")" -w "$VM_P/image" -- bash -c \
-      "$VM_BUILD_SCRIPT" _ "$VM_HOME" \
+      "$VM_BUILD_SCRIPT" _ "$VM_HOME" "$input/snippets" "$manifest" "$VM_BUILD_SYNC_SECONDS" \
       "${VM_MKQNXIMAGE_OPTIONS[@]}" --ssh-ident="$CONTAINER_VM/persistent/id_ed25519.pub" ${force[@]+"${force[@]}"} --build
   ) &
   build_pid=$!

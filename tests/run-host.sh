@@ -120,14 +120,65 @@ fi
 sleep "${FAKE_DOCKER_SLEEP:-0}"
 status="${FAKE_DOCKER_STATUS:-0}"
 if [[ "$status" == 0 && "$*" == *mkqnximage* ]]; then
-  # An image build leaves the files that a boot needs, in the working directory it was given.
-  while [[ $# -gt 0 && "$1" != -w ]]; do shift; done
-  mkdir -p "$2/output"
-  echo fake-image > "$2/output/ifs.bin"
-  echo fake-disk > "$2/output/disk-qemu"
-  echo fake-descriptor > "$2/output/disk-qemu.vmdk"
+  # An image build runs qnx-mac's build script in the working directory it was given, as the container
+  # would, with the link it makes in $FAKE_DIR rather than in /tmp, and the stand-in for mkqnximage
+  # below, which leaves the files that a boot needs.
+  args=("$@") workdir="" script="" rest=()
+  for ((i = 0; i < ${#args[@]}; i++)); do
+    [[ "${args[i]}" != -w ]] || workdir="${args[i + 1]}"
+    if [[ "${args[i]}" == -c ]]; then
+      script="${args[i + 1]}" rest=("${args[@]:i+2}")
+      break
+    fi
+  done
+  # rest: _ <vm dir> <snippets dir> <manifest> <seconds> <mkqnximage options>. FAKE_VIEW_LAG=<seconds>
+  # gives the build the last build's post_start for that long, or for good with "always", as a
+  # container that sees the Mac's files as they were before; FAKE_SYNC_SECONDS replaces how long the
+  # build waits for them.
+  post_start="${rest[2]}/post_start.custom"
+  if [[ -n "${FAKE_VIEW_LAG:-}" ]]; then
+    cp "$post_start" "$FAKE_DIR/written-post_start"
+    if [[ -f "$FAKE_DIR/last-post_start" ]] && ! cmp -s "$FAKE_DIR/last-post_start" "$post_start"; then
+      cp "$FAKE_DIR/last-post_start" "$post_start"
+    else
+      echo "# an earlier post_start" > "$post_start"
+    fi
+    [[ "$FAKE_VIEW_LAG" == always ]] || (sleep "$FAKE_VIEW_LAG"; cp "$FAKE_DIR/written-post_start" "$post_start") &
+  fi
+  [[ -z "${FAKE_SYNC_SECONDS:-}" ]] || rest[4]="$FAKE_SYNC_SECONDS"
+  build=0
+  (cd "$workdir" && HOME="$FAKE_DIR/sdp-home" exec bash -c "${script//\/tmp\/qnx-mac-vm/$FAKE_DIR/container-vm}" "${rest[@]}") ||
+    build=$?
+  wait
+  [[ "${FAKE_VIEW_LAG:-}" != always || ! -f "$FAKE_DIR/written-post_start" ]] || cp "$FAKE_DIR/written-post_start" "$post_start"
+  [[ ! -f "$post_start" ]] || cp "$post_start" "$FAKE_DIR/last-post_start"
+  rm -f "$FAKE_DIR/written-post_start"
+  exit "$build"
 fi
 exit "$status"
+EOF
+# The stand-in for mkqnximage, which the build script finds on the PATH the SDP's environment script
+# gives: like mkqnximage, it copies a snippet from local/snippets into output/option_files only when
+# its copy there is missing or older (FAKE_SNIPPETS_KEPT=1 makes every copy newer first, as when the
+# container sees a file rewritten in place as it was before), and the image is built from the copies:
+# the console's markers come from output/option_files/post_start.custom (FAKE_QEMU).
+mkdir -p "$tmp/sdp-home/qnx800" "$tmp/sdp-bin"
+# shellcheck disable=SC2016  # expanded when the build script sources it
+printf 'PATH="%s:$PATH"\n' "$tmp/sdp-bin" > "$tmp/sdp-home/qnx800/qnxsdp-env.sh"
+cat > "$tmp/sdp-bin/mkqnximage" <<'EOF'
+#!/bin/bash
+mkdir -p output/option_files
+if [[ "${FAKE_SNIPPETS_KEPT:-0}" == 1 ]]; then
+  for copy in output/option_files/*; do [[ ! -f "$copy" ]] || touch -t 209901010000 "$copy"; done
+fi
+for snippet in local/snippets/*; do
+  [[ -f "$snippet" ]] || continue
+  copy="output/option_files/${snippet##*/}"
+  if [[ ! -e "$copy" || "$copy" -ot "$snippet" ]]; then cp "$snippet" "$copy"; fi
+done
+echo fake-image > output/ifs.bin
+echo fake-disk > output/disk-qemu
+echo fake-descriptor > output/disk-qemu.vmdk
 EOF
 # FAKE_QEMU: die (the default) stops at once; hang never prints; exit:<n> prints the run's markers around some
 # output, as QNX would, with the program exiting n; unterminated prints what QNX's console showed for a
@@ -150,7 +201,7 @@ fi
 if [[ "$FAKE_QEMU" == exit:* || "$FAKE_QEMU" == unterminated* || "$FAKE_QEMU" == script ]]; then
   for arg in "$@"; do [[ "$arg" == file:* ]] && console="${arg#file:}"; done
   token="$(sed -n 's/^echo "\(qnx-mac-[0-9a-f]*\) start"$/\1/p' \
-    "$QNX_MAC_HOME/vm/image/local/snippets/post_start.custom")"
+    "$QNX_MAC_HOME/vm/image/output/option_files/post_start.custom")"
   if [[ "$FAKE_QEMU" == unterminated ]]; then
     printf 'booting\r\n%s start\r\nabc%s err E\r\ndef%s exit 0\r\n' "$token" "$token" "$token" > "$console"
   elif [[ "$FAKE_QEMU" == unterminated-ended ]]; then
@@ -566,7 +617,7 @@ case "$*" in
   *) exit 1 ;;
 esac
 EOF
-chmod +x "$tmp/bin/docker" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog" "$tmp/bin/base64" \
+chmod +x "$tmp/bin/docker" "$tmp/sdp-bin/mkqnximage" "$tmp/bin/qemu-system-aarch64" "$tmp/bin/ssh" "$tmp/bin/scp" "$tmp/fake-prog" "$tmp/bin/base64" \
   "$tmp/fake-reader" "$tmp/bin/slog-packet" "$tmp/bin/pidin"
 # Runs a command with its standard output a pipe whose reader has gone, as when a client that ran
 # qnx-mac exits. Usage: $tmp/closed-stdout <command> [args...]
@@ -1684,6 +1735,41 @@ check "another run's image, text: 126" 126 "$status"
 check "another run's image, text: says so" 1 "$(grep -c "^qnx-mac: QNX booted an image that holds another run's script" "$tmp/err")"
 check "another run's image, text: nothing on standard output" "" "$(cat "$tmp/out")"
 
+# The image holds this run's snippets even when mkqnximage's copies of the last run's look newer
+# than them, as when the container saw the snippets as they were before they were rewritten: mkqnximage
+# would keep its copies, and QNX would boot the last run's script.
+FAKE_QEMU=exit:0 run --json "$tmp/prog"
+check "a first run, whose snippets the next one replaces" 0 "$status"
+FAKE_SNIPPETS_KEPT=1 FAKE_QEMU=exit:4 run --json --timeout 60 "$tmp/prog"
+check "the last run's snippets look newer: this run's script runs" "4 null" "$status $(json_field error)"
+check "the last run's snippets look newer: the image has this run's post_start" "" \
+  "$(diff "$home/vm/image-files/snippets/post_start.custom" "$home/vm/image/output/option_files/post_start.custom" 2>&1)"
+check "the last run's snippets look newer: the image has this run's system_files" "" \
+  "$(diff "$home/vm/image-files/snippets/system_files.custom" "$home/vm/image/output/option_files/system_files.custom" 2>&1)"
+check "the image directory's snippets are this run's" "" \
+  "$(diff -r "$home/vm/image-files/snippets" "$home/vm/image/local/snippets" 2>&1)"
+# The build waits until it sees the files qnx-mac wrote for it as written: a container could see the
+# last run's post_start for a moment, written a second before, and QNX booted the last run's script.
+FAKE_QEMU=exit:0 run --json "$tmp/prog"
+FAKE_VIEW_LAG=1 FAKE_QEMU=exit:5 run --json --timeout 60 "$tmp/prog"
+check "the build sees the last run's post_start for a second: this run's script runs" "5 null" "$status $(json_field error)"
+check "the build sees the last run's post_start for a second: it waited" 1 \
+  "$(grep -c '^qnx-mac: the container saw the files qnx-mac wrote for the image as written at check [0-9]* (at first, not: image-files/snippets/post_start.custom)$' "$home/vm/image-build.log")"
+check "the build sees the files as written at once: no wait" 0 \
+  "$(FAKE_QEMU=exit:0 run --json "$tmp/prog"; grep -c '^qnx-mac: the container saw' "$home/vm/image-build.log")"
+FAKE_VIEW_LAG=always FAKE_SYNC_SECONDS=1 FAKE_QEMU=exit:0 run --json --timeout 60 "$tmp/prog"
+check "the build never sees this run's post_start: 126" 126 "$status"
+check "the build never sees this run's post_start: the build failed" 1 \
+  "$(json_field error | grep -c "^building the image failed; the log is $home/vm/image-build.log$")"
+check "the build never sees this run's post_start: the log says which file" "1 1" \
+  "$(grep -c "^qnx-mac: after 1s, the container still sees these files of the image as they were before qnx-mac wrote them:$" "$home/vm/image-build.log") $(grep -c '^image-files/snippets/post_start.custom: FAILED$' "$home/vm/image-build.log")"
+check "the build never sees this run's post_start: QNX not booted" "not started" "$(qemu_left)"
+# The snippets are written in a directory made anew for each build, never rewritten in place.
+inode="$(stat -f %i "$home/vm/image-files/snippets")"
+FAKE_QEMU=exit:0 run --json "$tmp/prog"
+check "each build's snippets are in a directory of its own" new \
+  "$([[ "$(stat -f %i "$home/vm/image-files/snippets")" != "$inode" ]] && echo new || echo same)"
+
 # A one-shot run interrupted while booting, or while the image is built: one JSON result with the
 # signal's status, and QEMU stopped. Usage: interrupt_oneshot <signal> group|process|watcher <seconds> [run options...]
 interrupt_oneshot() {
@@ -1793,7 +1879,7 @@ check "the private key is mode 600" 600 "$(stat -f %Lp "$vm/id_ed25519")"
 check "the VM's disk is read as raw" 1 "$(grep -c "^file=$vm/image/output/disk-qemu,format=raw," "$tmp/qemu-args")"
 check "the public key is mode 600" 600 "$(stat -f %Lp "$vm/id_ed25519.pub")"
 # The container reaches the VM's directory through a link with no space in its path (see below).
-check "the image build has this VM's key" 1 "$(grep -c -- "_ $home/vm .*--ssh-ident=/tmp/qnx-mac-vm/persistent/id_ed25519.pub" "$tmp/docker-args")"
+check "the image build has this VM's key, in its manifest too" 1 "$(tr '\n' ' ' < "$tmp/docker-args" | grep -c -- "_ $home/vm $home/vm/persistent/image-files/snippets .*persistent/id_ed25519.pub.* 30 .*--ssh-ident=/tmp/qnx-mac-vm/persistent/id_ed25519.pub")"
 check "the image build names sshd-auth" 1 "$(grep -c 'sshd-auth' "$tmp/docker-args" | head -1)"
 check "sshd-auth comes from the SDP" 1 "$(grep -c 'usr/libexec/sshd-auth' "$vm/image/local/snippets/system_files.custom")"
 check "the dumper script goes in the persistent image" 1 \
@@ -2845,6 +2931,33 @@ vm_cmd stop
 : > "$tmp/docker-args"
 FAKE_QEMU=hang QNX_MAC_VOLUME=other-volume vm_cmd start --json
 check "a changed setting: rebuilt" true "$(json_field image_built)"
+vm_cmd stop
+# A rebuild copies the snippets into the image even when mkqnximage's copies from the last build
+# look newer than them.
+echo more > "$tmp/sysroot/new.so"
+FAKE_SNIPPETS_KEPT=1 FAKE_QEMU=hang vm_cmd start --json
+check "a rebuild whose last snippets look newer: rebuilt" true "$(json_field image_built)"
+check "a rebuild whose last snippets look newer: the image has this build's" "" \
+  "$(find "$vm/image/output/option_files" -name '*.custom' -newermt 2098-01-01)"
+check "a rebuild: the image directory's snippets are this build's" "" \
+  "$(diff -r "$vm/image-files/snippets" "$vm/image/local/snippets" 2>&1)"
+vm_cmd stop
+# It waits until it sees the files written for it as written, as a one-shot run's build does.
+echo again > "$tmp/sysroot/new.so"
+FAKE_VIEW_LAG=1 FAKE_QEMU=hang vm_cmd start --json
+check "a rebuild that sees an earlier post_start for a second: rebuilt" true "$(json_field image_built)"
+check "a rebuild that sees an earlier post_start for a second: it waited" 1 \
+  "$(grep -c '^qnx-mac: the container saw the files qnx-mac wrote for the image as written at check [0-9]* (at first, not: persistent/image-files/snippets/post_start.custom)$' "$vm/image-build.log")"
+check "a rebuild that sees an earlier post_start for a second: the image has this build's" "" \
+  "$(diff "$vm/image-files/snippets/post_start.custom" "$vm/image/output/option_files/post_start.custom" 2>&1)"
+vm_cmd stop
+echo once-more > "$tmp/sysroot/new.so"
+rm -f "$tmp/qemu-pid"
+FAKE_VIEW_LAG=always FAKE_SYNC_SECONDS=1 FAKE_QEMU=hang vm_cmd start --json
+check "a rebuild that never sees this build's post_start: refused" "1 false 1" \
+  "$status $(json_field ok) $(grep -c '^persistent/image-files/snippets/post_start.custom: FAILED$' "$vm/image-build.log")"
+check "a rebuild that never sees this build's post_start: QNX not started" "not started" "$(qemu_left)"
+rm -f "$tmp/sysroot/new.so"
 vm_cmd stop
 # A rebuilt tools image is noticed by its ID; with docker down, the image it was built with counts.
 FAKE_QEMU=hang vm_cmd start --json

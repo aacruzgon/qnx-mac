@@ -188,7 +188,7 @@ trap 'trap - TERM; kill -TERM $$' TERM
 if [[ "$FAKE_QEMU" == exit:* ]]; then
   for arg in "$@"; do [[ "$arg" == file:* ]] && console="${arg#file:}"; done
   token="$(sed -n 's/^echo "\(qnx-mac-[0-9a-f]*\) start"$/\1/p' \
-    "$QNX_MAC_HOME/vm/image/local/snippets/post_start.custom")"
+    "$QNX_MAC_HOME/vm/image-files/snippets/post_start.custom")"
   lines=""
   for ((i = 1; i <= ${FAKE_QEMU_LINES:-0}; i++)); do lines+="line $i\r\n"; done
   printf 'booting\r\n%s start\r\na\rb\r\n\xff\xfe\r\n%b%s err from stderr\r\n%s exit %s\r\n' \
