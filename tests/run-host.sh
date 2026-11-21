@@ -1884,6 +1884,11 @@ check "vm status: exit 0" 0 "$status"
 FAKE_SSH=down vm_cmd status --json
 check "vm status: SSH not answering is not running" unhealthy "$(vm_field state)"
 check "vm status: exit 1 when unhealthy" 1 "$status"
+# One connection reset as silently as QEMU's backlog of one does doesn't make a running VM unhealthy.
+rm -f "$tmp/silent"
+FAKE_SSH_SILENT=1 vm_cmd status --json
+check "vm status: one silent reset: still running" "running 0 1" "$(vm_field state) $status $(cat "$tmp/silent")"
+rm -f "$tmp/silent"
 
 # A running VM is used by run, and the JSON says so; arguments with spaces and quotes survive.
 FAKE_PROG=args run --json "$tmp/prog" "two words" "it's" 'say "hi"'
@@ -2385,6 +2390,11 @@ check "persistent, a UBSan program: copied once" 1 "$(grep -c '^scp .*libubsan.s
 aged 40 "$lib/$libs_dir/.complete"
 FAKE_PROG=libpath run --json "$tmp/ub/prog"
 check "persistent, a UBSan program again: not copied again" "0 1" "$status $(grep -c '^scp .*libubsan.so.1' "$tmp/ssh-log")"
+# The kit's check, reset silently: tried again (it only marks the kit, and is safe to repeat).
+rm -f "$tmp/reset-on"
+FAKE_SSH_RESET_ON='qk_d=' FAKE_PROG=libpath run --json "$tmp/ub/prog"
+check "persistent, a UBSan program, the kit's check reset silently: tried again" "0 1 yes" \
+  "$status $(grep -c '^scp .*libubsan.so.1' "$tmp/ssh-log") $([[ -e "$tmp/reset-on" ]] && echo yes || echo no)"
 check "persistent, a UBSan program again: its version marked as used" yes \
   "$([[ -f "$lib/$libs_dir/.complete" && -z "$(find "$lib/$libs_dir/.complete" -mtime +60s)" ]] && echo yes || echo no)"
 # The lock: one that another call holds is waited for, then the unused versions go; one left behind
@@ -3048,8 +3058,11 @@ mkdir -p "$tmp/remote/qnx-mac-1111" "$tmp/remote/qnx-mac-2222" "$tmp/remote/othe
 vm_cmd stop
 check "vm stop: says it ends runs in progress, not what is left beside one, claims and pdebug's marks included" 1 \
   "$(grep -c 'ending 2 runs or debug sessions' "$tmp/err")"
-FAKE_QEMU=hang vm_cmd start
-check "vm start: removes directories left in /tmp" other "$(ls "$tmp/remote")"
+# Its cleanup is tried again when its connection is reset silently.
+rm -f "$tmp/reset-on"
+FAKE_SSH_RESET_ON='rm -rf /tmp/qnx-mac-*' FAKE_QEMU=hang vm_cmd start
+check "vm start: removes directories left in /tmp, after a silent reset" "other yes" \
+  "$(ls "$tmp/remote") $([[ -e "$tmp/reset-on" ]] && echo yes || echo no)"
 rm -rf "$tmp/remote/other"
 mkdir -p "$tmp/remote/qnx-mac-3333"
 vm_cmd stop --json
@@ -3069,6 +3082,15 @@ FAKE_QEMU=hang vm_cmd start
 pid="$(cat "$tmp/qemu-pid")"
 FAKE_SHUTDOWN_HANGS=1 vm_cmd stop
 check "vm stop kills QEMU when the guest doesn't stop" stopped "$(qemu_left2 "$pid")"
+# A shutdown request whose connection is reset silently may never have reached QNX: it is sent again,
+# and the guest's shutdown stops QEMU, without the 20 seconds of waiting before a kill.
+FAKE_QEMU=hang vm_cmd start
+pid="$(cat "$tmp/qemu-pid")"
+rm -f "$tmp/reset-on" "$tmp/ssh-log"
+started=$SECONDS
+FAKE_SSH_RESET_ON='shutdown -S reboot' vm_cmd stop
+check "vm stop, the shutdown request reset silently: sent again, QEMU stopped by it" "2 stopped yes" \
+  "$(grep -c 'shutdown -S reboot' "$tmp/ssh-log") $(qemu_left2 "$pid") $([[ $((SECONDS - started)) -lt 15 ]] && echo yes || echo "no: $((SECONDS - started))s")"
 vm_cmd stop --json
 check "vm stop with nothing running" false "$(json_field was_running)"
 
