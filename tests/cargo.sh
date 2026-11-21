@@ -603,7 +603,9 @@ else
         "$? $(awk '{ printf "%s=%s ", $2, $8 }' "$out/coverage.counts" | sed 's/ $//')"
       # An edit of the library, then cargo test --lib: the unit tests' binary is rebuilt and run, and
       # the integration test's isn't rebuilt, so it is older than src/lib.rs. Its counts, of the
-      # library before the edit, are left out and said; the unit tests' are reported alone.
+      # library before the edit, are left out and said; the unit tests' are reported alone. The edit
+      # is a comment at the end, which leaves the unit tests' build ID as it was: their two runs add
+      # up (1000 even numbers), and the integration test's 20 would make it 1020.
       cov_here="$out/coverage-edited"
       cov_target="$out/coverage-edited-target"
       rm -rf "${cov_here:?}" "$out/coverage-edit"
@@ -618,8 +620,8 @@ else
           my @said = $w =~ /\Q$ARGV[0]\E is older than its source \S*src\/lib\.rs: build it and run it again \(or qnx-mac coverage clean\); its 1 profile was left out/g;
           print @said == 1 ? "yes" : $w' "$threads_binary" < "$out/out")"
       "$qnx_mac" coverage report "$out/coverage-edit" --format lcov > "$out/coverage-edit.lcov" 2>/dev/null
-      check "on QNX: an edit, then cargo test --coverage --lib: the unit tests' counts alone" "0 even=500 odd-three=167 other=333 unused=0" \
-        "$(perl "$root/tests/coverage/check-counts.pl" "$out/coverage-edit.lcov" --expect even=500 --expect odd-three=167 --expect other=333 "$cov_here/src/lib.rs" > "$out/coverage-edit.counts"; echo $?) $(awk '{ printf "%s=%s ", $2, $8 }' "$out/coverage-edit.counts" | sed 's/ $//')"
+      check "on QNX: an edit, then cargo test --coverage --lib: the unit tests' counts alone, of both runs" "0 even=1000 odd-three=334 other=666 unused=0" \
+        "$(perl "$root/tests/coverage/check-counts.pl" "$out/coverage-edit.lcov" --expect even=1000 --expect odd-three=334 --expect other=666 "$cov_here/src/lib.rs" > "$out/coverage-edit.counts"; echo $?) $(awk '{ printf "%s=%s ", $2, $8 }' "$out/coverage-edit.counts" | sed 's/ $//')"
       unset cov_here cov_target
     fi
   fi
