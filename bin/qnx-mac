@@ -361,7 +361,9 @@ Usage:
   qnx-mac editor [options] [<project directory>]
                                    Write a .clangd file in the project (default: the current
                                    directory), so that clangd-based editors read QNX code as
-                                   qnx-clang and qnx-clang++ compile it
+                                   qnx-clang and qnx-clang++ compile it, and one at the root of the
+                                   target files, for the SDP's headers (never through a symbolic
+                                   link on their path, unless it is your own ~/.qnx-mac/qnx800)
       --force                      Replace the project's existing .clangd (with --vscode or --zed,
                                    one that is already what would be written needs no --force)
       --headers c|c++              Read .h files as C or C++ (default: C++ if the project has
@@ -4136,11 +4138,54 @@ write_file() {
   error="$( (printf '%s\n' "$2" > "$1") 2>&1)" || die "couldn't write $1: ${error##*: }"
 }
 
+# Prints the first symbolic link on an absolute path, the path itself included, that isn't root's,
+# or nothing. macOS's own links (/var, /tmp and /etc lead into /private) are root's and don't count.
+# Usage: user_link_on_path <absolute path>
+user_link_on_path() {
+  local left="${1#/}" prefix="" part
+  while [[ -n "$left" ]]; do
+    part="${left%%/*}"
+    if [[ "$left" == */* ]]; then left="${left#*/}"; else left=""; fi
+    [[ -n "$part" && "$part" != . ]] || continue
+    prefix+="/$part"
+    if [[ -L "$prefix" && "$(stat -f %u "$prefix" 2>/dev/null)" != 0 ]]; then
+      printf '%s' "$prefix"
+      return 0
+    fi
+  done
+}
+
+# The person's own default target files, ~/.qnx-mac/qnx800, with ~ from the user database.
+own_sysroot() {
+  printf '%s/.qnx-mac/qnx800' "$(perl -e 'print((getpwuid($<))[7] // "")' 2>/dev/null || true)"
+}
+
 # Writes the target files' .clangd, so that the SDP's headers, opened by going to a definition, are
 # read as QNX headers too. It is qnx-mac's own: someone else's is left alone. Writing it is best
 # effort, since the project's .clangd works without it: a failure only warns.
+# A symbolic link on the target files' path, the folder itself or one above, would put the file in
+# the folder it leads to, which can be another qnx-mac home's target files: a scratch home whose
+# qnx800 is a link to ~/.qnx-mac/qnx800 rewrote the person's .clangd with a scratch checkout's paths.
+# So the file is written through a link only for the person's own default target files: the path
+# is ~/.qnx-mac/qnx800, ~ from the user database (not $HOME, which a scratch home may change), and
+# that folder is the only link on it (target files kept on another disk, say). Expects
+# QNX_MAC_SYSROOT absolute, as qnx-mac editor makes it.
 write_sysroot_clangd() {
-  local file="$QNX_MAC_SYSROOT/.clangd" first="" content error
+  local file="$QNX_MAC_SYSROOT/.clangd" first="" content error link real
+  link="$(user_link_on_path "$QNX_MAC_SYSROOT")"
+  if [[ -n "$link" ]]; then
+    if [[ "$link" != "$QNX_MAC_SYSROOT" || "$QNX_MAC_SYSROOT" != "$(own_sysroot)" ]]; then
+      real="$(cd "$QNX_MAC_SYSROOT" 2>/dev/null && pwd -P || true)"
+      echo "qnx-mac: left the target files' .clangd as it is: $link is a symbolic link, so" \
+        "$file would be written in ${real:-the folder it leads to}, which may be another qnx-mac home's" \
+        "target files, whose editors would then get this checkout's paths. SDP headers that you open by" \
+        "going to a definition will show false errors; the project's .clangd works without it. If those" \
+        "target files are yours alone, run qnx-mac editor --force again with" \
+        "QNX_MAC_SYSROOT=${real:-<their real path>}. A home for tests needs a qnx800 folder of its own," \
+        "with links to the libraries inside it." >&2
+      return 0
+    fi
+  fi
   if [[ -L "$file" || (-e "$file" && ! -f "$file") ]]; then
     echo "qnx-mac: left $file as it is: it isn't a regular file" >&2
     return 0

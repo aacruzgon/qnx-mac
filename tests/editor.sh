@@ -306,6 +306,89 @@ foreign_sysroot_file() {
   [[ "$now" == "CompileFlags: {Add: [-DMINE]}" ]] && grep -q "didn't write it" foreign.log
 }
 check "a .clangd in the target files that qnx-mac didn't write is left alone" foreign_sysroot_file
+
+# A symbolic link on the target files' path would have the .clangd written in the folder it leads
+# to, which may be another home's: on 2026-11-15 a scratch home whose qnx800 was a link to the
+# person's ~/.qnx-mac/qnx800 rewrote the person's .clangd with a scratch checkout's paths. Each case
+# uses fake homes under $work: a qnx800 folder whose target and gcc are links to this test's target
+# files (which no write goes through), and never a link to ~/.qnx-mac.
+homes="$work/homes"
+# Usage: fake_target_files <folder>: target files in that folder, with a .clangd of qnx-mac's own
+# that names the folder, as another home's would be.
+fake_target_files() {
+  mkdir -p "$1" && ln -s "$sysroot/target" "$1/target" && ln -s "$sysroot/gcc" "$1/gcc" &&
+    printf '%s\n# the target files in %s\n' "# Written by qnx-mac editor for clangd" "$1" > "$1/.clangd"
+}
+# Usage: linked_sysroot <case>: qnx-mac editor with a home or sysroot of that layout leaves the
+# folder that the link leads to as it was, says why, and still writes the project's .clangd.
+linked_sysroot() {
+  local layout="$1" real before listing status=0 run=(env -u QNX_MAC_SYSROOT)
+  rm -rf "$homes" && mkdir -p "$homes/project-$layout"
+  case "$layout" in
+    scratch-home)  # 2026-11-15: a scratch home whose qnx800 is a link to another home's
+      real="$homes/person/.qnx-mac/qnx800"
+      fake_target_files "$real" && mkdir -p "$homes/scratch" && ln -s "$real" "$homes/scratch/qnx800"
+      run+=("QNX_MAC_HOME=$homes/scratch") ;;
+    sysroot-link)  # QNX_MAC_SYSROOT is itself a link
+      real="$homes/disk/qnx800"
+      fake_target_files "$real" && ln -s "$real" "$homes/sysroot"
+      run=(env "QNX_MAC_SYSROOT=$homes/sysroot") ;;
+    parent-link)  # a link part-way up: the home is a link to another home
+      real="$homes/person/.qnx-mac/qnx800"
+      fake_target_files "$real" && ln -s "$homes/person/.qnx-mac" "$homes/scratch"
+      run+=("QNX_MAC_HOME=$homes/scratch") ;;
+    fake-home)  # ~/.qnx-mac/qnx800 is a link, but ~ is a scratch HOME, not the person's
+      real="$homes/person/.qnx-mac/qnx800"
+      fake_target_files "$real" && mkdir -p "$homes/scratch/.qnx-mac" &&
+        ln -s "$real" "$homes/scratch/.qnx-mac/qnx800"
+      run+=(-u QNX_MAC_HOME "HOME=$homes/scratch") ;;
+  esac
+  before="$(cat "$real/.clangd")" listing="$(ls -A "$real")"
+  "${run[@]}" "$root/bin/qnx-mac" editor "$homes/project-$layout" 2> linked.log || status=$?
+  cat linked.log
+  [[ $status == 0 ]] || { echo "qnx-mac editor exited $status"; return 1; }
+  [[ "$(cat "$real/.clangd")" == "$before" ]] || { echo "$real/.clangd was rewritten"; return 1; }
+  [[ "$(ls -A "$real")" == "$listing" ]] || { echo "files were added to $real"; return 1; }
+  grep -q "^qnx-mac: left the target files' .clangd as it is: .* is a symbolic link, so .* would be written in $real," linked.log &&
+    grep -q "QNX_MAC_SYSROOT=$real\. A home for tests" linked.log &&
+    [[ -f "$homes/project-$layout/.clangd" ]]
+}
+check "target files reached through a scratch home's qnx800 link are left alone" linked_sysroot scratch-home
+check "target files whose QNX_MAC_SYSROOT is a link are left alone" linked_sysroot sysroot-link
+check "target files below a link part-way up the path are left alone" linked_sysroot parent-link
+check "a qnx800 link in a scratch HOME's .qnx-mac is left alone" linked_sysroot fake-home
+# Ordinary target files still get their .clangd, also through macOS's own /var link (root's), as a
+# home made from $TMPDIR is reached.
+plain_sysroot() {
+  local plain="$homes/plain" status=0
+  rm -rf "$homes" && mkdir -p "$homes/project-plain" && fake_target_files "$plain/qnx800" || return 1
+  [[ "$plain" != /private/* || "$(cd "${plain#/private}" 2>/dev/null && pwd -P)" != "$plain" ]] || plain="${plain#/private}"
+  env -u QNX_MAC_SYSROOT "QNX_MAC_HOME=$plain" "$root/bin/qnx-mac" editor "$homes/project-plain" 2> plain.log || status=$?
+  cat plain.log
+  [[ $status == 0 ]] && grep -q "^qnx-mac: wrote $plain/qnx800/.clangd, so that" plain.log &&
+    grep -qF -- "$plain/qnx800/target/qnx/usr/include'" "$homes/plain/qnx800/.clangd"
+}
+check "ordinary target files, also under /var, still get their .clangd" plain_sysroot
+# The person's own ~/.qnx-mac/qnx800 may be a link of theirs (target files on another disk): the
+# .clangd is written where it leads. own_sysroot, the user database's ~, is replaced here, so that
+# the test needn't touch the person's home.
+own_linked_sysroot() {
+  rm -rf "$homes" && mkdir -p "$homes/mine/.qnx-mac" && fake_target_files "$homes/disk/qnx800" &&
+    rm "$homes/disk/qnx800/.clangd" && ln -s "$homes/disk/qnx800" "$homes/mine/.qnx-mac/qnx800" || return 1
+  QNX_MAC_SYSROOT="$homes/mine/.qnx-mac/qnx800" /bin/bash -c 'own="$2" && source "$1" && own_sysroot() { printf "%s" "$own"; } &&
+    write_sysroot_clangd' _ "$root/bin/qnx-mac" "$homes/mine/.qnx-mac/qnx800" 2> own.log
+  cat own.log
+  grep -q "^qnx-mac: wrote $homes/mine/.qnx-mac/qnx800/.clangd, so that" own.log &&
+    [[ -f "$homes/disk/qnx800/.clangd" && ! -L "$homes/mine/.qnx-mac/qnx800/.clangd" ]] || return 1
+  # The same link with a link above it is refused: only the folder itself may be one.
+  ln -s "$homes/mine" "$homes/mine-link" && rm "$homes/disk/qnx800/.clangd"
+  QNX_MAC_SYSROOT="$homes/mine-link/.qnx-mac/qnx800" /bin/bash -c 'own="$2" && source "$1" && own_sysroot() { printf "%s" "$own"; } &&
+    write_sysroot_clangd' _ "$root/bin/qnx-mac" "$homes/mine-link/.qnx-mac/qnx800" 2> own.log
+  cat own.log
+  grep -q "^qnx-mac: left the target files' .clangd as it is: $homes/mine-link is a symbolic link" own.log &&
+    [[ ! -e "$homes/disk/qnx800/.clangd" ]]
+}
+check "the person's own ~/.qnx-mac/qnx800, a link of theirs, gets its .clangd" own_linked_sysroot
 unknown_option() {
   ! "$root/bin/qnx-mac" editor --bogus 2> /dev/null
 }

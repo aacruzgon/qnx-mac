@@ -397,7 +397,12 @@ bug gets a case in the matching test script. Check that the case fails without t
   tests run with a scratch `HOME`, never the person's.
 - `qnx-mac editor` takes the compile flags from `qnx-clang --print-compile-flags`, so a flag added to
   the driver reaches editors without other changes; users run `qnx-mac editor --force` again to
-  pick it up. Keep that mode printing every flag the driver compiles with.
+  pick it up. Keep that mode printing every flag the driver compiles with. It writes the target
+  files' `.clangd` through no symbolic link on their path that isn't root's (`user_link_on_path`),
+  except the person's own `~/.qnx-mac/qnx800` (`own_sysroot`, `~` from the user database) when that
+  folder is the only link: on 2026-11-15 a scratch home whose `qnx800` was a link to the person's
+  rewrote their `.clangd` with a worktree's paths. A scratch home gets a real `qnx800` folder with
+  links inside it, as `tests/editor.sh` makes one.
 
 ## Commits and pull requests
 

@@ -280,7 +280,16 @@ prints, to each file by its extension: the target, QNX's predefined macros (`__Q
 
 qnx-mac then writes a `.clangd` at the root of the target files too, so that the SDP's headers that
 go to definition opens are read with QNX's flags. If the target files aren't writable, it warns and
-carries on: the project's `.clangd` works without it.
+carries on: the project's `.clangd` works without it. It doesn't write that file through a symbolic
+link on the target files' path (the `qnx800` folder itself, or a folder above it, such as a
+`QNX_MAC_HOME` that is a link): the file would land in the folder the link leads to, which may be
+another qnx-mac home's target files, and give its editors this checkout's paths. It says so and
+carries on. The one link it writes through is your own `~/.qnx-mac/qnx800` (`~` from the user
+database, not `$HOME`) when that folder is the only link on the path, as when you keep the target
+files on another disk. For any other link, if the target files are yours alone, run `qnx-mac editor
+--force` with `QNX_MAC_SYSROOT` set to their real path. A scratch `QNX_MAC_HOME` for tests needs a
+`qnx800` folder of its own, with links to the libraries inside it, as `tests/editor.sh` makes one.
+macOS's own links (`/var` and `/tmp` lead into `/private`) are root's and don't count.
 
 - **Single files and Make projects** need nothing else. If a Makefile passes flags of its own, such
   as `-Iinclude` or `-DDEBUG`, list them one per line in a `compile_flags.txt` next to the
