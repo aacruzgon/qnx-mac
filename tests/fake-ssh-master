@@ -10,6 +10,8 @@
 #
 # What the test can make go wrong, by files in $FAKE_DIR:
 #   ssh-down          the master can't connect: "Connection refused", exit 255
+#   master-reset      a number: that many masters end as a reset of QEMU's backlog of one does, which
+#                     ssh at LogLevel=ERROR doesn't report: exit 255, nothing printed; it counts down
 #   master-hang       the requests it names (check, forward, cancel, exit; one or more words) are
 #                     never answered, as a stopped master does; the master goes on otherwise
 #   master-die        the master exits at the first request it names, leaving its socket behind, as
@@ -98,6 +100,16 @@ append("$dir/ssh-master-args", join("\n", @all) . "\n\n");
 if (flag('ssh-down')) {
     print STDERR "ssh: connect to host 127.0.0.1 port 22: Connection refused\r\n";
     exit 255;
+}
+if (open(my $f, '<', "$dir/master-reset")) {
+    my $n = <$f> // 0;
+    close $f;
+    if ($n =~ /\A\s*([1-9][0-9]*)/) {
+        open(my $w, '>', "$dir/master-reset") or die;
+        print $w $1 - 1, "\n";
+        close $w;
+        exit 255;
+    }
 }
 if (-e $socket) {
     print STDERR "ControlSocket $socket already exists, disabling multiplexing\r\n";

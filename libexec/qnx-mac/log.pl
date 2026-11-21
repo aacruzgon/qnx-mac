@@ -204,6 +204,26 @@ sub install_reader {
     my $local = $ENV{QNX_MAC_LOG_READER} // '';
     fail("qnx-mac's reader of the system log isn't in the VM, and wasn't built on the Mac") unless $local ne '' && -f $local;
     print STDERR "qnx-mac: installing qnx-mac's reader of the system log in the VM, once\n" unless $json;
+    my $until = time + $install_timeout;
+    # Each step is safe to repeat, so a connection that failed before anything came back (VmKit::ssh_retry)
+    # is tried again, up to 4 times.
+    for my $attempt (1 .. 4) {
+        my ($status, $text, $timed_out) = install_reader_once($local, $until);
+        return if defined $status && $status == 0 && !$timed_out;
+        exit $signal_status{$interrupted} if $interrupted;
+        if ($timed_out || $attempt == 4 || !VmKit::ssh_retry($status, $text) || time >= $until) {
+            $text =~ s/\s+\z//;
+            fail("couldn't install qnx-mac's reader of the system log in the VM"
+                . ($timed_out ? " within ${install_timeout}s" : $text =~ /([^\n]+)\z/ ? ": $1" : ''));
+        }
+        sleep 0.5 * $attempt;
+    }
+}
+
+# One try of install_reader's: returns ssh's exit status (undef if it was killed), its standard error,
+# and whether it was cut short at <until>.
+sub install_reader_once {
+    my ($local, $until) = @_;
     my $tmp = "$reader_dir.$token";
     my ($out, $err, $in, $child) = start_ssh(join(' ',
         qq{t='$tmp'; mkdir -p "\$t" && cat > "\$t/qnx-mac-slog" && chmod 755 "\$t/qnx-mac-slog" && touch "\$t/.complete" || { rm -rf "\$t"; exit 1; };},
@@ -211,20 +231,16 @@ sub install_reader {
     close $in;
     my $text = '';
     my $select = IO::Select->new($out, $err);
-    my $until = time + $install_timeout;
     while ($select->count && time < $until && !$interrupted) {
         for my $fh ($select->can_read(0.1)) {
             my $n = sysread($fh, my $chunk, 65536);
             if (!$n) { $select->remove($fh) } elsif ($fh == $err) { $text = substr($text . $chunk, -4096) }
         }
     }
-    kill 'TERM', $child if $select->count;
+    my $cut = $select->count;
+    kill 'TERM', $child if $cut;
     waitpid($child, 0);
-    exit $signal_status{$interrupted} if $interrupted;
-    return if $? == 0 && !$select->count;
-    $text =~ s/\s+\z//;
-    fail("couldn't install qnx-mac's reader of the system log in the VM"
-        . ($select->count ? " within ${install_timeout}s" : $text =~ /([^\n]+)\z/ ? ": $1" : ''));
+    return ($? & 127 ? undef : $? >> 8, $text, $cut && !$interrupted);
 }
 
 # ------------------------------------------------------------------------------------------- output
@@ -273,7 +289,7 @@ sub print_old {
 # ------------------------------------------------------------------------------------------ reading
 
 my ($out, $err, $in, $ssh, $select);
-my ($section, $end_status, $missing, $live_status, $partial, $err_text, $slogger2_gone);
+my ($section, $end_status, $missing, $live_status, $partial, $err_text, $slogger2_gone, $out_seen);
 my $parser = Slog::Parser->new;
 my %seen;    # the packets printed before the follow, which the live reader prints again
 my $started = time;
@@ -330,7 +346,7 @@ sub read_log {
     # Only a follow's remote side reads its input, to know when to stop.
     close $in unless $live;
     $select = IO::Select->new($out, $err);
-    ($section, $end_status, $missing, $live_status, $partial, $err_text, $slogger2_gone) = ('', undef, 0, undef, '', '', undef);
+    ($section, $end_status, $missing, $live_status, $partial, $err_text, $slogger2_gone, $out_seen) = ('', undef, 0, undef, '', '', undef, 0);
     while ($select->count) {
         my $now = time;
         if ($interrupted && !$live) {
@@ -359,6 +375,7 @@ sub read_log {
                 $err_text = substr($err_text . $chunk, -8192);
                 next;
             }
+            $out_seen = 1;
             $partial .= $chunk;
             while ($partial =~ s/\A([^\n]*)\n//) {
                 take_line($1);
@@ -376,10 +393,24 @@ sub read_log {
     waitpid($ssh, 0);
 }
 
-read_log();
+# Runs read_log, and again when ssh failed before anything came back (VmKit::ssh_retry: a reset of
+# QEMU's backlog of one prints nothing), up to 4 times: the remote side only reads the log, and
+# nothing of it has been printed yet. Leaves $? as the last ssh's.
+sub read_log_retrying {
+    for my $attempt (1 .. 4) {
+        read_log();
+        my $code = $?;
+        return if $out_seen || $interrupted || $attempt == 4
+            || !VmKit::ssh_retry($code & 127 ? undef : $code >> 8, $err_text) || time - $started > $dump_timeout;
+        sleep 0.5 * $attempt;
+        $? = $code;
+    }
+}
+
+read_log_retrying();
 if ($missing && !$interrupted) {
     install_reader();
-    read_log();
+    read_log_retrying();
 }
 my $ssh_status = $? >> 8;
 my $ssh_ended = $? & 127 ? 'ssh was killed by signal ' . ($? & 127) : "ssh exited with status $ssh_status";

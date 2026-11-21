@@ -43,7 +43,7 @@ runs QNX.
 | `libexec/qnx-mac/Memcheck.pm` | `run --memcheck` for both back ends: reading librcheck's events (QNX's heap checker), symbolising their stacks with `llvm-symbolizer`, the `memcheck` JSON and text, the filter the run's script applies to the events on QNX, the exact-line filter for librcheck's lines on stderr, and UBSan's report lines (`ubsan`) |
 | `share/qnx-mac/qnx/qnx-mac-slog.c` | qnx-mac's reader of QNX's system log, built with `qnx-clang` on first use (`slog_reader` in `bin/qnx-mac`) and run on QNX: each packet of the log on one line, with QNX's `libslog2parse`, the fields a program chooses in hexadecimal, so that no message can pass for another entry |
 | `libexec/qnx-mac/Slog.pm` | QNX's system log for `qnx-mac log` and `run --log`: parsing what `qnx-mac-slog` prints, the filters, the text with control characters escaped, the JSON, and the capture of a run's entries (the reader's listing of the buffer sets before it, then the packets of the sets that weren't there) that both `run` back ends put in the run's script |
-| `libexec/qnx-mac/VmKit.pm` | What the persistent VM keeps on its disk (UBSan's runtime, the log's reader), one directory per version: the QNX shell text that installs one, marks it used and removes the versions unused for 30 days, under a `mkdir` lock; shared by `vm-run.pl` and `log.pl` |
+| `libexec/qnx-mac/VmKit.pm` | What the persistent VM keeps on its disk (UBSan's runtime, the log's reader), one directory per version: the QNX shell text that installs one, marks it used and removes the versions unused for 30 days, under a `mkdir` lock; shared by `vm-run.pl` and `log.pl`. Also `ssh_retry`, the test of an ssh call that failed before anything came back (255, with a transient error or nothing said), shared with `vm-forward.pl` (`vm_ssh_retry` in `bin/qnx-mac` is the same) |
 | `libexec/qnx-mac/log.pl` | `qnx-mac log`: one SSH call to the persistent VM (`qnx-mac-slog`, installed there the first time), and for `--follow` and `--wait` `qnx-mac-slog -w`, which the remote shell kills when the connection's input ends; old entries that `-w` prints again are skipped |
 | `libexec/qnx-mac/coverage-runtime` | Builds compiler-rt's profile runtime for QNX with qnx-clang (no CMake) from the llvm-project sources at the tag of Homebrew's Clang, a sparse, shallow clone fetched once per version (or `QNX_MAC_COVERAGE_SOURCES`), with `share/qnx-mac/coverage/qnx-profile-runtime.patch` unless the tag has it, into `$QNX_MAC_HOME/coverage/runtime/<version>` with compiler-rt's license; `QNX_MAC_COVERAGE_RUNTIME` names an archive to use instead. qnx-clang runs it at a link with `-fprofile-instr-generate`; `qnx-mac coverage runtime` and `cargo --coverage` too |
 | `share/qnx-mac/coverage/qnx-profile-runtime.patch` | The C hunks, byte for byte, of the change to compiler-rt's profile runtime that the owner offers to LLVM (QNX as an ELF platform, its ELF headers and build-ID note, `posix_madvise()`); its CMake hunks are left out, and its header says why |
@@ -213,6 +213,15 @@ bug gets a case in the matching test script. Check that the case fails without t
   or when the result can't be printed with it. The helpers run in the background so that
   the traps run at once (`run_wait`); don't put redirections on a function call whose command may
   outlive it, since bash 3.2 lets the command inherit the descriptors they replace.
+- An ssh call to the VM that failed before anything came back may be tried again only if running
+  it twice is safe: QEMU's user network resets connections opened at the same instant (a backlog of
+  one), and ssh at `LogLevel=ERROR` prints nothing for a reset, before or after its command started
+  (`Connection reset by` and `Connection closed by` are INFO). A run's own command never runs twice:
+  each attempt starts with `mkdir` of a claim in the run's directory, and a failed one is tried again
+  only when a new connection can make that claim itself (`claim_attempt` in `vm-run.pl`); the copies
+  back after the program (core, librcheck's events, the log, the profiles) are claimed the same way,
+  next to the run's directory (`<remote dir>.claim.<step>.<n>`). An interactive `vm shell` and its
+  `--` command are never tried again.
 - The persistent VM's state is `$QNX_MAC_HOME/vm/persistent/state`, one `key=value` per line (`state`:
   `starting`, `running` or `stopping`; `pid`, `started`, `owner` and `owner_started` while starting,
   `ssh_port`, `ssh_user`, `ssh_key`, `known_hosts`, `image`, `console`). A `starting` state whose

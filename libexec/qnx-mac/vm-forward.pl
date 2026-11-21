@@ -38,6 +38,7 @@ use JSON::PP ();
 use POSIX qw(setsid WNOHANG);
 use Time::HiRes qw(time sleep);
 use RunResult qw(json_string);
+use VmKit ();
 
 my $vm_dir = $ENV{QNX_MAC_FORWARD_VM_DIR} or die "vm-forward.pl: run it through qnx-mac\n";
 # The VM's state as bin/qnx-mac's vm_health_quick gives it: stopped, starting, running or stopping.
@@ -487,12 +488,8 @@ sub master_pid {
     return undef;
 }
 
-# Starts the master and returns its process id, or dies with why it couldn't.
-sub start_master {
-    die "the VM's SSH port isn't known\n" unless length $ssh_port;
-    end_master();
-    -d $control or mkdir $control, 0700 or die "can't make $vm_dir/$control: $!\n";
-    chmod 0700, $control;
+# Starts the master's ssh, with its output in the master's log; returns its process id and start time.
+sub spawn_master {
     open(my $log, '>', $master_log) or die "can't write $vm_dir/$master_log: $!\n";
     chmod 0600, $master_log;
     my @argv = ssh_argv(['-N', '-o', 'ControlMaster=yes', '-o', 'ControlPersist=no', '-o', 'ExitOnForwardFailure=yes',
@@ -509,14 +506,33 @@ sub start_master {
         exec { $argv[0] } @argv or POSIX::_exit(127);
     }
     close $log;
-    my $started = started_at($pid);
+    return ($pid, started_at($pid));
+}
+
+# Starts the master and returns its process id, or dies with why it couldn't.
+sub start_master {
+    die "the VM's SSH port isn't known\n" unless length $ssh_port;
+    end_master();
+    -d $control or mkdir $control, 0700 or die "can't make $vm_dir/$control: $!\n";
+    chmod 0700, $control;
+    my ($pid, $started) = spawn_master();
     my $end = time + $master_start_timeout;
+    my $attempt = 1;
     while (time < $end) {
         if (waitpid($pid, WNOHANG) == $pid) {
+            my $status = $? & 127 ? undef : $? >> 8;
             open(my $f, '<', $master_log);
-            local $/;
-            my $why = last_line($f ? <$f> : '') || 'ssh exited';
+            my $said = do { local $/; $f ? <$f> // '' : '' };
+            my $why = last_line($said) || 'ssh exited';
             unlink $master_socket;
+            # The master runs no command (-N), so a connection that failed before it was up
+            # (VmKit::ssh_retry: a reset of QEMU's backlog of one prints nothing) is opened again.
+            if (VmKit::ssh_retry($status, $said) && $attempt < 4 && time + 0.5 * $attempt < $end) {
+                sleep 0.5 * $attempt;
+                $attempt++;
+                ($pid, $started) = spawn_master();
+                next;
+            }
             die "couldn't open the VM's SSH connection for the forwards: $why\n";
         }
         if (-S $master_socket) {
@@ -639,7 +655,15 @@ sub reconcile {
 sub guest_listener {
     my ($port) = @_;
     my @argv = ssh_argv(['-T', '-o', 'ControlMaster=no', '-o', 'ControlPath=none'], 1);
-    my $r = run_command($guest_timeout, @argv, 'netstat -an -f inet');
+    # netstat only reads, so a connection that failed before anything came back (VmKit::ssh_retry: a
+    # reset of QEMU's backlog of one prints nothing) is tried again.
+    my $r;
+    my $end = time + $guest_timeout;
+    for my $attempt (1 .. 4) {
+        $r = run_command($end - time, @argv, 'netstat -an -f inet');
+        last if $r->{timed_out} || $r->{out} ne '' || !VmKit::ssh_retry($r->{status}, $r->{err}) || time + 0.5 * $attempt >= $end;
+        sleep 0.5 * $attempt;
+    }
     die "QNX didn't answer within $guest_timeout seconds\n" if $r->{timed_out};
     die "netstat on QNX failed\n" unless defined $r->{status} && $r->{status} == 0;
     my @addresses;

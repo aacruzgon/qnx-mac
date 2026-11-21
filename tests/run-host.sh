@@ -189,7 +189,10 @@ exec -a qemu-system-aarch64 perl -e '$SIG{$_} = sub { exit 1 } for qw(INT HUP TE
 EOF
 # Fakes of ssh and scp for the persistent VM: they run the remote commands on the Mac, with deploy
 # directories under $FAKE_DIR/remote instead of QNX's /tmp. FAKE_SSH=down makes every connection fail,
-# FAKE_SSH_REFUSE=<n> makes the first n connections fail as an overloaded sshd does, and a deployed
+# FAKE_SSH_REFUSE=<n> makes the first n connections fail as an overloaded sshd does, FAKE_SSH_SILENT=<n>
+# the first n as a reset of QEMU's backlog of one does (status 255, and at LogLevel=ERROR nothing
+# printed), FAKE_SSH_LOSE=1 loses the run's own connection as silently once its command has started
+# (the command goes on, its output lost), and a deployed
 # file named prog becomes $FAKE_DIR/fake-prog, a script standing in for the QNX program.
 cat > "$tmp/bin/ssh" <<'EOF'
 #!/bin/bash
@@ -219,6 +222,11 @@ refused="$(cat "$FAKE_DIR/refused" 2>/dev/null || echo 0)"
 if [[ "$refused" -lt "${FAKE_SSH_REFUSE:-0}" ]]; then
   echo $((refused + 1)) > "$FAKE_DIR/refused"
   echo "kex_exchange_identification: read: Connection reset by peer" >&2
+  exit 255
+fi
+silent="$(cat "$FAKE_DIR/silent" 2>/dev/null || echo 0)"
+if [[ "$silent" -lt "${FAKE_SSH_SILENT:-0}" ]]; then
+  echo $((silent + 1)) > "$FAKE_DIR/silent"
   exit 255
 fi
 [[ "$forward" == 0 ]] || { trap 'exit 0' TERM; while :; do sleep 0.05 & wait $!; done; }
@@ -256,6 +264,13 @@ fi
 # first file, and for <pause> seconds after every 5,000 lines (the test's pace.pl).
 if [[ -n "${FAKE_COVERAGE_PACE:-}" && "$remote" == *"coverage-file-end"* ]]; then
   remote="($remote) | perl '$FAKE_DIR/pace.pl'"
+fi
+# shellcheck disable=SC2016  # the remote command's own text
+if [[ "${FAKE_SSH_LOSE:-0}" == 1 && "$remote" == *'echo $$ > .qnx-mac-shell'* && ! -e "$FAKE_DIR/lost" ]]; then
+  touch "$FAKE_DIR/lost"
+  perl -MPOSIX -e 'POSIX::setsid(); exec "/bin/sh", "-c", $ARGV[0]' "$remote" </dev/null >/dev/null 2>&1 &
+  sleep 0.5
+  exit 255
 fi
 # The remote command runs in a session of its own, as under sshd. Like ssh, the fake can be killed
 # without that stopping the remote command, and when the VM (QEMU) stops, the session goes with it
@@ -351,6 +366,8 @@ case "${FAKE_PROG:-exit:0}" in
     esac ;;
   args) for a in "$@"; do printf '[%s]\n' "$a"; done ;;
   exit:*) exit "${FAKE_PROG#exit:}" ;;
+  # Each run of it counted, for the checks that a program never runs twice.
+  count) echo run >> "$FAKE_DIR/runs"; echo counted; sleep "${FAKE_COUNT_SLEEP:-0}" ;;
   streams) echo "to stdout"; echo "to stderr" >&2; exit 3 ;;
   bytes) printf 'a\377\001b\n' ;;
   sleep) echo "$$" > "$FAKE_DIR/fake-prog-pid"; echo waiting; sleep 120 ;;
@@ -1945,6 +1962,34 @@ check "run: nothing left behind after a run" "" "$(ls "$tmp/remote")"
 rm -f "$tmp/ssh-log" "$tmp/refused"
 FAKE_SSH_REFUSE=2 FAKE_PROG=exit:0 run --json "$tmp/prog"
 check "run: survives connections refused under load" 0 "$status"
+# A reset that ssh doesn't report (QEMU's backlog of one; LogLevel=ERROR): status 255 with nothing
+# printed. Before the run's command started, it is tried again, once a new connection has made sure
+# that the attempt never started and now can't; after it started, never, so that the program never
+# runs twice.
+rm -f "$tmp/ssh-log" "$tmp/silent" "$tmp/runs"
+FAKE_SSH_SILENT=1 FAKE_PROG=count run --json "$tmp/prog"
+check "run: a silent reset before the program started is tried again" "0 counted" "$status $(json_field stdout)"
+check "run: a silent reset before the program started: the program ran once" 1 "$(cat "$tmp/runs" 2>/dev/null | grep -c run)"
+check "run: a silent reset before the program started: the attempt was claimed first" 1 "$(grep -c "mkdir \"\$c\"" "$tmp/ssh-log")"
+check "run: a silent reset before the program started: nothing left behind" "" "$(ls -A "$tmp/remote")"
+rm -f "$tmp/ssh-log" "$tmp/silent" "$tmp/runs" "$tmp/lost"
+FAKE_SSH_LOSE=1 FAKE_COUNT_SLEEP=2 FAKE_PROG=count run --json "$tmp/prog"
+check "run: a silent loss after the program started: 126" 126 "$status"
+check "run: a silent loss after the program started: says so" \
+  "lost the connection to the VM (ssh failed without a message, after the program had started)" "$(json_field error)"
+sleep 2.5
+check "run: a silent loss after the program started: the program ran once" 1 "$(cat "$tmp/runs" 2>/dev/null | grep -c run)"
+check "run: a silent loss after the program started: nothing left behind" "" "$(ls -A "$tmp/remote")"
+# Silent resets of every connection: the run's tries and the checks run out, and it says so.
+rm -f "$tmp/silent" "$tmp/runs"
+FAKE_SSH_SILENT=1000 FAKE_PROG=count run --json --timeout 20 "$tmp/prog"
+check "run: silent resets of every connection: 126" 126 "$status"
+check "run: silent resets of every connection: never ran" 0 "$(cat "$tmp/runs" 2>/dev/null | grep -c run)"
+check "run: silent resets of every connection: says why it gave up" \
+  "lost the connection to the VM (ssh failed without a message, and a new connection couldn't tell whether the program had started)" \
+  "$(json_field error)"
+# Its directory couldn't be removed either, as on a VM that no longer answers.
+rm -rf "${tmp:?}/remote" "$tmp/silent"
 
 # The program runs in its deploy directory.
 FAKE_PROG=cwd run --json "$tmp/prog"
