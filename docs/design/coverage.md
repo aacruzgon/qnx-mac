@@ -725,6 +725,13 @@ suites, and `tests/cargo.sh --target`]:
   begin always came first: the collection waits until the daemon closes the stderr it inherited).
   Every `<token>.<nonce> coverage-...` line, and the base64 lines of a file one announces, are now
   the collection's, whatever the nonce.
+- **The nonce's limit**: a root process reads it. On QNX 8.0 in the persistent VM, a program (uid 0,
+  as every program runs) spawned a shell that made a nonce as `collect_script` does and found it in
+  that shell's memory through `/proc/<pid>/as` (`DCMD_PROC_MAPINFO`, then `pread`) [tested]. A
+  daemon the program left can so forge markers that pass. Its impact is the program's own counts: the
+  person's program under test can lie about its coverage, which it could also do by writing its
+  counters itself; a forged profile is still checked (header, sizes, cap, names) and only written,
+  never over another, into the coverage directory. Not redesigned, as the owner decided.
 - **`cargo --json`'s `coverage.warning`** said the directory's messages two or three times: each
   run's warning ends with what its merge said of the directory, then the summary's said it again.
   `cargo-runner` now runs each program with `QNX_MAC_COVERAGE_SUMMARY_WARNING=0` (only with

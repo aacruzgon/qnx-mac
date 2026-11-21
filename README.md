@@ -1135,6 +1135,12 @@ $ qnx-mac coverage report --format html    # qnx-coverage/html/index.html
   goes in the run's directory; a path elsewhere stays on QNX, and the result says so. Such a name
   comes back only if it holds letters, digits and `. _ % + -`, doesn't start with a dot and is at most
   255 bytes once `%m` and `%p` are filled in (and has no `%t`); another is refused before the run.
+  A process the program left running (one that called `setsid()`) can print markers of its own as the
+  profiles come back: they carry a secret of the collection's, so the run tells them apart, leaves
+  its profiles out and says why. The limit: programs run as root on QNX, and a root process can read
+  that secret in the collecting shell's memory (`/proc/<pid>/as`), so a program written to forge its
+  own counts can. Coverage is as trustworthy as the program under test; nothing else is at stake (a
+  forged profile is checked like any other, and goes only into the coverage directory).
 - **What is lost.** The runtime writes the profile when the program exits. A crash, `abort()`,
   `_exit()`, a kill or a timeout leaves nothing, and the run says so. **Continuous mode** keeps the
   counters in the profile file itself: build with `-fprofile-continuous` too and run with
