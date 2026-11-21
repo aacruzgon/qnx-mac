@@ -168,7 +168,7 @@ same status as `exit_code`, so `$?` works in scripts too.
 | 151, 152, 154, 155 with `signal_source` `"stop"` | A stop signal (SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU) stopped the program, by itself or from another process, and qnx-mac ended it: status 128 + QNX's number, as if killed by that signal | Find what stops it (`raise(SIGSTOP)`, a job-control call); a stopped program writes no coverage profile without `--coverage-continuous` |
 | 124 | The timeout passed, counted from the start of the image build | Look for a hang or deadlock in the program; raise `--timeout` only if it's slow on purpose |
 | 125 | QEMU stopped before the program finished, or `qnx-mac vm stop` stopped the persistent VM during the run | Read `error` and `console_tail`; the program may have shut down or rebooted QNX |
-| 126 | qnx-mac couldn't run it: bad option, VM busy, Docker not running, image build failed | Read `error`; for "another qnx-mac run ... is using the virtual machine", wait and retry, don't kill it |
+| 126 | qnx-mac couldn't run it: bad option, VM busy, Docker not running, image build failed | Read `error`; for "another qnx-mac run ... is using the virtual machine", wait and retry, don't kill it; after "lost the connection to the VM" the program may have run (the error says whether it had started): check its effects before running it again |
 | 141 | qnx-mac's standard output was closed before it was done (its reader exited) | Don't pipe `run` into a command that exits early; read the whole output |
 | 130, 143, 129 | qnx-mac got SIGINT, SIGTERM or SIGHUP (your tool's timeout, say); the program was stopped, on QNX too | Run it again, with a longer timeout in your tool if that is what stopped it |
 

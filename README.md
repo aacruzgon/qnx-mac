@@ -1610,6 +1610,9 @@ One whose directory QNX won't let it make (a full or read-only `/tmp`) exits 126
 reason, and the program never ran.
 `qnx-mac debug` claims its start of `pdebug` the same way, so that a start QNX's `sshd` took up late
 never leaves a second `pdebug` (which gives root on QNX) running.
+One case is left open: if the VM accepts no connection at all for the ten seconds or so after a
+silent failure, and QNX's `sshd` starts that attempt only after them, the program runs once on its
+own, after the run has exited 126; it is ended when it exits, or at `qnx-mac vm stop`.
 
 **When SSH refuses connections.** The VM's `sshd` writes its own log to `/dev/null`, so that its
 connections don't push programs' entries out of [the system log](#the-system-log). qnx-mac prints
