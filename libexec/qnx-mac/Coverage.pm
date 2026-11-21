@@ -421,14 +421,16 @@ EOS
 # was one of them). A program can print the markers too (it can read the run's script): only those
 # with the nonce of the first coverage-begin count, and a second coverage-begin with another nonce
 # (one a process the program left behind printed, before or after the real one) makes the whole
-# collection untrusted (forged), since which is real can't be told. What arrives is checked: gzip data of the size announced, a raw profile of the size announced, in the
+# collection untrusted (forged), since which is real can't be told; the markers of another nonce, and
+# the base64 lines of the files they announce, are still the collection's, never the program's
+# output. What arrives is checked: gzip data of the size announced, a raw profile of the size announced, in the
 # raw format Homebrew's LLVM reads, at most the cap in all.
 package Coverage::Receiver;
 
 sub new {
     my ($class, $token, $max) = @_;
     return bless { token => $token, max => $max // Coverage::settings()->{max}, llvm => Coverage::settings()->{llvm}, files => [], skipped => [],
-        current => undef, done => 0, none => 0, gzipped => 0, damaged => 0, nonce => undef, forged => 0 }, $class;
+        current => undef, done => 0, none => 0, gzipped => 0, damaged => 0, nonce => undef, forged => 0, foreign => 0 }, $class;
 }
 
 sub receiving { return defined $_[0]{current} }
@@ -446,6 +448,19 @@ sub line {
         }
         return 1;
     }
+    # A marker with another nonce than the first coverage-begin's: the real collection's, when a
+    # forger's begin came first, or a forger's. Either way it is the collection's, never the
+    # program's output (the real one would put the profiles in the result's stdout), and so are the
+    # base64 lines of a file it announces, up to the next marker.
+    if ((my $at = index($line, "$self->{token}.")) >= 0) {
+        my ($nonce, $what) = substr($line, $at + length("$self->{token}.")) =~ /\A([A-Za-z0-9]{8,64}) coverage-(\S+)/;
+        if (defined $nonce && $nonce ne ($self->{nonce} // '')) {
+            $self->{foreign} = $what eq 'file';
+            return 1;
+        }
+        $self->{foreign} = 0 if defined $nonce;
+    }
+    return 1 if $self->{foreign} && $line =~ m{\A:[A-Za-z0-9+/=]*\z};
     return 0 unless defined $self->{nonce} && $self->{nonce} ne '';
     my $token = "$self->{token}.$self->{nonce}";
     if (my $c = $self->{current}) {

@@ -720,6 +720,11 @@ suites, and `tests/cargo.sh --target`]:
 - **A binary without a build ID** (`-Wl,--build-id=none` overrides `qnx-clang`'s `--build-id=md5`)
   writes profiles that name no build, which are always merged: when a build of it replaces another,
   the run warns that their counts are added together and that the earlier copy was replaced.
+- **After forged markers** the real collection's lines, whose nonce isn't the first begin's, fell
+  through to the program's output: a one-shot run's `stdout` held the profiles in base64 (a daemon's
+  begin always came first: the collection waits until the daemon closes the stderr it inherited).
+  Every `<token>.<nonce> coverage-...` line, and the base64 lines of a file one announces, are now
+  the collection's, whatever the nonce.
 - **doctor's `coverage-runtime` line** said "built again at the next link" of a runtime that the
   next link couldn't build: offline with no sources here, or with `QNX_MAC_COVERAGE_SOURCES` in a raw
   format the build refuses (126). `coverage-runtime --check` now prints what a build would take

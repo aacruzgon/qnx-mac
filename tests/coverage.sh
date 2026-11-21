@@ -413,7 +413,7 @@ check "report: after clean, no profiles: 1" 1 "$(cat "$work/after-clean.status")
 # program left behind might print them: markers without the nonce of the script's coverage-begin
 # aren't coverage, and a second coverage-begin makes the whole collection untrusted.
 # Usage: [RECEIVE_MAX=<cap>] receive <profile> <lines...>; prints "<files received> <done> <forged>
-# <damaged> <skipped as too large>". In the lines, "F:<prefix>" is the profile's file record (header,
+# <damaged> <skipped as too large> <lines left to the program's output>". In the lines, "F:<prefix>" is the profile's file record (header,
 # base64, end) with that prefix, and "B:<prefix>" the same with a size one byte more than it has.
 receive() {
   QNX_MAC_LLVM="$llvm" perl -I"$root/libexec/qnx-mac" -MCoverage -MIO::Compress::Gzip=gzip -MMIME::Base64 -e '
@@ -421,35 +421,49 @@ receive() {
     open(my $f, "<:raw", $profile) or die; my $data = do { local $/; <$f> }; close $f;
     gzip(\$data => \my $z) or die;
     my $r = Coverage::Receiver->new("qnx-mac-tok", $ENV{RECEIVE_MAX} || 1 << 20);
+    my $left = 0;
     for my $line (@ARGV) {
       if ($line =~ /\A([FB]):(.*)\z/) {
-        $r->line("$2 coverage-file " . (length($data) + ($1 eq "B" ? 1 : 0)) . " " . length($z) . " p.profraw");
-        $r->line(":$_") for grep { $_ ne "" } split /\n/, encode_base64($z);
-        $r->line("$2 coverage-file-end");
-      } else { $r->line($line) }
+        $r->line("$2 coverage-file " . (length($data) + ($1 eq "B" ? 1 : 0)) . " " . length($z) . " p.profraw") or $left++;
+        $r->line(":$_") or $left++ for grep { $_ ne "" } split /\n/, encode_base64($z);
+        $r->line("$2 coverage-file-end") or $left++;
+      } else { $r->line($line) or $left++ }
     }
     print join(" ", scalar(@{ $r->{files} }), $r->done ? 1 : 0, $r->{forged}, $r->{damaged},
-      scalar(grep { $_->{why} eq "too-large" } @{ $r->{skipped} })), "\n"' "$@"
+      scalar(grep { $_->{why} eq "too-large" } @{ $r->{skipped} }), $left), "\n"' "$@"
 }
 rec_profile="$(find "$rep/mac" -name '*.profraw' | sort | head -1)"
-check "receiving: the script's file, with its nonce" "1 1 0 0 0" \
+check "receiving: the script's file, with its nonce" "1 1 0 0 0 0" \
   "$(receive "$rec_profile" 'qnx-mac-tok coverage-begin 00112233aabbccdd' 'F:qnx-mac-tok.00112233aabbccdd' 'qnx-mac-tok.00112233aabbccdd coverage-end')"
 check "receiving: markers without the nonce aren't coverage" "1 1 0 0 0" \
   "$(receive "$rec_profile" 'qnx-mac-tok coverage-end' 'F:qnx-mac-tok' 'qnx-mac-tok coverage-begin 00112233aabbccdd' 'qnx-mac-tok coverage-end' \
-    'F:qnx-mac-tok.00112233aabbccdd' 'qnx-mac-tok coverage-none' 'qnx-mac-tok.00112233aabbccdd coverage-end')"
+    'F:qnx-mac-tok.00112233aabbccdd' 'qnx-mac-tok coverage-none' 'qnx-mac-tok.00112233aabbccdd coverage-end' | cut -d' ' -f1-5)"
 check "receiving: a second coverage-begin, after the script's: forged" "1" \
   "$(receive "$rec_profile" 'qnx-mac-tok coverage-begin 00112233aabbccdd' 'F:qnx-mac-tok.00112233aabbccdd' 'qnx-mac-tok coverage-begin ffeeddccbbaa9988' \
     'qnx-mac-tok.00112233aabbccdd coverage-end' | cut -d' ' -f3)"
 check "receiving: a coverage-begin before the script's: forged" "1" \
   "$(receive "$rec_profile" 'qnx-mac-tok coverage-begin ffeeddccbbaa9988' 'qnx-mac-tok coverage-begin 00112233aabbccdd' 'F:qnx-mac-tok.00112233aabbccdd' \
     'qnx-mac-tok.00112233aabbccdd coverage-end' | cut -d' ' -f3)"
+# Once forged, the collection's lines of the other nonce, and the base64 lines between them, are the
+# collection's still, never the program's output (they would put the profiles in its stdout): the
+# forger's begin first, the real collection after it; a forger's whole collection first; the real one
+# first, then the forger's. The program's own line still goes to its output.
+check "receiving: forged, the forger's begin first: the real collection isn't the program's output" "0 0 1 0 0 1" \
+  "$(receive "$rec_profile" 'qnx-mac-tok coverage-begin ffeeddccbbaa9988' 'qnx-mac-tok coverage-begin 00112233aabbccdd' 'F:qnx-mac-tok.00112233aabbccdd' \
+    'qnx-mac-tok.00112233aabbccdd coverage-end' "the program's own line")"
+check "receiving: forged, the forger's whole collection first: the real one isn't the program's output" "0 1 1 0 0 0" \
+  "$(receive "$rec_profile" 'qnx-mac-tok coverage-begin ffeeddccbbaa9988' 'qnx-mac-tok.ffeeddccbbaa9988 coverage-end' 'qnx-mac-tok coverage-begin 00112233aabbccdd' \
+    'F:qnx-mac-tok.00112233aabbccdd' 'qnx-mac-tok.00112233aabbccdd coverage-end')"
+check "receiving: forged, the forger's after the real one: neither is the program's output" "1 1 1 0 0 0" \
+  "$(receive "$rec_profile" 'qnx-mac-tok coverage-begin 00112233aabbccdd' 'F:qnx-mac-tok.00112233aabbccdd' 'qnx-mac-tok coverage-begin ffeeddccbbaa9988' \
+    'F:qnx-mac-tok.ffeeddccbbaa9988' 'qnx-mac-tok.00112233aabbccdd coverage-end')"
 
 # A file whose data, unzipped, isn't the size its header announced: damaged, left out.
-check "receiving: a file of another size than announced: damaged" "0 1 0 1 0" \
+check "receiving: a file of another size than announced: damaged" "0 1 0 1 0 0" \
   "$(receive "$rec_profile" 'qnx-mac-tok coverage-begin 00112233aabbccdd' 'B:qnx-mac-tok.00112233aabbccdd' 'qnx-mac-tok.00112233aabbccdd coverage-end')"
 # The cap on the Mac, by itself (the script on QNX keeps to it too: below): what goes over it is
 # skipped as too large.
-check "receiving: over the Mac's cap: skipped as too large" "0 1 0 0 1" \
+check "receiving: over the Mac's cap: skipped as too large" "0 1 0 0 1 0" \
   "$(RECEIVE_MAX=100 receive "$rec_profile" 'qnx-mac-tok coverage-begin 00112233aabbccdd' 'F:qnx-mac-tok.00112233aabbccdd' 'qnx-mac-tok.00112233aabbccdd coverage-end')"
 # The cap on QNX, by itself: collect_script, run here, announces a file over it as too large and
 # sends none of its data.
