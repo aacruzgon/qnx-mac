@@ -1002,7 +1002,7 @@ README and tests that `ctest` runs on QNX; configured once if CMake is installed
   files, kept, configured, configure_error, editor: {clangd, vscode, zed, clangd_target,
   clangd_target_warning}, editor_error, next}`. `clangd_target` says whether the target files'
   `.clangd` (for the SDP's headers) is this checkout's; `clangd_target_warning` says why it was left
-  as it is (a symbolic link on their path), which doesn't make the call fail.
+  as it is (another checkout's, a symbolic link on their path), which doesn't make the call fail.
 - The directory must not exist, or be empty: the server checks before calling qnx-mac and never
   passes `--force`, so nothing of the user's is touched. A new directory is checked as a new build
   output is ([Paths](#paths)): no `..`, no dot-directory.

@@ -428,12 +428,52 @@ dotdot_plain() {
 }
 check "a .. without a link in QNX_MAC_SYSROOT: the .clangd is written" dotdot_plain
 
+# The target files' .clangd names the checkout whose qnx-mac wrote it (its share/qnx-mac/include).
+# One that another checkout wrote, which still exists, is that checkout's: a worktree's editor would
+# give it paths that break once the worktree is removed, so it is replaced only with --force. One
+# that names this checkout, or a checkout that is gone, is written as before. Each case has target
+# files of its own and a fake checkout, never the person's.
+# Usage: checkout_clangd <file> <checkout>: a .clangd as qnx-mac writes one, naming that checkout.
+checkout_clangd() {
+  { printf '%s for clangd: the SDP headers below are read with qnx-clang++'"'"'s flags,\n' "# Written by qnx-mac editor"
+    printf -- "---\nCompileFlags:\n  Add:\n    - '-isystem'\n    - '%s/share/qnx-mac/include'\n" "$(printf '%s' "$2" | sed "s/'/''/g")"; } > "$1"
+}
+# Usage: other_checkout <case>: a qnx-mac editor run, and what it did to the target files' .clangd.
+other_checkout() {
+  local case="$1" status=0 before options=() expect
+  rm -rf "$homes" && mkdir -p "$homes/project-other" "$homes/other's checkout/share/qnx-mac/include" &&
+    fake_target_files "$homes/qnx800" || return 1
+  case "$case" in
+    other | other-force) checkout_clangd "$homes/qnx800/.clangd" "$homes/other's checkout" ;;
+    this) checkout_clangd "$homes/qnx800/.clangd" "$root" ;;
+    gone) checkout_clangd "$homes/qnx800/.clangd" "$homes/removed worktree" ;;
+  esac
+  [[ "$case" != other-force ]] || options=(--force)
+  before="$(cat "$homes/qnx800/.clangd")"
+  env "QNX_MAC_SYSROOT=$homes/qnx800" "$root/bin/qnx-mac" editor ${options[@]+"${options[@]}"} "$homes/project-other" 2> other.log || status=$?
+  cat other.log
+  [[ $status == 0 && -f "$homes/project-other/.clangd" ]] || { echo "status $status"; return 1; }
+  if [[ "$case" == other ]]; then
+    [[ "$(cat "$homes/qnx800/.clangd")" == "$before" ]] || { echo "the other checkout's .clangd was rewritten"; return 1; }
+    expect="^qnx-mac: warning: left $homes/qnx800/.clangd as it is: another qnx-mac checkout, $homes/other's checkout, wrote it and still exists"
+    grep -q "$expect" other.log && grep -qF "This checkout is $root. " other.log &&
+      grep -q "run qnx-mac editor --force from it" other.log
+  else
+    grep -q "^qnx-mac: wrote $homes/qnx800/.clangd, so that" other.log &&
+      grep -qF -- "- '$root/share/qnx-mac/include'" "$homes/qnx800/.clangd"
+  fi
+}
+check "a .clangd that another checkout wrote, which still exists, is left alone" other_checkout other
+check "... and replaced with --force" other_checkout other-force
+check "a .clangd that names this checkout is written again" other_checkout this
+check "a .clangd that names a checkout that is gone is written again" other_checkout gone
 # qnx-mac new says in --json whether the target files' .clangd is this checkout's, and why not.
 # Usage: new_target <case>: qnx-mac new with target files whose .clangd is that case's.
 new_target() {
   local case="$1" out
-  rm -rf "$homes" && mkdir -p "$homes" && fake_target_files "$homes/qnx800" || return 1
+  rm -rf "$homes" && mkdir -p "$homes/other's checkout/share/qnx-mac/include" && fake_target_files "$homes/qnx800" || return 1
   case "$case" in
+    other) checkout_clangd "$homes/qnx800/.clangd" "$homes/other's checkout" ;;
     linked) mv "$homes/qnx800" "$homes/real" && ln -s "$homes/real" "$homes/qnx800" ;;
     written) rm "$homes/qnx800/.clangd" ;;
   esac
@@ -446,9 +486,10 @@ new_target() {
     my $w = $e->{clangd_target_warning};
     exit(!($e->{clangd} && ($case eq "written"
       ? $e->{clangd_target} && !defined $w
-      : !$e->{clangd_target} && defined $w && index($w, "$homes/qnx800 is a symbolic link") >= 0)))' "$case" "$homes"
+      : !$e->{clangd_target} && defined $w && index($w, $case eq "other" ? "another qnx-mac checkout, $homes/other\x27s checkout," : "$homes/qnx800 is a symbolic link") >= 0)))' "$case" "$homes"
 }
 check "new --json: the target files' .clangd written" new_target written
+check "new --json: the target files' .clangd another checkout's, with the warning" new_target other
 check "new --json: the target files' .clangd behind a link, with the warning" new_target linked
 unknown_option() {
   ! "$root/bin/qnx-mac" editor --bogus 2> /dev/null

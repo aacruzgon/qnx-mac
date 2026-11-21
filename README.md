@@ -250,7 +250,8 @@ wrote into an existing one is removed again, the error naming it. `--no-configur
 
 `editor.clangd_target` says whether the `.clangd` at the root of the target files, for the SDP's
 headers ([Editors](#editors)), is this checkout's, and `editor.clangd_target_warning` why
-not when `qnx-mac editor` left it as it is (a symbolic link on the target files' path, a file that isn't qnx-mac's, target files that aren't writable). Neither makes `new` fail.
+not when `qnx-mac editor` left it as it is (another checkout's, a symbolic link on the target files'
+path, a file that isn't qnx-mac's, target files that aren't writable). Neither makes `new` fail.
 
 `qnx-mac new --list --json` gives `{"ok": true, "templates": [{"name", "version", "description",
 "programs", "tests"}]}`; a refusal is `{"ok": false, "error": "..."}`.
@@ -289,6 +290,12 @@ in a line that starts with `qnx-mac: warning:` and carries on, with exit status 
 `.clangd` works without it.
 
 - **Not writable**: make the target files writable and run `qnx-mac editor --force` again.
+- **Another checkout's**: the file names the qnx-mac checkout that wrote it (its
+  `share/qnx-mac/include`). While that checkout exists, its paths work, and replacing them with this
+  checkout's would break the SDP's headers in every editor once this one is removed, as a worktree
+  is. So `editor` leaves it, naming both checkouts, unless `--force` (which replaces the project's
+  `.clangd` too). A file that names this checkout, or a checkout that no longer exists, is written
+  again.
 - **A symbolic link on the path**: it doesn't write the file through a link on the target files'
   path (the `qnx800` folder itself, or a folder above it, such as a `QNX_MAC_HOME` that is a link,
   also before a `..` in `QNX_MAC_SYSROOT`): the file would land in the folder the link leads to,
@@ -2008,8 +2015,10 @@ so that `list` in a std frame shows its lines.
   pulse program, static assertions on QNX's macros and type sizes, C and C++ headers, a file of
   every C++ extension, the SDP's headers and a CMake project have no errors, in paths with a `'`,
   and that clangd sees exactly the drivers' macros. It also checks `--print`, existing, linked and
-  read-only files, the target files' `.clangd` left as it is behind a link (also before a `..`),
-  `qnx-mac new --json`'s `clangd_target`, and the note on Apple's clangd.
+  read-only files, the target files' `.clangd` left as it is (behind a link, also before a `..`, or
+  another checkout's that still exists) or written (this checkout's, a checkout that is gone),
+  `qnx-mac new --json`'s `clangd_target`, and the note on Apple's clangd. It uses target files of
+  its own; so do `tests/new.sh` and `tests/vscode-core.sh`.
 - `tests/gonogo.cpp` and `tests/gonogo.c` exercise what a mismatched toolchain tends to break: static
   constructors, C++ exceptions, libc++ containers, threads, thread-local storage, floating point,
   math, QNX message passing (`MsgSend`, `MsgReceive`, `MsgReply`), FIFO scheduling and

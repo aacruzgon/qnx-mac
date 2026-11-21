@@ -366,7 +366,9 @@ Usage:
                                    link on their path, unless it is your own ~/.qnx-mac/qnx800).
                                    One it leaves as it is gets a warning, with status 0
       --force                      Replace the project's existing .clangd (with --vscode or --zed,
-                                   one that is already what would be written needs no --force)
+                                   one that is already what would be written needs no --force),
+                                   and the target files' .clangd when another qnx-mac checkout,
+                                   which still exists, wrote it
       --headers c|c++              Read .h files as C or C++ (default: C++ if the project has
                                    C++ files, else C)
       --print                      Print the configuration, and write nothing
@@ -4167,6 +4169,12 @@ own_sysroot() {
   printf '%s/.qnx-mac/qnx800' "$(perl -e 'print((getpwuid($<))[7] // "")' 2>/dev/null || true)"
 }
 
+# The checkout whose headers a .clangd that qnx-mac wrote names (its share/qnx-mac/include), or
+# nothing. Usage: clangd_checkout <file>
+clangd_checkout() {
+  sed -n "s|^    - '\(.*\)/share/qnx-mac/include'\$|\1|p" "$1" 2>/dev/null | head -1 | sed "s/''/'/g" || true
+}
+
 # Says what became of the target files' .clangd to whoever asked (qnx-mac new, in
 # QNX_MAC_EDITOR_TARGET_RESULT): "ok" when it is this checkout's, else "left" and the warning.
 # Usage: sysroot_clangd_result ok | left <warning>
@@ -4193,9 +4201,11 @@ sysroot_clangd_left() {
 # that folder is the only link on it (target files kept on another disk, say). The path is checked
 # as it was given (EDITOR_SYSROOT_GIVEN) and as cd made it: a link before a .. leads elsewhere, and
 # cd, which takes .. from the text, falls back on the real path when that one doesn't exist.
-# Expects QNX_MAC_SYSROOT absolute, as qnx-mac editor makes it.
+# Nor is a .clangd that another checkout wrote replaced without --force while that checkout's
+# headers still exist: its editors work, and a worktree's paths would break them once the worktree
+# is removed. Expects QNX_MAC_SYSROOT absolute, as qnx-mac editor makes it.
 write_sysroot_clangd() {
-  local file="$QNX_MAC_SYSROOT/.clangd" first="" content error link real own_real advice
+  local file="$QNX_MAC_SYSROOT/.clangd" first="" content error link real own_real advice other here
   link="$(user_link_on_path "${EDITOR_SYSROOT_GIVEN:-$QNX_MAC_SYSROOT}")"
   [[ -n "$link" ]] || link="$(user_link_on_path "$QNX_MAC_SYSROOT")"
   if [[ -n "$link" ]]; then
@@ -4228,6 +4238,14 @@ write_sysroot_clangd() {
   if [[ "$(cat "$file" 2>/dev/null || true)" == "$content" ]]; then
     sysroot_clangd_result ok
     return 0
+  fi
+  other="$(clangd_checkout "$file")"
+  if [[ -n "$other" && -d "$other/share/qnx-mac/include" && "${replace:-false}" != true ]]; then
+    other="$(cd "$other" && pwd -P)" here="$(cd "$root" && pwd -P)"
+    if [[ "$other" != "$here" ]]; then
+      sysroot_clangd_left "left $file as it is: another qnx-mac checkout, $other, wrote it and still exists, so SDP headers that you open by going to a definition keep its paths, which work. This checkout is $here. To give them this checkout's paths instead, run qnx-mac editor --force from it (that replaces the project's .clangd too), but not from a checkout that you will remove, such as a worktree."
+      return 0
+    fi
   fi
   if error="$( (printf '%s\n' "$content" > "$file") 2>&1)"; then
     echo "qnx-mac: wrote $file, so that the SDP's headers open with QNX's flags" >&2

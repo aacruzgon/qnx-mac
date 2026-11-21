@@ -58,8 +58,8 @@ pub struct EditorFiles {
     /// checkout's: written now, or already so.
     #[serde(default)]
     pub clangd_target: bool,
-    /// Why that `.clangd` was left as it is, when it was: a symbolic link is on the target files'
-    /// path, qnx-mac didn't write it, or it couldn't be written.
+    /// Why that `.clangd` was left as it is, when it was: another qnx-mac checkout wrote it, a
+    /// symbolic link is on the target files' path, qnx-mac didn't write it, or it couldn't be written.
     /// The project's `.clangd` works without it.
     #[serde(default)]
     pub clangd_target_warning: Option<String>,
