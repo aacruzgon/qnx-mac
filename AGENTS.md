@@ -409,8 +409,9 @@ bug gets a case in the matching test script. Check that the case fails without t
   files' `.clangd` through no symbolic link on their path that isn't root's (`user_link_on_path`),
   except the person's own `~/.qnx-mac/qnx800` (`own_sysroot`, `~` from the user database) when that
   folder is the only link: on 2026-11-15 a scratch home whose `qnx800` was a link to the person's
-  rewrote their `.clangd` with a worktree's paths. A scratch home gets a real `qnx800` folder with
-  links inside it, as `tests/editor.sh` makes one.
+  rewrote their `.clangd` with a worktree's paths. The path is checked as given too, since `cd`
+  hides a link before a `..`. A scratch home gets a real `qnx800` folder with links inside it, as
+  `tests/editor.sh` makes one.
 
 ## Commits and pull requests
 

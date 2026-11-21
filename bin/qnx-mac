@@ -4174,11 +4174,14 @@ own_sysroot() {
 # qnx800 is a link to ~/.qnx-mac/qnx800 rewrote the person's .clangd with a scratch checkout's paths.
 # So the file is written through a link only for the person's own default target files: the path
 # is ~/.qnx-mac/qnx800, ~ from the user database (not $HOME, which a scratch home may change), and
-# that folder is the only link on it (target files kept on another disk, say). Expects
-# QNX_MAC_SYSROOT absolute, as qnx-mac editor makes it.
+# that folder is the only link on it (target files kept on another disk, say). The path is checked
+# as it was given (EDITOR_SYSROOT_GIVEN) and as cd made it: a link before a .. leads elsewhere, and
+# cd, which takes .. from the text, falls back on the real path when that one doesn't exist.
+# Expects QNX_MAC_SYSROOT absolute, as qnx-mac editor makes it.
 write_sysroot_clangd() {
   local file="$QNX_MAC_SYSROOT/.clangd" first="" content error link real
-  link="$(user_link_on_path "$QNX_MAC_SYSROOT")"
+  link="$(user_link_on_path "${EDITOR_SYSROOT_GIVEN:-$QNX_MAC_SYSROOT}")"
+  [[ -n "$link" ]] || link="$(user_link_on_path "$QNX_MAC_SYSROOT")"
   if [[ -n "$link" ]]; then
     if [[ "$link" != "$QNX_MAC_SYSROOT" || "$QNX_MAC_SYSROOT" != "$(own_sysroot)" ]]; then
       real="$(cd "$QNX_MAC_SYSROOT" 2>/dev/null && pwd -P || true)"
@@ -4482,6 +4485,10 @@ editor() {
 
   # The flags hold the target files' path, which must be absolute to work from any directory.
   [[ -d "$QNX_MAC_SYSROOT" ]] || die "QNX target files not found in $QNX_MAC_SYSROOT. Run: qnx-mac setup"
+  # write_sysroot_clangd looks for links on the path as given too: cd takes .. from the text, and
+  # falls back on the real path, through a link, when the text's doesn't exist.
+  EDITOR_SYSROOT_GIVEN="$QNX_MAC_SYSROOT"
+  [[ "$EDITOR_SYSROOT_GIVEN" == /* ]] || EDITOR_SYSROOT_GIVEN="$PWD/$EDITOR_SYSROOT_GIVEN"
   QNX_MAC_SYSROOT="$(cd "$QNX_MAC_SYSROOT" && pwd)"
   export QNX_MAC_SYSROOT
 

@@ -282,7 +282,7 @@ qnx-mac then writes a `.clangd` at the root of the target files too, so that the
 go to definition opens are read with QNX's flags. If the target files aren't writable, it warns and
 carries on: the project's `.clangd` works without it. It doesn't write that file through a symbolic
 link on the target files' path (the `qnx800` folder itself, or a folder above it, such as a
-`QNX_MAC_HOME` that is a link): the file would land in the folder the link leads to, which may be
+`QNX_MAC_HOME` that is a link, also before a `..` in `QNX_MAC_SYSROOT`): the file would land in the folder the link leads to, which may be
 another qnx-mac home's target files, and give its editors this checkout's paths. It says so and
 carries on. The one link it writes through is your own `~/.qnx-mac/qnx800` (`~` from the user
 database, not `$HOME`) when that folder is the only link on the path, as when you keep the target

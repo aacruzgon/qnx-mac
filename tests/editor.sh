@@ -389,6 +389,28 @@ own_linked_sysroot() {
     [[ ! -e "$homes/disk/qnx800/.clangd" ]]
 }
 check "the person's own ~/.qnx-mac/qnx800, a link of theirs, gets its .clangd" own_linked_sysroot
+# A .. after a link leads to the link's parent, not the text's: with no folder where the text leads,
+# cd falls back on that real path. The path as given is checked too.
+dotdot_sysroot() {
+  local status=0 before
+  rm -rf "$homes" && mkdir -p "$homes/other/deep" "$homes/project-dotdot" && fake_target_files "$homes/other/qnx800" &&
+    ln -s "$homes/other/deep" "$homes/l" || return 1
+  before="$(cat "$homes/other/qnx800/.clangd")"
+  env "QNX_MAC_SYSROOT=$homes/l/../qnx800" "$root/bin/qnx-mac" editor "$homes/project-dotdot" 2> dotdot.log || status=$?
+  cat dotdot.log
+  [[ $status == 0 && "$(cat "$homes/other/qnx800/.clangd")" == "$before" && ! -e "$homes/qnx800" ]] &&
+    grep -q "^qnx-mac: left the target files' .clangd as it is: $homes/l is a symbolic link, so $homes/other/qnx800/.clangd would be written" dotdot.log &&
+    [[ -f "$homes/project-dotdot/.clangd" ]]
+}
+check "a .. after a link in QNX_MAC_SYSROOT doesn't hide the link" dotdot_sysroot
+# A plain .. that leads where its text does still gets the .clangd.
+dotdot_plain() {
+  rm -rf "$homes" && mkdir -p "$homes/a" "$homes/project-dotdot" && fake_target_files "$homes/qnx800" || return 1
+  env "QNX_MAC_SYSROOT=$homes/a/../qnx800" "$root/bin/qnx-mac" editor "$homes/project-dotdot" 2> dotdot.log || return 1
+  cat dotdot.log
+  grep -q "^qnx-mac: wrote $homes/qnx800/.clangd, so that" dotdot.log
+}
+check "a .. without a link in QNX_MAC_SYSROOT: the .clangd is written" dotdot_plain
 unknown_option() {
   ! "$root/bin/qnx-mac" editor --bogus 2> /dev/null
 }

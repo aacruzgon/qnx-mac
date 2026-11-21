@@ -22,7 +22,7 @@ Microsoft C/C++ extension's IntelliSense off) unless the person has one of their
 
 `qnx-mac editor` also writes a `.clangd` at the root of the target files, for the SDP's headers.
 It doesn't write it through a symbolic link on that path (a `qnx800` or `QNX_MAC_HOME` that is a
-link), except the person's own `~/.qnx-mac/qnx800` when that folder alone is one: it says so, and the
+link, or one before a `..` in `QNX_MAC_SYSROOT`), except the person's own `~/.qnx-mac/qnx800` when that folder alone is one: it says so, and the
 project's `.clangd` still works. Never make a scratch `QNX_MAC_HOME`'s `qnx800` a link to the
 person's: give it a real `qnx800` folder with links to `target/qnx/aarch64le` and `gcc` inside it.
 
