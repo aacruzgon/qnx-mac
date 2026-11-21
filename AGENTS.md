@@ -230,6 +230,8 @@ bug gets a case in the matching test script. Check that the case fails without t
   finished attempt for one that never started: the run's last ssh call removes them all.
   A claim that can't be made (a full or read-only `/tmp`) ends the attempt with `mkdir`'s reason
   (`<token> unclaimed ...`), which the run reports.
+  `debug`'s start of `pdebug` is claimed with its mark (`/tmp/qnx-mac-<hex>.pdebug`, a directory), so
+  that a start that QNX's sshd took up late is never left running as root.
   An interactive `vm shell` and its `--` command are never tried again.
 - The persistent VM's state is `$QNX_MAC_HOME/vm/persistent/state`, one `key=value` per line (`state`:
   `starting`, `running` or `stopping`; `pid`, `started`, `owner` and `owner_started` while starting,

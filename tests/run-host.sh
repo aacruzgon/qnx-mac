@@ -2994,6 +2994,49 @@ check "ssh uses the VM's known hosts" no "$(grep -qv -- "UserKnownHostsFile=\"$v
 check "vm_start_program: starts in the background" 1 "$(helper vm_start_program "/proc/boot/foo a" | grep -c .)"
 check "vm_start_program: sends the command" 1 "$(grep -c '/proc/boot/foo a </dev/null >/dev/null 2>&1 & echo' "$tmp/ssh-raw")"
 
+# debug's pdebug, started with the fakes above (which run QNX's commands here): a stand-in that
+# listens, as the fake netstat shows, until it is killed. A failed attempt's pdebug is killed (it
+# gives root on QNX), also when its start's connection failed silently and QNX's sshd started it
+# only later.
+cat > "$tmp/bin/pdebug" <<'PDEBUG'
+#!/bin/bash
+echo "$$" >> "$FAKE_DIR/pdebug-pids"
+printf 'tcp        0      0  *.%s      *.*     LISTEN\n' "$2" >> "$FAKE_DIR/pdebug-listen"
+exec perl -e 'sleep 60' "$FAKE_DIR/pdebug"
+PDEBUG
+# netstat -an as QNX's lists the fake pdebugs' ports; anything else is the Mac's.
+cat > "$tmp/bin/netstat" <<'NETSTAT'
+#!/bin/sh
+[ "$*" = -an ] || exec /usr/sbin/netstat "$@"
+cat "$FAKE_DIR/pdebug-listen" 2>/dev/null
+NETSTAT
+chmod +x "$tmp/bin/pdebug" "$tmp/bin/netstat"
+pdebug_start() {  # Prints the pid of the pdebug debug_start_pdebug started, as it says.
+  # shellcheck disable=SC2016  # expanded by the helper's bash
+  helper eval 'DEBUG_REMOTE_DIR=""; DEBUG_ENV=(); debug_start_pdebug && echo "$DEBUG_PDEBUG_PID"' 2>/dev/null
+}
+pdebugs_alive() { local p n=0; while read -r p; do kill -0 "$p" 2>/dev/null && n=$((n + 1)); done < "$tmp/pdebug-pids"; echo "$n"; }
+pdebugs_kill() {
+  local p
+  [[ ! -f "$tmp/pdebug-pids" ]] || while read -r p; do kill "$p" 2>/dev/null; done < "$tmp/pdebug-pids"
+  rm -f "$tmp/pdebug-pids" "$tmp/pdebug-listen"
+}
+claims_reset; pdebugs_kill
+# shellcheck disable=SC2016  # the remote command's own text
+pid="$(FAKE_SSH_RESET_ON='netstat -an' pdebug_start)"
+check "debug's pdebug, its check reset: the first one killed, the second the session's" "1 2 1 yes" \
+  "$(grep -c 'netstat -an' "$tmp/reset-on") $(grep -c . "$tmp/pdebug-pids") $(pdebugs_alive) $(kill -0 "$pid" 2>/dev/null && echo yes || echo "no: $pid")"
+pdebugs_kill; claims_reset
+pid="$(FAKE_SSH_LATE='pdebug -f' FAKE_SSH_LATE_SECONDS=1.5 pdebug_start)"
+while read -r late; do while kill -0 "$late" 2>/dev/null; do sleep 0.2; done; done < "$tmp/late-pids"
+sleep 0.5
+check "debug's pdebug, started late after its connection failed silently: only the session's runs" "1 yes" \
+  "$(pdebugs_alive) $(kill -0 "$pid" 2>/dev/null && echo yes || echo "no: $pid")"
+check "debug's pdebug, started late: the marks left are only claims, which vm stop doesn't count" "" \
+  "$(cd "$tmp/remote" && for m in qnx-mac-*.pdebug; do [[ ! -e "$m" || -d "$m" && ! -s "$m/pid" ]] || echo "$m"; done)"
+pdebugs_kill; claims_reset
+rm -rf "${tmp:?}/remote"/qnx-mac-*.pdebug "$tmp/bin/pdebug" "$tmp/bin/netstat"
+
 # A running VM keeps its lock across commands, so a one-shot run can't get in.
 check "the lock is held for the VM's life" left "$(lock)"
 

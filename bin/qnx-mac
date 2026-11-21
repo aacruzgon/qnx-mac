@@ -3332,14 +3332,17 @@ debug_start_pdebug() {
   for attempt in 1 2 3 4 5; do
     port=$((DEBUG_GUEST_PORT_FIRST + RANDOM % DEBUG_GUEST_PORT_RANGE))
     # pdebug -f: runs in the foreground of its own shell, so the process id printed is pdebug's. It is
-    # also written to a mark of this attempt's on QNX: a connection lost after pdebug started (which
-    # ssh may not report: vm_ssh_retry) prints nothing, and the next attempt would leave it running.
-    # The mark's name ends in a suffix, so that vm status doesn't count it as a run.
+    # also written into a mark of this attempt's on QNX, a directory that the attempt makes first, and
+    # ends if it can't: a connection lost after pdebug started (which ssh may not report:
+    # vm_ssh_retry) prints nothing, and QNX's sshd may start the command after its connection failed,
+    # so the next attempt must find out which (debug_kill_marked). The mark's name ends in a suffix,
+    # so that vm stop doesn't count it as a run.
     mark="/tmp/qnx-mac-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n').pdebug"
-    pid="$(vm_ssh "${environment}$pdebug -f $port </dev/null >/dev/null 2>&1 & echo \$! > '$mark'; echo \$!" </dev/null)" || pid=""
-    # It needs a moment to bind its port; netstat lists listening sockets as *.port.
+    pid="$(vm_ssh "mkdir '$mark' 2>/dev/null || exit 126; ${environment}$pdebug -f $port </dev/null >/dev/null 2>&1 & echo \$! > '$mark/pid'; echo \$!" </dev/null)" || pid=""
+    # It needs a moment to bind its port; netstat lists listening sockets as *.port. The attempt has
+    # run, so its mark can go.
     if [[ "$pid" =~ ^[0-9]+$ ]] &&
-      vm_ssh "rm -f '$mark'; i=0; while [ \$i -lt 100 ]; do kill -0 $pid 2>/dev/null || exit 1; netstat -an | grep -q '[.]$port ' && exit 0; sleep 0.1; i=\$((i+1)); done; exit 1" </dev/null >/dev/null 2>&1; then
+      vm_ssh "rm -rf '$mark'; i=0; while [ \$i -lt 100 ]; do kill -0 $pid 2>/dev/null || exit 1; netstat -an | grep -q '[.]$port ' && exit 0; sleep 0.1; i=\$((i+1)); done; exit 1" </dev/null >/dev/null 2>&1; then
       DEBUG_PDEBUG_PID="$pid"
       DEBUG_GUEST_PORT="$port"
       return 0
@@ -3349,14 +3352,20 @@ debug_start_pdebug() {
   return 1
 }
 
-# Kills the pdebug that a failed attempt of debug_start_pdebug started, if it did: the process id in
-# <mark>, or <pid> once the mark is gone, then removes the mark. Safe to repeat, so a connection that
-# failed as vm_ssh_retry says is tried again, up to three times. Usage: debug_kill_marked <mark> [<pid>]
+# Kills the pdebug that a failed attempt of debug_start_pdebug started, if it did: <pid>, when the
+# attempt printed it, else the process id in <mark>. Without a pid, the mark is made first: if that
+# works, the attempt never started and now can't, and the mark stays, saying so (vm start removes it);
+# if the attempt made it, its pid is waited for, up to 2 seconds. A mark goes only with its pdebug.
+# Safe to repeat, so a connection that failed as vm_ssh_retry says is tried again, up to three times.
+# Usage: debug_kill_marked <mark> [<pid>]
 debug_kill_marked() {
   local attempt status error
   for attempt in 1 2 3; do
     status=0
-    error="$(vm_ssh "m='$1'; p=\$(cat \"\$m\" 2>/dev/null); p=\${p:-$2}; [ -z \"\$p\" ] || kill -KILL \"\$p\" 2>/dev/null; rm -f \"\$m\"; exit 0" \
+    # shellcheck disable=SC2016  # expanded on QNX
+    error="$(vm_ssh "m='$1'; p='$2'; "'if [ -z "$p" ]; then if mkdir "$m" 2>/dev/null; then : > "$m/claimed"; exit 0; fi; i=0;'\
+' while [ ! -s "$m/pid" ] && [ ! -f "$m/claimed" ] && [ $i -lt 20 ]; do sleep 0.1; i=$((i + 1)); done;'\
+' p=$(cat "$m/pid" 2>/dev/null); [ -n "$p" ] || exit 0; fi; kill -KILL "$p" 2>/dev/null; rm -rf "$m"; exit 0' \
       </dev/null 2>&1 >/dev/null)" || status=$?
     [[ $status != 0 ]] || return 0
     vm_ssh_retry "$status" "$error" || return 0

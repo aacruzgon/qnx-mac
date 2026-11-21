@@ -1608,6 +1608,8 @@ exits 126 with `lost the connection to the VM (ssh failed without a message, aft
 started)`, or `... couldn't tell whether the program had started`.
 One whose directory QNX won't let it make (a full or read-only `/tmp`) exits 126 with `mkdir`'s
 reason, and the program never ran.
+`qnx-mac debug` claims its start of `pdebug` the same way, so that a start QNX's `sshd` took up late
+never leaves a second `pdebug` (which gives root on QNX) running.
 
 **When SSH refuses connections.** The VM's `sshd` writes its own log to `/dev/null`, so that its
 connections don't push programs' entries out of [the system log](#the-system-log). qnx-mac prints
