@@ -467,7 +467,7 @@ for how in exit-running exit-stopped eof-running eof-stopped; do
   grep -q '"failures": \[\]' "$out/end-$how.json" || sed 's/^/    /' "$out/end-$how.json" | head -30
   nothing_left "MI, $how"
 done
-"$qnx_mac" run --timeout 60 "$threads" wait >"$out/end-attach.run" 2>/dev/null &
+"$qnx_mac" run --timeout 60 "$threads" wait >"$out/end-attach.run" 2>"$out/end-attach.err" &
 runner=$!
 for _ in $(seq 1 60); do
   grep -q 'waiting pid=' "$out/end-attach.run" 2>/dev/null && break
@@ -476,6 +476,7 @@ done
 pid="$(sed -n 's/^waiting pid=//p' "$out/end-attach.run")"
 python3 "$root/tests/debug-end.py" "$qnx_mac" "$threads" attach "${pid:-0}" >"$out/end-attach.json" 2>&1
 check "MI, -target-attach in a session that started nothing: GDB detaches" detached "$(end_field "$out/end-attach.json" fate)"
+[[ -n "$pid" ]] || sed 's/^/    the run: /' "$out/end-attach.err"
 check "MI, -target-attach: the process goes on running" alive "$(vm_quiet "kill -0 ${pid:-0} && echo alive")"
 vm_quiet "kill -KILL ${pid:-0}" >/dev/null
 wait "$runner" 2>/dev/null
