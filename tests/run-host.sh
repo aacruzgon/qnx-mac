@@ -200,7 +200,8 @@ EOF
 # its command runs; FAKE_SSH_DROP=<text> runs its command to its end, then fails as silently, its
 # output lost; FAKE_SSH_LATE=<text> fails as silently at once, and its command starts
 # FAKE_SSH_LATE_SECONDS later, as one that QNX's sshd took up late (a pid in $FAKE_DIR/late-pids), with
-# every connection for FAKE_SSH_BLACKOUT seconds after it failing as silently.
+# every connection for FAKE_SSH_BLACKOUT seconds after it failing as silently; FAKE_SSH_RO_ON=<text>
+# runs its command with QNX's /tmp read-only.
 cat > "$tmp/bin/ssh" <<'EOF'
 #!/bin/bash
 # One line per connection: a remote command can hold a newline (an --env value).
@@ -296,6 +297,15 @@ if [[ -n "${FAKE_SSH_LATE:-}" && "$remote" == *"$FAKE_SSH_LATE"* && ! -e "$FAKE_
     "$remote" "${FAKE_SSH_LATE_SECONDS:-1}" </dev/null >/dev/null 2>&1 &
   echo "$!" >> "$FAKE_DIR/late-pids"
   exit 255
+fi
+# FAKE_SSH_RO_ON=<text>: such a command runs with the deploy directories, and /tmp that holds them,
+# read-only.
+if [[ -n "${FAKE_SSH_RO_ON:-}" && "$remote" == *"$FAKE_SSH_RO_ON"* ]]; then
+  chmod a-w "$FAKE_DIR/remote" "$FAKE_DIR"/remote/qnx-mac-*/
+  /bin/sh -c "$remote" </dev/null
+  s=$?
+  chmod u+w "$FAKE_DIR/remote" "$FAKE_DIR"/remote/qnx-mac-*/
+  exit "$s"
 fi
 # The jobs that QNX's ksh would list for a stopped program (FAKE_PROG=stop:*), which kill -0 still finds.
 # shellcheck disable=SC2016  # the remote shell's own text
@@ -2462,6 +2472,22 @@ check "run: a program that removes qnx-mac's files in its directory, then a sile
 sleep 2.5
 check "run: a program that removes qnx-mac's files in its directory: ran once" 1 "$(cat "$tmp/runs" 2>/dev/null | grep -c run)"
 check "run: a program that removes qnx-mac's files in its directory: nothing left behind" "" "$(ls -A "$tmp/remote")"
+# A claim that QNX won't let qnx-mac make (a full or read-only /tmp): the program never runs, and the
+# run says why.
+claims_reset
+FAKE_SSH_RO_ON='.qnx-mac-shell' FAKE_PROG=count run --json "$tmp/prog"
+error="$(json_field error)"
+[[ "$error" != "couldn't start the program in the VM: qnx-mac couldn't mark its attempt as started (mkdir: "*"Permission denied)" ]] ||
+  error=said
+check "run: the run's claim can't be made: 126, why" "126 said" "$status $error"
+check "run: the run's claim can't be made: never ran, nothing left behind" "0|" "$(cat "$tmp/runs" 2>/dev/null | grep -c run)|$(ls -A "$tmp/remote")"
+claims_reset; log_reset
+# shellcheck disable=SC2016
+FAKE_SSH_RO_ON=".slog'; s=" FAKE_PROG=slog run --json --log "$tmp/prog"
+# shellcheck disable=SC2016
+check "--log: the copy's claim can't be made: the program's status, why" "0 yes" \
+  "$status $(log_field '$l->{error} =~ /\Acouldn.t copy the system log.s entries from the VM: qnx-mac couldn.t mark its attempt as started \(mkdir: .*Permission denied\)\z/ ? "yes" : $l->{error}')"
+rm -rf "$tmp/shmem/slogger2" "$tmp/slog-lines"
 # An attempt whose command QNX's sshd starts only after its connection failed silently, with no
 # connection getting through for a while: a check that can't be made gives up (126); the program
 # never runs, since the run's directory was removed before the attempt started.

@@ -221,21 +221,30 @@ sub retry_ssh {
 # can't both make it. A claim is beside the run's directory, where a program doesn't reach by
 # accident, and stays there until the run's end: an attempt that removed it as it ended would let a
 # check take it for one that never started, and run it again.
+# When the directory isn't there either (a full or read-only /tmp), the attempt says why on standard
+# error, as "<token> unclaimed <mkdir's message>" (claim_failure).
 sub claim_prefix {
     my ($claim, $n) = @_;
-    return "mkdir '$claim.$n' 2>/dev/null || exit 126; ";
+    return qq{if ! qm=\$(mkdir '$claim.$n' 2>&1); then [ -d '$claim.$n' ] || echo "$token unclaimed \$qm" >&2; exit 126; fi; };
+}
+
+# What a failed claim's line (claim_prefix) in <text> says went wrong, or undef if there is none.
+sub claim_failure {
+    my ($text) = @_;
+    return $text =~ /^\Q$token\E unclaimed ([^\n]*?)\r?$/m ? "qnx-mac couldn't mark its attempt as started ($1)" : undef;
 }
 
 # After attempt <n> of a claimed step failed with nothing to show: whether it never started, asked
 # over a new connection that makes the attempt's directory itself, so that the attempt can't start
-# later either. Returns "claimed" (it hadn't started: another attempt is safe), "started" (it had, or
-# its directory can't be made), or "" (no connection could tell). The check is itself safe to repeat:
-# a directory it made says so inside.
+# later either. Returns "claimed" (it hadn't started: another attempt is safe), "started" (it had),
+# "unclaimed <why>" (the directory can't be made: the attempt couldn't make it either), or "" (no
+# connection could tell). The check is itself safe to repeat: a directory it made says so inside.
 sub claim_attempt {
     my ($claim, $n, $limit) = @_;
     my $check = join(' ', qq{c='$claim.$n';},
-        q{if mkdir "$c" 2>/dev/null; then : > "$c/check"; echo claimed;},
-        q{elif [ -f "$c/check" ]; then echo claimed; else echo started; fi});
+        q{if m=$(mkdir "$c" 2>&1); then : > "$c/check"; echo claimed;},
+        q{elif [ -f "$c/check" ]; then echo claimed; elif [ -d "$c" ]; then echo started;},
+        q{else echo "unclaimed $m"; fi});
     my $said = "$run_dir/claim";
     for my $try (1 .. 3) {
         my $err = '';
@@ -247,7 +256,7 @@ sub claim_attempt {
         my $answer = '';
         if (open(my $f, '<', $said)) { $answer = <$f> // ''; close $f }
         unlink $said;
-        return $1 if defined $code && $code == 0 && $answer =~ /\A(claimed|started)\n?\z/;
+        return $1 if defined $code && $code == 0 && $answer =~ /\A(claimed|started|unclaimed [^\n]*)\n?\z/;
         last unless retry_ssh($code, $err) && !stopping() && time < $limit;
         sleep 0.5 * $try;
     }
@@ -259,8 +268,8 @@ sub claim_attempt {
 # With a <claim> (a path on QNX beside the run's directory, <remote dir>.claim.<step>), it runs once at
 # most: each attempt starts with claim_prefix, and one that failed is tried again only if
 # claim_attempt finds it never started. The claims stay until the run's end, when the last cleanup
-# removes them all. <err> is a reference for standard error, which says why when ssh said nothing;
-# <interruptible> as run_until's.
+# removes them all. <err> is a reference for standard error, which says why when ssh said nothing or
+# the claim couldn't be made; <interruptible> as run_until's.
 sub ssh_step {
     my (%a) = @_;
     my ($code, $err, $claimed);
@@ -274,8 +283,11 @@ sub ssh_step {
         last if defined $a{claim} && $claimed ne 'claimed';
         sleep 0.5 * $attempt;
     }
-    if (defined $code && $code == 255 && $err !~ /\S/) {
-        $err = 'ssh failed without a message' . (($claimed // '') eq 'started' ? ', after the command had started' : '');
+    if (defined $a{claim} && defined(my $why = claim_failure($err))) {
+        $err = $why;
+    } elsif (defined $code && $code == 255 && $err !~ /\S/) {
+        $err = 'ssh failed without a message' . (($claimed // '') eq 'started' ? ', after the command had started'
+            : ($claimed // '') =~ /\Aunclaimed (.*)/s ? ", and qnx-mac couldn't mark another attempt as started ($1)" : '');
     }
     ${ $a{err} } = $err if $a{err};
     return $code;
@@ -452,6 +464,8 @@ sub on_stdout {
 # until more comes, which shows it was the program's; at a lost connection it is dropped. (ssh -q
 # would also silence the messages that tell a connection refused under load, which is retried.)
 my $held = '';
+# Why the run's attempt couldn't claim itself (claim_prefix's line), when it couldn't.
+my $run_unclaimed;
 sub ssh_closed_notice { return $_[0] =~ /\AConnection to \S+ closed by remote host\.\r?\n?\z/ }
 
 # Standard error, one line at a time, so that the final status line can be found.
@@ -486,6 +500,10 @@ sub on_stderr_line {
         }
         $line = substr($line, 0, $at_trace);
         return if $line eq '';
+    }
+    if (!defined $status && !$stdout_seen && defined(my $why = claim_failure($line))) {
+        $run_unclaimed = $why;
+        return;
     }
     my $at_stop = index($line, "$token stopped ");
     if ($at_stop >= 0 && !defined $status) {
@@ -629,6 +647,7 @@ sub launch {
         if (!$stdout_seen && retry_ssh($ssh_status, $stderr_tail) && !stopping()) {
             $silent = $stderr_tail !~ /\S/;
             my $claimed = $attempt < 4 && time < $deadline ? claim_attempt($run_claim, $attempt, $deadline) : '';
+            $run_unclaimed = "qnx-mac couldn't mark its attempt as started ($1)" if $claimed =~ /\Aunclaimed (.*)/s;
             if ($claimed eq 'claimed') {
                 sleep 0.5 * $attempt;
                 ($stderr_tail, $stderr_line, $held) = ('', '', '');
@@ -642,6 +661,10 @@ sub launch {
         if (stopping()) {
             stop_remote_program();
             interrupted_failure();
+        } elsif (defined $run_unclaimed) {
+            # The attempt ended before the program could start, and another would end the same way.
+            $failure = "couldn't start the program in the VM: $run_unclaimed";
+            $status = 126;
         } elsif (vm_going(3)) {
             # As when QEMU stops during a one-shot run.
             $failure = vm_stop_requested() ? "the persistent VM was stopped (qnx-mac vm stop) before the program finished"

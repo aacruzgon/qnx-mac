@@ -228,6 +228,8 @@ bug gets a case in the matching test script. Check that the case fails without t
   (core, librcheck's events, the log, the profiles) are claimed the same way
   (`<remote dir>.claim.<step>.<n>`). No attempt removes its claim, since a check would then take a
   finished attempt for one that never started: the run's last ssh call removes them all.
+  A claim that can't be made (a full or read-only `/tmp`) ends the attempt with `mkdir`'s reason
+  (`<token> unclaimed ...`), which the run reports.
   An interactive `vm shell` and its `--` command are never tried again.
 - The persistent VM's state is `$QNX_MAC_HOME/vm/persistent/state`, one `key=value` per line (`state`:
   `starting`, `running` or `stopping`; `pid`, `started`, `owner` and `owner_started` while starting,

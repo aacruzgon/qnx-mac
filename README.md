@@ -1606,6 +1606,8 @@ directory itself: then the attempt never started, and now can't. The directories
 run's end, so a finished attempt is never taken for one that never started. A run that can't tell
 exits 126 with `lost the connection to the VM (ssh failed without a message, after the program had
 started)`, or `... couldn't tell whether the program had started`.
+One whose directory QNX won't let it make (a full or read-only `/tmp`) exits 126 with `mkdir`'s
+reason, and the program never ran.
 
 **When SSH refuses connections.** The VM's `sshd` writes its own log to `/dev/null`, so that its
 connections don't push programs' entries out of [the system log](#the-system-log). qnx-mac prints
