@@ -8,6 +8,7 @@
       "pid" : 4242,
       "skipped" : null
    },
+   "coverage" : null,
    "deploy_seconds" : 0.25,
    "exit_code" : 139,
    "log" : null,

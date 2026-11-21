@@ -64,6 +64,26 @@ Usage:
                                    allocated (librcheck then logs every allocation)
       --memcheck-status <n>        With --memcheck, exit n (1 to 123) instead of 0 when the program
                                    exits 0 and memcheck found errors or leaks, for CI
+      --coverage[=<dir>]           Bring back the program's code coverage profiles once it ends,
+                                   for a program built with -fprofile-instr-generate
+                                   -fcoverage-mapping: into <dir> (default: ./qnx-coverage, or
+                                   QNX_MAC_COVERAGE), where the runs of each program's latest
+                                   build accumulate (an earlier build's profiles are left out, and
+                                   said), merged into coverage.profdata, with a copy of each binary
+                                   under its build ID; a
+                                   summary after the exit status (--json's coverage: dir, profiles,
+                                   profdata, continuous, complete, error, warning, summary of lines,
+                                   functions, regions and branches). A program that crashes, is
+                                   killed or times out writes no profile: use
+                                   --coverage-continuous. Counters of threads race unless built
+                                   with -fprofile-update=atomic; after fork(), the child counts the
+                                   lines before the fork again. The exit status stays the program's
+      --coverage-continuous        Continuous mode, for a program built with -fprofile-continuous
+                                   too: its counters are the profile file itself, so a crash, a
+                                   kill or a timeout (in the persistent VM; a one-shot run's
+                                   profiles come back only after the program ends) keeps them. A
+                                   forking program's parent shows its lines after fork() as not
+                                   run. Implies --coverage
       --log                        Once the program ends, show what it and its children (every
                                    process started during the run, daemons too) wrote to QNX's
                                    system log (slog2) during the run, after the exit status
@@ -277,6 +297,40 @@ Usage:
   qnx-mac core export <id> <directory>
                                    Copy a kept core, its binaries and info.json to
                                    <directory>/<id>, for a bug report: it holds the process's memory
+  qnx-mac coverage report [<dir>] [options]
+                                   Report on the code coverage profiles that qnx-mac run --coverage
+                                   brought back into <dir> (default: ./qnx-coverage, or
+                                   QNX_MAC_COVERAGE), with Homebrew's llvm-cov, for every binary
+                                   they need (copied into <dir>/binaries: a profile whose binary
+                                   isn't there fails the report), leaving out the SDP's headers and
+                                   Rust's standard library
+      --format <format>            text (the default: per file, lines, functions, regions and
+                                   branches), functions (per function), lcov (for editors and CI),
+                                   html (a browsable report, written to <dir>/html), json (summary,
+                                   and per file its summary, uncovered line ranges and functions'
+                                   counts)
+      --output <path>              Write the report there (html: the directory) instead of to
+                                   standard output
+      --uncovered                  List the lines never run instead, as file:line or file:first-last
+      --object <file>              Also report on this binary (repeatable)
+      --ignore <regex>             Leave out source files whose paths match (repeatable)
+      --all-files                  Keep the SDP's headers and Rust's standard library in
+  qnx-mac coverage clean [<dir>] [--json]
+                                   Remove the profiles from a directory that qnx-mac run --coverage
+                                   wrote, to start over; the copies of each program's latest build
+                                   stay
+  qnx-mac coverage runtime [--json]
+                                   Build compiler-rt's profile runtime for QNX, which a link with
+                                   -fprofile-instr-generate needs, now rather than at that first
+                                   link: from the llvm-project sources at the tag of Homebrew's
+                                   Clang, fetched once per LLVM version from GitHub (a sparse clone
+                                   of about 30 MB; QNX_MAC_COVERAGE_SOURCES names a checkout to use
+                                   instead), with qnx-mac's changes for QNX, into
+                                   $QNX_MAC_HOME/coverage/runtime/<version>, in a few seconds.
+                                   Prints its path (--json: ok, path, version, tag, patched, built,
+                                   error). Each coverage command exits 0, 1 when it couldn't do
+                                   what was asked, 2 for a usage error, or 126 when the runtime
+                                   couldn't be built
   qnx-mac cargo [options] <cargo command> [cargo arguments...]
                                    Run cargo for QNX 8.0 aarch64le (aarch64-unknown-qnx): std built
                                    from the toolchain's rust-src, linked by qnx-clang, C code from
@@ -293,6 +347,14 @@ Usage:
                                    Passed to qnx-mac run for each program cargo runs on QNX:
                                    with --memcheck-status, a test binary with findings fails
       --max-output <bytes>         With --json, as for qnx-mac run, for each run's output
+      --coverage[=<dir>]           Build the workspace's own crates with Rust's source-based
+                                   coverage (-C instrument-coverage, profiler_builtins in build-std,
+                                   compiler-rt's profile runtime for QNX), and pass --coverage=<dir>
+                                   to each run, so that cargo test's binaries accumulate their
+                                   profiles in <dir> (default ./qnx-coverage, or QNX_MAC_COVERAGE);
+                                   --json's coverage sums them up. Needs a toolchain whose LLVM has
+                                   Homebrew's major version, whose profiles Homebrew's llvm-cov
+                                   reads: another is refused, naming the installed ones that would do
       --print-config               Print the same settings as a .cargo/config.toml, for plain cargo
       -h, --help                   Print this part of the usage; cargo's own help comes after the
                                    cargo command, as in: qnx-mac cargo build --help
@@ -393,7 +455,13 @@ QNX_MAC_IMAGE, QNX_MAC_VOLUME, QNX_MAC_VERBOSE, QNX_MAC_DEBUG_HOST, QNX_MAC_MCP_
 QNX_MAC_MCP_LOG, QNX_MAC_RUST_TOOLCHAIN, QNX_MAC_CORE_STORE (where cores are kept, default
 $QNX_MAC_HOME/cores), QNX_MAC_CORE_KEEP (cores kept, default 20),
 QNX_MAC_CORE_MAX_MB (their megabytes in all, default 1024), QNX_MAC_CORE_CONSOLE_MAX (the largest
-core a one-shot run carries back, in gzipped megabytes, default 16).
+core a one-shot run carries back, in gzipped megabytes, default 16), QNX_MAC_COVERAGE (run's
+coverage directory; set, it turns --coverage on), QNX_MAC_COVERAGE_CONSOLE_MAX (the most profiles,
+in gzipped megabytes, a one-shot run carries back, default 16), QNX_MAC_COVERAGE_SSH_IDLE (the
+seconds with nothing new that end the copy of a run's profiles from the persistent VM, default 60),
+QNX_MAC_COVERAGE_SOURCES (an
+llvm-project checkout to build the profile runtime from, instead of fetching one),
+QNX_MAC_COVERAGE_RUNTIME (a profile runtime archive to use instead of building one).
 EOF
 }
 
@@ -591,6 +659,29 @@ doctor() {
     check qemu ok "$(qemu-system-aarch64 --version | head -1)"
   else
     check qemu warn "not found; needed to run programs in a QNX virtual machine" "brew install qemu"
+  fi
+
+  # Optional: the profile runtime of code coverage, built for Homebrew's Clang on first use.
+  local llvm_version
+  llvm_version="$("$QNX_MAC_LLVM/bin/clang" --version 2>/dev/null | head -1 | sed -n 's/.*clang version \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')" || llvm_version=""
+  if [[ -n "${QNX_MAC_COVERAGE_RUNTIME:-}" ]]; then
+    check coverage-runtime ok "QNX_MAC_COVERAGE_RUNTIME: $QNX_MAC_COVERAGE_RUNTIME"
+  else
+    # What building it would take (coverage-runtime --check): the sources here, a fetch from GitHub
+    # (which fails offline), or sources that QNX_MAC_COVERAGE_SOURCES names and the build refuses.
+    local need="" what="not built" when="at the first link"
+    if [[ -n "$llvm_version" ]] && need="$("$root/libexec/qnx-mac/coverage-runtime" --check 2>/dev/null)"; then
+      check coverage-runtime ok "built for LLVM $llvm_version"
+    else
+      if [[ -n "$llvm_version" && -f "$QNX_MAC_HOME/coverage/runtime/$llvm_version/libclang_rt.profile.a" ]]; then
+        what="built for LLVM $llvm_version, but out of date" when="again at the next link"
+      fi
+      case "$need" in
+        fetch) check coverage-runtime ok "$what (optional: built $when with -fprofile-instr-generate, or by qnx-mac coverage runtime, once its sources are fetched from GitHub; offline, set QNX_MAC_COVERAGE_SOURCES to an llvm-project checkout at llvmorg-$llvm_version)" ;;
+        "refused: "*) check coverage-runtime ok "$what, and can't be built: ${need#refused: } (optional: only links with -fprofile-instr-generate need it)" ;;
+        *) check coverage-runtime ok "$what (optional: built $when with -fprofile-instr-generate, or by qnx-mac coverage runtime)" ;;
+      esac
+    fi
   fi
 
   local i failed=false
@@ -1020,8 +1111,8 @@ core_console_max() {
 # child of the program still writing, a kernel message), which stays program output. A core too
 # large for the console, or one not wanted (--no-core), is reported as skipped. The core goes from
 # QNX's disk either way: the VM is thrown away. With --memcheck, librcheck's events file goes first,
-# the same way (Memcheck.pm's oneshot_script), and with --log, the system log's entries
-# (oneshot_log_script). Usage: oneshot_core_script <token> <program name> <send 0|1> [<events file>
+# the same way (Memcheck.pm's oneshot_script), with --log, the system log's entries
+# (oneshot_log_script), and with --coverage, the profiles (Coverage.pm's collect_script). Usage: oneshot_core_script <token> <program name> <send 0|1> [<events file>
 # [<log file>]]
 oneshot_core_script() {
   local token="$1" name="$2" send="$3" events="${4:-}" log_file="${5:-}" max pattern memcheck=""
@@ -1033,6 +1124,7 @@ oneshot_core_script() {
   cat <<EOS
 $memcheck
 $([[ -z "$log_file" ]] || oneshot_log_script "$token" "$log_file")
+$COVERAGE_COLLECT_SCRIPT
 case \$s in ($pattern)
   p=\$(cat /tmp/.qnx-mac-pid 2>/dev/null)
   f="$VM_CORE_DIR/$name-\$p.core"
@@ -1391,9 +1483,96 @@ rm -f '$f' '$f.gz'
 EOS
 }
 
+# The most of a run's coverage profiles, gzipped, that come back: over the console in a one-shot run
+# (QNX_MAC_COVERAGE_CONSOLE_MAX megabytes, 16 by default, about 90 seconds at the console's 190
+# KB/s), over SSH in the persistent VM (256 MB, about 11 minutes: QNX's base64 sends about 0.4 MB of
+# gzipped data a second; the copy lasts as long as data keeps coming, vm-run.pl's fetch_coverage). A
+# profile is 72 bytes per function and 8 per counter, mostly zeros that gzip shrinks: far less for
+# most programs.
+COVERAGE_SSH_MAX=268435456
+coverage_console_max() {
+  local mb="${QNX_MAC_COVERAGE_CONSOLE_MAX:-16}"
+  [[ "$mb" =~ ^[1-9][0-9]{0,3}$ ]] || mb=16
+  printf '%d' $((mb * 1048576))
+}
+
+# Homebrew's Clang's release (23.1.5), or nothing for a build that isn't one.
+llvm_release() {
+  "$QNX_MAC_LLVM/bin/clang" --version 2>/dev/null | head -1 |
+    sed -n 's/.*clang version \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)\( .*\)\{0,1\}$/\1/p' || true
+}
+
+# Sets coverage_dir, the absolute path of the run's coverage directory, from --coverage[=<dir>], or
+# QNX_MAC_COVERAGE (which CMake's qnx-coverage test preset sets) with or without it, and makes it.
+# --coverage's own directory wins; the default is ./qnx-coverage. Reads coverage from run_program.
+coverage_directory() {
+  coverage_dir=""
+  local dir="${coverage:-}"
+  [[ "$dir" != default ]] || dir="${QNX_MAC_COVERAGE:-qnx-coverage}"
+  [[ -n "$dir" ]] || dir="${QNX_MAC_COVERAGE:-}"
+  [[ -n "$dir" ]] || return 0
+  [[ "$dir" == /* ]] || dir="$PWD/$dir"
+  [[ ! -e "$dir" || -d "$dir" ]] || run_fail "the coverage directory $dir is a file"
+  mkdir -p "$dir" 2>/dev/null || run_fail "can't make the coverage directory $dir"
+  # Before the VM boots: the profiles and copies of the binaries go here after the program.
+  local probe sub
+  for sub in "" /binaries; do
+    [[ -z "$sub" || -e "$dir$sub" ]] || continue
+    probe="$(mktemp "$dir$sub/.qnx-mac-probe.XXXXXX" 2>/dev/null)" ||
+      run_fail "can't write in the coverage directory $dir${sub:+ (its ${sub#/} directory)}: the profiles and the binaries they need go there"
+    rm -f "$probe"
+  done
+  coverage_dir="$(cd "$dir" && pwd)"
+  # The person's LLVM_PROFILE_FILE, a file name alone, must be one that can come back.
+  local pair problem
+  for pair in ${envs[@]+"${envs[@]}"}; do
+    [[ "${pair%%=*}" == LLVM_PROFILE_FILE ]] || continue
+    problem="$(perl -I"$root/libexec/qnx-mac" -MCoverage -e 'print Coverage::profile_name_problem($ARGV[0]) // ""' "${pair#*=}")"
+    [[ -z "$problem" ]] || run_fail "$problem"
+  done
+}
+
+# Sets up --coverage for a run whose profiles go in <dir on QNX>: the program's LLVM_PROFILE_FILE
+# (in envs, in place of a user's, which wins: a file name alone goes in that directory),
+# COVERAGE_HELPER_ENV, what the run's helper reads (Coverage.pm's settings), and
+# COVERAGE_COLLECT_SCRIPT, the QNX shell text that sends the profiles back once the program has ended.
+# Coverage.pm's plan says which of the program and its --file files hold a coverage mapping, and why
+# there will be no profile when none was built with coverage. Reads coverage_dir, coverage_continuous,
+# program, files and envs from the caller. Usage: coverage_setup <dir on QNX> <largest transfer>
+coverage_setup() {
+  COVERAGE_HELPER_ENV=("QNX_MAC_COVERAGE_DIR=")
+  COVERAGE_COLLECT_SCRIPT=""
+  [[ -n "${coverage_dir:-}" ]] || return 0
+  local pair user="" others=() line name value profile=""
+  for pair in ${envs[@]+"${envs[@]}"}; do
+    if [[ "${pair%%=*}" == LLVM_PROFILE_FILE ]]; then
+      user="${pair#*=}"
+    else
+      others+=("$pair")
+    fi
+  done
+  COVERAGE_HELPER_ENV=("QNX_MAC_LLVM=$QNX_MAC_LLVM" "QNX_MAC_SYSROOT=$QNX_MAC_SYSROOT")
+  while IFS= read -r -d '' line; do
+    name="${line%%=*}"
+    value="${line#*=}"
+    case "$name" in
+      PROFILE_FILE) profile="$value" ;;
+      WARNING) ;;
+      *) COVERAGE_HELPER_ENV+=("$line") ;;
+    esac
+  done < <(perl -I"$root/libexec/qnx-mac" -MCoverage -e 'print Coverage::plan(@ARGV)' "$coverage_dir" "$1" \
+    "${coverage_continuous:-0}" "$2" "$user" "$program" ${files[@]+"${files[@]}"})
+  [[ ${#COVERAGE_HELPER_ENV[@]} -gt 2 ]] || run_fail "couldn't plan the run's coverage (libexec/qnx-mac/Coverage.pm)"
+  if [[ -n "$profile" ]]; then
+    envs=(${others[@]+"${others[@]}"} "LLVM_PROFILE_FILE=$profile")
+    COVERAGE_COLLECT_SCRIPT="$(perl -I"$root/libexec/qnx-mac" -MCoverage -e 'print Coverage::collect_script(@ARGV)' "$token" "$1" "$2")"
+  fi
+}
+
 run_program() {
   local timeout=300 console=0 json=0 max_output="" files=() envs=() unknown="" core=1 log=0
   local memcheck="" memcheck_stacks=0 memcheck_status="" memcheck_bad=""
+  local coverage="" coverage_continuous=0 coverage_dir=""
   say() {
     [[ "$json" == 1 ]] || printf 'qnx-mac: %s\n' "$*" >&2
   }
@@ -1422,6 +1601,11 @@ run_program() {
       --memcheck=*) memcheck_bad="${memcheck_bad:-$1}" ;;
       --memcheck-stacks) memcheck_stacks=1 ;;
       --log) log=1 ;;
+      --coverage) coverage="${coverage:-default}" ;;
+      --coverage=*)
+        [[ -n "${1#--coverage=}" ]] || run_fail "--coverage= needs a directory, such as --coverage=build/coverage"
+        coverage="${1#--coverage=}" ;;
+      --coverage-continuous) coverage_continuous=1; coverage="${coverage:-default}" ;;
       --memcheck-status)
         [[ $# -ge 2 ]] || run_fail "--memcheck-status needs a status, such as --memcheck-status 3"
         memcheck_status="$2"; shift ;;
@@ -1470,6 +1654,7 @@ run_program() {
     seen+="$base"$'\n'
   done
   runtime_libraries
+  coverage_directory
   vm_clear_stale
   if vm_usable; then
     run_in_vm "$@"
@@ -1513,6 +1698,10 @@ run_program() {
   # With --memcheck, librcheck writes its events in QNX's /tmp, from where the run's script sends them.
   local memcheck_file=/tmp/.qnx-mac-memcheck.events
   memcheck_setup "$memcheck_file" "$MEMCHECK_CONSOLE_MAX"
+  local token
+  token="qnx-mac-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+  # With --coverage, the profiles go in a directory of QNX's /tmp, which the run's script sends.
+  coverage_setup /tmp/.qnx-mac-coverage "$(coverage_console_max)"
 
   # The command line goes in a script of its own: mkqnximage runs snippets through the C
   # preprocessor, which would change some arguments, but copies files into the image as they are.
@@ -1538,8 +1727,6 @@ run_program() {
   if [[ ${#envs[@]} -gt 0 ]]; then
     exports="export $(env_assignments /system/qnx-mac "${envs[@]}"); "
   fi
-  local token
-  token="qnx-mac-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
   # With --log, the buffer sets of QNX's system log are listed before the program starts, and what
   # it and its children wrote is captured in QNX's /tmp once it has ended, before its process group
   # is killed, and sent like a core.
@@ -1665,7 +1852,7 @@ EOF
   RUN_STAGE="$vm/output"
   core_run_file "$vm/core-run" "$@"
   core_env "$vm/core-run" "$vm/payload"
-  run_wait env "QNX_MAC_RUN_MAX_OUTPUT=$max_output" "${CORE_ENV[@]}" "${MEMCHECK_HELPER_ENV[@]}" "${LOG_HELPER_ENV[@]}" perl "$root/libexec/qnx-mac/watch-console.pl" \
+  run_wait env "QNX_MAC_RUN_MAX_OUTPUT=$max_output" "${CORE_ENV[@]}" "${MEMCHECK_HELPER_ENV[@]}" "${LOG_HELPER_ENV[@]}" "${COVERAGE_HELPER_ENV[@]}" perl "$root/libexec/qnx-mac/watch-console.pl" \
     "$vm/console.log" "$token" "$QEMU_PID" "$timeout" "$console" "$json" "$started" "$vm/watch-result" \
     "$vm/output" || status=$?
   [[ -e "$vm/watch-result" ]] ||
@@ -1862,6 +2049,8 @@ run_in_vm() {
   run_dir="$(mktemp -d "$VM_P/run.$$.XXXXXX")"
   RUN_STAGE="$run_dir"
   mkdir "$run_dir/files"
+  # The run's token, by which a later run knows that this one's profile directory on QNX is in use.
+  printf '%s\n' "$token" > "$run_dir/token"
   for file in ${program:+"$program"} ${files[@]+"${files[@]}"}; do
     cp "$file" "$run_dir/files/"
   done
@@ -1869,6 +2058,8 @@ run_in_vm() {
   # With --memcheck, librcheck writes its events next to the run's directory, which the program's end
   # removes: vm-run.pl copies them afterwards.
   memcheck_setup "$remote_dir.memcheck" "$MEMCHECK_SSH_MAX"
+  # With --coverage, the profiles go next to the run's directory too: vm-run.pl sends them back.
+  coverage_setup "$remote_dir.coverage" "$COVERAGE_SSH_MAX"
   # With --log, the buffer sets of QNX's system log are listed before the program starts, and what
   # it and its children wrote is captured next to the run's directory once it has ended, before its
   # process group is killed: within the run's own connection, since QNX keeps the buffers of only the
@@ -1896,6 +2087,14 @@ run_in_vm() {
   # without a terminal, a program killed by a signal) stay out of the program's stderr.
   local remote
   remote="d='$remote_dir'; cd \"\$d\" || exit 126; echo \$\$ > .qnx-mac-shell; exec 3>&2 2>/dev/null; set -m; "
+  # A profile directory whose run is gone, which a process that a program left running (setsid())
+  # wrote again after its run removed it, goes: every run but those whose directory on the Mac is
+  # still there (run_remove_stale_dirs has removed those whose qnx-mac is gone) is over.
+  local live="" token_file
+  for token_file in "$VM_P"/run.*/token; do
+    [[ -f "$token_file" ]] && live+=" $(tr -dc 'a-z0-9-' < "$token_file").coverage"
+  done
+  remote+="for c in /tmp/qnx-mac-*.coverage; do [ -d \"\$c\" ] || continue; case ' $live ' in *\" \${c##*/} \"*) ;; *) rm -rf \"\$c\" ;; esac; done; "
   # The environment is a one-shot run's: without what sshd adds, and with the libraries installed
   # with the program first on QNX's usual library path.
   remote+="unset SSH_CLIENT SSH_CONNECTION SSH_TTY SSH_AUTH_SOCK SSH_ORIGINAL_COMMAND USER LOGNAME SHELL MAIL; "
@@ -1941,12 +2140,12 @@ run_in_vm() {
     "$remote" "$port" "${VM_SSH_OPTIONS[@]}")
   core_run_file "$run_dir/core-run" "$@"
   core_env "$run_dir/core-run" "$run_dir/files"
-  run_wait env "QNX_MAC_RUN_MAX_OUTPUT=$max_output" "${CORE_ENV[@]}" "${MEMCHECK_HELPER_ENV[@]}" "${LOG_HELPER_ENV[@]}" ${libs_env[@]+"${libs_env[@]}"} \
+  run_wait env "QNX_MAC_RUN_MAX_OUTPUT=$max_output" "${CORE_ENV[@]}" "${MEMCHECK_HELPER_ENV[@]}" "${LOG_HELPER_ENV[@]}" "${COVERAGE_HELPER_ENV[@]}" ${libs_env[@]+"${libs_env[@]}"} \
     ${trace_env[@]+"${trace_env[@]}"} perl "$root/libexec/qnx-mac/vm-run.pl" "$helper_mode" "${helper_args[@]}" || status=$?
   if [[ ! -e "$run_dir/result" ]]; then
     # vm-run.pl was killed before it gave a result: stop what it left, here and on QNX.
     pkill -KILL -f -- "$token" 2>/dev/null || true
-    env "${MEMCHECK_HELPER_ENV[@]}" "${LOG_HELPER_ENV[@]}" ${trace_env[@]+"${trace_env[@]}"} perl "$root/libexec/qnx-mac/vm-run.pl" stop "${helper_args[@]}" </dev/null >/dev/null 2>&1 6>&- 7>&- 8>&- || true
+    env "${MEMCHECK_HELPER_ENV[@]}" "${LOG_HELPER_ENV[@]}" "${COVERAGE_HELPER_ENV[@]}" ${trace_env[@]+"${trace_env[@]}"} perl "$root/libexec/qnx-mac/vm-run.pl" stop "${helper_args[@]}" </dev/null >/dev/null 2>&1 6>&- 7>&- 8>&- || true
     run_fail "qnx-mac's helper vm-run.pl stopped without a result (status $status); the program was stopped on QNX"
   fi
   return "$status"
@@ -2716,8 +2915,9 @@ vm_stop() {
     if [[ -f "$VM_STATE" ]]; then
       sed 's/^state=.*/state=stopping/' "$VM_STATE" > "$VM_STATE.$$" && mv -f "$VM_STATE.$$" "$VM_STATE"
     fi
-    # Each run or debug session in progress has its directory in /tmp (vm start removed older ones).
-    if active="$(vm_ssh 'ls -d /tmp/qnx-mac-* 2>/dev/null | wc -l' </dev/null 2>/dev/null)"; then
+    # Each run or debug session in progress has its directory in /tmp (vm start removed older ones);
+    # what sits beside one (<dir>.coverage, <dir>.memcheck) isn't another.
+    if active="$(vm_ssh 'ls -d /tmp/qnx-mac-* 2>/dev/null | grep -v "[.][a-z]*\$" | wc -l' </dev/null 2>/dev/null)"; then
       active="$(printf '%s' "$active" | tr -dc 0-9)"
       active="${active:-0}"
     else
@@ -4353,24 +4553,39 @@ cargo_config() {
     "env CXX_$suffix $(json_string "$root/bin/qnx-clang++")"
     "env AR_$suffix $(json_string "$root/bin/qnx-ar")"
   )
+  # --coverage: profiler_builtins, Rust's profile runtime crate, linked from compiler-rt's archive for
+  # QNX (LLVM_PROFILER_RT_LIB, which its build script links as it is; without the profiler feature
+  # it isn't built), and -C instrument-coverage for the workspace's own crates, which coverage-rustc
+  # adds. The features are cargo's defaults for build-std, and profiler.
+  if [[ -n "${CARGO_COVERAGE_RUNTIME:-}" ]]; then
+    CARGO_CONFIG[1]="unstable build-std ${CARGO_BUILD_STD%]}, \"profiler_builtins\"]"
+    CARGO_CONFIG+=(
+      "unstable build-std-features [\"panic-unwind\", \"backtrace\", \"default\", \"profiler\"]"
+      "build rustc-workspace-wrapper $(json_string "$root/libexec/qnx-mac/coverage-rustc")"
+      "env LLVM_PROFILER_RT_LIB $(json_string "$CARGO_COVERAGE_RUNTIME")"
+    )
+  fi
 }
 
-# Prints CARGO_CONFIG as a .cargo/config.toml file.
+# Prints CARGO_CONFIG as a .cargo/config.toml file: each table once, with its keys in order.
 cargo_print_config() {
-  local entry table key value last=""
+  local entry table key tables=() seen=" "
   printf '%s\n' "# Cargo's configuration for QNX 8.0 aarch64le with qnx-mac, from qnx-mac cargo --print-config," \
     "# for .cargo/config.toml. [unstable] build-std needs a nightly toolchain, or a release with" \
     "# RUSTC_BOOTSTRAP=1 in the environment; [env] is for C code built by the cc crate."
+  [[ -z "${CARGO_COVERAGE_RUNTIME:-}" ]] || printf '%s\n' "# With coverage (--coverage): build LLVM_PROFILER_RT_LIB first, with qnx-mac coverage runtime;" \
+    "# the toolchain's LLVM must have Homebrew's major version; run the tests with qnx-mac run --coverage."
   for entry in "${CARGO_CONFIG[@]}"; do
     table="${entry%% *}"
-    key="${entry#* }"
-    value="${key#* }"
-    key="${key%% *}"
-    if [[ "$table" != "$last" ]]; then
-      printf '\n[%s]\n' "$table"
-      last="$table"
-    fi
-    printf '%s = %s\n' "$key" "$value"
+    [[ "$seen" == *" $table "* ]] || { tables+=("$table"); seen+="$table "; }
+  done
+  for table in "${tables[@]}"; do
+    printf '\n[%s]\n' "$table"
+    for entry in "${CARGO_CONFIG[@]}"; do
+      [[ "${entry%% *}" == "$table" ]] || continue
+      key="${entry#* }"
+      printf '%s = %s\n' "${key%% *}" "${key#* }"
+    done
   done
 }
 
@@ -4389,6 +4604,34 @@ cargo_signal() {
   [[ -z "${CARGO_PID:-}" ]] || kill -"$1" "$CARGO_PID" 2>/dev/null || true
 }
 
+# qnx-mac cargo --coverage's checks, before cargo runs: the toolchain's LLVM has the major version of
+# Homebrew's, whose llvm-profdata reads only its own raw profile format (refused otherwise, naming
+# the installed toolchains that have it), and compiler-rt's profile runtime for QNX is built (or
+# already was), as CARGO_COVERAGE_RUNTIME. Usage: cargo_coverage_check <rustc -vV> <release> <name> <rustup>
+cargo_coverage_check() {
+  local rust_llvm brew_llvm toolchains=() t info
+  rust_llvm="$(sed -n 's/^LLVM version: //p' <<< "$1")"
+  brew_llvm="$(llvm_release)"
+  [[ -n "$brew_llvm" ]] ||
+    cargo_fail "--coverage needs Homebrew's Clang to be an LLVM release, whose profile runtime qnx-mac builds: $QNX_MAC_LLVM/bin/clang --version doesn't say one"
+  if [[ "${rust_llvm%%.*}" != "${brew_llvm%%.*}" ]]; then
+    if [[ -n "$4" ]]; then
+      while IFS= read -r t; do
+        t="${t%% *}"
+        [[ -n "$t" ]] || continue
+        info="$("$4" run "$t" rustc -vV 2>/dev/null)" || continue
+        info="$(sed -n 's/^LLVM version: //p' <<< "$info")"
+        [[ "${info%%.*}" != "${brew_llvm%%.*}" ]] || toolchains+=("$t")
+      done < <("$4" toolchain list 2>/dev/null)
+    fi
+    local which="none of the installed toolchains has it (rustc -vV says a toolchain's LLVM version)"
+    [[ ${#toolchains[@]} -eq 0 ]] || which="installed, these have it: ${toolchains[*]} (qnx-mac cargo +${toolchains[0]} --coverage ...)"
+    cargo_fail "--coverage needs a Rust toolchain built with LLVM ${brew_llvm%%.*}, the major version of Homebrew's llvm-cov, which reads the profiles (each major version has its own format): Rust $2 ($3) has LLVM ${rust_llvm:-of an unknown version}. Of the toolchains $which"
+  fi
+  CARGO_COVERAGE_RUNTIME="$("$root/libexec/qnx-mac/coverage-runtime")" ||
+    cargo_fail "--coverage needs compiler-rt's profile runtime for QNX, which couldn't be built (above)"
+}
+
 # Prints the qnx-mac cargo part of the usage. Usage: cargo_usage
 cargo_usage() {
   echo "Usage:"
@@ -4398,7 +4641,8 @@ cargo_usage() {
 
 cargo_command() {
   CARGO_JSON=false
-  local print_config=false runner_args=() max_output="" problem memcheck="" memcheck_status=""
+  local print_config=false runner_args=() max_output="" problem memcheck="" memcheck_status="" coverage=""
+  CARGO_COVERAGE_RUNTIME=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --json) CARGO_JSON=true ;;
@@ -4430,6 +4674,12 @@ cargo_command() {
         [[ $# -ge 2 && "$2" =~ ^[1-9][0-9]{0,2}$ ]] && [[ "$2" -le 123 ]] ||
           cargo_fail "--memcheck-status needs a status from 1 to 123: 124 to 126 are qnx-mac's own, and from 128 a status reads as a signal"
         memcheck_status="$2"; runner_args+=("$1" "$2"); shift ;;
+      --coverage) coverage="${QNX_MAC_COVERAGE:-qnx-coverage}" ;;
+      --coverage=*)
+        [[ -n "${1#--coverage=}" ]] || cargo_fail "--coverage= needs a directory, such as --coverage=target/coverage"
+        coverage="${1#--coverage=}" ;;
+      --coverage-continuous)
+        cargo_fail "--coverage-continuous isn't offered for Rust: qnx-mac's continuous mode needs a build for it (Clang's -fprofile-continuous), which rustc has no option for; with --coverage, each test binary writes its profile as it exits" ;;
       --) shift; break ;;
       -*) cargo_fail "unknown cargo option: $1. qnx-mac cargo's own options come before the cargo command, and cargo's after it, as in: qnx-mac cargo --json build --release" ;;
       *) break ;;
@@ -4440,6 +4690,13 @@ cargo_command() {
   if [[ -z "$memcheck" ]]; then
     [[ " ${runner_args[*]-} " != *" --memcheck-stacks "* ]] || cargo_fail "--memcheck-stacks needs --memcheck"
     [[ -z "$memcheck_status" ]] || cargo_fail "--memcheck-status needs --memcheck"
+  fi
+  # --coverage: the directory, absolute, since cargo runs each test binary from its package's
+  # directory; each run gets --coverage=<dir>, and the runtime is LLVM_PROFILER_RT_LIB (built below).
+  if [[ -n "$coverage" ]]; then
+    [[ "$coverage" == /* ]] || coverage="$PWD/$coverage"
+    runner_args+=("--coverage=$coverage")
+    CARGO_COVERAGE_RUNTIME="$QNX_MAC_HOME/coverage/runtime/$(llvm_release)/libclang_rt.profile.a"
   fi
   local toolchain="${QNX_MAC_RUST_TOOLCHAIN:-}"
   if [[ "${1:-}" == +* ]]; then
@@ -4535,6 +4792,7 @@ cargo_command() {
     export RUSTC_BOOTSTRAP=1
     echo "qnx-mac: building std from source with RUSTC_BOOTSTRAP=1 on Rust $release ($name); set QNX_MAC_RUST_TOOLCHAIN=nightly-<date> to use a nightly" >&2
   fi
+  [[ -z "$coverage" ]] || cargo_coverage_check "$rustc_info" "$release" "$name" "$rustup"
 
   if [[ "$CARGO_COMPILES" == *" $subcommand "* ]]; then
     [[ -f "$QNX_MAC_SYSROOT/target/qnx/aarch64le/lib/crt1.o" ]] ||
@@ -4590,7 +4848,8 @@ cargo_command() {
     HUP) status=129 ;;
   esac
   seconds="$(perl -MTime::HiRes=time -e "printf '%.2f', time - $start")"
-  perl "$root/libexec/qnx-mac/cargo-summary.pl" "$status" "$seconds" "$subcommand" "$name" "$release" "$bootstrap" \
+  env QNX_MAC_CARGO_COVERAGE="$coverage" QNX_MAC_LLVM="$QNX_MAC_LLVM" QNX_MAC_SYSROOT="$QNX_MAC_SYSROOT" \
+    perl "$root/libexec/qnx-mac/cargo-summary.pl" "$status" "$seconds" "$subcommand" "$name" "$release" "$bootstrap" \
     "$work/stdout" "$work/stderr" "$work/results" "$QNX_MAC_LLVM/bin/llvm-readelf" ||
     cargo_fail "qnx-mac couldn't summarise cargo's output"
   return "$status"
@@ -4663,6 +4922,34 @@ new_command() {
   QNX_MAC_SYSROOT="$QNX_MAC_SYSROOT" exec perl "$root/libexec/qnx-mac/new-project.pl" "$root" "$@"
 }
 
+# -------------------------------------------------------------------------------------------- coverage
+
+# qnx-mac coverage: reports on the profiles run --coverage brought back and removes them
+# (libexec/qnx-mac/coverage.pl, Coverage.pm), and the profile runtime that source-based coverage links
+# (libexec/qnx-mac/coverage-runtime).
+coverage_usage() {
+  usage | sed -n '/^  qnx-mac coverage /,/^  qnx-mac cargo \[options\]/p' | sed '$d'
+}
+coverage_command() {
+  case "${1:-}" in
+    runtime)
+      shift
+      local arg json=()
+      for arg in "$@"; do
+        case "$arg" in
+          --json) json=(--json) ;;
+          *) printf 'qnx-mac: unknown coverage runtime option: %s\n' "$arg" >&2; coverage_usage >&2; exit 2 ;;
+        esac
+      done
+      exec "$root/libexec/qnx-mac/coverage-runtime" ${json[@]+"${json[@]}"} ;;
+    report | clean)
+      QNX_MAC_LLVM="$QNX_MAC_LLVM" QNX_MAC_SYSROOT="$QNX_MAC_SYSROOT" exec perl "$root/libexec/qnx-mac/coverage.pl" "$@" ;;
+    -h | --help) coverage_usage ;;
+    "") coverage_usage >&2; exit 2 ;;
+    *) printf 'qnx-mac: unknown coverage command: %s\n' "$1" >&2; coverage_usage >&2; exit 2 ;;
+  esac
+}
+
 # ------------------------------------------------------------------------------------------- commands
 
 # Sourced by a test that calls the internal functions directly: don't run a command.
@@ -4679,6 +4966,7 @@ case "${1:-help}" in
   serial) shift; serial_command "$@" ;;
   debug) shift; debug_command "$@" ;;
   core) shift; core_command "$@" ;;
+  coverage) shift; coverage_command "$@" ;;
   cargo) shift; cargo_command "$@" ;;
   editor) shift; editor "$@" ;;
   mcp) shift; mcp_command "$@" ;;

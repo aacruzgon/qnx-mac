@@ -1,0 +1,4 @@
+{
+   "error" : "there are no profiles in /tmp/qnx-mac-golden/coverage-empty: run a program built with -fprofile-instr-generate -fcoverage-mapping with qnx-mac run --coverage",
+   "ok" : false
+}

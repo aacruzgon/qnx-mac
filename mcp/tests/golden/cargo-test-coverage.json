@@ -1,0 +1,132 @@
+{
+   "artifacts" : [
+      {
+         "bytes" : 9999,
+         "interpreter" : "/usr/lib/ldqnx-64.so.2",
+         "kind" : "test",
+         "machine" : "AArch64",
+         "name" : "prog",
+         "needed" : [
+            "libc.so.6",
+            "libgcc_s.so.1"
+         ],
+         "path" : "/tmp/qnx-mac-golden/prog"
+      }
+   ],
+   "bootstrap" : true,
+   "command" : "test",
+   "coverage" : {
+      "complete" : true,
+      "dir" : "/tmp/qnx-mac-golden/cargo-coverage",
+      "error" : null,
+      "profdata" : "/tmp/qnx-mac-golden/cargo-coverage/coverage.profdata",
+      "profiles" : [
+         "/tmp/qnx-mac-golden/cargo-coverage/prog-1767225600-4242.profraw"
+      ],
+      "programs_without_profile" : [],
+      "runs" : 1,
+      "summary" : {
+         "branches" : {
+            "count" : 2,
+            "covered" : 1,
+            "percent" : 50
+         },
+         "functions" : {
+            "count" : 2,
+            "covered" : 2,
+            "percent" : 100
+         },
+         "lines" : {
+            "count" : 9,
+            "covered" : 7,
+            "percent" : 77.78
+         },
+         "regions" : {
+            "count" : 4,
+            "covered" : 3,
+            "percent" : 75
+         }
+      },
+      "warning" : null
+   },
+   "diagnostics" : "(the compiler's messages)",
+   "exit_code" : 0,
+   "memcheck" : null,
+   "ok" : true,
+   "output" : "\nrunning 1 test\ntest src/lib.rs - add (line 3) ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s",
+   "runs" : [
+      {
+         "args" : [],
+         "boot_seconds" : 0,
+         "core" : null,
+         "coverage" : {
+            "complete" : true,
+            "continuous" : false,
+            "dir" : "/tmp/qnx-mac-golden/cargo-coverage",
+            "error" : null,
+            "profdata" : "/tmp/qnx-mac-golden/cargo-coverage/coverage.profdata",
+            "profiles" : [
+               "/tmp/qnx-mac-golden/cargo-coverage/prog-1767225600-4242.profraw"
+            ],
+            "summary" : {
+               "branches" : {
+                  "count" : 2,
+                  "covered" : 1,
+                  "percent" : 50
+               },
+               "functions" : {
+                  "count" : 2,
+                  "covered" : 2,
+                  "percent" : 100
+               },
+               "lines" : {
+                  "count" : 9,
+                  "covered" : 7,
+                  "percent" : 77.78
+               },
+               "regions" : {
+                  "count" : 4,
+                  "covered" : 3,
+                  "percent" : 75
+               }
+            },
+            "warning" : null
+         },
+         "deploy_seconds" : 0.25,
+         "exit_code" : 0,
+         "log" : null,
+         "memcheck" : null,
+         "ok" : true,
+         "output" : "\nrunning 1 test\ntest covered ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out",
+         "program" : "/tmp/qnx-mac-golden/cov/prog",
+         "run_seconds" : 0.5,
+         "signal" : null,
+         "signal_source" : null,
+         "stderr" : "",
+         "stdout" : "\nrunning 1 test\ntest covered ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out",
+         "ubsan" : null,
+         "vm" : "persistent"
+      }
+   ],
+   "rustc" : "1.99.1",
+   "seconds" : 1.5,
+   "tests" : [
+      {
+         "exit_code" : 0,
+         "failed" : 0,
+         "ignored" : 0,
+         "measured" : 0,
+         "passed" : 1,
+         "path" : "/tmp/qnx-mac-golden/cov/prog"
+      },
+      {
+         "doctests" : "prog",
+         "exit_code" : 0,
+         "failed" : 0,
+         "ignored" : 0,
+         "measured" : 0,
+         "passed" : 1
+      }
+   ],
+   "toolchain" : "stable"
+}

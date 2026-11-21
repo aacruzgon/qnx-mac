@@ -63,7 +63,7 @@ bundled code (Claude Desktop 5.1231.2's, on 2026-11-11), and **[unverified]** me
 - The server calls `bin/qnx-mac` for everything, reading its `--json` output, and reimplements
   nothing. The debugger is `qnx-mac debug --interpreter mi2`, one child process per session, driven
   by a GDB/MI parser and a sans-I/O state machine.
-- 32 tools by default, 42 with the opt-in ones: a root command on QNX (`qnx_vm_shell`), raw GDB
+- 33 tools by default, 43 with the opt-in ones: a root command on QNX (`qnx_vm_shell`), raw GDB
   commands (`qnx_debug_console`) and the eight serial tools, which reach the user's hardware
   (`--allow-serial`), are listed only when the user turns them on in the server's command line.
 - `qnx-mac mcp build` builds it with cargo; `qnx-mac mcp serve` is what clients run;
@@ -214,7 +214,7 @@ Design consequences, the lowest common denominator:
 - tool names of letters, digits and `_`, prefixed `qnx_`, at most 25 characters, so
   `mcp__qnx-mac__<tool>` stays far below every limit and the names mean something in clients that
   show them without the server's name;
-- 32 tools by default, few enough for a client that caps the tools it shows (Cursor sends only 40,
+- 33 tools by default, few enough for a client that caps the tools it shows (Cursor sends only 40,
   for when it is supported);
 - an explicit `PATH` in every configuration, and a fallback in the server;
 - results as structured content and JSON text, with long text cut to a limit that fits Claude Code's
@@ -614,7 +614,7 @@ errors is the same (`ok: false`, `diagnostics`).
 | Tool | readOnly | destructive | idempotent |
 | --- | --- | --- | --- |
 | `qnx_doctor`, `qnx_status`, `qnx_vm_processes`, `qnx_job_wait`, `qnx_debug_wait`, `qnx_debug_stack`, `qnx_debug_variables`, `qnx_debug_memory`, `qnx_core_list`, `qnx_core_show`, `qnx_project_templates`, `qnx_trace_query` | true | false | true |
-| `qnx_vm_start`, `qnx_vm_forward_list` | false | false | true |
+| `qnx_vm_start`, `qnx_vm_forward_list`, `qnx_coverage_report` (it writes the directory's merged `coverage.profdata`) | false | false | true |
 | `qnx_vm_stop`, `qnx_debug_stop`, `qnx_core_delete`, `qnx_vm_forward_remove` | false | true | true |
 | `qnx_vm_forward_add` | false | false | true |
 | `qnx_job_cancel` | false | true | true |
@@ -756,7 +756,7 @@ Builds a QNX aarch64le program natively with qnx-clang or qnx-clang++. Calls
 Runs a QNX program in the persistent VM if one is running, else in a fresh QEMU boot (a minute or
 more; the description says to start the VM first for repeated runs). Calls `qnx-mac run --json
 --timeout <timeout_seconds> [--file <f>]... [--log] [--memcheck[=leaks|abort]] [--memcheck-stacks] [--memcheck-status <n>]
-[--env <NAME=VALUE>]... <program> [args...]` as a job. Programs run as root on
+[--coverage=<dir>] [--coverage-continuous] [--env <NAME=VALUE>]... <program> [args...]` as a job. Programs run as root on
 QNX.
 
 - **Input**: `program` (path), `args` (at most 256 strings of at most 4,096 bytes; passed as given),
@@ -776,7 +776,16 @@ QNX.
   `size_omitted`, the entries past what a run brings back (1 MB of qnx-mac's reader's text in a
   one-shot run, 16 MB in the persistent VM). The server lists the newest 50 entries whose JSON fits
   in 16 KiB (`limits::RUN_LOG_ENTRIES_MAX`, `RUN_LOG_JSON_MAX_BYTES`), counting the rest in
-  `omitted` and `server_omitted`.
+  `omitted` and `server_omitted`. `coverage` (bool, default false: `run --coverage`,
+  [docs/design/coverage.md](design/coverage.md)) brings back the code coverage profiles of a program
+  built with `-fprofile-instr-generate -fcoverage-mapping` into `coverage_dir?` (a path inside a
+  root, `Use::MayNotExist`; default `qnx-coverage` next to the program, which is in a root);
+  `coverage_continuous` (bool: `--coverage-continuous`, which implies `coverage`) for a program
+  built with `-fprofile-continuous` too, whose counts survive a crash or a timeout. A
+  `coverage_dir` without either is refused. qnx-mac's `--coverage` without a directory would use
+  the server's working directory, so the server always names one. The server removes
+  `QNX_MAC_COVERAGE` from the environment of every `qnx-mac` it runs: left exported in the shell that
+  started it, it would turn coverage on for every run, and a tool call that wants coverage asks.
 - **Output**: a job reply; `result` has `run --json`'s fields: `ok`, `exit_code`, `signal`,
   `signal_source` (`core` when a core file confirms the signal, `status` when it is inferred from
   the status, `memcheck` for a crash librcheck caught), `vm` (`one-shot` or `persistent`), `boot_seconds`, `run_seconds`, `deploy_seconds?`,
@@ -796,7 +805,10 @@ QNX.
   column, message}`, or null), `log` (`run --json`'s, null without `log`: `entries` as
   [qnx_log](#qnx_log) gives them, `matched`, `omitted`, `error`; the server keeps the 50 newest,
   `limits::RUN_LOG_ENTRIES_MAX`, adding the rest to `omitted`, and cuts messages as `qnx_log` does,
-  with `messages_cut` when it cut any); plus
+  with `messages_cut` when it cut any), `coverage` (`run --json`'s, null without `coverage`: `dir`,
+  `profiles` (this run's, one per module), `profdata`, `continuous`, `complete`, `error`, `warning`,
+  `summary: {lines, functions, regions, branches}` each `{count, covered, percent}`, over every
+  profile in the directory; small, so returned whole); plus
   `omitted_bytes: {output, stdout, stderr}` when cut. The description says to call `qnx_core_show`
   with `core.id` when it is set.
 - `exit_code` keeps qnx-mac's meanings: the program's status, 124 (timeout), 125 (QEMU stopped), 126
@@ -909,17 +921,47 @@ boots QNX.
   `timeout_seconds` (per test binary, 1 to 3,600, default 300), `max_output_bytes` (per stream of
   each run, as for `qnx_run`), `wait_seconds`, and `memcheck`, `memcheck_stacks`,
   `memcheck_status?` as for `qnx_run`, for every test binary (`qnx-mac cargo --memcheck`): findings
-  fail a test binary only with `memcheck_status`, whose status cargo then exits with.
+  fail a test binary only with `memcheck_status`, whose status cargo then exits with. `coverage`
+  (bool: `qnx-mac cargo --coverage=<project>/qnx-coverage`) builds the workspace's crates with
+  Rust's source-based coverage and brings every test binary's profile back there; a toolchain whose
+  LLVM isn't Homebrew's major version is refused by qnx-mac (126, naming one that would do).
 - **Output**: a job reply (`kind: cargo_test`); `result` as for a build, plus `tests` (per test
   binary `path`, `exit_code`, `passed`, `failed`, `ignored`, `measured`, null for a binary that gave
   no summary, with `error`; then per crate `doctests` with the same counts), `runs` (per program run
   on QNX: `program`, `args`, and `qnx_run`'s result fields, cut to `max_output_bytes`, `memcheck`
   and `ubsan` included), `memcheck` (with `memcheck`: `runs`, `error_count`, `leak_count`,
-  `leaked_bytes` over all of them and `programs_with_findings`; null otherwise) and `output`
+  `leaked_bytes` over all of them and `programs_with_findings`; null otherwise), `coverage` (with
+  `coverage`: `dir`, `runs`, `profiles`, `programs_without_profile`, `complete`, `profdata`,
+  `summary`, `error`, `warning` (each run's, after its program's name, then the directory's); null
+  otherwise; each run's own is in `runs`) and `output`
   (rustdoc's doctest report).
 - A failed test is a normal result (`exit_code` 101, `ok` false). Errors as for `qnx_cargo_build`.
 - The runs go into the persistent VM beside `qnx_run`'s, outside `--max-runs`; without a VM they
   boot one at a time, and a one-shot `qnx_run` meanwhile finds the VM busy.
+
+### qnx_coverage_report
+
+Reports on a coverage directory that `qnx_run` or `qnx_cargo_test` filled with `coverage`. Calls
+`qnx-mac coverage report --format json [--ignore=<re>]... [--all-files] <dir>`, which merges the
+directory's profiles of each program's latest build and reads them, with the copies of the binaries
+they need, with Homebrew's llvm-cov on the Mac, within 120 seconds
+(`limits::COVERAGE_REPORT_TIMEOUT`). Needs no VM.
+
+- **Input**: `dir` (a path inside a root, an existing directory), `ignore` (at most 8 POSIX
+  extended regular expressions of 1 to 256 bytes without control characters, for source paths to
+  leave out), `include_system` (bool, default false: `--all-files`, which keeps the SDP's headers
+  and Rust's standard library, left out by default).
+- **Output**: `{ok, dir, profiles, summary: {lines, functions, regions, branches}, files, files_omitted,
+  warning, error}`. `files` are the source files with the most lines never run (count minus
+  covered), those first, then by path: at most 16 (`limits::COVERAGE_FILES_MAX`), each `{path,
+  summary, uncovered: [[first, last]], uncovered_omitted, functions_not_run: [{name, line, count}],
+  functions_not_run_omitted}`, with at most 32 ranges and 32 functions (`COVERAGE_RANGES_MAX`); the
+  rest are counted. qnx-mac's own JSON has every file, range and function, which for a large project
+  would pass the clients' limits; 40 files of 100 ranges and 50 functions each come back in under
+  64 KiB [measured: `tests/client.rs`]. `warning` is llvm-cov's about profiles that don't fit a
+  binary (another build's).
+- **Errors**: failed operation, with qnx-mac's `error`, when the directory has no profile or no
+  binary; refusal for a path outside the roots or a pattern off the schema.
 
 ### qnx_job_wait
 
@@ -1450,13 +1492,16 @@ and is passed through; qnx-mac quotes it.
     `trapping-math`, `honor-nans`, `honor-infinities`; `sanitize-address-use-after-scope`,
     `sanitize-minimal-runtime`, `sanitize-trap`, `sanitize-recover`, `sanitize-merge` (UBSan's
     settings bare, as qnx-clang takes them), `standalone-debug`, `limit-debug-info`,
-    `eliminate-unused-debug-types`; `syntax-only`, `color-diagnostics`, `diagnostics-show-option`,
-    `caret-diagnostics`, `show-column`, `show-source-location`;
+    `eliminate-unused-debug-types`; `profile-instr-generate`, `coverage-mapping`,
+    `profile-continuous` (source-based coverage, bare: `-fprofile-instr-generate=<file>` names a
+    file and is refused, as qnx-clang refuses gcov's `--coverage`); `syntax-only`,
+    `color-diagnostics`, `diagnostics-show-option`, `caret-diagnostics`, `show-column`,
+    `show-source-location`;
   - `-fno-builtin-<function>` (letters, digits and `_`);
   - with a value: `-fvisibility=` (`default`, `hidden`, `protected`, `internal`),
     `-fdiagnostics-color=` (`always`, `never`, `auto`), `-flto=` (`thin`, `full`), `-ffp-contract=`
     (`fast`, `on`, `off`, `fast-honor-pragmas`), `-ftrivial-auto-var-init=` (`uninitialized`,
-    `zero`, `pattern`), `-finput-charset=` and `-fexec-charset=` (`UTF-8`); a whole number for
+    `zero`, `pattern`), `-fprofile-update=` (`atomic`, `prefer-atomic`, `single`), `-finput-charset=` and `-fexec-charset=` (`UTF-8`); a whole number for
     `-fpack-struct=`, `-fmessage-length=`, `-ferror-limit=`, `-ftabstop=`, `-ftemplate-depth=`,
     `-ftemplate-backtrace-limit=`, `-fmacro-backtrace-limit=`, `-fconstexpr-depth=`,
     `-fconstexpr-steps=`, `-fbracket-depth=`; and for `-fsanitize=`, `-fno-sanitize=`,
@@ -1607,7 +1652,10 @@ image and target files), refusing to run if a VM is already up there. In a few m
 VM: `qnx_vm_start`; `qnx_build` and `qnx_run` of `tests/gonogo.c`; `qnx_run` of `tests/memerr.c`
 with `memcheck: report` (the overrun found, with `write_past` in its stack) and of `tests/ubcheck.c`
 built with `-fsanitize=undefined` (a `ubsan` report, through the SDP's `libubsan` that the run
-installs); a run longer than one wait; a cancelled run; `qnx_debug_start` on `tests/debug/threads.cpp` with a breakpoint, stack, variables,
+installs); with `QNX_MAC_COVERAGE_SOURCES` (the profile runtime built in the scratch home from it),
+`tests/coverage/covspike.c` built with coverage, `qnx_run` with `coverage` (one profile, complete,
+10 functions of which 8 ran) and `qnx_coverage_report`, whose functions never run are
+`covlib_unused` and `never_called`; a run longer than one wait; a cancelled run; `qnx_debug_start` on `tests/debug/threads.cpp` with a breakpoint, stack, variables,
 evaluate, memory, step, finish, continue to exit; a pause of a running program; attach to a process
 started with `qnx_vm_shell` (opt-in enabled for the test); a core file; `tests/forward-probe.c`
 serving on QNX, `qnx_vm_forward_add`, a fetch from the test through the forward, and

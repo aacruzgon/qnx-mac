@@ -392,6 +392,9 @@ pub struct RunReport {
     /// What the program and its children wrote to QNX's system log (`run --log`); null without it.
     #[serde(default)]
     pub log: Option<Box<crate::log::RunLog>>,
+    /// The code coverage profiles `run --coverage` brought back, and their summary; null without it.
+    #[serde(default)]
+    pub coverage: Option<Box<crate::coverage::RunCoverage>>,
     /// `one-shot` or `persistent`; absent when qnx-mac stopped before choosing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vm: Option<RunVm>,
@@ -545,6 +548,10 @@ pub struct CargoReport {
     /// runs nothing.
     #[serde(default)]
     pub memcheck: Option<CargoMemcheck>,
+    /// `--coverage`'s profiles over all the runs, and the directory's summary; null without
+    /// `--coverage`, or for a command that runs nothing.
+    #[serde(default)]
+    pub coverage: Option<Box<crate::coverage::CargoCoverage>>,
     /// What else cargo printed on standard output: rustdoc's doctest report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
@@ -929,6 +936,45 @@ impl QnxMac {
             stderr_tail: captured.stderr.last_lines(5),
         })?;
         crate::log::parse(command, line)
+    }
+
+    /// Runs `qnx-mac coverage report --format json <args>` within `timeout` and reads its result,
+    /// which is `ok: false` with its `error` when there is nothing to report on.
+    pub async fn coverage_report(
+        &self,
+        args: Vec<String>,
+        timeout: Duration,
+    ) -> Result<crate::coverage::CoverageReport, CliError> {
+        let command = "coverage report";
+        let captured = self
+            .capture(
+                command,
+                self.command(
+                    [
+                        "coverage".to_owned(),
+                        "report".to_owned(),
+                        "--format".to_owned(),
+                        "json".to_owned(),
+                    ]
+                    .into_iter()
+                    .chain(args),
+                ),
+                timeout,
+                limits::CLI_JSON_MAX_BYTES,
+            )
+            .await?;
+        if captured.stdout_overflow == Overflow::Yes {
+            return Err(CliError::TooLarge {
+                command,
+                max: limits::CLI_JSON_MAX_BYTES,
+            });
+        }
+        let line = last_line(&captured.stdout).ok_or_else(|| CliError::NoResult {
+            command,
+            status: captured.status,
+            stderr_tail: captured.stderr.last_lines(5),
+        })?;
+        crate::coverage::parse(command, line)
     }
 
     /// `qnx-mac doctor --json`.

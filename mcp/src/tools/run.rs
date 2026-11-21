@@ -90,6 +90,10 @@ pub(crate) fn memcheck_args(params: MemcheckParams) -> Result<Vec<String>, Strin
 /// `qnx_run`'s parameters.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a tool's parameters, as the model gives them: independent switches, not states of one thing"
+)]
 pub struct RunParams {
     /// The program: a QNX aarch64le executable (from `qnx_build`) inside a root directory.
     pub program: String,
@@ -144,6 +148,49 @@ pub struct RunParams {
     /// or `syslog()` say what went wrong. Works in both kinds of run.
     #[serde(default)]
     pub log: bool,
+    /// Bring the program's code coverage profiles back once it ends, for a program (or `files`
+    /// library) built with `-fprofile-instr-generate -fcoverage-mapping`: into `coverage_dir`,
+    /// where the runs of each program's latest build add up, with a summary in `coverage`
+    /// (an earlier build's counts are left out, and said); `qnx_coverage_report` then lists what
+    /// never ran. A program that crashes, is killed or times out writes no profile, unless
+    /// `coverage_continuous`. Threads' counters race unless built with `-fprofile-update=atomic`.
+    #[serde(default)]
+    pub coverage: bool,
+    /// Continuous mode, for a program built with `-fprofile-continuous` too: the counts survive a
+    /// crash, a kill and, in the persistent VM, a timeout; a forking program's parent shows its
+    /// lines after `fork()` as not run. Implies `coverage`.
+    #[serde(default)]
+    pub coverage_continuous: bool,
+    /// The coverage directory, inside a root (default: `qnx-coverage` next to the program).
+    pub coverage_dir: Option<String>,
+}
+
+/// qnx-mac run's `--coverage` options for the parameters, given the program's checked path: none
+/// without coverage. The directory is checked to be inside a root.
+pub(crate) fn coverage_args(
+    roots: &crate::paths::Roots,
+    coverage: bool,
+    continuous: bool,
+    dir: Option<&str>,
+    beside: &std::path::Path,
+) -> Result<Vec<String>, String> {
+    if !coverage && !continuous {
+        return match dir {
+            Some(_) => Err("coverage_dir needs coverage: true.".to_owned()),
+            None => Ok(Vec::new()),
+        };
+    }
+    let dir = match dir {
+        Some(dir) => roots
+            .check("the coverage directory", dir, None, Use::MayNotExist)
+            .map_err(|error| advice::path(&error, roots))?,
+        None => beside.join("qnx-coverage"),
+    };
+    let mut args = vec![format!("--coverage={}", dir.display())];
+    if continuous {
+        args.push("--coverage-continuous".to_owned());
+    }
+    Ok(args)
 }
 
 /// Bytes left out of each stream.
@@ -208,6 +255,13 @@ pub struct RunResult {
     /// `server_omitted` those this server left out); `error` says why it is missing. Null without
     /// `log`.
     pub log: Option<Box<crate::log::RunLog>>,
+    /// With `coverage`: the coverage directory, this run's profiles (one per module), whether its
+    /// counts are whole (`complete`: false after a crash or timeout without continuous mode),
+    /// `error` (why there is no profile), `warning`, and the summary of the directory's profiles of
+    /// each program's latest build (lines, functions, regions and branches: count, covered,
+    /// percent). Null without
+    /// `coverage`.
+    pub coverage: Option<Box<crate::coverage::RunCoverage>>,
 }
 
 impl RunResult {
@@ -258,6 +312,7 @@ impl RunResult {
                 .log
                 .as_deref()
                 .map(|log| Box::new(crate::log::run_listed(log))),
+            coverage: report.coverage.clone(),
         }
     }
 }
@@ -298,7 +353,8 @@ impl Server {
     /// call `qnx_job_wait` with its id. Programs run as root on QNX. `memcheck` checks the heap with
     /// QNX's librcheck (not a use after free, nor stack and global overruns); a program built with
     /// `-fsanitize=undefined` reports undefined behaviour in `ubsan`; `log` adds what it wrote to
-    /// QNX's system log.
+    /// QNX's system log; `coverage` brings back a program's code coverage (built with
+    /// `-fprofile-instr-generate -fcoverage-mapping`), for `qnx_coverage_report`.
     #[tool(
         name = "qnx_run",
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false),
@@ -396,6 +452,17 @@ impl Server {
         }
         if params.log {
             spawn = spawn.arg("--log");
+        }
+        let beside = program.parent().unwrap_or(&program).to_path_buf();
+        match coverage_args(
+            roots,
+            params.coverage,
+            params.coverage_continuous,
+            params.coverage_dir.as_deref(),
+            &beside,
+        ) {
+            Ok(args) => spawn = spawn.args(&args),
+            Err(message) => return refusal(message),
         }
         spawn = spawn
             .args(&memcheck)
@@ -588,6 +655,7 @@ mod tests {
             memcheck: None,
             ubsan: None,
             log: None,
+            coverage: None,
             vm: Some(RunVm::Persistent),
             boot_seconds: Some(0.0),
             run_seconds: Some(0.1),

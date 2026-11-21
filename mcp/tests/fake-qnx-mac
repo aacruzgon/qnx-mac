@@ -42,6 +42,11 @@
 #                                characters each; otherwise log gives the golden log-entries
 #                                (log-wait with --wait, log-refused without a VM) and run --log
 #                                run-persistent-log's
+# run --coverage[=<dir>] (with --coverage-continuous) gives the golden run-persistent-coverage's
+# coverage, with the directory as given (recorded in $FAKE_DIR/coverage-dirs); cargo test --coverage
+# the golden cargo-test-coverage's. coverage report --format json prints the golden coverage-report,
+# or coverage-report-refused for a directory whose name ends in "empty"; with FAKE_COVERAGE=many, 40
+# files of 100 ranges and 50 functions never run each.
 # vm serial, serial and new print the golden files tests/golden/serial-*.json and new-*.json (FAKE_GOLDEN:
 # their directory), and core list, show and rm the golden files core-*.json: core show nosuch gives
 # core-refused.
@@ -74,6 +79,8 @@ sub append {
 sub touch { append($_[0], '') }
 
 append('calls', $json->encode([@ARGV]) . "\n");
+# Whether QNX_MAC_COVERAGE reached it (the server removes it), a line per call.
+append('coverage-env', ($ENV{QNX_MAC_COVERAGE} // '(unset)') . "\n");
 my $command = shift(@ARGV) // '';
 
 sub vm_running { -e "$dir/vm-state" }
@@ -322,7 +329,7 @@ if ($command eq 'build') {
 }
 
 if ($command eq 'run') {
-    my ($max, @files, $memcheck, $memcheck_status, $log);
+    my ($max, @files, $memcheck, $memcheck_status, $log, $coverage, $continuous);
     while (@ARGV && $ARGV[0] =~ /^--/) {
         my $option = shift(@ARGV);
         if ($option eq '--max-output') { $max = shift(@ARGV) }
@@ -332,6 +339,8 @@ if ($command eq 'run') {
         elsif ($option =~ /\A--memcheck(?:=(report|leaks|abort))?\z/) { $memcheck = $1 // 'report' }
         elsif ($option eq '--memcheck-status') { $memcheck_status = shift(@ARGV) }
         elsif ($option eq '--log') { $log = 1 }
+        elsif ($option =~ /\A--coverage=(.*)\z/s) { $coverage = $1; append('coverage-dirs', "$1\n") }
+        elsif ($option eq '--coverage-continuous') { $continuous = 1 }
     }
     my ($program, @args) = @ARGV;
     my $vm = vm_running() ? 'persistent' : 'one-shot';
@@ -367,6 +376,12 @@ if ($command eq 'run') {
     }
     $result{output} = $result{stdout};
     memcheck_result(\%result, $memcheck, $memcheck_status) if defined $memcheck;
+    $result{coverage} = undef;
+    if (defined $coverage) {
+        $result{coverage} = golden_value('run-persistent-coverage')->{coverage};
+        $result{coverage}{dir} = $coverage;
+        $result{coverage}{continuous} = $continuous ? JSON::PP::true : JSON::PP::false;
+    }
     $result{log} = undef;
     if ($log) {
         $result{log} = golden_value('run-persistent-log')->{log};
@@ -440,13 +455,14 @@ if ($command eq 'trace') {
 
 if ($command eq 'cargo') {
     # qnx-mac cargo --json [options] build|test --manifest-path <path> ...
-    my ($max, $memcheck, $memcheck_status);
+    my ($max, $memcheck, $memcheck_status, $coverage);
     while (@ARGV && $ARGV[0] =~ /^--/) {
         my $option = shift(@ARGV);
         if ($option eq '--max-output') { $max = shift(@ARGV) }
         elsif ($option eq '--timeout' || $option eq '--env' || $option eq '--file') { shift(@ARGV) }
         elsif ($option =~ /\A--memcheck(?:=(report|leaks|abort))?\z/) { $memcheck = $1 // 'report' }
         elsif ($option eq '--memcheck-status') { $memcheck_status = shift(@ARGV) }
+        elsif ($option =~ /\A--coverage=(.*)\z/s) { $coverage = $1; append('coverage-dirs', "$1\n") }
     }
     my $sub = shift(@ARGV) // '';
     my ($manifest) = map { $ARGV[$_ + 1] } grep { $ARGV[$_] eq '--manifest-path' } 0 .. $#ARGV;
@@ -489,6 +505,11 @@ if ($command eq 'cargo') {
             memcheck_result($run, $memcheck, $memcheck_status);
             $result{memcheck} = { runs => 1, error_count => 1, leak_count => 1, leaked_bytes => 100, programs_with_findings => [$binary] };
         }
+        if (defined $coverage) {
+            $run->{coverage} = golden_value('run-persistent-coverage')->{coverage};
+            $result{coverage} = golden_value('cargo-test-coverage')->{coverage};
+            $result{coverage}{dir} = $run->{coverage}{dir} = $coverage;
+        }
         $result{runs} = [{ program => $binary, args => \@filter, %$run }];
         $result{tests} = [{ path => $binary, exit_code => $run->{exit_code}, passed => 2 - $failed, failed => $failed, ignored => 1, measured => 0 },
             { doctests => 'app', exit_code => 0, passed => 1, failed => 0, ignored => 0, measured => 0 }];
@@ -499,6 +520,24 @@ if ($command eq 'cargo') {
     }
     print $json->encode(\%result), "\n";
     exit $result{exit_code};
+}
+
+# coverage report --format json [options] <dir>: the golden coverage-report, or -refused.
+if ($command eq 'coverage' && ($ARGV[0] // '') eq 'report') {
+    my $dir = $ARGV[-1];
+    append('coverage-report-args', $json->encode([@ARGV]) . "\n");
+    golden('coverage-report-refused') if $dir =~ /empty\z/;
+    my $value = golden_value('coverage-report');
+    $value->{dir} = $dir;
+    if (($ENV{FAKE_COVERAGE} // '') eq 'many') {
+        my $file = $value->{files}[0];
+        $value->{files} = [map { { %$file, path => "/p/src/f$_.c",
+            summary => { %{ $file->{summary} }, lines => { count => 1000, covered => 10 * $_, percent => $_ } },
+            uncovered => [map { [10 * $_, 10 * $_ + 2] } 1 .. 100],
+            functions => [map { { name => "fn$_", line => $_, count => 0 } } 1 .. 50] } } 1 .. 40];
+    }
+    print $json->encode($value), "\n";
+    exit 0;
 }
 
 if ($command eq 'mcp' && ($ARGV[0] // '') eq 'serve') {

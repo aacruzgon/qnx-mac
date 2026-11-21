@@ -157,7 +157,7 @@ async fn tools_are_listed_in_both_eras_with_schemas_and_annotations() {
         launch.era = era;
         let server = Server::start(launch).await;
         let tools = server.client.list_all_tools().await.unwrap();
-        assert_eq!(tools.len(), 32, "{era:?}");
+        assert_eq!(tools.len(), 33, "{era:?}");
         for tool in &tools {
             assert!(tool.output_schema.is_some(), "{}", tool.name);
             assert_eq!(
@@ -214,7 +214,7 @@ async fn opt_in_tools_need_their_flags() {
         .into_iter()
         .map(|t| t.name.into_owned())
         .collect();
-    assert_eq!(names.len(), 34);
+    assert_eq!(names.len(), 35);
     assert!(names.contains(&"qnx_vm_shell".into()) && names.contains(&"qnx_debug_console".into()));
     assert!(!names.iter().any(|name| name.starts_with("qnx_serial_")));
     server.close().await;
@@ -682,6 +682,39 @@ async fn a_trace_is_a_job_and_its_file_can_be_queried() {
             .contains("only one trace")
     );
     server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exported_qnx_mac_coverage_never_reaches_qnx_mac() {
+    let fixture = fixture();
+    let server = fixture
+        .start(&[], &[("QNX_MAC_COVERAGE", "/somewhere/qnx-coverage")])
+        .await;
+    let ran = server.call("qnx_run", json!({"program": "prog"})).await;
+    assert!(!is_error(&ran), "{}", text(&ran));
+    let covered = server
+        .call("qnx_run", json!({"program": "prog", "coverage": true}))
+        .await;
+    assert!(!is_error(&covered), "{}", text(&covered));
+    let seen = read(&fixture.fake_dir.join("coverage-env"));
+    assert!(
+        !seen.is_empty() && seen.lines().all(|line| line == "(unset)"),
+        "{seen}"
+    );
+    let runs: Vec<Vec<String>> = fixture
+        .calls()
+        .into_iter()
+        .filter(|call| call[0] == "run")
+        .collect();
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert!(
+        !runs[0].iter().any(|arg| arg.starts_with("--coverage")),
+        "{runs:?}"
+    );
+    assert!(
+        runs[1].iter().any(|arg| arg.starts_with("--coverage=")),
+        "{runs:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1618,6 +1651,182 @@ async fn a_run_with_log_returns_its_entries() {
     server.close().await;
 }
 
+// ------------------------------------------------------------------------------ coverage
+
+/// The `--coverage=` directories the fake qnx-mac was given, in order.
+fn coverage_dirs(fixture: &Fixture) -> Vec<String> {
+    std::fs::read_to_string(fixture.fake_dir.join("coverage-dirs"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_with_coverage_brings_its_profiles_back_into_a_directory_in_a_root() {
+    let fixture = fixture();
+    let server = fixture.start(&[], &[]).await;
+    let plain = server.call("qnx_run", json!({"program": "prog"})).await;
+    assert!(content(&plain)["result"]["coverage"].is_null());
+    assert_eq!(coverage_dirs(&fixture), Vec::<String>::new());
+    // By default next to the program.
+    let covered = server
+        .call("qnx_run", json!({"program": "prog", "coverage": true}))
+        .await;
+    assert!(!is_error(&covered), "{}", text(&covered));
+    let beside = fixture.root.join("qnx-coverage").display().to_string();
+    assert_eq!(coverage_dirs(&fixture), std::slice::from_ref(&beside));
+    let coverage = &content(&covered)["result"]["coverage"];
+    assert_eq!(coverage["dir"], beside.as_str(), "{coverage}");
+    assert_eq!(coverage["complete"], true);
+    assert_eq!(coverage["summary"]["lines"]["count"], 9);
+    assert_eq!(coverage["summary"]["lines"]["percent"], 77.78);
+    // A directory of the model's, in a root; continuous mode.
+    let continuous = server
+        .call(
+            "qnx_run",
+            json!({"program": "prog", "coverage_continuous": true, "coverage_dir": "out/cov"}),
+        )
+        .await;
+    assert!(!is_error(&continuous), "{}", text(&continuous));
+    assert_eq!(
+        coverage_dirs(&fixture).last().unwrap(),
+        &fixture.root.join("out/cov").display().to_string()
+    );
+    assert!(
+        fixture
+            .calls()
+            .last()
+            .unwrap()
+            .contains(&"--coverage-continuous".to_owned())
+    );
+    assert_eq!(
+        content(&continuous)["result"]["coverage"]["continuous"],
+        true
+    );
+    // Refused before qnx-mac runs: a directory outside the roots, a directory without coverage.
+    let runs = fixture.calls().len();
+    let outside = server
+        .call(
+            "qnx_run",
+            json!({"program": "prog", "coverage": true, "coverage_dir": "/tmp/elsewhere"}),
+        )
+        .await;
+    assert!(is_error(&outside), "{}", text(&outside));
+    let alone = server
+        .call("qnx_run", json!({"program": "prog", "coverage_dir": "cov"}))
+        .await;
+    assert!(is_error(&alone), "{}", text(&alone));
+    assert!(
+        text(&alone).contains("coverage_dir needs coverage: true"),
+        "{}",
+        text(&alone)
+    );
+    assert_eq!(fixture.calls().len(), runs);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cargo_test_with_coverage_sums_up_its_runs() {
+    let fixture = fixture();
+    let project = cargo_project(&fixture, "rusty");
+    let server = fixture.start(&[], &[]).await;
+    let tested = server
+        .call("qnx_cargo_test", json!({"cwd": "rusty", "coverage": true}))
+        .await;
+    assert!(!is_error(&tested), "{}", text(&tested));
+    let dir = project.join("qnx-coverage").display().to_string();
+    assert_eq!(coverage_dirs(&fixture), std::slice::from_ref(&dir));
+    let result = &content(&tested)["result"];
+    assert_eq!(result["coverage"]["dir"], dir.as_str(), "{result}");
+    assert_eq!(result["coverage"]["runs"], 1);
+    assert_eq!(result["runs"][0]["coverage"]["dir"], dir.as_str());
+    let plain = server.call("qnx_cargo_test", json!({"cwd": "rusty"})).await;
+    assert!(content(&plain)["result"]["coverage"].is_null());
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_coverage_report_lists_the_files_with_the_most_lines_never_run_in_part() {
+    let fixture = fixture();
+    std::fs::create_dir_all(fixture.root.join("qnx-coverage")).unwrap();
+    std::fs::create_dir_all(fixture.root.join("cov-empty")).unwrap();
+    let server = fixture.start(&[], &[]).await;
+    let tools = server.client.list_all_tools().await.unwrap();
+    let tool = tools
+        .iter()
+        .find(|tool| tool.name == "qnx_coverage_report")
+        .unwrap();
+    assert_eq!(
+        tool.annotations.as_ref().unwrap().idempotent_hint,
+        Some(true)
+    );
+    let read = server
+        .call(
+            "qnx_coverage_report",
+            json!({"dir": "qnx-coverage", "ignore": ["/tests/"], "include_system": true}),
+        )
+        .await;
+    assert!(!is_error(&read), "{}", text(&read));
+    let result = content(&read);
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["summary"]["functions"]["count"], 2, "{result}");
+    assert_eq!(result["files"][0]["uncovered"], json!([[6, 7]]), "{result}");
+    assert_eq!(result["files_omitted"], 0);
+    let args: Vec<Value> = std::fs::read_to_string(fixture.fake_dir.join("coverage-report-args"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        args[0],
+        json!([
+            "report",
+            "--format",
+            "json",
+            "--ignore=/tests/",
+            "--all-files",
+            fixture.root.join("qnx-coverage").display().to_string()
+        ])
+    );
+    // Many files: the 16 with the most lines never run, 32 ranges and functions each.
+    let many_server = fixture.start(&[], &[("FAKE_COVERAGE", "many")]).await;
+    let many = many_server
+        .call("qnx_coverage_report", json!({"dir": "qnx-coverage"}))
+        .await;
+    let result = content(&many);
+    assert_eq!(result["files"].as_array().unwrap().len(), 16, "{result}");
+    assert_eq!(result["files_omitted"], 24);
+    assert_eq!(result["files"][0]["path"], "/p/src/f1.c");
+    assert_eq!(
+        result["files"][0]["uncovered"].as_array().unwrap().len(),
+        32
+    );
+    assert_eq!(result["files"][0]["uncovered_omitted"], 68);
+    assert_eq!(result["files"][0]["functions_not_run_omitted"], 18);
+    assert!(text(&many).len() < 64 * 1024, "{}", text(&many).len());
+    many_server.close().await;
+    // Nothing to report on: qnx-mac's reason, as a failed result; a directory outside the roots is
+    // refused.
+    let empty = server
+        .call("qnx_coverage_report", json!({"dir": "cov-empty"}))
+        .await;
+    assert!(is_error(&empty), "{}", text(&empty));
+    assert!(
+        content(&empty)["error"]
+            .as_str()
+            .unwrap()
+            .contains("there are no profiles"),
+        "{}",
+        content(&empty)
+    );
+    let outside = server
+        .call("qnx_coverage_report", json!({"dir": "/tmp"}))
+        .await;
+    assert!(is_error(&outside), "{}", text(&outside));
+    server.close().await;
+}
+
 // ------------------------------------------------------------------------------- forward
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1828,7 +2037,7 @@ async fn serial_tools_are_listed_only_with_allow_serial() {
         .into_iter()
         .map(|t| t.name.into_owned())
         .collect();
-    assert_eq!(names.len(), 40, "{names:?}");
+    assert_eq!(names.len(), 41, "{names:?}");
     assert_eq!(
         names
             .iter()
@@ -3312,7 +3521,7 @@ async fn claude_desktop_starts_what_install_writes() {
             started.elapsed() < Duration::from_secs(5),
             "start-up is fast"
         );
-        assert_eq!(server.client.list_all_tools().await.unwrap().len(), 32);
+        assert_eq!(server.client.list_all_tools().await.unwrap().len(), 33);
         let doctor = server.call("qnx_doctor", json!({})).await;
         let checks = content(&doctor)["checks"].clone();
         let roots = checks

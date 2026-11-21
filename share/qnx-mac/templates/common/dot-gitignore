@@ -1,5 +1,7 @@
-# Build output.
+# Build output, and code coverage's (cmake --preset qnx-coverage, qnx-mac run --coverage).
 build/
+build-coverage/
+qnx-coverage/
 # Files with paths on this Mac, which qnx-mac new and qnx-mac editor write again on another one.
 .clangd
 .cache/

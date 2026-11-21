@@ -190,9 +190,12 @@ impl Spawn {
             reason = "this is the one place children start"
         )]
         let mut command = tokio::process::Command::new(&self.program);
+        // QNX_MAC_COVERAGE, left exported in the shell that started the server, would turn coverage
+        // on for every run: a tool call that asks for coverage names its directory itself.
         command
             .args(&self.args)
             .env("PATH", environment.path())
+            .env_remove("QNX_MAC_COVERAGE")
             .stdin(match self.input {
                 Input::Null => Stdio::null(),
                 Input::Piped => Stdio::piped(),

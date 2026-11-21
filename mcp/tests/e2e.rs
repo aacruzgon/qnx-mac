@@ -72,6 +72,10 @@ fn scratch() -> Scratch {
         ("QNX_MAC_SYSROOT".into(), sysroot.display().to_string()),
         ("QNX_MAC_MCP_LOG".into(), "debug".into()),
     ];
+    // Code coverage's runtime is built in the scratch home from these sources, with no network.
+    if let Ok(sources) = std::env::var("QNX_MAC_COVERAGE_SOURCES") {
+        env.push(("QNX_MAC_COVERAGE_SOURCES".into(), sources));
+    }
     if let Ok(record) = std::env::var("QNX_MAC_MCP_E2E_RECORD") {
         // tests/mi/record-qnx-mac stands in for qnx-mac and keeps each debug session's MI.
         std::fs::create_dir_all(&record).unwrap();
@@ -414,6 +418,56 @@ async fn on_real_qnx() {
         .trim(),
         "0"
     );
+
+    // Code coverage: covspike (tests/coverage) built with coverage, run with it, and reported. The
+    // runtime is built in the scratch home from QNX_MAC_COVERAGE_SOURCES; without it, skipped.
+    if std::env::var_os("QNX_MAC_COVERAGE_SOURCES").is_some() {
+        // A directory of this run's own: an earlier run's build of covspike is another program build.
+        let _gone = std::fs::remove_dir_all(repository().join("build/mcp-e2e/qnx-coverage"));
+        let built = server
+            .call(
+                "qnx_build",
+                json!({"args": ["-g", "-O0", "-fprofile-instr-generate", "-fcoverage-mapping", "-fprofile-update=atomic",
+                                "-Itests/coverage", "tests/coverage/covspike.c", "tests/coverage/covlib.c",
+                                "-o", "build/mcp-e2e/covspike"]}),
+            )
+            .await;
+        assert_eq!(content(&built)["result"]["ok"], true, "{}", text(&built));
+        let ran = server
+            .call(
+                "qnx_run",
+                json!({"program": "build/mcp-e2e/covspike", "args": ["all"], "coverage": true}),
+            )
+            .await;
+        let ran = finish_job(&server, content(&ran)).await;
+        let coverage = &ran["result"]["coverage"];
+        assert_eq!(ran["result"]["exit_code"], 0, "{ran}");
+        assert_eq!(coverage["complete"], true, "{coverage}");
+        assert_eq!(
+            coverage["profiles"].as_array().unwrap().len(),
+            1,
+            "{coverage}"
+        );
+        assert_eq!(coverage["summary"]["functions"]["count"], 10, "{coverage}");
+        assert_eq!(coverage["summary"]["functions"]["covered"], 8, "{coverage}");
+        let report = server
+            .call(
+                "qnx_coverage_report",
+                json!({"dir": "build/mcp-e2e/qnx-coverage"}),
+            )
+            .await;
+        assert!(!is_error(&report), "{}", text(&report));
+        let report = content(&report);
+        let mut not_run: Vec<&str> = report["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|file| file["functions_not_run"].as_array().unwrap())
+            .map(|function| function["name"].as_str().unwrap())
+            .collect();
+        not_run.sort_unstable();
+        assert_eq!(not_run, ["covlib_unused", "never_called"], "{report}");
+    }
 
     // A port forward: tests/forward-probe.c serves HTTP on QNX, and the test fetches from the Mac.
     let built = server

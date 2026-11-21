@@ -1,0 +1,50 @@
+{
+   "boot_seconds" : 0,
+   "core" : null,
+   "coverage" : {
+      "complete" : true,
+      "continuous" : false,
+      "dir" : "/tmp/qnx-mac-golden/coverage",
+      "error" : null,
+      "profdata" : "/tmp/qnx-mac-golden/coverage/coverage.profdata",
+      "profiles" : [
+         "/tmp/qnx-mac-golden/coverage/prog-1767225600-4242.profraw"
+      ],
+      "summary" : {
+         "branches" : {
+            "count" : 2,
+            "covered" : 1,
+            "percent" : 50
+         },
+         "functions" : {
+            "count" : 2,
+            "covered" : 2,
+            "percent" : 100
+         },
+         "lines" : {
+            "count" : 9,
+            "covered" : 7,
+            "percent" : 77.78
+         },
+         "regions" : {
+            "count" : 4,
+            "covered" : 3,
+            "percent" : 75
+         }
+      },
+      "warning" : null
+   },
+   "deploy_seconds" : 0.25,
+   "exit_code" : 0,
+   "log" : null,
+   "memcheck" : null,
+   "ok" : true,
+   "output" : "\nrunning 1 test\ntest covered ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out",
+   "run_seconds" : 0.5,
+   "signal" : null,
+   "signal_source" : null,
+   "stderr" : "",
+   "stdout" : "\nrunning 1 test\ntest covered ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out",
+   "ubsan" : null,
+   "vm" : "persistent"
+}

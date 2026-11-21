@@ -119,6 +119,13 @@ pub struct CargoTestParams {
     #[serde(default)]
     #[schemars(range(min = 1, max = 123))]
     pub memcheck_status: Option<u64>,
+    /// Build the workspace's own crates with Rust's source-based coverage (`-C
+    /// instrument-coverage`) and bring each test binary's profile back into `qnx-coverage` in the
+    /// project, summed up in the result's `coverage`; `qnx_coverage_report` then lists what never
+    /// ran. Needs a toolchain whose LLVM has Homebrew's major version (refused otherwise, naming
+    /// one that would do), and builds std again the first time.
+    #[serde(default)]
+    pub coverage: bool,
 }
 
 /// A program cargo ran on QNX.
@@ -158,6 +165,10 @@ pub struct CargoResult {
     pub runs: Option<Vec<CargoRunResult>>,
     /// With `memcheck`: the errors and leaks of all the runs, and the programs that had them.
     pub memcheck: Option<CargoMemcheck>,
+    /// With `coverage`: the profiles of all the runs, the programs that brought none back, and the
+    /// summary of the coverage directory's profiles of each program's latest build (a test rebuilt,
+    /// or older than its sources, since it last ran counts for nothing until it runs again).
+    pub coverage: Option<Box<crate::coverage::CargoCoverage>>,
     /// rustdoc's doctest report, when there is one.
     pub output: Option<String>,
     /// cargo's messages: warnings, errors, progress.
@@ -191,6 +202,7 @@ impl CargoResult {
                     .collect()
             }),
             memcheck: report.memcheck.clone(),
+            coverage: report.coverage.clone(),
             output: report
                 .output
                 .as_deref()
@@ -488,6 +500,11 @@ impl Server {
             .arg("--max-output")
             .arg(max_output.to_string())
             .args(&memcheck)
+            .args(
+                params
+                    .coverage
+                    .then(|| format!("--coverage={}", directory.join("qnx-coverage").display())),
+            )
             .args(&env)
             .arg("test")
             .args(&args)
@@ -606,6 +623,7 @@ mod tests {
             max_output_bytes: 16_384,
             wait_seconds: 40,
             memcheck: MemcheckChoice::Off,
+            coverage: false,
             memcheck_stacks: false,
             memcheck_status: None,
         }

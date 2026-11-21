@@ -2,6 +2,7 @@
    "boot_seconds" : null,
    "console_tail" : "",
    "core" : null,
+   "coverage" : null,
    "error" : "QEMU stopped before QNX finished booting",
    "exit_code" : 125,
    "log" : null,

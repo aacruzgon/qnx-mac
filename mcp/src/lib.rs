@@ -12,6 +12,7 @@ pub mod build_args;
 pub mod cli;
 pub mod convert;
 pub mod core;
+pub mod coverage;
 pub mod deadline;
 pub mod debug;
 pub mod forward;

@@ -1,6 +1,7 @@
 {
    "boot_seconds" : 0,
    "core" : null,
+   "coverage" : null,
    "deploy_seconds" : 0.25,
    "error" : "interrupted",
    "exit_code" : 130,

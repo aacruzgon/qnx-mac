@@ -123,6 +123,42 @@ int main(void) { return 0; }
 EOF
 check "-undef goes to the compiler" links undef -undef undef.c
 
+# -rpath <dir> goes to the linker with its directory, which is no input file, and the argument after
+# it stays the command line's own (here a -D the source needs).
+cat > "$work/rpath.c" <<'EOF'
+#ifndef AFTER_RPATH
+#error the argument after -rpath <dir> did not reach the compiler
+#endif
+int main(void) { return 0; }
+EOF
+rpath_link() {
+  local dynamic
+  links rpath rpath.c -rpath /opt/qnx-mac-rpath -DAFTER_RPATH &&
+    dynamic="$("$bin/qnx-readelf" -d rpath)" && grep -q 'RUNPATH.*\[/opt/qnx-mac-rpath\]' <<< "$dynamic"
+}
+check "-rpath <dir> goes to the linker, and the next argument stays" rpath_link
+
+# -dumpdir <prefix>, which build tools pass for the compiler's auxiliary files, takes a value: in a
+# link, the prefix is no input file, and -dumpdir doesn't take the next argument (here -c, which made
+# Clang link for the bare-metal target with macOS's ld).
+check "-dumpdir <dir> in a link" links dumpdir a.c b.c -dumpdir ./
+check "-dumpdir before an argument that looks like an option" links dumpdir-dash a.c b.c -dumpdir -c
+# A one-step build keeps each source's auxiliary files next to the output, as Clang does
+# (<output>-<stem>.<ext>), rather than in the driver's temporary directory, which is removed: the
+# .dwo files that -gsplit-dwarf's debug information is in, and -ftime-trace's reports.
+auxiliary_files() {
+  mkdir -p aux &&
+    links aux/prog -g -gsplit-dwarf -ftime-trace a.c b.c &&
+    [[ -s aux/prog-a.dwo && -s aux/prog-b.dwo && -s aux/prog-a.json && -s aux/prog-b.json ]]
+}
+check "a one-step build keeps the .dwo and -ftime-trace files next to the output" auxiliary_files
+given_dumpdir() {
+  mkdir -p aux-given &&
+    links aux-given/prog -g -gsplit-dwarf a.c -dumpdir aux-given/mine- b.c &&
+    [[ -s aux-given/mine-a.dwo && -s aux-given/mine-b.dwo && ! -e aux-given/prog-a.dwo ]]
+}
+check "a one-step build with -dumpdir uses its prefix" given_dumpdir
+
 # Compiling without linking doesn't need lld.
 check "-c works without lld" env QNX_MAC_LLD=/nonexistent "$bin/qnx-clang" -c b.c -o no-lld.o
 
@@ -686,6 +722,52 @@ check "-fsanitize=implicit-conversion is refused, as not tried" refused_with "ta
 check "-fsanitize-minimal-runtime is refused" refused_with "minimal UBSan runtime" -fsanitize=undefined -fsanitize-minimal-runtime a.c b.c -o t
 check "-fsanitize-coverage= is refused" refused -fsanitize-coverage=trace-pc a.c b.c -o t
 check "an empty -fsanitize= is refused" refused_with "needs a sanitizer" -fsanitize= a.c b.c -o t
+# gcov-style coverage is refused, naming the source-based coverage that qnx-mac offers instead; a
+# one-step build leaves no notes file.
+gcov="Compile and link with -fprofile-instr-generate -fcoverage-mapping instead"
+check "--coverage is refused, naming the flags to use" refused_with "$gcov" --coverage a.c b.c -o t
+check "-c --coverage is refused" refused_with "--coverage (gcov-style coverage) isn't supported for QNX" -c --coverage b.c -o t.o
+check "-fprofile-arcs is refused" refused_with "$gcov" -fprofile-arcs a.c b.c -o t
+check "-c -ftest-coverage is refused" refused_with "$gcov" -c -ftest-coverage b.c -o t.o
+no_notes() {
+  mkdir -p gcov-one-step && ! (cd gcov-one-step && "$bin/qnx-clang" --coverage ../a.c ../b.c -o prog 2>/dev/null) &&
+    [[ -z "$(ls -A gcov-one-step)" ]]
+}
+check "a one-step --coverage build is refused, writing nothing" no_notes
+# A link with -fprofile-instr-generate (or -fprofile-generate, or the flag with a file name) gets the
+# profile runtime and -u __llvm_profile_runtime; one without it, or with -fno-profile-instr-generate
+# after it, gets neither. A stand-in archive (QNX_MAC_COVERAGE_RUNTIME) is the runtime here, so that
+# no runtime is built: it defines the writer, which a binary then has.
+"$bin/qnx-clang" -c -x c - -o "$work/stub-runtime.o" <<'EOF'
+int __llvm_profile_runtime;
+int __llvm_profile_write_file(void) { return 0; }
+EOF
+"$bin/qnx-ar" rcs "$work/stub-runtime.a" "$work/stub-runtime.o"
+export QNX_MAC_COVERAGE_RUNTIME="$work/stub-runtime.a"
+# Links <output> with <flags...> and says whether it got the runtime: has_runtime <yes|no> <output> <flags...>
+has_runtime() {
+  local want="$1" output="$2" log got
+  shift 2
+  log="$(QNX_MAC_VERBOSE=1 "$bin/qnx-clang" "$@" -o "$output" 2>&1)" || { echo "$log"; return 1; }
+  got=no
+  "$bin/qnx-nm" "$output" | grep -q ' T __llvm_profile_write_file$' && got=yes
+  [[ "$log" == *"-u __llvm_profile_runtime $QNX_MAC_COVERAGE_RUNTIME"* ]] || [[ "$got" == no ]] || got=no-u
+  [[ "$got" == "$want" ]] || { echo "runtime: $got, wanted $want"; echo "$log"; return 1; }
+}
+check "-fprofile-instr-generate -fcoverage-mapping, one step: the runtime, with -u __llvm_profile_runtime" \
+  has_runtime yes cov-one -fprofile-instr-generate -fcoverage-mapping a.c b.c
+compiled_then_linked() {
+  "$bin/qnx-clang" -fprofile-instr-generate -fcoverage-mapping -c a.c -o cov-a.o &&
+    "$bin/qnx-clang" -fprofile-instr-generate -fcoverage-mapping -c b.c -o cov-b.o &&
+    has_runtime yes cov-two -fprofile-instr-generate cov-a.o cov-b.o
+}
+check "compiled with coverage, then linked with -fprofile-instr-generate: the runtime" compiled_then_linked
+check "-shared with -fprofile-instr-generate: its own runtime" has_runtime yes libcov.so -fprofile-instr-generate -fcoverage-mapping -fPIC -shared b.c
+check "-fprofile-instr-generate=<file>: the runtime" has_runtime yes cov-file -fprofile-instr-generate=x.profraw a.c b.c
+check "-fprofile-generate: the runtime" has_runtime yes cov-ir -fprofile-generate a.c b.c
+check "a link without -fprofile-instr-generate: no runtime" has_runtime no cov-none a.c b.c
+check "-fno-profile-instr-generate after it: no runtime, and it links" has_runtime no cov-off -fprofile-instr-generate -fno-profile-instr-generate a.c b.c
+unset QNX_MAC_COVERAGE_RUNTIME
 print_flags_plain() {
   local flags
   flags="$("$bin/qnx-clang" --print-compile-flags)" || return 1

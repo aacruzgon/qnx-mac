@@ -25,6 +25,10 @@
 # and, once it has ended, captures in QNX_MAC_RUN_LOG_FILE what it and its children wrote to the
 # system log (Slog.pm's run_capture_script, QNX_MAC_RUN_LOG_AFTER); that file is copied back and
 # removed, and becomes the result's log. After a timeout the capture is made then.
+# With --coverage (QNX_MAC_COVERAGE_DIR, and the rest of Coverage.pm's settings), the profiles that
+# the program wrote in QNX_MAC_COVERAGE_QNX_DIR are sent back after it, also after a timeout (which
+# keeps continuous mode's counts), and removed from QNX; on the Mac they go into the coverage
+# directory, which becomes the result's coverage. An interrupt removes them.
 # The remote command says "<token> ended <status> <pid>" as soon as the program has ended: that is
 # the program's status, and where the timeout and run_seconds stop. What follows (the capture, which
 # has QNX_MAC_RUN_LOG_SECONDS on QNX, the group's kill, tracelogger's stop) must end with "<token>
@@ -52,6 +56,7 @@ use RunResult qw(json_string signal_name);
 use CoreStore ();
 use Memcheck ();
 use Slog ();
+use Coverage ();
 use VmKit ();
 
 my ($mode, $json, $timeout, $start, $qemu_pid, $run_dir, $remote_dir, $token, $remote_command, $port, @ssh_options) = @ARGV;
@@ -84,6 +89,11 @@ sub stopping { return defined $interrupted || orphaned() }
 my ($status, $failure, $signal, $program_started, $program_ended, $program_pid, $core, $memcheck);
 my $ubsan = Memcheck::Ubsan->new;
 my $memcheck_file = Memcheck::enabled() ? $ENV{QNX_MAC_MEMCHECK_QNX_FILE} // '' : '';
+# --coverage: the profiles' directory on QNX (when they are collected), the result, and the profile
+# runtime's lines on the program's standard error.
+my $coverage_on = Coverage::enabled();
+my $coverage_dir = Coverage::collecting() ? Coverage::settings()->{qnx_dir} : '';
+my ($coverage, $coverage_in, $coverage_why, @coverage_messages);
 # run --log: the capture's file on QNX, and the result.
 my $log_file = ($ENV{QNX_MAC_RUN_LOG} // '') eq '1' ? $ENV{QNX_MAC_RUN_LOG_FILE} // '' : '';
 my $log_files = join(' ', Slog::run_capture_files($log_file));
@@ -145,6 +155,8 @@ sub own_group {
 # Runs a command with a deadline and standard error collected. Returns its exit status, or undef
 # if it had to be killed. Unless <interruptible> is 0, a signal or the parent's death cuts it short.
 our $stdout_to;    # a file for run_until's command's standard output, instead of /dev/null
+our $while_growing; # with $stdout_to: the time limit moves to this many seconds after the file last grew,
+our $growing_cap;   # but never past this time
 sub run_until {
     my ($limit, $err_ref, $interruptible, @command) = @_;
     pipe(my $r, my $w) or die "qnx-mac: pipe: $!\n";
@@ -160,7 +172,15 @@ sub run_until {
     close $w;
     my $select = IO::Select->new($r);
     my $text = '';
+    my $size = 0;
     while ($select->count) {
+        if ($while_growing && defined $stdout_to) {
+            my $now = -s $stdout_to // 0;
+            if ($now > $size) {
+                ($size, $limit) = ($now, time + $while_growing);
+                $limit = $growing_cap if defined $growing_cap && $limit > $growing_cap;
+            }
+        }
         my $left = $limit - time;
         last if $left <= 0 || ($interruptible && stopping());
         my @ready = $select->can_read($left < 0.1 ? $left : 0.1);
@@ -314,7 +334,7 @@ sub stop_remote_program {
         q{kill -KILL "$s" 2>/dev/null;},
         q{fi;},
         $after,
-        ($keep_events ? q{rm -rf "$d"} : q{rm -rf "$d" "$d.memcheck" "$d.memcheck.k"}));
+        ($keep_events ? q{rm -rf "$d"} : q{rm -rf "$d" "$d.memcheck" "$d.memcheck.k" "$d.coverage"}));
     my $said = '';
     run_until(time + 30, \$said, 0, ssh_argv($command));
     # The program's process id, which only its exit line gives otherwise: after a timeout, the trace's
@@ -411,6 +431,7 @@ sub emit_stderr {
     # librcheck's own lines (--memcheck) aren't the program's.
     return if $memcheck_file ne '' && Memcheck::librcheck_line($line);
     $ubsan->line($line);
+    push @coverage_messages, $line if $coverage_dir ne '' && @coverage_messages < 20 && Coverage::runtime_line($line);
     $stderr_tail = substr($stderr_tail . $line, -4096);
     if ($spool) { $spool->add('stderr', $line) } else { print STDERR $line }
 }
@@ -619,6 +640,46 @@ sub fetch_memcheck {
     $memcheck = Memcheck::result(text => $text, bytes => defined $bytes && $bytes =~ /\A[0-9]+\z/ ? $bytes : length $text);
 }
 
+# After the program, with --coverage: sends the profiles back from QNX (Coverage.pm's collect_script,
+# which removes them there) and reads them. A program killed at the timeout still has the counts of
+# continuous mode. The copy goes on as long as its data keeps coming: it ends when nothing has come
+# for QNX_MAC_COVERAGE_SSH_IDLE seconds (60 by default), or after an hour in all, so that a large
+# profile has the time its size needs. Sets $coverage_in (with the files that came whole when the
+# copy stopped), or leaves it undef when none came; returns why the copy stopped, or undef.
+sub fetch_coverage {
+    my $local = "$run_dir/coverage.text";
+    my $err = '';
+    my $max = Coverage::settings()->{max};
+    my $idle = ($ENV{QNX_MAC_COVERAGE_SSH_IDLE} // '') =~ /\A([1-9][0-9]{0,3})\z/ ? $1 : 60;
+    my $started = time;
+    my $code = do {
+        local $stdout_to = $local;
+        local $while_growing = $idle;
+        local $growing_cap = time + 3600;
+        run_until(time + $idle, \$err, 1, ssh_argv(Coverage::collect_script($token, $coverage_dir, $max)));
+    };
+    my $receiver = Coverage::Receiver->new($token, $max);
+    if (open(my $f, '<:raw', $local)) {
+        while (my $line = <$f>) {
+            chomp $line;
+            $receiver->line($line);
+        }
+        close $f;
+    }
+    unlink $local;
+    if (!defined $code || $code != 0 || !$receiver->done) {
+        run_until(time + 10, undef, 0, ssh_argv("rm -rf '$coverage_dir'"));
+        if (stopping()) { interrupted_failure(); return }
+        $err =~ s/\s+\z//;
+        $coverage_in = $receiver if @{ $receiver->{files} };
+        my $took = int(time - $started + 0.5);
+        return "couldn't copy the profiles from the VM" . (!defined $code ? ($took >= 3600 ? ' within an hour' : " (nothing came for ${idle}s, after ${took}s)")
+            : $err ne '' ? ": $err" : '');
+    }
+    $coverage_in = $receiver;
+    return undef;
+}
+
 # After the program, with --log: copies the capture of its system log entries from QNX, making it
 # first if the run's script didn't (a timeout killed the program; a capture it had begun, in
 # <file>.part, is thrown away), removes it there, and reads it. The capture has its own time on QNX,
@@ -758,6 +819,7 @@ if ($mode eq 'stop') {
     kill_container() if $trace_kev ne '';
     stop_remote_program();
     run_until(time + 10, undef, 0, ssh_argv("rm -f $log_files")) if $log_file ne '';
+    run_until(time + 10, undef, 0, ssh_argv("rm -rf '$coverage_dir'")) if $coverage_dir ne '';
     exit 0;
 }
 $spool = RunResult::Spool->new($run_dir, RunResult::max_output()) if $json;
@@ -766,6 +828,7 @@ if (deploy()) {
     $program_ended //= time;
     fetch_core() if !defined $failure && CoreStore::dumper_status($status);
     fetch_memcheck() if $memcheck_file ne '' && !stopping() && (!defined $failure || $status == 124);
+    $coverage_why = fetch_coverage() if $coverage_dir ne '' && !stopping() && (!defined $failure || $status == 124);
     if ($log_file ne '' && $after_cut && !defined $failure) {
         # The capture didn't finish: stopped on QNX, its files removed; the program's status stands.
         $log //= { entries => [], error => $after_cut eq 'lost'
@@ -793,8 +856,19 @@ if (deploy()) {
 # program's status came back, remove whatever is left, if the VM is still there.
 run_until(time + 10, undef, 0, ssh_argv("rm -rf '$remote_dir'" . ($trace_kev ne '' ? "; rm -f '$trace_kev'" : '')
     . ($memcheck_file ne '' ? "; rm -f '$memcheck_file' '$memcheck_file.k'" : '')
-    . ($log_file ne '' ? "; rm -f $log_files" : '')))
+    . ($log_file ne '' ? "; rm -f $log_files" : '')
+    . ($coverage_dir ne '' ? "; rm -rf '$coverage_dir'" : '')))
     if defined $failure && $status != 125;
+# --coverage: the profiles that came back, written into the coverage directory and summarised.
+if ($coverage_on && !orphaned()) {
+    $coverage = Coverage::finish(
+        receiver => $coverage_in,
+        signal => !defined $failure && $status > 128 ? signal_name($status) : undef,
+        failure => !defined $failure ? undef : $status == 124 ? 'timeout' : defined $interrupted ? 'interrupted' : 'lost',
+        why => $coverage_why // (defined $interrupted ? 'the run was interrupted before the profiles came back'
+            : defined $failure && $status != 124 ? "the run ended before the profiles came back: $failure" : undef),
+        messages => \@coverage_messages);
+}
 # Whoever started this is gone, and so is the place a result would go.
 if (orphaned()) {
     system('rm', '-rf', $run_dir);
@@ -871,6 +945,7 @@ if ($json) {
     print ',"memcheck":' . Memcheck::to_json($memcheck);
     print ',"ubsan":' . $ubsan->to_json;
     print ',"log":' . Slog::run_log_json($log, RunResult::max_output());
+    print ',"coverage":' . Coverage::to_json($coverage);
     print ',"trace":' . trace_json() if $mode eq 'trace';
     print ',"error":' . json_string($failure) if defined $failure;
     print "}\n";
@@ -879,6 +954,7 @@ if ($json) {
     print STDERR CoreStore::run_report_text($core);
     print STDERR Memcheck::report_text($memcheck, $core), $ubsan->report_text;
     print STDERR Slog::run_log_text($log);
+    print STDERR Coverage::report_text($coverage);
     print STDERR trace_text() if defined $trace_summary;
 } else {
     if (!$trace_system) {
@@ -889,6 +965,7 @@ if ($json) {
     print STDERR Memcheck::report_text($memcheck, $core), $ubsan->report_text;
     print STDERR "qnx-mac: exiting with $status (--memcheck-status), for memcheck's findings\n" if $memcheck && $memcheck->{status_applied};
     print STDERR Slog::run_log_text($log);
+    print STDERR Coverage::report_text($coverage);
     print STDERR trace_text() if defined $trace_summary;
 }
 # A result its reader didn't take (gone before it was printed) is 141, as SIGPIPE gives, unless

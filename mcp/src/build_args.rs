@@ -162,6 +162,11 @@ const F_FLAGS: &[&str] = &[
     "sanitize-merge",
     "standalone-debug",
     "limit-debug-info",
+    // Source-based code coverage (qnx-mac run --coverage). The forms that name a file
+    // (-fprofile-instr-generate=<file>) are refused.
+    "profile-instr-generate",
+    "coverage-mapping",
+    "profile-continuous",
     "eliminate-unused-debug-types",
     // Diagnostics and checking only.
     "syntax-only",
@@ -214,6 +219,10 @@ const F_VALUED: &[(&str, FValue)] = &[
     ("-fconstexpr-depth", FValue::Number),
     ("-fconstexpr-steps", FValue::Number),
     ("-fbracket-depth", FValue::Number),
+    (
+        "-fprofile-update",
+        FValue::OneOf(&["atomic", "prefer-atomic", "single"]),
+    ),
     ("-fsanitize", FValue::Sanitizers(false)),
     ("-fno-sanitize", FValue::Sanitizers(true)),
     ("-fsanitize-recover", FValue::Sanitizers(true)),
@@ -556,6 +565,32 @@ mod tests {
     }
 
     #[test]
+    fn source_based_coverage_s_flags_pass_and_its_file_naming_forms_are_refused() {
+        let p = project();
+        let coverage = [
+            "-fprofile-instr-generate",
+            "-fcoverage-mapping",
+            "-fprofile-update=atomic",
+            "-fprofile-continuous",
+            "-fno-profile-instr-generate",
+        ];
+        let mut given = args(&coverage);
+        given.push("main.cpp".to_owned());
+        let checked = check(&given, &p.roots, &p.root).unwrap();
+        assert_eq!(&checked.args[..coverage.len()], coverage);
+        for refused in [
+            "-fprofile-update=whatever",
+            "-fprofile-instr-generate=x.profraw",
+            "--coverage",
+        ] {
+            assert!(
+                check(&args(&[refused, "main.cpp"]), &p.roots, &p.root).is_err(),
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
     fn allowed_options_pass_with_paths_made_canonical() {
         let p = project();
         let checked = check(
@@ -674,9 +709,7 @@ mod tests {
             "-fsave-optimization-record=yaml",
             "-fmodules",
             "-fimplicit-module-maps",
-            "-fprofile-instr-generate",
             "-fprofile-use",
-            "-fcoverage-mapping",
             "-fxray-instrument",
             "-ftime-trace",
             "-fmacro-prefix-map=a=b",

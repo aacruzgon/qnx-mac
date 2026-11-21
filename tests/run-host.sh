@@ -35,6 +35,49 @@ sysroot_lib="${QNX_MAC_SYSROOT:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/qnx800}/target/q
 FAKE_RCHECK_BT="$("${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/llvm-objdump" -d --no-show-raw-insn "$tmp/prog" |
   perl -ne '$m = 1 if /<main>:/; if ($m && /^\s*([0-9a-f]+):\s+bl\s.*<puts\@plt>/) { printf "0x%x", 0x1000000000 + hex($1) + 4; exit }')"
 export FAKE_RCHECK_BT
+# For run --coverage: a QNX program with counters and a coverage mapping, linked with a stand-in for the
+# profile runtime (so that no runtime has to be built), the same built for continuous mode, and a real
+# profile of the same source, from a macOS build of it run here: llvm-cov reads it with the QNX
+# binary's mapping. The fake program (FAKE_PROG=coverage:*) writes it where LLVM_PROFILE_FILE says.
+mkdir -p "$tmp/cov/continuous" "$tmp/cov-mac"
+cat > "$tmp/cov/cov.c" <<'EOF'
+#include <stdio.h>
+static int twice(int x) { return 2 * x; }
+int main(int argc, char **argv) {
+  (void)argv;
+  if (argc > 5) {
+    puts("many");
+  }
+  printf("%d\n", twice(argc));
+  return 0;
+}
+EOF
+printf 'void __llvm_profile_write_file(void) {}\n' > "$tmp/cov/runtime.c"
+(cd "$tmp/cov" && "$root/bin/qnx-clang" -g -fprofile-instr-generate -fcoverage-mapping -c cov.c -o cov.o &&
+  "$root/bin/qnx-clang" -c runtime.c -o runtime.o && "$root/bin/qnx-clang" cov.o runtime.o -o prog &&
+  "$root/bin/qnx-clang" -g -fprofile-instr-generate -fcoverage-mapping -fprofile-continuous -c cov.c -o continuous.o &&
+  "$root/bin/qnx-clang" continuous.o runtime.o -o continuous/prog) || exit 1
+llvm_bin="${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin"
+(cd "$tmp/cov" && "$llvm_bin/clang" -fprofile-instr-generate -fcoverage-mapping cov.c -o "$tmp/cov-mac/cov" &&
+  LLVM_PROFILE_FILE="$tmp/cov-mac/cov.profraw" "$tmp/cov-mac/cov" a b >/dev/null) || exit 1
+export FAKE_COVERAGE_PROFILE="$tmp/cov-mac/cov.profraw"
+# For the builds a coverage directory tells apart: QNX's runtime writes each module's build ID in its
+# profile, and macOS's writes none, so a profile made here gets the build ID of the QNX binary it
+# stands for (tests/coverage/with-build-id.pl). same/a/prog and same/b/prog are two programs of one
+# name in two directories; rebuilt/prog is built from cov.c, then again with one condition changed,
+# which keeps main's structure and so its hash; each has a profile of its own sources.
+build_id() { "$llvm_bin/llvm-readelf" -n "$1" 2>/dev/null | sed -n 's/^ *Build ID: //p'; }
+cov_build() { # <dir> <source>: the QNX program <dir>/prog, and <dir>/prog.profraw, its profile
+  (cd "$1" && "$root/bin/qnx-clang" -g -fprofile-instr-generate -fcoverage-mapping -c "$2" -o prog.o &&
+    "$root/bin/qnx-clang" prog.o "$tmp/cov/runtime.o" -o prog &&
+    "$llvm_bin/clang" -fprofile-instr-generate -fcoverage-mapping "$2" -o mac &&
+    LLVM_PROFILE_FILE="$1/mac.profraw" ./mac a b >/dev/null &&
+    perl "$root/tests/coverage/with-build-id.pl" mac.profraw "$(build_id prog)" prog.profraw)
+}
+mkdir -p "$tmp/cov/same/a" "$tmp/cov/same/b" "$tmp/cov/rebuilt"
+sed 's/twice/doubled/g' "$tmp/cov/cov.c" > "$tmp/cov/same/b/other.c"
+sed 's/argc > 5/argc > 6/' "$tmp/cov/cov.c" > "$tmp/cov/rebuilt/changed.c"
+{ cov_build "$tmp/cov/same/a" "$tmp/cov/cov.c" && cov_build "$tmp/cov/same/b" "$tmp/cov/same/b/other.c"; } || exit 1
 
 mkdir "$tmp/bin"
 cat > "$tmp/bin/docker" <<'EOF'
@@ -204,6 +247,16 @@ if [[ "${FAKE_MEMCHECK_COPY:-}" == fail && "$remote" == *"grep -v -E '^EV="* ]];
   echo "Connection to 127.0.0.1 closed by remote host." >&2
   exit 255
 fi
+# FAKE_COVERAGE_COPY=fail: the copy of the profiles (Coverage.pm's collect_script) fails.
+if [[ "${FAKE_COVERAGE_COPY:-}" == fail && "$remote" == *"coverage-file-end"* ]]; then
+  echo "Connection to 127.0.0.1 closed by remote host." >&2
+  exit 255
+fi
+# FAKE_COVERAGE_PACE=<stall>,<pause>: the copy of the profiles stops for <stall> seconds after its
+# first file, and for <pause> seconds after every 5,000 lines (the test's pace.pl).
+if [[ -n "${FAKE_COVERAGE_PACE:-}" && "$remote" == *"coverage-file-end"* ]]; then
+  remote="($remote) | perl '$FAKE_DIR/pace.pl'"
+fi
 # The remote command runs in a session of its own, as under sshd. Like ssh, the fake can be killed
 # without that stopping the remote command, and when the VM (QEMU) stops, the session goes with it
 # and the connection closes.
@@ -261,6 +314,41 @@ cat > "$tmp/fake-prog" <<'EOF'
 #!/bin/bash
 # FAKE_PROG: args, exit:<n>, streams, bytes, sleep, cwd
 case "${FAKE_PROG:-exit:0}" in
+  # As a program built with coverage would (qnx-mac run --coverage): its profile (FAKE_COVERAGE_PROFILE)
+  # written where LLVM_PROFILE_FILE says, with %m, %p and %c filled in as the runtime does, and the
+  # variable recorded for the test. ok writes one; two, one per module; crash and none write none
+  # (crash makes the directory, as the runtime does at start); junk also writes a file that isn't a
+  # profile, badname one whose name has a space, link a link; big also writes 3 MB that gzip can't
+  # shrink; continuous-error says what the runtime says about %c in a binary not built for it; hang
+  # writes one and waits to be killed; bigsmall one and 3 MB that gzip can't shrink; otherllvm
+  # writes one in raw profile format version 10, as a
+  # runtime of another LLVM would, badheader one whose header's version is nonsense, and cut one cut
+  # short after its header, as a program killed as it wrote it would leave; zlink one, and links
+  # to $FAKE_DIR/victim where a temporary file of the collection might go.
+  coverage:*) printf '%s\n' "${LLVM_PROFILE_FILE-unset}" > "$FAKE_DIR/coverage-env"
+    mode="${FAKE_PROG#coverage:}"
+    echo "the program's own output"
+    target="${LLVM_PROFILE_FILE:-/nonexistent/x}"
+    dir="${target%/*}" name="${target##*/}"
+    name="${name//%c/}" name="${name//%m/4711_0}" name="${name//%p/$$}"
+    case "$mode" in
+      ok | two | junk | badname | link | big | hang | zlink | bigsmall) mkdir -p "$dir"; cp "$FAKE_COVERAGE_PROFILE" "$dir/$name" ;;
+      crash) mkdir -p "$dir"; exit 139 ;;
+      continuous-error) echo "LLVM Profile Error: Neither __llvm_profile_counter_bias nor __llvm_profile_bitmap_bias is defined" >&2 ;;
+      cut) mkdir -p "$dir"; head -c 200 "$FAKE_COVERAGE_PROFILE" > "$dir/$name" ;;
+      otherllvm | badheader) mkdir -p "$dir"
+        perl -e 'local $/; open(my $i, "<:raw", $ARGV[0]) or die; my $d = <$i>; substr($d, 8, 4) = $ARGV[2] eq "otherllvm" ? pack("V", 10) : "\x94\xa1\xa2\xc1";
+          open(my $o, ">:raw", $ARGV[1]) or die; print $o $d' "$FAKE_COVERAGE_PROFILE" "$dir/$name" "$mode" ;;
+    esac
+    case "$mode" in
+      two) cp "$FAKE_COVERAGE_PROFILE" "$dir/4712_0.profraw" ;;
+      junk) echo "not a profile" > "$dir/junk.profraw" ;;
+      badname) cp "$FAKE_COVERAGE_PROFILE" "$dir/bad name.profraw" ;;
+      link) ln -s "$FAKE_COVERAGE_PROFILE" "$dir/linked.profraw" ;;
+      zlink) for z in "$dir/.qnx-mac-z" "$dir.z" "$dir/.z" "$dir.gz"; do ln -s "$FAKE_DIR/victim" "$z"; done ;;
+      big | bigsmall) head -c 3000000 /dev/urandom > "$dir/0big.profraw" ;;
+      hang) echo "$$" > "$FAKE_DIR/fake-prog-pid"; sleep 120 ;;
+    esac ;;
   args) for a in "$@"; do printf '[%s]\n' "$a"; done ;;
   exit:*) exit "${FAKE_PROG#exit:}" ;;
   streams) echo "to stdout"; echo "to stderr" >&2; exit 3 ;;
@@ -1114,6 +1202,282 @@ FAKE_QEMU=script FAKE_PROG=rcheck:ubsan QNX_MAC_SYSROOT="${sysroot_lib%/target/q
 check "one-shot plain: UBSan's reports are counted" 1 "$(grep -c '^qnx-mac: UBSan reported 1 runtime error (above)$' "$tmp/err")"
 FAKE_QEMU=script FAKE_PROG=rcheck:ubsan run --json "$tmp/prog"
 check "one-shot, a program without UBSan's runtime: its 'runtime error' lines aren't UBSan's" "null 3" "$(json_field ubsan) $(json_field stderr | grep -c .)"
+
+# --coverage in a one-shot run: the program, and only it, gets LLVM_PROFILE_FILE, in a directory of
+# QNX's /tmp; the run's script sends the profiles over the console after it, and removes them; on the
+# Mac they go into the coverage directory, merged and summarised with llvm-cov.
+# A field of the result's coverage object: a Perl expression on $c.
+cov() {
+  perl -MJSON::PP -e 'local $/; my $c = JSON::PP->new->decode(<STDIN>)->{coverage}; my $v = eval $ARGV[0];
+    print defined $v ? (JSON::PP::is_bool($v) ? ($v ? "true" : "false") : $v) : "null"' "$1" < "$tmp/out" 2>/dev/null
+}
+# The summary llvm-cov gives for the macOS profile with the QNX binary's mapping, as the run should.
+cov_lines="$("$llvm_bin/llvm-profdata" merge -o "$tmp/cov-mac/cov.profdata" "$FAKE_COVERAGE_PROFILE" &&
+  "$llvm_bin/llvm-cov" export -summary-only "$tmp/cov/prog" -instr-profile="$tmp/cov-mac/cov.profdata" |
+  perl -MJSON::PP -e 'local $/; my $t = decode_json(<STDIN>)->{data}[0]{totals}; print "$t->{lines}{count} $t->{lines}{covered} $t->{functions}{count} $t->{functions}{covered}"')"
+# The checks below give Perl expressions in single quotes.
+# shellcheck disable=SC2016
+coverage_oneshot_checks() {
+  covdir="$tmp/coverage out"
+  FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$covdir" "$tmp/cov/prog"
+  check "one-shot --coverage: the program's status, one profile, complete, no error" "0 true 1 true null null" \
+    "$status $(json_field ok) $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{complete}') $(cov '$c->{error}') $(cov '$c->{warning}')"
+  check "one-shot --coverage: the program's LLVM_PROFILE_FILE, in QNX's /tmp" "$tmp/oneshot-coverage/%m.profraw" "$(cat "$tmp/coverage-env")"
+  check "one-shot --coverage: the variable is the program's alone" 1 "$(grep -c "export .*LLVM_PROFILE_FILE='/tmp/.qnx-mac-coverage/%m.profraw'" "$home/vm/payload/.qnx-mac-run")"
+  check "one-shot --coverage: the profile, named after the program, in the directory" "yes" \
+    "$(cov '$c->{profiles}[0]' | grep -qE "^$covdir/prog-[0-9]+-[0-9]+\.profraw$" && cmp -s "$(cov '$c->{profiles}[0]')" "$FAKE_COVERAGE_PROFILE" && echo yes)"
+  check "one-shot --coverage: the directory, the merged profile, a copy of the binary" "$covdir $covdir/coverage.profdata yes" \
+    "$(cov '$c->{dir}') $(cov '$c->{profdata}') $(cmp -s "$covdir/binaries/$(build_id "$tmp/cov/prog")/prog" "$tmp/cov/prog" && echo yes)"
+  check "one-shot --coverage: the summary is llvm-cov's" "$cov_lines" \
+    "$(cov '"$c->{summary}{lines}{count} $c->{summary}{lines}{covered} $c->{summary}{functions}{count} $c->{summary}{functions}{covered}"')"
+  check "one-shot --coverage: the profiles are gone from QNX" "" "$(ls -d "$tmp/oneshot-coverage" 2>/dev/null)"
+  check "one-shot --coverage: stdout is the program's" "the program's own output" "$(json_field stdout)"
+  # The runs in a directory accumulate.
+  FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$covdir" "$tmp/cov/prog"
+  check "one-shot --coverage, a second run: two profiles in the directory, merged" "2 2" \
+    "$(find "$covdir" -name '*.profraw' | wc -l | tr -d ' ') $("$llvm_bin/llvm-profdata" show --function=main "$covdir/coverage.profdata" | sed -n 's/^ *Function count: //p')"
+  FAKE_QEMU=script FAKE_PROG=coverage:ok run --coverage="$covdir" "$tmp/cov/prog"
+  check "one-shot plain --coverage: the summary after the exit status" "1 1" \
+    "$(grep -c '^qnx-mac: exit status 0 after' "$tmp/err") $(grep -cE "^qnx-mac: coverage: [0-9.]+% of [0-9]+ lines, [0-9]+ of [0-9]+ functions; qnx-mac coverage report '$covdir' for the details$" "$tmp/err")"
+  FAKE_QEMU=script FAKE_PROG=coverage:two run --json --coverage="$tmp/cov-two" "$tmp/cov/prog"
+  check "one-shot --coverage: a profile per module" 2 "$(cov 'scalar @{ $c->{profiles} }')"
+  # The default directory is ./qnx-coverage, or QNX_MAC_COVERAGE.
+  (cd "$tmp/cov" && FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage "$tmp/cov/prog")
+  check "one-shot --coverage: ./qnx-coverage by default" "$tmp/cov/qnx-coverage 1" "$(cov '$c->{dir}') $(cov 'scalar @{ $c->{profiles} }')"
+  (cd "$tmp/cov" && QNX_MAC_COVERAGE="$tmp/cov-env" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json "$tmp/cov/prog")
+  check "one-shot: QNX_MAC_COVERAGE turns coverage on, into its directory" "$tmp/cov-env 1" "$(cov '$c->{dir}') $(cov 'scalar @{ $c->{profiles} }')"
+  (cd "$tmp/cov" && QNX_MAC_COVERAGE="$tmp/cov-env" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage=mine "$tmp/cov/prog")
+  check "one-shot: --coverage=<dir> wins over QNX_MAC_COVERAGE" "$tmp/cov/mine" "$(cov '$c->{dir}')"
+  # A crash: no profile in plain mode, and what keeps the counts.
+  FAKE_QEMU=script FAKE_PROG=coverage:crash run --json --no-core --coverage="$tmp/cov-crash" "$tmp/cov/prog"
+  check "one-shot --coverage, a crash: 139, no profile, not complete, the way to keep the counts" "139 0 false yes" \
+    "$status $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{complete}') $(cov '$c->{error} =~ /killed by SIGSEGV before it could write its profile: build with -fprofile-continuous and run with --coverage-continuous/ ? "yes" : $c->{error}')"
+  FAKE_QEMU=script FAKE_PROG=coverage:none run --json --coverage="$tmp/cov-none" "$tmp/cov/prog"
+  check "one-shot --coverage, no profile directory: why" "0 yes" "$status $(cov '$c->{error} =~ /profile runtime didn.t start/ ? "yes" : $c->{error}')"
+  # Continuous mode: %c, for a binary built with -fprofile-continuous; one built without it runs in plain
+  # mode, with a warning, since QNX's runtime would write nothing at all.
+  FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-cont" --coverage-continuous "$tmp/cov/continuous/prog"
+  check "one-shot --coverage-continuous: %c, continuous, the profile" "$tmp/oneshot-coverage/%c%m.profraw true 1 true" \
+    "$(cat "$tmp/coverage-env") $(cov '$c->{continuous}') $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{complete}')"
+  FAKE_QEMU=script FAKE_PROG=coverage:crash run --json --no-core --coverage-continuous --coverage="$tmp/cov-cont-crash" "$tmp/cov/prog"
+  check "one-shot --coverage-continuous, a binary not built for it: plain mode, said" "$tmp/oneshot-coverage/%m.profraw false yes" \
+    "$(cat "$tmp/coverage-env") $(cov '$c->{continuous}') $(cov '$c->{warning} =~ /wasn.t built with -fprofile-continuous, without which .* it runs in plain mode instead/ ? "yes" : $c->{warning}')"
+  FAKE_QEMU=script FAKE_PROG=coverage:continuous-error run --json --coverage="$tmp/cov-cont-error" --env 'LLVM_PROFILE_FILE=%c%m.profraw' "$tmp/cov/prog"
+  check "one-shot --coverage, %c the runtime refused: why there is nothing" "$tmp/oneshot-coverage/%c%m.profraw yes" \
+    "$(cat "$tmp/coverage-env") $(cov '$c->{error} =~ /wasn.t built with -fprofile-continuous, which --coverage-continuous needs/ ? "yes" : $c->{error}')"
+  # The person's own LLVM_PROFILE_FILE: a file name alone goes in the run's directory; a directory
+  # elsewhere means nothing comes back.
+  FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-user" --env 'LLVM_PROFILE_FILE=%p-%m.profraw' --env OTHER=x "$tmp/cov/prog"
+  check "one-shot --coverage --env LLVM_PROFILE_FILE=<name>: in the run's directory, brought back" "$tmp/oneshot-coverage/%p-%m.profraw 1" \
+    "$(cat "$tmp/coverage-env") $(cov 'scalar @{ $c->{profiles} }')"
+  FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-user2" --env 'LLVM_PROFILE_FILE=/data/mine/%m.profraw' "$tmp/cov/prog"
+  check "one-shot --coverage --env LLVM_PROFILE_FILE=<path>: theirs, and said that none comes back" "/data/mine/%m.profraw 0 yes" \
+    "$(cat "$tmp/coverage-env") $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{error} =~ /brings back only those in its own directory/ ? "yes" : $c->{error}')"
+  # A name of the person's own that can't come back: refused with the rule, before the VM boots.
+  for name in 'a b %m.profraw' '.hidden-%m.profraw' "%m$(printf 'a%.0s' $(seq 1 240)).profraw" '%t%m.profraw'; do
+    FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-names" --env "LLVM_PROFILE_FILE=$name" "$tmp/cov/prog"
+    check "one-shot --coverage --env LLVM_PROFILE_FILE=${name:0:24}: refused before the boot, with the rule" "126 yes no" \
+      "$status $(json_field error | grep -q 'come back only with names of letters, digits and . _ % + -, not starting with a dot, of at most 255 bytes' && echo yes) $([[ -e "$tmp/qemu-pid" ]] && echo yes || echo no)"
+  done
+  # A coverage directory, or its binaries/, that can't be written: refused before the VM boots.
+  mkdir -p "$tmp/cov-ro" "$tmp/cov-ro-bin/binaries"
+  chmod 555 "$tmp/cov-ro" "$tmp/cov-ro-bin/binaries"
+  FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-ro" "$tmp/cov/prog"
+  check "one-shot --coverage into a directory that can't be written: 126 before the boot, why" "126 yes no" \
+    "$status $(json_field error | grep -q "can't write in the coverage directory $tmp/cov-ro: the profiles and the binaries they need go there" && echo yes) $([[ -e "$tmp/qemu-pid" ]] && echo yes || echo no)"
+  FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-ro-bin" "$tmp/cov/prog"
+  check "one-shot --coverage, its binaries/ can't be written: 126 before the boot, why" "126 yes no" \
+    "$status $(json_field error | grep -q "can't write in the coverage directory $tmp/cov-ro-bin (its binaries directory)" && echo yes) $([[ -e "$tmp/qemu-pid" ]] && echo yes || echo no)"
+  chmod 755 "$tmp/cov-ro" "$tmp/cov-ro-bin/binaries"
+  # What isn't a profile, or can't come back, is left out, and said.
+  FAKE_QEMU=script FAKE_PROG=coverage:junk run --json --coverage="$tmp/cov-junk" "$tmp/cov/prog"
+  check "one-shot --coverage: a file that isn't a profile is left out, the counts still complete" "1 true yes" \
+    "$(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{complete}') $(cov '$c->{warning} =~ /1 file in the run.s profile directory on QNX wasn.t a profile/ ? "yes" : $c->{warning}')"
+  FAKE_QEMU=script FAKE_PROG=coverage:badname run --json --coverage="$tmp/cov-badname" "$tmp/cov/prog"
+  check "one-shot --coverage: a file with another kind of name is left out" "1 yes" \
+    "$(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{warning} =~ /wasn.t a profile/ ? "yes" : $c->{warning}')"
+  echo "the victim's own text" > "$tmp/victim"
+  FAKE_QEMU=script FAKE_PROG=coverage:zlink run --json --coverage="$tmp/cov-zlink" "$tmp/cov/prog"
+  check "one-shot --coverage: nothing is written through links the program left" "1 the victim's own text" \
+    "$(cov 'scalar @{ $c->{profiles} }') $(cat "$tmp/victim")"
+  rm -f "$tmp/oneshot-coverage.z" "$tmp/oneshot-coverage.gz"
+  FAKE_QEMU=script FAKE_PROG=coverage:link run --json --coverage="$tmp/cov-link" "$tmp/cov/prog"
+  check "one-shot --coverage: a link isn't followed" "1 null" "$(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{warning}')"
+  QNX_MAC_COVERAGE_CONSOLE_MAX=1 FAKE_QEMU=script FAKE_PROG=coverage:big run --json --coverage="$tmp/cov-big" "$tmp/cov/prog"
+  check "one-shot --coverage: profiles over QNX_MAC_COVERAGE_CONSOLE_MAX are left out, and said" "0 1 false yes" \
+    "$status $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{complete}') $(cov '$c->{warning} =~ /1 of the profiles was larger than the run may bring back \(1 MB gzipped\)/ ? "yes" : $c->{warning}')"
+  # A profile in another LLVM's raw format, or with a header that makes no sense: left out as it
+  # arrives, said, not complete.
+  FAKE_QEMU=script FAKE_PROG=coverage:otherllvm run --json --coverage="$tmp/cov-otherllvm" "$tmp/cov/prog"
+  check "one-shot --coverage: a profile from another LLVM's runtime is left out, said, not complete" "0 0 false yes" \
+    "$status $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{complete}') $(cov '$c->{warning} =~ /1 of the profiles was written by the profile runtime of another LLVM version \(raw profile format version 10; Homebrew.s LLVM reads version \d+\) and was left out/ ? "yes" : $c->{warning}')"
+  FAKE_QEMU=script FAKE_PROG=coverage:badheader run --json --coverage="$tmp/cov-badheader" "$tmp/cov/prog"
+  check "one-shot --coverage: a profile whose header makes no sense: damaged, left out" "0 0 false yes" \
+    "$status $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{complete}') $(cov '$c->{warning} =~ /1 of the profiles arrived damaged/ ? "yes" : $c->{warning}')"
+  # A profile of the run's own that arrives whole but can't be read: kept, said, not complete.
+  FAKE_QEMU=script FAKE_PROG=coverage:cut run --json --coverage="$tmp/cov-cut" "$tmp/cov/prog"
+  check "one-shot --coverage: the run's own profile can't be read: said, not complete" "0 1 false yes" \
+    "$status $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{complete}') $(cov '$c->{warning} =~ /1 profile is damaged and was left out: prog-[0-9-]+\.profraw \(/ ? "yes" : $c->{warning}')"
+  # A directory that holds a profile that can't be read: the run says so, and its own counts are whole.
+  FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-unreadable" "$tmp/cov/prog"
+  head -c 100 "$(cov '$c->{profiles}[0]')" > "$tmp/cov-unreadable/cut.profraw"
+  FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-unreadable" "$tmp/cov/prog"
+  check "one-shot --coverage: the directory's damaged profile is left out of the summary, and said" "1 true yes $cov_lines" \
+    "$(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{complete}') $(cov '$c->{warning} =~ /1 profile is damaged and was left out: cut\.profraw \(.+\); qnx-mac coverage clean removes them/ ? "yes" : $c->{warning}') $(cov '"$c->{summary}{lines}{count} $c->{summary}{lines}{covered} $c->{summary}{functions}{count} $c->{summary}{functions}{covered}"')"
+  FAKE_BASE64_DROP=1 FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-damaged" "$tmp/cov/prog"
+  check "one-shot --coverage, a line of the profile lost: damaged, left out" "0 0 yes" \
+    "$status $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{warning} =~ /arrived damaged/ ? "yes" : $c->{warning}')"
+  # Builds: each binary is kept under its build ID, and a program is the path it ran from. Two
+  # programs of one name from two directories, into one directory: both are kept and reported.
+  FAKE_COVERAGE_PROFILE="$tmp/cov/same/a/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-same" "$tmp/cov/same/a/prog"
+  FAKE_COVERAGE_PROFILE="$tmp/cov/same/b/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-same" "$tmp/cov/same/b/prog"
+  check "one-shot --coverage: two programs of one name: both kept, under their build IDs, no warning" "2 yes yes null" \
+    "$(find "$tmp/cov-same/binaries" -type f -name prog | wc -l | tr -d ' ') $([[ -f "$tmp/cov-same/binaries/$(build_id "$tmp/cov/same/a/prog")/prog" ]] && echo yes) $([[ -f "$tmp/cov-same/binaries/$(build_id "$tmp/cov/same/b/prog")/prog" ]] && echo yes) $(cov '$c->{warning}')"
+  QNX_MAC_HOME="$home" "$root/bin/qnx-mac" coverage report "$tmp/cov-same" --format lcov > "$tmp/cov-same.lcov" 2>/dev/null
+  check "one-shot --coverage: two programs of one name: the report has both" "FNDA:1,cov.c:twice FNDA:1,other.c:doubled" \
+    "$(grep -E '^FNDA:[0-9]+,.*(twice|doubled)$' "$tmp/cov-same.lcov" | sort | tr '\n' ' ' | sed 's/ $//')"
+  # A program rebuilt with a condition changed, its function's hash the same: the earlier build's two
+  # profiles are left out of the counts, kept, and said; its copy goes.
+  cp "$tmp/cov/same/a/prog" "$tmp/cov/same/a/prog.profraw" "$tmp/cov/rebuilt/"
+  old_id="$(build_id "$tmp/cov/rebuilt/prog")"
+  for i in 1 2; do
+    FAKE_COVERAGE_PROFILE="$tmp/cov/rebuilt/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-rebuilt" "$tmp/cov/rebuilt/prog"
+  done
+  cov_build "$tmp/cov/rebuilt" "$tmp/cov/rebuilt/changed.c" || exit 1
+  FAKE_COVERAGE_PROFILE="$tmp/cov/rebuilt/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-rebuilt" "$tmp/cov/rebuilt/prog"
+  check "one-shot --coverage, a rebuilt program: another build ID" yes "$([[ -n "$old_id" && "$(build_id "$tmp/cov/rebuilt/prog")" != "$old_id" ]] && echo yes)"
+  check "one-shot --coverage, a rebuilt program: the earlier build's profiles left out, said, kept" "yes 3 1" \
+    "$(cov '$c->{warning} =~ m{\A2 profiles from an earlier build of \S+/cov/rebuilt/prog were left out; qnx-mac coverage clean removes them\z} ? "yes" : $c->{warning}') $(find "$tmp/cov-rebuilt" -maxdepth 1 -name '*.profraw' | wc -l | tr -d ' ') $("$llvm_bin/llvm-profdata" show --function=main "$tmp/cov-rebuilt/coverage.profdata" | sed -n 's/^ *Function count: //p')"
+  check "one-shot --coverage, a rebuilt program: only the latest build's copy is kept" "$(build_id "$tmp/cov/rebuilt/prog")" \
+    "$(cd "$tmp/cov-rebuilt/binaries" && find . -type f ! -name '.*' | sed 's|^\./||; s|/prog$||')"
+  QNX_MAC_HOME="$home" "$root/bin/qnx-mac" coverage report "$tmp/cov-rebuilt" --format json > "$tmp/cov-rebuilt.json" 2>/dev/null
+  check "coverage report, a rebuilt program: 0, the latest build's counts, the warning" "0 1 yes" \
+    "$? $(perl -MJSON::PP -e 'local $/; my $r = decode_json(<STDIN>); my ($f) = grep { $_->{name} eq "main" } map { @{ $_->{functions} } } @{ $r->{files} }; print $f->{count}, " ", ($r->{warning} =~ m{2 profiles from an earlier build of \S+/cov/rebuilt/prog were left out} ? "yes" : $r->{warning} // "null")' < "$tmp/cov-rebuilt.json")"
+  QNX_MAC_HOME="$home" "$root/bin/qnx-mac" coverage clean "$tmp/cov-rebuilt" > /dev/null 2>&1
+  # A program rebuilt and not run since (ctest -R running one of three tests): its file is another
+  # build than the one that last ran, so its profiles are left out, and said with its path, until it
+  # runs again. Three programs of one structure (main's hash is the same) run, are all rebuilt with a
+  # condition changed, and only the first runs: main's count is the first's new build's alone.
+  real_tmp="$(cd "$tmp" && pwd -P)"
+  n=0
+  for t in a b c; do
+    mkdir -p "$tmp/cov/ct/$t"
+    sed "s/argc > 5/argc > 1$n/" "$tmp/cov/cov.c" > "$tmp/cov/ct/$t/test.c"
+    n=$((n + 1))
+    cov_build "$tmp/cov/ct/$t" "$tmp/cov/ct/$t/test.c" || exit 1
+    FAKE_COVERAGE_PROFILE="$tmp/cov/ct/$t/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-ct" "$tmp/cov/ct/$t/prog"
+  done
+  for t in a b c; do
+    sed -i '' 's/argc > 1\([0-9]\)/argc > 2\1/' "$tmp/cov/ct/$t/test.c"
+    cov_build "$tmp/cov/ct/$t" "$tmp/cov/ct/$t/test.c" || exit 1
+  done
+  FAKE_COVERAGE_PROFILE="$tmp/cov/ct/a/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-ct" "$tmp/cov/ct/a/prog"
+  check "one-shot --coverage, two programs rebuilt and not run since: their profiles left out, each said with its path" "yes yes yes 1" \
+    "$(cov '$c->{warning} =~ m{\A1 profile from an earlier build of \S+/cov/ct/a/prog was left out; qnx-mac coverage clean removes them; } ? "yes" : $c->{warning}') $(for t in b c; do cov '$c->{warning} =~ m{\Q'"$real_tmp/cov/ct/$t/prog"'\E was rebuilt since it last ran: run it again \(or qnx-mac coverage clean\); its 1 profile was left out} ? "yes" : $c->{warning}'; printf ' '; done)$("$llvm_bin/llvm-profdata" show --function=main "$tmp/cov-ct/coverage.profdata" | sed -n 's/^ *Function count: //p')"
+  QNX_MAC_HOME="$home" "$root/bin/qnx-mac" coverage report "$tmp/cov-ct" --format json > "$tmp/cov-ct.json" 2>/dev/null
+  check "coverage report, programs rebuilt and not run since: 0, the run program's counts, said" "0 1 yes" \
+    "$? $(perl -MJSON::PP -e 'local $/; my $r = decode_json(<STDIN>); my ($f) = grep { $_->{name} eq "main" } map { @{ $_->{functions} } } @{ $r->{files} }; print $f->{count}, " ", ($r->{warning} =~ /ct\/b\/prog was rebuilt since it last ran/ && $r->{warning} =~ /ct\/c\/prog was rebuilt since it last ran/ ? "yes" : $r->{warning} // "null")' < "$tmp/cov-ct.json")"
+  # Run again, the rebuilt programs' new builds count, and nothing is said.
+  for t in b c; do
+    FAKE_COVERAGE_PROFILE="$tmp/cov/ct/$t/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-ct" "$tmp/cov/ct/$t/prog"
+  done
+  check "one-shot --coverage, the rebuilt programs run again: their new builds counted" "3" \
+    "$("$llvm_bin/llvm-profdata" show --function=main "$tmp/cov-ct/coverage.profdata" | sed -n 's/^ *Function count: //p')"
+  # A program whose file is gone keeps its latest build's counts.
+  mv "$tmp/cov/ct/b/prog" "$tmp/cov/ct/b/prog.moved"
+  FAKE_COVERAGE_PROFILE="$tmp/cov/ct/a/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-ct" "$tmp/cov/ct/a/prog"
+  check "one-shot --coverage, a program whose file is gone: its latest build still counts, nothing said" "4 1 null" \
+    "$("$llvm_bin/llvm-profdata" show --function=main "$tmp/cov-ct/coverage.profdata" | sed -n 's/^ *Function count: //p') $(cov 'my @p = $c->{warning} =~ m{1 profile from an earlier build of \S+/cov/ct/[abc]/prog was left out; qnx-mac coverage clean removes them}g; @p == 3 ? 1 : $c->{warning}') $(cov '$c->{warning} =~ m{ct/b/prog (?:was rebuilt|is older)} ? $c->{warning} : undef')"
+  mv "$tmp/cov/ct/b/prog.moved" "$tmp/cov/ct/b/prog"
+  # For cargo --json (its runner sets it), a run's warning leaves out what the directory's summary
+  # says, which cargo's summary says once.
+  QNX_MAC_COVERAGE_SUMMARY_WARNING=0 FAKE_COVERAGE_PROFILE="$tmp/cov/ct/a/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-ct" "$tmp/cov/ct/a/prog"
+  check "one-shot --coverage, QNX_MAC_COVERAGE_SUMMARY_WARNING=0: the directory's warnings left out, its summary there" "null yes" \
+    "$(cov '$c->{warning}') $(cov '$c->{summary}{lines}{count} > 0 ? "yes" : "no"')"
+  # One binary run through a link and by its real path is one program: after a rebuild, the run
+  # through the link is its earlier build, left out.
+  mkdir -p "$tmp/cov/sym/real" "$tmp/cov/sym/link"
+  cp "$tmp/cov/cov.c" "$tmp/cov/sym/real/sym.c"
+  cov_build "$tmp/cov/sym/real" "$tmp/cov/sym/real/sym.c" || exit 1
+  ln -s ../real/prog "$tmp/cov/sym/link/prog"
+  FAKE_COVERAGE_PROFILE="$tmp/cov/sym/real/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-sym" "$tmp/cov/sym/link/prog"
+  sed -i '' 's/argc > 5/argc > 9/' "$tmp/cov/sym/real/sym.c"
+  cov_build "$tmp/cov/sym/real" "$tmp/cov/sym/real/sym.c" || exit 1
+  FAKE_COVERAGE_PROFILE="$tmp/cov/sym/real/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-sym" "$tmp/cov/sym/real/prog"
+  check "one-shot --coverage, a program run through a link, then rebuilt and run by its path: one program, its earlier build left out" "yes 1 1" \
+    "$(cov '$c->{warning} =~ m{\A1 profile from an earlier build of \S+/cov/sym/real/prog was left out; qnx-mac coverage clean removes them\z} ? "yes" : $c->{warning}') $("$llvm_bin/llvm-profdata" show --function=main "$tmp/cov-sym/coverage.profdata" | sed -n 's/^ *Function count: //p') $(cut -f4 "$tmp/cov-sym/.qnx-coverage-builds" | sort -u | wc -l | tr -d ' ')"
+  # Two programs built from one source, which is then edited, and only the first rebuilt and run: the
+  # second is older than its source, so its counts are of code that is gone; they are left out, and
+  # said, until it is built and run again.
+  mkdir -p "$tmp/cov/shared/a" "$tmp/cov/shared/b"
+  cp "$tmp/cov/cov.c" "$tmp/cov/shared/shared.c"
+  for t in a b; do
+    cov_build "$tmp/cov/shared/$t" "$tmp/cov/shared/shared.c" || exit 1
+    FAKE_COVERAGE_PROFILE="$tmp/cov/shared/$t/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-shared" "$tmp/cov/shared/$t/prog"
+  done
+  sed -i '' 's/argc > 5/argc > 8/' "$tmp/cov/shared/shared.c"
+  cov_build "$tmp/cov/shared/a" "$tmp/cov/shared/shared.c" || exit 1
+  FAKE_COVERAGE_PROFILE="$tmp/cov/shared/a/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-shared" "$tmp/cov/shared/a/prog"
+  check "one-shot --coverage, a program older than its edited source: its profiles left out, said" "yes 1" \
+    "$(cov '$c->{warning} =~ m{\Q'"$real_tmp/cov/shared/b/prog"'\E is older than its source \S*shared/shared\.c: build it and run it again \(or qnx-mac coverage clean\); its 1 profile was left out} ? "yes" : $c->{warning}') $("$llvm_bin/llvm-profdata" show --function=main "$tmp/cov-shared/coverage.profdata" | sed -n 's/^ *Function count: //p')"
+  # The run's own program older than its source: its profile is left out, and the run says why.
+  sed -i '' 's/argc > 8/argc > 7/' "$tmp/cov/shared/shared.c"
+  FAKE_COVERAGE_PROFILE="$tmp/cov/shared/a/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-shared" "$tmp/cov/shared/a/prog"
+  check "one-shot --coverage, the program older than its source: not complete, no summary, why" "0 false null yes" \
+    "$status $(cov '$c->{complete}') $(cov '$c->{summary}') $(cov '$c->{error} =~ /shared\/a\/prog is older than its source \S*shared\.c: build it and run it again/ ? "yes" : $c->{error}')"
+  # A program linked without a build ID (--build-id=none overrides qnx-clang's): its profiles can't be
+  # told from another build's, so when it is rebuilt their counts add up; the run says so, and that
+  # the earlier build's copy was replaced.
+  mkdir -p "$tmp/cov/noid"
+  sed 's/argc > 5/argc > 4/' "$tmp/cov/cov.c" > "$tmp/cov/noid/noid.c"
+  noid_build() {
+    (cd "$tmp/cov/noid" && "$root/bin/qnx-clang" -g -fprofile-instr-generate -fcoverage-mapping -c noid.c -o prog.o &&
+      "$root/bin/qnx-clang" -Wl,--build-id=none prog.o "$tmp/cov/runtime.o" -o prog)
+  }
+  noid_build || exit 1
+  check "a program linked with --build-id=none: no build ID" "" "$(build_id "$tmp/cov/noid/prog")"
+  FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-noid" "$tmp/cov/noid/prog"
+  check "one-shot --coverage, a program without a build ID, its first run: nothing said" "1 null" "$(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{warning}')"
+  sed -i '' 's/argc > 4/argc > 3/' "$tmp/cov/noid/noid.c"
+  noid_build || exit 1
+  FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-noid" "$tmp/cov/noid/prog"
+  check "one-shot --coverage, a program without a build ID, rebuilt: the counts add up, said, the earlier copy replaced" "yes 2 1" \
+    "$(cov '$c->{warning} =~ m{\A\S+/cov/noid/prog was built without a build ID \(linked with --build-id=none\) before this build, so the profiles of that earlier build can.t be told from this one.s: their counts are added together, and its copy in \S+/cov-noid/binaries was replaced by this build.s; qnx-mac coverage clean starts over\z} ? "yes" : $c->{warning}') $("$llvm_bin/llvm-profdata" show --function=main "$tmp/cov-noid/coverage.profdata" | sed -n 's/^ *Function count: //p') $(find "$tmp/cov-noid/binaries" -type f -name prog | wc -l | tr -d ' ')"
+  # A binary missing from binaries/: the report fails, naming it; --object stands in for it.
+  FAKE_COVERAGE_PROFILE="$tmp/cov/rebuilt/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-rebuilt" "$tmp/cov/rebuilt/prog"
+  rm "$tmp/cov-rebuilt/binaries/$(build_id "$tmp/cov/rebuilt/prog")/prog"
+  QNX_MAC_HOME="$home" "$root/bin/qnx-mac" coverage report "$tmp/cov-rebuilt" --format json > "$tmp/cov-missing.json" 2>/dev/null
+  check "coverage report, a binary missing: 1, naming it and its build ID" "1 yes" \
+    "$? $(perl -MJSON::PP -e 'local $/; my $r = decode_json(<STDIN>); print $r->{error} =~ /binaries is missing the binary that some of its profiles need.*: prog \(build ID \Q$ARGV[0]\E\) for 1 profile/ ? "yes" : $r->{error}' "$(build_id "$tmp/cov/rebuilt/prog")" < "$tmp/cov-missing.json")"
+  QNX_MAC_HOME="$home" "$root/bin/qnx-mac" coverage report "$tmp/cov-rebuilt" > /dev/null 2> "$tmp/cov-missing.err"
+  check "coverage report, a binary missing, text: 1, on standard error" "1 1" "$? $(grep -c 'binaries is missing the binary' "$tmp/cov-missing.err")"
+  QNX_MAC_HOME="$home" "$root/bin/qnx-mac" coverage report "$tmp/cov-rebuilt" --object "$tmp/cov/rebuilt/prog" > /dev/null 2>&1
+  check "coverage report, a binary missing, named with --object: 0" 0 "$?"
+  # A profile whose build no run recorded: the report says which build ID it needs.
+  mkdir -p "$tmp/cov-unknown"
+  cp -R "$tmp/cov-same/." "$tmp/cov-unknown/"
+  perl "$root/tests/coverage/with-build-id.pl" "$tmp/cov/same/a/mac.profraw" 0123456789abcdef "$tmp/cov-unknown/stray.profraw"
+  QNX_MAC_HOME="$home" "$root/bin/qnx-mac" coverage report "$tmp/cov-unknown" --format json > "$tmp/cov-unknown.json" 2>/dev/null
+  check "coverage report, a profile of a build no run recorded: 1, its build ID" "1 yes" \
+    "$? $(perl -MJSON::PP -e 'local $/; my $r = decode_json(<STDIN>); print $r->{error} =~ /a binary with build ID 0123456789abcdef, which no run recorded, for 1 profile/ ? "yes" : $r->{error}' < "$tmp/cov-unknown.json")"
+  # A program not built with coverage: said; the program gets no variable and nothing is sent.
+  FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-plain" "$tmp/prog"
+  check "one-shot --coverage, a program not built with coverage: its status, why, nothing collected" "0 yes unset 0" \
+    "$status $(cov '$c->{error} =~ /\Aprog isn.t built with coverage: build with -fprofile-instr-generate -fcoverage-mapping/ ? "yes" : $c->{error}') $(cat "$tmp/coverage-env") $(grep -c 'coverage' "$home/vm/payload/.qnx-mac-run")"
+  FAKE_QEMU=script FAKE_PROG=coverage:ok run --json "$tmp/cov/prog"
+  check "one-shot without --coverage: coverage null, no LLVM_PROFILE_FILE" "null unset" "$(json_field coverage) $(cat "$tmp/coverage-env")"
+  # A directory whose name JSON must escape.
+  odd="$tmp/cov \"odd\" \\ $(printf '\303\251')"
+  FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$odd" "$tmp/cov/prog"
+  check "one-shot --coverage: an odd directory name, in valid JSON" "valid yes" \
+    "$(valid_json "$tmp/out") $([[ "$(cov '$c->{dir}')" == "$odd" ]] && echo yes)"
+  run --json --coverage= "$tmp/cov/prog"
+  check "--coverage= without a directory: 126" "126 yes" "$status $(json_field error | grep -q 'needs a directory' && echo yes)"
+  : > "$tmp/cov-file"
+  run --json --coverage="$tmp/cov-file" "$tmp/cov/prog"
+  check "--coverage=<a file>: 126" "126 yes" "$status $(json_field error | grep -q 'is a file' && echo yes)"
+}
+coverage_oneshot_checks
 FAKE_QEMU=script FAKE_PROG=rcheck:ubsan run "$tmp/prog"
 check "one-shot plain, a program without UBSan's runtime: nothing counted" 0 "$(grep -c 'UBSan reported' "$tmp/err")"
 # What can't be done is refused before anything is built.
@@ -1796,6 +2160,70 @@ check "persistent --memcheck, the copy fails: said, the program's status" "0 yes
   "$status $(mc '$m->{error} =~ /\Acouldn.t copy librcheck.s events from the VM: Connection to 127.0.0.1 closed/ ? "yes" : $m->{error}')"
 check "persistent --memcheck, the copy fails: the events are gone from QNX" "" "$(memcheck_left)"
 
+# --coverage in the persistent VM: LLVM_PROFILE_FILE is an assignment for the program alone, in a
+# directory next to the run's; the profiles come back over SSH after the program, also after a
+# timeout, and go from QNX however the run ends.
+# shellcheck disable=SC2016
+coverage_persistent_checks() {
+  FAKE_PROG=coverage:ok run --json --coverage="$tmp/pcov" "$tmp/cov/prog"
+  check "persistent --coverage: the run, one profile, complete" "0 persistent 1 true null" \
+    "$status $(json_field vm) $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{complete}') $(cov '$c->{error}')"
+  check "persistent --coverage: LLVM_PROFILE_FILE next to the run's directory" "$tmp/remote/qnx-mac-X.coverage/%m.profraw" \
+    "$(sed 's/qnx-mac-[0-9a-f]*\.coverage/qnx-mac-X.coverage/' "$tmp/coverage-env")"
+  check "persistent --coverage: the profile, the summary" "yes $cov_lines" \
+    "$(cmp -s "$(cov '$c->{profiles}[0]')" "$FAKE_COVERAGE_PROFILE" && echo yes) $(cov '"$c->{summary}{lines}{count} $c->{summary}{lines}{covered} $c->{summary}{functions}{count} $c->{summary}{functions}{covered}"')"
+  check "persistent --coverage: nothing left on QNX" "" "$(memcheck_left)"
+  # A timeout: the program is killed; what it wrote comes back. In plain mode that is what it wrote
+  # itself (or a child): said. In continuous mode the counts are kept, and complete.
+  FAKE_PROG=coverage:hang run --json --timeout 2 --coverage="$tmp/pcov-timeout" "$tmp/cov/prog"
+  check "persistent --coverage, a timeout: 124, the profile it wrote, not complete, said" "124 1 false yes" \
+    "$status $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{complete}') $(cov '$c->{warning} =~ /killed at the timeout before it could write its own profile/ ? "yes" : $c->{warning}')"
+  check "persistent --coverage, a timeout: nothing left on QNX" "" "$(memcheck_left)"
+  FAKE_PROG=coverage:hang run --json --timeout 2 --coverage="$tmp/pcov-timeout2" --coverage-continuous "$tmp/cov/continuous/prog"
+  check "persistent --coverage-continuous, a timeout: the counts kept, complete" "124 1 true true" \
+    "$status $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{continuous}') $(cov '$c->{complete}')"
+  # Ctrl-C: one result, and the profiles go with the program.
+  rm -f "$tmp/fake-prog-pid"
+  perl -e 'setpgrp(0, 0); exec @ARGV' /bin/bash -c 'QNX_MAC_HOME="$1" FAKE_PROG=coverage:hang exec "${@:2}"' _ "$home" \
+    "$root/bin/qnx-mac" run --json --coverage="$tmp/pcov-int" "$tmp/cov/prog" >"$tmp/out" 2>"$tmp/err" &
+  local runner=$!
+  for _ in $(seq 1 50); do [[ -s "$tmp/fake-prog-pid" ]] && break; sleep 0.1; done
+  kill -INT -- "-$runner"
+  wait "$runner" 2>/dev/null
+  status=$?
+  sleep 0.5
+  check "persistent --coverage, Ctrl-C: 130, one result, no profile" "130 valid 0" "$status $(valid_json "$tmp/out") $(cov 'scalar @{ $c->{profiles} // [] }')"
+  check "persistent --coverage, Ctrl-C: nothing left on QNX, the profiles included" "" "$(memcheck_left)"
+  # The copy's time: it goes on while its data keeps coming, so that a large profile has the time it
+  # needs (QNX_MAC_COVERAGE_SSH_IDLE: the seconds with nothing new that end it), and when it stops, the
+  # files that came whole (those of at most 1 MB come first) are kept.
+  printf '%s\n' '$| = 1;' 'my ($stall, $pause) = split /,/, $ENV{FAKE_COVERAGE_PACE};' 'my ($n, $stalled) = (0, 0);' \
+    'while (my $line = <STDIN>) {' '  print $line;' '  select(undef, undef, undef, $pause) if $pause > 0 && ++$n % 5000 == 0;' \
+    '  if ($stall > 0 && !$stalled && $line =~ /coverage-file-end/) { $stalled = 1; sleep $stall }' '}' > "$tmp/pace.pl"
+  QNX_MAC_COVERAGE_SSH_IDLE=1 FAKE_COVERAGE_PACE=0,0.4 FAKE_PROG=coverage:bigsmall run --json --coverage="$tmp/pcov-slow" "$tmp/cov/prog"
+  check "persistent --coverage, a copy longer than the idle time, its data coming: every file" "0 1 yes" \
+    "$status $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{warning} =~ /\A1 file in the run.s profile directory on QNX wasn.t a profile/ ? "yes" : $c->{warning}')"
+  QNX_MAC_COVERAGE_SSH_IDLE=2 FAKE_COVERAGE_PACE=8,0 FAKE_PROG=coverage:bigsmall run --json --coverage="$tmp/pcov-stall" "$tmp/cov/prog"
+  check "persistent --coverage, a copy that stops coming: the small profile kept, said, not complete" "0 1 false yes yes" \
+    "$status $(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{complete}') $(cov '$c->{warning} =~ /only 1 of the run.s profiles came back before the copy stopped \(couldn.t copy the profiles from the VM \(nothing came for 2s, after \d+s\)\); the rest were lost/ ? "yes" : $c->{warning}') $(cmp -s "$(cov '$c->{profiles}[0]')" "$FAKE_COVERAGE_PROFILE" && echo yes)"
+  check "persistent --coverage, a copy that stops coming: nothing left on QNX" "" "$(memcheck_left)"
+  # A profile directory whose run is gone (a process the program left wrote it again) goes at the
+  # next run; one of a run still going (its directory on the Mac, with its token) stays.
+  mkdir -p "$tmp/remote/qnx-mac-00000000deadbeef.coverage" "$tmp/remote/qnx-mac-1111111111111111.coverage" "$vm/run.$$.live"
+  : > "$tmp/remote/qnx-mac-00000000deadbeef.coverage/1_0.profraw"
+  echo qnx-mac-1111111111111111 > "$vm/run.$$.live/token"
+  FAKE_PROG=exit:0 run --json "$tmp/prog"
+  check "persistent run: another run's profile directory: gone if that run is, kept if not" "qnx-mac-1111111111111111.coverage" \
+    "$(find "$tmp/remote" -mindepth 1 -maxdepth 1 -name '*.coverage' -exec basename {} \; | sort | tr '\n' ' ' | sed 's/ $//')"
+  rm -rf "$tmp/remote/qnx-mac-1111111111111111.coverage" "$vm/run.$$.live"
+  # The copy fails: said, not fatal, and the profiles are removed from QNX all the same.
+  FAKE_COVERAGE_COPY=fail FAKE_PROG=coverage:ok run --json --coverage="$tmp/pcov-fail" "$tmp/cov/prog"
+  check "persistent --coverage, the copy fails: said, the program's status" "0 yes" \
+    "$status $(cov '$c->{error} =~ /\Acouldn.t copy the profiles from the VM: Connection to 127.0.0.1 closed/ ? "yes" : $c->{error}')"
+  check "persistent --coverage, the copy fails: the profiles are gone from QNX" "" "$(memcheck_left)"
+}
+coverage_persistent_checks
+
 # UBSan's runtime: installed once in the VM's /data/qnx-mac/lib/<checksum>, from the target files, put
 # on the library path. Other versions stay until they have gone unused for 30 days (the modification
 # time of their .complete, or of the directory without one), since checkouts that share the VM may
@@ -2353,9 +2781,9 @@ check "the lock is held for the VM's life" left "$(lock)"
 # vm stop says how many runs and debug sessions it ends (their directories on QNX), and vm start
 # removes what runs and sessions that ended with an earlier VM left in /tmp, which is on the
 # persistent disk.
-mkdir -p "$tmp/remote/qnx-mac-1111" "$tmp/remote/qnx-mac-2222" "$tmp/remote/other"
+mkdir -p "$tmp/remote/qnx-mac-1111" "$tmp/remote/qnx-mac-2222" "$tmp/remote/other" "$tmp/remote/qnx-mac-3333.coverage"
 vm_cmd stop
-check "vm stop: says it ends runs in progress" 1 "$(grep -c 'ending 2 runs or debug sessions' "$tmp/err")"
+check "vm stop: says it ends runs in progress, not what is left beside one" 1 "$(grep -c 'ending 2 runs or debug sessions' "$tmp/err")"
 FAKE_QEMU=hang vm_cmd start
 check "vm start: removes directories left in /tmp" other "$(ls "$tmp/remote")"
 rm -rf "$tmp/remote/other"
@@ -2463,7 +2891,10 @@ check "started in en_GB, status in de_DE: running" running "$(vm_field state)"
 sed -i '' "s/^started=.*/started=$(LC_ALL=en_GB.UTF-8 ps -p "$pid" -o lstart=)/" "$vm/state"
 LC_ALL=en_GB.UTF-8 vm_cmd status --json
 check "a start time recorded in the locale's format: running" running "$(vm_field state)"
-vm_cmd stop
+# Stopped in that locale too: only there is a time in its format recognised (in C, or under env -i,
+# the stop would leave the QEMU, and its lock, to the checks below).
+LC_ALL=en_GB.UTF-8 vm_cmd stop
+check "a start time recorded in the locale's format: stopped in that locale" stopped "$(qemu_left2 "$pid")"
 # A reboot: the state survives, its process is gone (a Mac that restarted, with reused pids).
 { echo state=running; echo "pid=$$"; echo "started=Mon  1 Jan 00:00:00 2024"; echo "ssh_port=1"; } > "$vm/state"
 vm_cmd status --json

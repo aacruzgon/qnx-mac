@@ -2,6 +2,7 @@
    "boot_seconds" : null,
    "console_tail" : "",
    "core" : null,
+   "coverage" : null,
    "error" : "QNX didn't finish booting within 1s",
    "exit_code" : 124,
    "log" : null,

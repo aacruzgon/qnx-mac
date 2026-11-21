@@ -1,0 +1,24 @@
+#!/bin/bash
+# The rustc wrapper that qnx-mac cargo --coverage gives cargo as build.rustc-workspace-wrapper, which
+# cargo runs for the workspace's own crates only: when one is compiled for QNX (--target
+# aarch64-unknown-qnx), it adds -C instrument-coverage, Rust's source-based coverage (the same kind as
+# Clang's -fprofile-instr-generate -fcoverage-mapping). The standard library, which build-std
+# compiles, can't be instrumented, and dependencies aren't the project's; build scripts and procedural
+# macros, compiled for the Mac, aren't either.
+#
+# Usage (by cargo): coverage-rustc <rustc> [arguments...]
+set -euo pipefail
+rustc="$1"
+shift
+for_qnx=false
+previous=""
+for arg in "$@"; do
+  if [[ "$arg" == --target=aarch64-unknown-qnx || ( "$previous" == --target && "$arg" == aarch64-unknown-qnx ) ]]; then
+    for_qnx=true
+  fi
+  previous="$arg"
+done
+if [[ "$for_qnx" == true ]]; then
+  exec "$rustc" "$@" -C instrument-coverage
+fi
+exec "$rustc" "$@"

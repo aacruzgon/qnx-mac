@@ -1,0 +1,78 @@
+{
+   "binaries" : [
+      "/tmp/qnx-mac-golden/coverage/binaries/0123456789abcdef0123456789abcdef/prog"
+   ],
+   "dir" : "/tmp/qnx-mac-golden/coverage",
+   "error" : null,
+   "files" : [
+      {
+         "functions" : [
+            {
+               "count" : 1,
+               "line" : 2,
+               "name" : "twice"
+            },
+            {
+               "count" : 1,
+               "line" : 3,
+               "name" : "main"
+            }
+         ],
+         "path" : "/tmp/qnx-mac-golden/cov/cov.c",
+         "summary" : {
+            "branches" : {
+               "count" : 2,
+               "covered" : 1,
+               "percent" : 50
+            },
+            "functions" : {
+               "count" : 2,
+               "covered" : 2,
+               "percent" : 100
+            },
+            "lines" : {
+               "count" : 9,
+               "covered" : 7,
+               "percent" : 77.78
+            },
+            "regions" : {
+               "count" : 4,
+               "covered" : 3,
+               "percent" : 75
+            }
+         },
+         "uncovered" : [
+            [
+               6,
+               7
+            ]
+         ]
+      }
+   ],
+   "ok" : true,
+   "profdata" : "/tmp/qnx-mac-golden/coverage/coverage.profdata",
+   "profiles" : 1,
+   "summary" : {
+      "branches" : {
+         "count" : 2,
+         "covered" : 1,
+         "percent" : 50
+      },
+      "functions" : {
+         "count" : 2,
+         "covered" : 2,
+         "percent" : 100
+      },
+      "lines" : {
+         "count" : 9,
+         "covered" : 7,
+         "percent" : 77.78
+      },
+      "regions" : {
+         "count" : 4,
+         "covered" : 3,
+         "percent" : 75
+      }
+   },
+   "warning" : null
+}

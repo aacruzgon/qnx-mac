@@ -9,7 +9,10 @@
 #
 # With --results <dir> (qnx-mac cargo --json), each run's JSON result goes in a file in that directory,
 # listed in <dir>/index in the order the runs started, and nothing is printed: cargo's standard output
-# is its own JSON messages then. The exit status is the program's, as qnx-mac run gives it.
+# is its own JSON messages then. With --coverage, each run's warning then leaves out what the coverage
+# directory's summary says (QNX_MAC_COVERAGE_SUMMARY_WARNING=0): the directory changes with each run,
+# and cargo's summary says its state once, after the last. The exit status is the program's, as
+# qnx-mac run gives it.
 #
 # Usage: cargo-runner [--results <dir>] [qnx-mac run options] -- <program> [args...]
 set -euo pipefail
@@ -48,4 +51,4 @@ printf '%s\n' "$file" >> "$results/index"
 # The program and its arguments, for the summary: one JSON array, written before the run.
 perl -MJSON::PP -e 'print JSON::PP->new->utf8->encode([map { my $s = $_; utf8::decode($s); $s } @ARGV])' \
   -- "${@:2}" > "$file.argv"
-exec "$qnx_mac" run --json ${options[@]+"${options[@]}"} "$@" > "$file"
+QNX_MAC_COVERAGE_SUMMARY_WARNING=0 exec "$qnx_mac" run --json ${options[@]+"${options[@]}"} "$@" > "$file"

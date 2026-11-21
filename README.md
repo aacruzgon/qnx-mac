@@ -74,7 +74,7 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac doctor [--json]` | Checks the host, LLVM, the container runtime, the installed SDP, your license, the target files and QEMU, and says how to fix anything missing. |
 | `qnx-mac setup` | Builds the tools image, installs SDP 8.0 into the `qnx-mac-sdp` volume, and copies the target files to `~/.qnx-mac/qnx800`. Run again to recopy. `--installer <file>` picks the installer, `--package <id>[,<id>...]` adds SDP packages, `--sync-only` only recopies. |
 | `qnx-mac build [--json] <args>` | Compiles and links with `qnx-clang`, or `qnx-clang++` when there is a C++ source file or `-x c++`, then reports the binary's architecture, size and libraries. `--json` gives a machine-readable result, with the compiler's output, for scripts and coding agents. To link C++ object files with no C++ source on the command line, run `qnx-clang++` directly. |
-| `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--env <NAME>=<value>` sets an environment variable for the program (see [The program's environment](#the-programs-environment)), `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, `--no-core` keeps no core file of a crash (see [Crashes and core files](#crashes-and-core-files)), `--memcheck[=report\|leaks\|abort]` runs it with QNX's heap checker and reports overruns, bad frees and leaks with their source lines, with `--memcheck-stacks` and `--memcheck-status <n>` (see [Finding memory errors](#finding-memory-errors)), `--log` adds what the program and its children wrote to QNX's system log (see [The system log](#the-system-log)), and `--json` prints one result object for scripts and coding agents. With `--json`, `--max-output <bytes>` (at least 256) keeps at most that many bytes of each of `output`, `stdout` and `stderr`: the first quarter and the last three quarters, with a line where the rest was left out, and `output_omitted_bytes`, `stdout_omitted_bytes` and `stderr_omitted_bytes` say how much. |
+| `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--env <NAME>=<value>` sets an environment variable for the program (see [The program's environment](#the-programs-environment)), `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, `--no-core` keeps no core file of a crash (see [Crashes and core files](#crashes-and-core-files)), `--memcheck[=report\|leaks\|abort]` runs it with QNX's heap checker and reports overruns, bad frees and leaks with their source lines, with `--memcheck-stacks` and `--memcheck-status <n>` (see [Finding memory errors](#finding-memory-errors)), `--log` adds what the program and its children wrote to QNX's system log (see [The system log](#the-system-log)), `--coverage[=<dir>]` brings back the code coverage profiles of a program built with `-fprofile-instr-generate -fcoverage-mapping`, with `--coverage-continuous` for one that crashes or never returns (see [Code coverage](#code-coverage)), and `--json` prints one result object for scripts and coding agents. With `--json`, `--max-output <bytes>` (at least 256) keeps at most that many bytes of each of `output`, `stdout` and `stderr`: the first quarter and the last three quarters, with a line where the rest was left out, and `output_omitted_bytes`, `stdout_omitted_bytes` and `stderr_omitted_bytes` say how much. |
 | `qnx-mac vm start\|stop\|status\|shell` | Runs a persistent QNX VM, so that `qnx-mac run` deploys into it in under a second instead of booting. See [The persistent VM](#the-persistent-vm). |
 | `qnx-mac vm forward add\|list\|rm` | Opens a port on the Mac's `127.0.0.1` that leads to a TCP port on QNX in the persistent VM, so that a browser or `curl` on the Mac reaches a QNX program's HTTP or WebSocket server; kept across `vm stop` and `vm start` until removed. See [Reaching a QNX program from the Mac](#reaching-a-qnx-program-from-the-mac). |
 | `qnx-mac vm serial list\|attach\|detach\|reset\|replay\|step` | Bridges a serial device plugged into the Mac (`/dev/cu.*`) to a serial port in the persistent VM (`/dev/ser2` to `/dev/ser8`), records its traffic, reboots an ESP32-style board, and plays recordings back into a port, in real time, faster or a step at a time. See [Serial devices](#serial-devices). |
@@ -83,7 +83,8 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac core list\|show\|debug\|pull\|rm\|export` | The core files that crashes left, kept on the Mac with the binary that crashed: where every thread was, GDB at the crash, and the store's upkeep. See [Crashes and core files](#crashes-and-core-files). |
 | `qnx-mac trace [options] <program> [args...]` | Runs the program in the persistent VM while QNX records kernel events, and writes a trace for [ui.perfetto.dev](https://ui.perfetto.dev): thread states and priorities, messages, pulses, interrupts, kernel calls and the program's own events. `--seconds <s>` alone traces the whole system; `--json` adds a summary for coding agents. See [Tracing](#tracing). |
 | `qnx-mac log [options]` | Shows QNX's system log (slog2) from the persistent VM: what drivers, resource managers, system services and programs that call `slog2f()` or `syslog()` wrote, filtered by `--program`, `--buffer-set`, `--pid` and `--severity`, the last `--lines` (default 100), with control characters escaped. `--follow` prints new entries until Ctrl-C, `--wait <s>` waits a bounded time for them, and `--json` prints one result. See [The system log](#the-system-log). |
-| `qnx-mac cargo [options] <cargo command> [args...]` | Runs cargo for Rust's `aarch64-unknown-qnx`: std built from the toolchain's `rust-src`, linked by `qnx-clang`, C code from the `cc` crate compiled by `qnx-clang`, and `cargo run`, `test` and `bench` running each program on QNX with `qnx-mac run`. `--json` prints one result, `--timeout`, `--env`, `--file` and the `--memcheck` options go to `qnx-mac run`, `--print-config` prints the same settings for plain cargo, and `--help` prints this command's usage. See [Rust](#rust). |
+| `qnx-mac coverage report\|clean\|runtime` | Reports on the profiles `run --coverage` brought back, with Homebrew's `llvm-cov` (text, per function, lcov, HTML, JSON, or the lines never run), removes them, or builds the profile runtime for QNX now. See [Code coverage](#code-coverage). |
+| `qnx-mac cargo [options] <cargo command> [args...]` | Runs cargo for Rust's `aarch64-unknown-qnx`: std built from the toolchain's `rust-src`, linked by `qnx-clang`, C code from the `cc` crate compiled by `qnx-clang`, and `cargo run`, `test` and `bench` running each program on QNX with `qnx-mac run`. `--json` prints one result, `--timeout`, `--env`, `--file` and the `--memcheck` options go to `qnx-mac run`, `--coverage` builds with code coverage and brings back each test binary's profile, `--print-config` prints the same settings for plain cargo, and `--help` prints this command's usage. See [Rust](#rust). |
 | `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces an existing `.clangd`, `--headers c\|c++` says how to read `.h` files, `--print` prints the configuration and writes nothing, `--vscode` also writes VS Code's settings for it (see [VS Code](#vs-code)), and `--zed` writes a Zed debug configuration (see [Debugging](#debugging)). |
 | `qnx-mac new [options] <template> <name> [<dir>]` | Writes a QNX project from a template into `<dir>` (default `./<name>`): CMake with a `qnx` preset, clangd's and VS Code's files, a README, and tests that `ctest` runs on QNX. `--list` lists the templates; `--json` prints one result. See [Starting a project](#starting-a-project). |
 | `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
@@ -213,6 +214,9 @@ project has the same pieces:
   `cmake/qnx-mac.local.cmake` (ignored by git), or from `qnx-mac` on `PATH`, so the project itself
   names no path on your Mac. Tests run with `qnx-mac run`, which the toolchain file names as
   `QNX_MAC_COMMAND`. The preset runs tests one at a time, since one-shot runs can't share the VM.
+  A `qnx-coverage` preset builds into `build-coverage/` with code coverage, and its tests bring
+  their profiles back for `qnx-mac coverage report build-coverage/coverage` (see
+  [Code coverage](#code-coverage)).
 - **Configure once**: when CMake is installed, `new` runs `cmake --preset qnx`, so clangd has the
   project's own flags before the editor opens it. Without CMake, the project is still written, with
   a warning.
@@ -1070,6 +1074,136 @@ and MemorySanitizer have no runtime for QNX at all. `--memcheck` covers heap ove
 memory functions, bad frees and leaks; nothing here covers a use after free by a plain load or
 store, or a stack overrun.
 
+## Code coverage
+
+`qnx-mac run --coverage` tells you which lines and functions of a QNX program a run reached, with
+Clang's source-based coverage: build with `-fprofile-instr-generate -fcoverage-mapping`, run with
+`--coverage`, and report with `qnx-mac coverage report`, on the Mac, as text, per function, lcov,
+HTML or JSON.
+
+```text
+$ qnx-clang -g -fprofile-instr-generate -fcoverage-mapping -fprofile-update=atomic main.c -o app
+$ qnx-mac run --coverage ./app 2 3
+total 5
+qnx-mac: exit status 0 after 0.2s
+qnx-mac: coverage: 81.25% of 16 lines, 2 of 2 functions; qnx-mac coverage report /Users/you/app/qnx-coverage for the details
+$ qnx-mac coverage report --uncovered      # the lines never run: here, a negative argument's branch
+/Users/you/app/main.c:7-9
+$ qnx-mac coverage report --format html    # qnx-coverage/html/index.html
+```
+
+- **Building.** A link with `-fprofile-instr-generate` gets compiler-rt's profile runtime, which
+  `qnx-clang` builds for QNX the first time (below), and each module (the program, each shared
+  library) its own copy, writing its own profile. Pass the flags at the link too, as CMake does.
+  `-fprofile-update=atomic` makes the counters of threads exact: plain counters race, and four threads
+  on QEMU's two CPUs lost up to 43% of their counts (a line that ran still shows as run). gcov-style
+  coverage (`--coverage`, `-fprofile-arcs`, `-ftest-coverage`) is refused, with the flags to use
+  instead: it needs notes files beside the objects, gives only `.gcov` text and keeps nothing after a
+  crash.
+- **Running.** `--coverage[=<dir>]` gives the program `LLVM_PROFILE_FILE` in a directory of the run's
+  own on QNX (`%m`: one profile per module, the processes of each merged under a file lock), and once
+  the program has ended, however it ended, brings the profiles back and removes them from QNX: over
+  the console in a one-shot run, at most 16 MB gzipped (`QNX_MAC_COVERAGE_CONSOLE_MAX`), about 90
+  seconds' worth; over SSH in the persistent VM, at most 256 MB gzipped, at about 0.4 MB a second
+  (QNX's `base64`), so the most takes about 11 minutes. The copy goes on as long as data keeps
+  coming (it ends after 60 seconds with nothing new, `QNX_MAC_COVERAGE_SSH_IDLE`, or an hour), files
+  of at most 1 MB first; if it stops, the files that came whole are kept, and the run says the rest
+  were lost. A real profile is mostly zeros, which gzip shrinks to a small part of its size. They
+  go into `<dir>` (default `./qnx-coverage`, or `QNX_MAC_COVERAGE`: set, it turns `--coverage` on
+  for every `qnx-mac run` that inherits it, which is what CMake's `ctest` preset wants and a shell
+  that exported it may not; the MCP server removes it), never overwriting one, with a
+  copy of each binary under its build ID (`binaries/<build ID>/<name>`), so that two programs of one
+  name from two directories (`ctest`'s) are both kept. The profiles of each program's latest build
+  are merged into `coverage.profdata`, so the runs of a build accumulate, as `ctest` and `cargo test`
+  need. A program is its file's real path (run through a link, it is the same program): rebuilt, its
+  earlier build's profiles are kept but left out of the counts, never added to the new build's, and
+  the run and the report say how many. So are the profiles of a program whose file has changed since
+  it last ran, until it runs again: rebuilt and not run (`make` rebuilt three tests and `ctest -R`
+  ran one: "`<path>` was rebuilt since it last ran: run it again"), or older than one of its sources
+  (after an edit of a library, `cargo test --lib` rebuilds only the unit tests: "`<path>` is older
+  than its source `<file>`: build it and run it again"). A program whose file is gone keeps its last
+  build's counts. A profile knows its build only by the build ID, which `qnx-clang` always links in:
+  a program linked with `-Wl,--build-id=none` can't be told from its earlier builds, so their counts
+  add up, and the run that replaces one says so (and that the earlier build's copy was replaced);
+  `qnx-mac coverage clean` starts over.
+  `qnx-mac coverage clean` removes the profiles to start over. Functions of one name and the same
+  structure in two programs (two tests' `main`, say) share one count in the report: LLVM's profiles
+  know a function by its name and structure. A profile that Homebrew's `llvm-profdata` can't read (written by another
+  LLVM's runtime, or damaged) is left out, and the run and the report say which and why; a run whose
+  own profile is one of them isn't `complete`. The exit status stays the program's; a program not built with coverage is
+  said, and runs as usual. Your own `--env LLVM_PROFILE_FILE` wins: a file name alone (`%p.profraw`)
+  goes in the run's directory; a path elsewhere stays on QNX, and the result says so. Such a name
+  comes back only if it holds letters, digits and `. _ % + -`, doesn't start with a dot and is at most
+  255 bytes once `%m` and `%p` are filled in (and has no `%t`); another is refused before the run.
+  A process the program left running (one that called `setsid()`) can print markers of its own as the
+  profiles come back: they carry a secret of the collection's, so the run tells them apart, leaves
+  its profiles out and says why. The limit: programs run as root on QNX, and a root process can read
+  that secret in the collecting shell's memory (`/proc/<pid>/as`), so a program written to forge its
+  own counts can. Coverage is as trustworthy as the program under test; nothing else is at stake (a
+  forged profile is checked like any other, and goes only into the coverage directory).
+- **What is lost.** The runtime writes the profile when the program exits. A crash, `abort()`,
+  `_exit()`, a kill or a timeout leaves nothing, and the run says so. **Continuous mode** keeps the
+  counters in the profile file itself: build with `-fprofile-continuous` too and run with
+  `--coverage-continuous`, and a crash, a kill or a timeout in the persistent VM keeps the counts (a
+  one-shot run's profiles come back only after the program ends, and a timeout ends QEMU). A binary
+  built without `-fprofile-continuous` runs in plain mode instead, with a warning: QNX's runtime
+  would write nothing at all. A program that never returns from `main` (a resource manager) can also
+  call `__llvm_profile_write_file()` itself, on a request it handles, not from a signal handler.
+- **`fork()`.** The child inherits the counters and writes them again at its exit, so the lines that
+  ran before the fork count once per process (every line that ran still shows as run). In continuous
+  mode nothing counts twice, but the parent's lines after the fork show as not run.
+- **Reports.** `qnx-mac coverage report [<dir>]` runs Homebrew's `llvm-cov` on the directory's
+  merged profile and binaries: `--format text` (the default: per file), `functions`, `lcov`, `html`
+  (into `<dir>/html`) or `json` (the summary, and per file its summary, its uncovered line ranges and
+  its functions' counts); `--uncovered` lists the lines never run; `--output <path>`, `--object
+  <file>` (another binary), `--ignore <regex>`. The SDP's headers and Rust's standard library are
+  left out unless `--all-files`. A profile whose binary isn't in `binaries/` (removed by hand) makes
+  the report fail with 1, naming the binary and its build ID; `--object` gives it.
+
+**Rust.** `qnx-mac cargo --coverage test` builds the workspace's own crates with `-C
+instrument-coverage` (the standard library can't be, and dependencies aren't yours), Rust's profile
+runtime crate `profiler_builtins` with the same compiler-rt archive, and runs each test binary with
+`--coverage`, into `./qnx-coverage` of the project: `qnx-mac coverage report` then covers every test
+binary together, and `--json`'s `coverage` sums them up (its `warning` holds what each run said of
+itself, after the test binary's name, then what the directory's summary says, once: each run's own
+`coverage.warning` in `runs` leaves the directory's out). A profile's format changes with LLVM's
+major version and Homebrew's `llvm-cov` reads only its own, so a toolchain whose LLVM has another
+major version is refused, naming the installed ones that would do (`rustc -vV` says a toolchain's).
+Building `profiler_builtins` the first time makes cargo fetch the `cc` crate for its build script.
+
+**CMake.** Projects from `qnx-mac new` have a `qnx-coverage` preset: `cmake --preset qnx-coverage`,
+`cmake --build --preset qnx-coverage` (in `build-coverage/`, with `-fprofile-update=atomic`), `ctest
+--preset qnx-coverage` (each test's profiles into `build-coverage/coverage`, through
+`QNX_MAC_COVERAGE`), then `qnx-mac coverage report build-coverage/coverage`.
+
+**The runtime.** Homebrew's LLVM ships compiler-rt's profile runtime for macOS only, and the SDP
+none for Clang. qnx-mac builds it in a few seconds, with `qnx-clang` and no CMake, from the
+llvm-project sources at the tag of Homebrew's Clang (`llvmorg-23.1.5`), so that its profiles are in
+the format Homebrew's `llvm-profdata` reads, with three small changes for QNX
+([share/qnx-mac/coverage/qnx-profile-runtime.patch](share/qnx-mac/coverage/qnx-profile-runtime.patch);
+a tag that already has them is built as it is). It does so at the first link that needs it, or with
+`qnx-mac coverage runtime`, into `~/.qnx-mac/coverage/runtime/<version>` with compiler-rt's license,
+and again after `brew upgrade llvm`. The first build fetches a sparse, shallow clone of about 30 MB
+from GitHub, once per LLVM version; `QNX_MAC_COVERAGE_SOURCES` names a checkout to use instead (of
+that tag, or of another commit whose raw profile format is the one Homebrew's LLVM reads, with a
+warning), and a runtime built from it stays current once the variable is unset, offline too;
+`QNX_MAC_COVERAGE_RUNTIME` names an archive built some other way. The runtime is compiled against the SDP's
+headers, so it stays on your Mac, like the target files; profiles hold counts, build IDs and function
+names, and stay in your coverage directory.
+
+`run --json`'s `coverage` (null without `--coverage`):
+
+| Field | Meaning |
+| --- | --- |
+| `dir` | The coverage directory |
+| `profiles` | This run's profiles, one per module |
+| `profdata` | Every profile in the directory, merged; null when there is none |
+| `continuous` | Whether the program ran in continuous mode |
+| `complete` | Whether this run's counts are whole: false after a crash or a timeout without continuous mode, when a profile couldn't come back, or when there is none |
+| `error` | Why there is no profile: a program not built with coverage, a crash in plain mode, `_exit()` |
+| `warning` | What else to know: a profile left out (one that can't be read, and why; one of an earlier build of a program, or of a program rebuilt or older than its sources since it ran), a binary missing from `binaries/`, plain mode instead of continuous |
+| `summary` | `lines`, `functions`, `regions` and `branches` over every profile in the directory, each `{count, covered, percent}`; null when there is none |
+
 ## Tracing
 
 `qnx-mac trace` runs a program in the persistent VM while QNX's `tracelogger` records kernel events,
@@ -1341,7 +1475,11 @@ while `qnx_run`'s `log` returns a run's own entries, at most the 50 newest (see
 [The system log](#the-system-log)). `qnx_run` and
 `qnx_cargo_test` take `memcheck` (`report`, `leaks` or `abort`), `memcheck_stacks` and `memcheck_status`, and
 return `memcheck` and `ubsan` (see [Finding memory errors](#finding-memory-errors)); the server lists
-at most 16 of `memcheck`'s errors and leaks, 8 frames each, and says what it left out. Two more are
+at most 16 of `memcheck`'s errors and leaks, 8 frames each, and says what it left out. They also
+take `coverage` (`qnx_run` with `coverage_dir` and `coverage_continuous` too) and return `coverage`,
+and `qnx_coverage_report` lists a coverage directory's summary and the 16 files with the most lines
+never run, with their uncovered ranges and the functions that never ran (see
+[Code coverage](#code-coverage)). Two more are
 listed only if you turn them on: `qnx_vm_shell` (`--allow-vm-shell`) runs commands as root on QNX,
 `qnx_debug_console` (`--allow-gdb-console`) runs any GDB command, and the eight serial tools
 (`--allow-serial`), which reach the boards plugged into your Mac: `qnx_serial_list`,

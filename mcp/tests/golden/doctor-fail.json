@@ -42,6 +42,11 @@
          "fix" : "brew install qemu",
          "name" : "qemu",
          "status" : "warn"
+      },
+      {
+         "detail" : "not built (optional: built at the first link with -fprofile-instr-generate, or by qnx-mac coverage runtime, once its sources are fetched from GitHub; offline, set QNX_MAC_COVERAGE_SOURCES to an llvm-project checkout at llvmorg-99.0.0)",
+         "name" : "coverage-runtime",
+         "status" : "ok"
       }
    ],
    "ok" : false

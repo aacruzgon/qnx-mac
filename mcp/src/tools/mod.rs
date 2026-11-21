@@ -9,6 +9,7 @@ pub mod advice;
 pub mod build;
 pub mod cargo;
 pub mod core;
+pub mod coverage;
 pub mod debug;
 pub mod forward;
 pub mod jobs;

@@ -14,6 +14,8 @@ set -uo pipefail
 trap 'exit 130' INT
 # The person's own core store isn't this test's: its scratch QNX_MAC_HOME holds one.
 unset QNX_MAC_CORE_STORE
+# doctor's coverage-runtime line says what building the runtime would take, which these name.
+unset QNX_MAC_COVERAGE_SOURCES QNX_MAC_COVERAGE_RUNTIME
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 qnx_mac="$root/bin/qnx-mac"
@@ -69,6 +71,10 @@ write() {
         $v =~ s/\(process \d+([,)])/(process 4242$1/g if defined $v && !ref $v;
         # A kept core'"'"'s id: the program, the time and the process id.
         $v =~ s/\b(prog|threads)-\d{8}-\d{6}-\d+/$1-20260101-000000-4242/g if defined $v && !ref $v;
+        # A coverage profile'"'"'s name: the program, the time and the helper'"'"'s process id.
+        $v =~ s/\b(prog)-\d{9,11}-\d+((?:-\d+)?\.profraw)\b/$1-1767225600-4242$2/g if defined $v && !ref $v;
+        # A kept binary'"'"'s build ID, which its debug information (the build'"'"'s directory) decides.
+        $v =~ s{/binaries/[0-9a-f]{16,64}/}{/binaries/0123456789abcdef0123456789abcdef/}g if defined $v && !ref $v;
         return $v;
     }
     print $json->encode(walk($value));
@@ -114,6 +120,19 @@ write build-object "$tmp/out"
 (cd "$tmp" && "$qnx_mac" build --json error.c -o error > "$tmp/out" 2>/dev/null)
 write build-error "$tmp/out"
 [[ -x "$tmp/prog" ]] || { echo "FAIL: the program for the run cases didn't build"; exit 1; }
+# For run --coverage, as in tests/run-host.sh: a QNX program with counters and a coverage mapping,
+# linked with a stand-in for the profile runtime, and a real profile of the same source from a macOS
+# build of it, which the fake program writes where LLVM_PROFILE_FILE says.
+mkdir -p "$tmp/cov" "$tmp/cov-mac"
+printf '#include <stdio.h>\nstatic int twice(int x) { return 2 * x; }\nint main(int argc, char **argv) {\n  (void)argv;\n  if (argc > 5) {\n    puts("many");\n  }\n  printf("%%d\\n", twice(argc));\n  return 0;\n}\n' > "$tmp/cov/cov.c"
+printf 'void __llvm_profile_write_file(void) {}\n' > "$tmp/cov/runtime.c"
+llvm_bin="${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin"
+(cd "$tmp/cov" && "$root/bin/qnx-clang" -g -fprofile-instr-generate -fcoverage-mapping -c cov.c -o cov.o &&
+  "$root/bin/qnx-clang" -c runtime.c -o runtime.o && "$root/bin/qnx-clang" cov.o runtime.o -o prog &&
+  "$llvm_bin/clang" -fprofile-instr-generate -fcoverage-mapping cov.c -o "$tmp/cov-mac/cov" &&
+  LLVM_PROFILE_FILE="$tmp/cov-mac/cov.profraw" "$tmp/cov-mac/cov" a b >/dev/null) ||
+  { echo "FAIL: the coverage program for the run cases didn't build"; exit 1; }
+export FAKE_COVERAGE_PROFILE="$tmp/cov-mac/cov.profraw"
 # The same with UBSan's runtime (NEEDED libubsan.so.1), whose reports a run reads.
 mkdir "$tmp/ub"
 (cd "$tmp" && "$qnx_mac" build -fsanitize=undefined prog.c -o ub/prog > /dev/null 2>&1) ||
@@ -274,6 +293,11 @@ case "${FAKE_PROG:-exit:0}" in
   lines) for ((i = 1; i <= 400; i++)); do echo "line $i"; done ;;
   # A core named as dumper names it, and the status of a program killed by SIGSEGV.
   crash) mkdir -p "$FAKE_DIR/dumper"; echo "core of $$" > "$FAKE_DIR/dumper/prog-$$.core"; exit 139 ;;
+  # As a program built with coverage (run --coverage), as in tests/run-host.sh: its profile where
+  # LLVM_PROFILE_FILE says.
+  coverage) f="${LLVM_PROFILE_FILE:-/nonexistent/x}"; mkdir -p "${f%/*}"; n="${f##*/}"
+    cp "$FAKE_COVERAGE_PROFILE" "${f%/*}/${n//%m/4711_0}"
+    printf '\nrunning 1 test\ntest covered ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n' ;;
   harness) printf '\nrunning 2 tests\ntest adds ... ok\ntest fails ... FAILED\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n'; exit 101 ;;
   # As a program under librcheck (qnx-mac run --memcheck), as in tests/run-host.sh: librcheck's line on
   # standard error, an error and a leak in MALLOC_FILE, UBSan's report, and a test harness's summary.
@@ -467,6 +491,16 @@ FAKE_PROG=memcheck qm run --json --memcheck --memcheck-status 3 "$tmp/ub/prog"
 write run-persistent-memcheck "$tmp/out"
 FAKE_PROG=memcheck-crash qm run --json --memcheck "$tmp/prog"
 write run-persistent-memcheck-crash "$tmp/out"
+FAKE_PROG=coverage qm run --json --coverage="$tmp/coverage" "$tmp/cov/prog"
+write run-persistent-coverage "$tmp/out"
+FAKE_PROG=coverage qm run --json --coverage="$tmp/coverage-plain" "$tmp/prog"
+write run-persistent-coverage-refused "$tmp/out"
+# qnx-mac coverage report on what the coverage run brought back, and on a directory without profiles.
+qm coverage report --format json "$tmp/coverage"
+write coverage-report "$tmp/out"
+mkdir -p "$tmp/coverage-empty"
+qm coverage report --format json "$tmp/coverage-empty"
+write coverage-report-refused "$tmp/out"
 # qnx-mac log and run --log: the system log's entries, as the recordings give them.
 mkdir -p "$tmp/shmem/slogger2"
 touch "$tmp/shmem/slogger2/console.16387"
@@ -520,7 +554,7 @@ EOF
 cat > "$tmp/bin/rustc" <<'EOF'
 #!/bin/bash
 case "$*" in
-  -vV) printf 'rustc 1.99.1\nhost: aarch64-apple-darwin\nrelease: 1.99.1\n' ;;
+  -vV) printf 'rustc 1.99.1\nhost: aarch64-apple-darwin\nrelease: 1.99.1\nLLVM version: %s\n' "$FAKE_BREW_LLVM" ;;
   "--print target-list") echo aarch64-unknown-qnx ;;
   "--print sysroot") echo "${FAKE_RUST_SYSROOT:-$FAKE_DIR/rust}" ;;
 esac
@@ -544,18 +578,27 @@ echo "   Compiling prog v0.1.0 ($FAKE_DIR)" >&2
 echo "     Running unittests src/main.rs ($FAKE_DIR/prog)" >&2
 eval "runner=($(perl -MJSON::PP -e 'print join " ", map { quotemeta } @{decode_json($ARGV[0])}' "$runner"))"
 status=0
-"${runner[@]}" "$FAKE_DIR/prog" || status=101
+"${runner[@]}" "${FAKE_CARGO_PROG:-$FAKE_DIR/prog}" || status=101
 echo "   Doc-tests prog" >&2
 printf '\nrunning 1 test\ntest src/lib.rs - add (line 3) ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s\n\n'
 exit "$status"
 EOF
 chmod +x "$tmp/bin/rustup" "$tmp/bin/rustc" "$tmp/bin/cargo"
+# Homebrew's LLVM, which cargo --coverage needs the toolchain's to match.
+FAKE_BREW_LLVM="$("$llvm_bin/clang" --version | head -1 | sed -n 's/.*clang version \([0-9][0-9.]*\).*/\1/p')"
+export FAKE_BREW_LLVM
 (cd "$tmp" && qm cargo --json build)
 write cargo-build "$tmp/out"
 (cd "$tmp" && FAKE_PROG=harness qm cargo --json --max-output 1024 --env RUST_BACKTRACE=1 test)
 write cargo-test "$tmp/out"
 (cd "$tmp" && FAKE_PROG=memcheck qm cargo --json --memcheck test)
 write cargo-test-memcheck "$tmp/out"
+# --coverage, with a stand-in for the profile runtime (QNX_MAC_COVERAGE_RUNTIME): the test binary is
+# the coverage program, whose profile the fake VM's program writes.
+: > "$tmp/libclang_rt.profile.a"
+(cd "$tmp" && QNX_MAC_COVERAGE_RUNTIME="$tmp/libclang_rt.profile.a" FAKE_CARGO_PROG="$tmp/cov/prog" FAKE_PROG=coverage \
+  qm cargo --json --coverage="$tmp/cargo-coverage" test)
+write cargo-test-coverage "$tmp/out"
 (cd "$tmp" && FAKE_RUST_SYSROOT="$tmp/no-rust" qm cargo --json build)
 write cargo-refused "$tmp/out"
 

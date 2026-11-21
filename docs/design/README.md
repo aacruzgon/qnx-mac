@@ -233,3 +233,23 @@ and `qnx-mac skill install` to link it for Claude Code and Codex or zip it for C
 | Document | Feature | Size |
 | --- | --- | --- |
 | [skill-install.md](skill-install.md) | `skills/qnx-mac/references/`, and `qnx-mac skill install\|uninstall\|status`: links in `~/.claude/skills` and `~/.agents/skills` (where Codex reads user skills) to this checkout, never replacing another skill; a zip with the skill's folder at its top for Claude's upload | small |
+
+## Code coverage
+
+Whether a QNX program built by qnx-mac can report which lines and functions its run reached, as
+text, lcov and HTML on the Mac. Spiked on 2026-11-15 against QNX 8.0.0 in one-shot runs and a
+persistent VM under a scratch `QNX_MAC_HOME`; built on 2026-11-19 (`run --coverage`, `qnx-mac coverage`,
+`cargo --coverage`, a CMake preset, MCP; README, "Code coverage"), with the differences its last
+section lists. The spike's script that reproduces its results (`reproduce.sh --vm --rust`) is in
+[spikes/coverage/](spikes/coverage/); its programs moved to `tests/coverage/`.
+
+| Document | Feature | Size |
+| --- | --- | --- |
+| [coverage.md](coverage.md) | Clang's source-based coverage on QNX: compiler-rt's profile runtime built on the Mac by `qnx-clang` from the llvm-project tag of Homebrew's Clang (three small changes, two seconds), `run --coverage` bringing the profiles back over SSH or the console, `qnx-mac coverage report` around `llvm-cov`, `cargo --coverage` with `profiler_builtins`, a CMake preset, MCP fields; what a crash, a timeout, threads and `fork()` lose | medium |
+
+What the spike settled: the runtime works on QNX, and every checked count was right in C, in a
+shared library and in Rust's `cargo test`; a crash or a timeout keeps the counts only in continuous
+mode; threads need `-fprofile-update=atomic` for exact counts; `fork()` counts the lines before it
+twice, or in continuous mode shows the parent's lines after it as not run; gcov-style coverage works
+but is the weaker choice. Its seven decisions are in
+[coverage.md](coverage.md#decisions-for-the-owner).
