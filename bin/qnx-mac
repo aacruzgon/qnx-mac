@@ -2202,7 +2202,10 @@ run_in_vm() {
   remote+="echo \"$token ended \$s \$p\" >&3; ${LOG_AFTER:+$LOG_AFTER }"
   remote+="kill -KILL -- -\$p 2>/dev/null; "
   [[ -z "${trace_options:-}" ]] || remote+="$(trace_stop_script "$token") "
-  remote+="cd /; rm -rf \"\$d\"; echo \"$token exit \$s \$p\" >&3"
+  # The attempts' claims beside the directory (vm-run.pl's claim_prefix, <dir>.claim.run.<n>) go after
+  # it: once the directory is gone, no attempt can start the program again (cd fails), and a check
+  # takes the attempt for one that started.
+  remote+="cd /; rm -rf \"\$d\" \"\$d\".claim.run.*; echo \"$token exit \$s \$p\" >&3"
   vm_ssh_options
   port="$(state_get ssh_port)"
   [[ "$console" != 1 ]] || say "--console has no effect: the persistent VM's console is in $VM_P/console.log"

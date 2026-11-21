@@ -2482,6 +2482,18 @@ check "run: a program that removes qnx-mac's files in its directory, then a sile
 sleep 2.5
 check "run: a program that removes qnx-mac's files in its directory: ran once" 1 "$(cat "$tmp/runs" 2>/dev/null | grep -c run)"
 check "run: a program that removes qnx-mac's files in its directory: nothing left behind" "" "$(ls -A "$tmp/remote")"
+# The run's command removes its own claims as it ends, after its directory: a run that ended well
+# makes no connection after its own, and one whose output was lost once it had run to its end is
+# taken for one that started, never run again.
+claims_reset
+FAKE_PROG=count run --json "$tmp/prog"
+check "run: a plain run: one connection, the run's own, and nothing left behind" "0 1 1|" \
+  "$status $(cat "$tmp/runs" 2>/dev/null | grep -c run) $(grep -c '^ssh ' "$tmp/ssh-log")|$(ls -A "$tmp/remote")"
+claims_reset
+FAKE_SSH_DROP='.qnx-mac-shell' FAKE_PROG=count run --json "$tmp/prog"
+check "run: the output lost once the run's command had ended: 126, started, ran once, nothing left" \
+  "126 lost the connection to the VM (ssh failed without a message, after the program had started) 1|" \
+  "$status $(json_field error) $(cat "$tmp/runs" 2>/dev/null | grep -c run)|$(ls -A "$tmp/remote")"
 # A claim that QNX won't let qnx-mac make (a full or read-only /tmp): the program never runs, and the
 # run says why.
 claims_reset

@@ -227,8 +227,11 @@ bug gets a case in the matching test script. Check that the case fails without t
   never in it: the program works there), and a failed one is tried again only when a new connection
   can make that claim itself (`claim_attempt` in `vm-run.pl`); the copies back after the program
   (core, librcheck's events, the log, the profiles) are claimed the same way
-  (`<remote dir>.claim.<step>.<n>`). No attempt removes its claim, since a check would then take a
-  finished attempt for one that never started: the run's last ssh call removes them all.
+  (`<remote dir>.claim.<step>.<n>`). No step removes its claim, since a check would then take a
+  finished step for one that never started: the run's last ssh call removes them. The run's own
+  command removes its claims as it ends, but after the run's directory: without it no attempt can
+  start the program (`cd` fails), and a check that finds neither takes the attempt for one that
+  started. So a run that ends well, with no step after it, makes no connection after its own.
   A claim that can't be made (a full or read-only `/tmp`) ends the attempt with `mkdir`'s reason
   (`<token> unclaimed ...`), which the run reports.
   `debug`'s start of `pdebug` is claimed with its mark (`/tmp/qnx-mac-<hex>.pdebug`, a directory), so

@@ -219,8 +219,10 @@ sub retry_ssh {
 # The shell text that starts attempt <n> of a claimed step: it makes the directory <claim>.<n> on
 # QNX, and ends (126) if it can't. mkdir is atomic, so an attempt and the check of it (claim_attempt)
 # can't both make it. A claim is beside the run's directory, where a program doesn't reach by
-# accident, and stays there until the run's end: an attempt that removed it as it ended would let a
-# check take it for one that never started, and run it again.
+# accident. A step's stays there until the run's end: a step that removed it as it ended would let a
+# check take it for one that never started, and run it again. The run's own command removes its
+# claims as it ends, but only after the run's directory, without which no attempt can start the
+# program again, and which the check looks for.
 # When the directory isn't there either (a full or read-only /tmp), the attempt says why on standard
 # error, as "<token> unclaimed <mkdir's message>" (claim_failure).
 sub claim_prefix {
@@ -236,13 +238,15 @@ sub claim_failure {
 
 # After attempt <n> of a claimed step failed with nothing to show: whether it never started, asked
 # over a new connection that makes the attempt's directory itself, so that the attempt can't start
-# later either. Returns "claimed" (it hadn't started: another attempt is safe), "started" (it had),
+# later either. Returns "claimed" (it hadn't started: another attempt is safe), "started" (it had,
+# or, with <dir>, neither the claim nor <dir> is there: the run's command ended and removed both),
 # "unclaimed <why>" (the directory can't be made: the attempt couldn't make it either), or "" (no
 # connection could tell). The check is itself safe to repeat: a directory it made says so inside.
 sub claim_attempt {
-    my ($claim, $n, $limit) = @_;
+    my ($claim, $n, $limit, $dir) = @_;
     my $check = join(' ', qq{c='$claim.$n';},
-        q{if m=$(mkdir "$c" 2>&1); then : > "$c/check"; echo claimed;},
+        (defined $dir ? (qq{if [ ! -d "\$c" ] && [ ! -d '$dir' ]; then echo started;}, q{elif m=$(mkdir "$c" 2>&1); then : > "$c/check"; echo claimed;})
+            : q{if m=$(mkdir "$c" 2>&1); then : > "$c/check"; echo claimed;}),
         q{elif [ -f "$c/check" ]; then echo claimed; elif [ -d "$c" ]; then echo started;},
         q{else echo "unclaimed $m"; fi});
     my $said = "$run_dir/claim";
@@ -268,11 +272,13 @@ sub claim_attempt {
 # With a <claim> (a path on QNX beside the run's directory, <remote dir>.claim.<step>), it runs once at
 # most: each attempt starts with claim_prefix, and one that failed is tried again only if
 # claim_attempt finds it never started. The claims stay until the run's end, when the last cleanup
-# removes them all. <err> is a reference for standard error, which says why when ssh said nothing or
-# the claim couldn't be made; <interruptible> as run_until's.
+# removes them all ($claims_made). <err> is a reference for standard error, which says why when ssh
+# said nothing or the claim couldn't be made; <interruptible> as run_until's.
+my $claims_made;
 sub ssh_step {
     my (%a) = @_;
     my ($code, $err, $claimed);
+    $claims_made = 1 if defined $a{claim};
     for my $attempt (1 .. 4) {
         $err = '';
         my $command = $a{command};
@@ -552,7 +558,8 @@ sub on_stderr {
 
 # The remote command's attempts are claimed (claim_prefix) beside the run's directory, not in it,
 # where the program works: a connection that failed with nothing to show is tried again only when a
-# new one finds that the attempt never started, so that the program never runs twice.
+# new one finds that the attempt never started, so that the program never runs twice. The command
+# removes them as it ends, after the run's directory (run_in_vm in bin/qnx-mac).
 my $run_claim = "$remote_dir.claim.run";
 
 sub start_ssh {
@@ -646,7 +653,7 @@ sub launch {
         # that this attempt never started (claim_attempt).
         if (!$stdout_seen && retry_ssh($ssh_status, $stderr_tail) && !stopping()) {
             $silent = $stderr_tail !~ /\S/;
-            my $claimed = $attempt < 4 && time < $deadline ? claim_attempt($run_claim, $attempt, $deadline) : '';
+            my $claimed = $attempt < 4 && time < $deadline ? claim_attempt($run_claim, $attempt, $deadline, $remote_dir) : '';
             $run_unclaimed = "qnx-mac couldn't mark its attempt as started ($1)" if $claimed =~ /\Aunclaimed (.*)/s;
             if ($claimed eq 'claimed') {
                 sleep 0.5 * $attempt;
@@ -997,15 +1004,16 @@ if (deploy()) {
     $status = 126;
     $failure = "couldn't copy the program to the VM";
 }
-# The claims of the run's attempts and steps (ssh_step) go now that nothing will check them. The
-# remote command removed the run's directory itself when the program finished; on a failure before
-# the program's status came back, whatever is left goes too, if the VM is still there.
+# The claims of the steps after the program (ssh_step) go now that nothing will check them: a run
+# without such steps that ended well needs no connection more. The remote command removed the run's
+# directory and claims itself when the program finished; on a failure before the program's status
+# came back, whatever is left goes too, if the VM is still there.
 ssh_step(limit => time + 10, interruptible => 0, command => "rm -rf '$remote_dir'.claim.*" . (!defined $failure ? ''
     : "; rm -rf '$remote_dir'" . ($trace_kev ne '' ? "; rm -f '$trace_kev'" : '')
     . ($memcheck_file ne '' ? "; rm -f '$memcheck_file' '$memcheck_file.k'" : '')
     . ($log_file ne '' ? "; rm -f $log_files" : '')
     . ($coverage_dir ne '' ? "; rm -rf '$coverage_dir'" : '')))
-    unless defined $failure && $status == 125;
+    if defined $failure ? $status != 125 : $claims_made;
 # --coverage: the profiles that came back, written into the coverage directory and summarised.
 if ($coverage_on && !orphaned()) {
     $coverage = Coverage::finish(
