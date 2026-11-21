@@ -1122,7 +1122,10 @@ $ qnx-mac coverage report --format html    # qnx-coverage/html/index.html
   ran one: "`<path>` was rebuilt since it last ran: run it again"), or older than one of its sources
   (after an edit of a library, `cargo test --lib` rebuilds only the unit tests: "`<path>` is older
   than its source `<file>`: build it and run it again"). A program whose file is gone keeps its last
-  build's counts.
+  build's counts. A profile knows its build only by the build ID, which `qnx-clang` always links in:
+  a program linked with `-Wl,--build-id=none` can't be told from its earlier builds, so their counts
+  add up, and the run that replaces one says so (and that the earlier build's copy was replaced);
+  `qnx-mac coverage clean` starts over.
   `qnx-mac coverage clean` removes the profiles to start over. Functions of one name and the same
   structure in two programs (two tests' `main`, say) share one count in the report: LLVM's profiles
   know a function by its name and structure. A profile that Homebrew's `llvm-profdata` can't read (written by another

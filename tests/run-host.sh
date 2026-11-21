@@ -1420,6 +1420,24 @@ coverage_oneshot_checks() {
   FAKE_COVERAGE_PROFILE="$tmp/cov/shared/a/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-shared" "$tmp/cov/shared/a/prog"
   check "one-shot --coverage, the program older than its source: not complete, no summary, why" "0 false null yes" \
     "$status $(cov '$c->{complete}') $(cov '$c->{summary}') $(cov '$c->{error} =~ /shared\/a\/prog is older than its source \S*shared\.c: build it and run it again/ ? "yes" : $c->{error}')"
+  # A program linked without a build ID (--build-id=none overrides qnx-clang's): its profiles can't be
+  # told from another build's, so when it is rebuilt their counts add up; the run says so, and that
+  # the earlier build's copy was replaced.
+  mkdir -p "$tmp/cov/noid"
+  sed 's/argc > 5/argc > 4/' "$tmp/cov/cov.c" > "$tmp/cov/noid/noid.c"
+  noid_build() {
+    (cd "$tmp/cov/noid" && "$root/bin/qnx-clang" -g -fprofile-instr-generate -fcoverage-mapping -c noid.c -o prog.o &&
+      "$root/bin/qnx-clang" -Wl,--build-id=none prog.o "$tmp/cov/runtime.o" -o prog)
+  }
+  noid_build || exit 1
+  check "a program linked with --build-id=none: no build ID" "" "$(build_id "$tmp/cov/noid/prog")"
+  FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-noid" "$tmp/cov/noid/prog"
+  check "one-shot --coverage, a program without a build ID, its first run: nothing said" "1 null" "$(cov 'scalar @{ $c->{profiles} }') $(cov '$c->{warning}')"
+  sed -i '' 's/argc > 4/argc > 3/' "$tmp/cov/noid/noid.c"
+  noid_build || exit 1
+  FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-noid" "$tmp/cov/noid/prog"
+  check "one-shot --coverage, a program without a build ID, rebuilt: the counts add up, said, the earlier copy replaced" "yes 2 1" \
+    "$(cov '$c->{warning} =~ m{\A\S+/cov/noid/prog was built without a build ID \(linked with --build-id=none\) before this build, so the profiles of that earlier build can.t be told from this one.s: their counts are added together, and its copy in \S+/cov-noid/binaries was replaced by this build.s; qnx-mac coverage clean starts over\z} ? "yes" : $c->{warning}') $("$llvm_bin/llvm-profdata" show --function=main "$tmp/cov-noid/coverage.profdata" | sed -n 's/^ *Function count: //p') $(find "$tmp/cov-noid/binaries" -type f -name prog | wc -l | tr -d ' ')"
   # A binary missing from binaries/: the report fails, naming it; --object stands in for it.
   FAKE_COVERAGE_PROFILE="$tmp/cov/rebuilt/prog.profraw" FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-rebuilt" "$tmp/cov/rebuilt/prog"
   rm "$tmp/cov-rebuilt/binaries/$(build_id "$tmp/cov/rebuilt/prog")/prog"

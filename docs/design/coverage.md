@@ -717,6 +717,9 @@ suites, and `tests/cargo.sh --target`]:
   the build ID alone can't see the Rust case, whose binary is the one that ran, so the sources' times
   are read too (make's rule). A program whose file is gone keeps its latest build. A program is its
   file's real path, links resolved: one binary run through a link and by its own path counted as two.
+- **A binary without a build ID** (`-Wl,--build-id=none` overrides `qnx-clang`'s `--build-id=md5`)
+  writes profiles that name no build, which are always merged: when a build of it replaces another,
+  the run warns that their counts are added together and that the earlier copy was replaced.
 
 What the build settled from [Not verified](#not-verified): a one-shot run brings the profiles back
 through its own script after the program; `cargo test` through the wrapper, run on QNX, gave every

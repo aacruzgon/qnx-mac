@@ -931,7 +931,11 @@ sub write_new {
 # <dir>/binaries/<build ID>/<name>, and, when its path had another build before, a line in
 # .qnx-coverage-builds. The copy of the path's earlier build goes, unless another path's latest
 # build is that one: its profiles are left out from now on. Under a lock on the builds file, for runs
-# at once into one directory. Usage: keep_binary(<dir>, <path>, <llvm>, <mapped 0|1>)
+# at once into one directory. Returns what to say, or undef: a profile names its module's build ID,
+# so the profiles of a build without one (linked with --build-id=none, which overrides qnx-clang's
+# --build-id=md5) can't be told from another build's, and are always merged; when such a build is
+# replaced, their counts are added to the new build's, and its copy goes.
+# Usage: keep_binary(<dir>, <path>, <llvm>, <mapped 0|1>)
 sub keep_binary {
     my ($dir, $path, $llvm, $mapped) = @_;
     my $name = File::Basename::basename($path);
@@ -952,6 +956,12 @@ sub keep_binary {
             rename($tmp, $to) or die "qnx-mac: can't write $to: $!\n";
         }
     }
+    my $said;
+    if ($previous && $previous->{id} ne $id && $previous->{id} =~ /\Asha-/) {
+        $said = "$path was built without a build ID (linked with --build-id=none) before this build, so the profiles of that earlier build "
+            . "can't be told from this one's: their counts are added together, and its copy in $dir/binaries was replaced by this build's; "
+            . 'qnx-mac coverage clean starts over';
+    }
     if (!$previous || $previous->{id} ne $id || $previous->{kind} ne ($mapped ? 'mapped' : 'unmapped')) {
         (my $escaped = $path) =~ s/([\\\t\n])/$1 eq "\t" ? '\\t' : $1 eq "\n" ? '\\n' : '\\\\'/ge;
         seek($lock, 0, 2);
@@ -964,7 +974,7 @@ sub keep_binary {
         }
     }
     close $lock;
-    return undef;
+    return $said;
 }
 
 # The result of a run's coverage, once the program has ended and the profiles are in (or not):
@@ -1027,8 +1037,8 @@ sub finish_in {
         for my $file (@{ $receiver ? $receiver->{files} : [] }) {
             push @{ $r->{profiles} }, write_new($dir, $base . (@{ $receiver->{files} } > 1 ? '-' . $n++ : ''), $file->{data});
         }
-        keep_binary($dir, $_, $llvm, 1) for @{ $s->{binaries} };
-        keep_binary($dir, $_, $llvm, 0) for @{ $s->{unmapped} };
+        push @$warnings, keep_binary($dir, $_, $llvm, 1) // () for @{ $s->{binaries} };
+        push @$warnings, keep_binary($dir, $_, $llvm, 0) // () for @{ $s->{unmapped} };
         my @skipped = $receiver ? @{ $receiver->{skipped} } : ();
         my $too_large = grep { $_->{why} eq 'too-large' } @skipped;
         my $damaged = $receiver ? $receiver->{damaged} : 0;
