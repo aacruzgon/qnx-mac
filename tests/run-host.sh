@@ -460,7 +460,8 @@ EOF
 # QNX does when another one runs; early writes a whole trace and exits at once, as when -S is reached;
 # stuck ignores SIGINT, as one stopped with slay -s STOP does, until it is killed; nomem writes the
 # header and fails, as a ring QNX can't allocate does; dies writes the header and fails a second
-# later, with the program running.
+# later, with the program running; lingers ends its -s recording and then, as a real one's process
+# can, stays two seconds without threads (fake pidin lists none), which kill -0 still finds.
 cat > "$tmp/bin/tracelogger" <<'EOF'
 #!/bin/bash
 echo "$*" > "$FAKE_DIR/tracelogger-args"
@@ -479,7 +480,11 @@ esac
 printf 'KEV header' > "$file"
 trap 'printf ", then events" >> "$file"; exit 0' INT
 [[ "${FAKE_TRACELOGGER:-record}" != stuck ]] || trap '' INT
-if [[ -n "$seconds" ]]; then sleep "$seconds"; printf ', then events' >> "$file"; exit 0; fi
+if [[ -n "$seconds" ]]; then
+  sleep "$seconds"; printf ', then events' >> "$file"
+  [[ "${FAKE_TRACELOGGER:-record}" != lingers ]] || { touch "$FAKE_DIR/tracelogger-ended"; trap '' INT; sleep 2; }
+  exit 0
+fi
 while :; do sleep 0.05 & wait $!; done
 EOF
 chmod +x "$tmp/bin/tracelogger"
@@ -557,6 +562,11 @@ case "$*" in
   *%P*) echo '     pid  group name'; cat "$FAKE_DIR/pidin-alive" 2>/dev/null ;;
   # Each process and its parent: the Mac's.
   *"%a %e"*) echo '     pid   ppid'; ps -A -o pid=,ppid= ;;
+  # A process's threads' states: none for the fake tracelogger once it has ended (lingers).
+  "-p "*" -F %J")
+    pid="${2:-}"; echo 'STATE'
+    if [ "$pid" = "$(cat "$FAKE_DIR/tracelogger-pid" 2>/dev/null)" ] && [ -e "$FAKE_DIR/tracelogger-ended" ]; then exit 0; fi
+    kill -0 "$pid" 2>/dev/null && echo 'NANOSLEEP' ;;
   *) exit 1 ;;
 esac
 EOF
@@ -2458,7 +2468,7 @@ check "concurrent runs: no directory left" "" "$(ls "$tmp/remote")"
 # qnx-mac trace, with a fake tracelogger and traceprinter: the options, the lock, a busy tracelogger,
 # and the .kev file removed from QNX's /dev/shmem however the trace ends.
 trace() {
-  rm -f "$tmp/tracelogger-args" "$tmp/tracelogger-pid" "$tmp/fake-prog-pid" "$tmp/decoded.kev"
+  rm -f "$tmp/tracelogger-args" "$tmp/tracelogger-pid" "$tmp/tracelogger-ended" "$tmp/fake-prog-pid" "$tmp/decoded.kev"
   (cd "$tmp/traces" && QNX_MAC_HOME="$home" "$root/bin/qnx-mac" trace "$@" >"$tmp/out" 2>"$tmp/err")
   status=$?
 }
@@ -2513,6 +2523,14 @@ check "trace --seconds with a program: says the end is missing" 1 \
 FAKE_PROG=nap trace --ring --seconds 0.5 "$tmp/prog"
 check "trace --ring --seconds: the end is missing, not the start" "1 0" \
   "$(grep -c 'stopped after --seconds 0.5 before the program ended' "$tmp/err") $(grep -c "start isn't in the trace" "$tmp/err")"
+# A tracelogger whose recording ended at --seconds, but whose process is still there, without
+# threads, when the program ends (QNX hasn't finished removing it): the trace is still cut.
+for mode in "" --ring; do
+  FAKE_TRACELOGGER=lingers FAKE_PROG=nap trace --json ${mode:+"$mode"} --seconds 0.5 "$tmp/prog"
+  check "trace ${mode:+$mode }--seconds, tracelogger ended but not yet gone: cut by --seconds" "0 true seconds yes" \
+    "$status $(trace_field truncated) $(trace_field truncated_by) $([[ -e "$tmp/tracelogger-ended" ]] && echo yes || echo no)"
+done
+check "trace --seconds, tracelogger ended but not yet gone: nothing left" "" "$(trace_left)"
 FAKE_TRACE_BYTES=1000000 FAKE_TRACELOGGER=early FAKE_PROG=nap trace --json --max-mb 1 "$tmp/prog"
 check "trace: tracelogger stopping at --max-mb cuts the trace" "0 true max_mb" "$status $(trace_field truncated) $(trace_field truncated_by)"
 FAKE_TRACE_BYTES=1000000 FAKE_TRACELOGGER=early FAKE_PROG=nap trace --max-mb 1 "$tmp/prog"
