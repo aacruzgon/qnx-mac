@@ -3034,8 +3034,9 @@ pdebugs_kill() {
 claims_reset; pdebugs_kill
 # shellcheck disable=SC2016  # the remote command's own text
 pid="$(FAKE_SSH_RESET_ON='netstat -an' pdebug_start)"
+# Two starts (the first pdebug may be killed before it has written its pid), one left running.
 check "debug's pdebug, its check reset: the first one killed, the second the session's" "1 2 1 yes" \
-  "$(grep -c 'netstat -an' "$tmp/reset-on") $(grep -c . "$tmp/pdebug-pids") $(pdebugs_alive) $(kill -0 "$pid" 2>/dev/null && echo yes || echo "no: $pid")"
+  "$(grep -c 'netstat -an' "$tmp/reset-on") $(grep -c 'pdebug -f' "$tmp/ssh-log") $(pdebugs_alive) $(kill -0 "$pid" 2>/dev/null && echo yes || echo "no: $pid")"
 pdebugs_kill; claims_reset
 pid="$(FAKE_SSH_LATE='pdebug -f' FAKE_SSH_LATE_SECONDS=1.5 pdebug_start)"
 while read -r late; do while kill -0 "$late" 2>/dev/null; do sleep 0.2; done; done < "$tmp/late-pids"
