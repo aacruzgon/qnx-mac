@@ -6,7 +6,8 @@ CLI (`qnx_run` and `qnx_debug_start` take an `env` object, as `--env` does): the
 return the same JSON fields. A call that would take longer than 45 seconds returns a job or session
 id with `"state": "running"`; call `qnx_job_wait` or `qnx_debug_wait` with it until it is done. Paths
 must be inside the server's root directories (`qnx_status` lists them). The person adds the server
-with `qnx-mac mcp install --client <client>`; see the README's "The MCP server" section. Don't
+with `qnx-mac mcp install --client <client>`; see the README's "The MCP server" section, and
+`docs/mcp.md`'s "Client support" in the checkout for each client's steps and limits. Don't
 install it yourself unless they ask. The `qnx_serial_` tools (list, attach, detach, reset, record,
 info, replay, step) are there only if the person started the server with `--allow-serial`, since
 they reach their hardware; `qnx_serial_record` is a job like a run. In the same way `qnx_vm_shell`

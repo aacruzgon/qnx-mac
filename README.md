@@ -1626,34 +1626,10 @@ session waits with `qnx_debug_wait`. Start the persistent VM with `qnx_vm_start`
 take about a second, and debugging needs it. The VM keeps running when the client exits; debug
 sessions and runs don't.
 
-**Supported now:**
-
-- **Claude Desktop** (macOS). `install --client claude-desktop --root <your project>` merges
-  `mcpServers.qnx-mac` into `~/Library/Application Support/Claude/claude_desktop_config.json`,
-  keeping your other servers and a backup of the file; then quit Claude and open it again from the
-  Dock. It needs `--root`, since it has no project directory, and asks before each tool's first use.
-  Tested by starting what install writes as Claude Desktop starts it, from `/` with launchd's
-  environment; [docs/mcp.md](docs/mcp.md#trying-it-in-claude-desktop) has the steps to try it in
-  the app.
-- **Claude Code**. `install --client claude-code` adds it to your user configuration with
-  `claude mcp add-json`, or `--scope project` writes `.mcp.json`. Output over 25,000 tokens is cut,
-  so runs return 16 KiB per stream by default (`max_output_bytes`, up to 256 KiB). Tested with
-  `claude -p`.
-- **Codex** (CLI). `install --client codex` runs `codex mcp add`, which writes
-  `~/.codex/config.toml`; for a project it prints the table for `.codex/config.toml`. Codex ends a
-  tool call after 60 seconds and gives a server 10 seconds to start; the server answers within both.
-  Tested with `codex mcp list` and `codex exec`.
-- **VS Code with GitHub Copilot**. `install --client vscode` writes `~/.copilot/mcp-config.json`
-  (or `.mcp.json` with `--scope project`); reload the window and Copilot's agent mode lists the
-  tools. Tested by hand.
-- **Zed**. Zed's settings have comments, so `install --client zed` prints a `context_servers` entry,
-  with Zed's 60-second timeout, to paste into them. Tested by hand.
-
-**Future support:** Cursor (an `install --client cursor` that writes `~/.cursor/mcp.json`, within
-the 40 tools Cursor sends to its model); a Claude Desktop extension bundle (`.mcpb`) for a
-double-click install, which needs a signed release binary; GitHub Copilot CLI, which reads the same
-file as VS Code's agent and may already work; and other stdio clients, each of which needs an
-`install` entry and a check of its time limit.
+It works with Claude Desktop, Claude Code, Codex, VS Code with GitHub Copilot and Zed:
+[docs/mcp.md](docs/mcp.md#client-support) says how to set up each one, what was tested and what each
+client limits, with [the steps to try it in Claude Desktop](docs/mcp.md#trying-it-in-claude-desktop),
+and which clients may come later (Cursor, a Claude Desktop extension bundle, GitHub Copilot CLI).
 
 ## How it works
 
