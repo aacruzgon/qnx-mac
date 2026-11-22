@@ -243,7 +243,8 @@ bug gets a case in the matching test script. Check that the case fails without t
   pid in the mark and only then starts `pdebug` (`exec`), unless the mark holds `stop`, which a kill
   that finds the mark but no pid makes first (`debug_kill_marked`).
   One case stays open, in README: an attempt that sshd starts only after every check and cleanup
-  connection failed (about ten seconds) runs once, after the run's 126.
+  connection failed (about ten seconds) runs once, after the run's 126, whose error then ends with
+  "it may still start in the VM: run qnx-mac vm stop before running it again".
   An interactive `vm shell` and its `--` command are never tried again.
 - The persistent VM's state is `$QNX_MAC_HOME/vm/persistent/state`, one `key=value` per line (`state`:
   `starting`, `running` or `stopping`; `pid`, `started`, `owner` and `owner_started` while starting,

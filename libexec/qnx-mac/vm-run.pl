@@ -443,10 +443,12 @@ sub stop_remote_program {
         $after,
         ($keep_events ? q{rm -rf "$d" "$d".claim.*} : q{rm -rf "$d" "$d".claim.* "$d.memcheck" "$d.memcheck.k" "$d.coverage"}));
     my $said = '';
-    ssh_step(limit => time + 30, err => \$said, interruptible => 0, command => $command);
+    my $code = ssh_step(limit => time + 30, err => \$said, interruptible => 0, command => $command);
     # The program's process id, which only its exit line gives otherwise: after a timeout, the trace's
     # summary is about the program.
     $program_pid //= $1 if $said =~ /^qnx-mac-pid (\d+)$/m;
+    # Whether the command ran: then the run's directory is gone, and no attempt can start the program.
+    return defined $code && $code == 0;
 }
 
 # Whether qnx-mac vm stop is shutting the VM down: it marks the state "stopping", then removes it.
@@ -685,10 +687,14 @@ sub launch {
                                            : "QEMU stopped before the program finished";
             $status = 125;
         } else {
-            stop_remote_program();
+            my $removed = stop_remote_program();
             my $last = $stderr_tail =~ /([^\n]+)\n*\z/ ? $1 : '';
             $failure = 'lost the connection to the VM' . ($last ne '' ? ": $last"
                 : $silent ? " (ssh failed without a message, $silent)" : '');
+            # Not known to have started, and its directory is still there: QNX's sshd can start the
+            # attempt later, which then runs the program once. vm stop ends it, or keeps it from starting.
+            $failure .= '; it may still start in the VM: run qnx-mac vm stop before running it again'
+                if !$removed && $silent && $silent ne 'after the program had started';
             $status = 126;
         }
     } elsif ($ended && !$exited && !$after_cut) {

@@ -2069,8 +2069,8 @@ rm -f "$tmp/silent" "$tmp/runs"
 FAKE_SSH_SILENT=1000 FAKE_PROG=count run --json --timeout 20 "$tmp/prog"
 check "run: silent resets of every connection: 126" 126 "$status"
 check "run: silent resets of every connection: never ran" 0 "$(cat "$tmp/runs" 2>/dev/null | grep -c run)"
-check "run: silent resets of every connection: says why it gave up" \
-  "lost the connection to the VM (ssh failed without a message, and a new connection couldn't tell whether the program had started)" \
+check "run: silent resets of every connection: says why it gave up, and what to do" \
+  "lost the connection to the VM (ssh failed without a message, and a new connection couldn't tell whether the program had started); it may still start in the VM: run qnx-mac vm stop before running it again" \
   "$(json_field error)"
 # Its directory couldn't be removed either, as on a VM that no longer answers.
 rm -rf "${tmp:?}/remote" "$tmp/silent"
@@ -2519,6 +2519,17 @@ check "run: an attempt started late, after the checks failed: 126" "126 lost the
   "$status $(json_field error)"
 while read -r late; do while kill -0 "$late" 2>/dev/null; do sleep 0.2; done; done < "$tmp/late-pids"
 check "run: an attempt started late, after the checks failed: never ran" 0 "$(cat "$tmp/runs" 2>/dev/null | grep -c run)"
+rm -rf "${tmp:?}/remote"/qnx-mac-*.claim.*
+# The open case: no connection gets through for longer than the checks and the cleanup take, so the
+# run's directory stays, and the attempt that sshd starts after that runs the program once. The error
+# says so, and what to do.
+claims_reset
+FAKE_SSH_LATE='.qnx-mac-shell' FAKE_SSH_LATE_SECONDS=16 FAKE_SSH_BLACKOUT=14 FAKE_PROG=count run --json "$tmp/prog"
+check "run: an attempt started late, after the checks and the cleanup failed: 126, may still start" \
+  "126 lost the connection to the VM (ssh failed without a message, and a new connection couldn't tell whether the program had started); it may still start in the VM: run qnx-mac vm stop before running it again" \
+  "$status $(json_field error)"
+while read -r late; do while kill -0 "$late" 2>/dev/null; do sleep 0.2; done; done < "$tmp/late-pids"
+check "run: an attempt started late, after the checks and the cleanup failed: ran once, later" 1 "$(cat "$tmp/runs" 2>/dev/null | grep -c run)"
 rm -rf "${tmp:?}/remote"/qnx-mac-*.claim.*
 # The run's command ends (it removes its directory, then its claims) while the check of its attempt,
 # after a silent loss, is between its tests: a stand-in mkdir on QNX widens that moment, in the check's

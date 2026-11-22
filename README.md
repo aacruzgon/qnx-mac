@@ -1614,7 +1614,12 @@ reason, and the program never ran.
 never leaves a second `pdebug` (which gives root on QNX) running.
 One case is left open: if the VM accepts no connection at all for the ten seconds or so after a
 silent failure, and QNX's `sshd` starts that attempt only after them, the program runs once on its
-own, after the run has exited 126; it is ended when it exits, or at `qnx-mac vm stop`.
+own, after the run has exited 126; it is ended when it exits, or at `qnx-mac vm stop`. The run then
+couldn't remove its directory in the VM either, and its error ends with `it may still start in the
+VM: run qnx-mac vm stop before running it again`. Do that before you run the program again: until
+the VM stops, nothing keeps that attempt from starting, and how late `sshd` starts it is up to QNX,
+so waiting doesn't make sure. Without that ending, the run removed its directory, and no attempt can
+start the program any more.
 
 **When SSH refuses connections.** The VM's `sshd` writes its own log to `/dev/null`, so that its
 connections don't push programs' entries out of [the system log](#the-system-log). qnx-mac prints
