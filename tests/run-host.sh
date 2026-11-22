@@ -603,6 +603,13 @@ chmod +x "$tmp/closed-stdout"
 mkdir -p "$tmp/remote"
 export PATH="$tmp/bin:$PATH" FAKE_DIR="$tmp" FAKE_QEMU=die FAKE_TEST_PID=$$
 
+# The runs find their target files from their QNX_MAC_HOME, $home, whose qnx800 has none, and later
+# from $tmp/sysroot, the test's own, as in a plain environment: never from a QNX_MAC_SYSROOT given to
+# the test, which only the builds above (and the ones that name $build_sysroot) use. Otherwise the
+# reader's key, which covers the target files' slog2 library, would be the given sysroot's, and runs
+# with $tmp/sysroot wouldn't find the reader seeded for them.
+build_sysroot="${sysroot_lib%/target/qnx/aarch64le/lib}"
+unset QNX_MAC_SYSROOT
 home="$tmp/home"
 # The key as the runs compute it, with their QNX_MAC_HOME (whose qnx800 has no target files).
 reader_key="$(QNX_MAC_HOME="$home" /bin/bash -c 'source "$1" && slog_reader_key' _ "$root/bin/qnx-mac")"
@@ -1224,12 +1231,12 @@ check "one-shot, the same exit 134 without --memcheck: 134" "134 SIGABRT status"
 # UBSan's reports become the result's ubsan, without --memcheck too, which then isn't in force, for a
 # program built with UBSan's runtime (NEEDED libubsan.so.1), and only for one.
 rm -f "$tmp/rcheck-env"
-FAKE_QEMU=script FAKE_PROG=rcheck:ubsan QNX_MAC_SYSROOT="${sysroot_lib%/target/qnx/aarch64le/lib}" run --json "$tmp/ub/prog"
+FAKE_QEMU=script FAKE_PROG=rcheck:ubsan QNX_MAC_SYSROOT="$build_sysroot" run --json "$tmp/ub/prog"
 check "one-shot: UBSan's report" "src/ub.c 3 14 signed integer overflow: 2147483647 + 1 cannot be represented in type 'int'" \
   "$(perl -MJSON::PP -e 'local $/; my $u = decode_json(<STDIN>)->{ubsan}[0]; print "$u->{file} $u->{line} $u->{column} $u->{message}"' < "$tmp/out")"
 check "one-shot without --memcheck: memcheck null, no librcheck" "null " "$(json_field memcheck) $(rcheck_env)"
 check "one-shot without --memcheck: stderr whole" 3 "$(json_field stderr | grep -c .)"
-FAKE_QEMU=script FAKE_PROG=rcheck:ubsan QNX_MAC_SYSROOT="${sysroot_lib%/target/qnx/aarch64le/lib}" run "$tmp/ub/prog"
+FAKE_QEMU=script FAKE_PROG=rcheck:ubsan QNX_MAC_SYSROOT="$build_sysroot" run "$tmp/ub/prog"
 check "one-shot plain: UBSan's reports are counted" 1 "$(grep -c '^qnx-mac: UBSan reported 1 runtime error (above)$' "$tmp/err")"
 FAKE_QEMU=script FAKE_PROG=rcheck:ubsan run --json "$tmp/prog"
 check "one-shot, a program without UBSan's runtime: its 'runtime error' lines aren't UBSan's" "null 3" "$(json_field ubsan) $(json_field stderr | grep -c .)"
@@ -1462,8 +1469,9 @@ coverage_oneshot_checks() {
   mkdir -p "$tmp/cov/noid"
   sed 's/argc > 5/argc > 4/' "$tmp/cov/cov.c" > "$tmp/cov/noid/noid.c"
   noid_build() {
-    (cd "$tmp/cov/noid" && "$root/bin/qnx-clang" -g -fprofile-instr-generate -fcoverage-mapping -c noid.c -o prog.o &&
-      "$root/bin/qnx-clang" -Wl,--build-id=none prog.o "$tmp/cov/runtime.o" -o prog)
+    (cd "$tmp/cov/noid" &&
+      QNX_MAC_SYSROOT="$build_sysroot" "$root/bin/qnx-clang" -g -fprofile-instr-generate -fcoverage-mapping -c noid.c -o prog.o &&
+      QNX_MAC_SYSROOT="$build_sysroot" "$root/bin/qnx-clang" -Wl,--build-id=none prog.o "$tmp/cov/runtime.o" -o prog)
   }
   noid_build || exit 1
   check "a program linked with --build-id=none: no build ID" "" "$(build_id "$tmp/cov/noid/prog")"
@@ -1523,7 +1531,7 @@ done
 check "a refused --memcheck builds no image" "" "$(cat "$tmp/docker-args" 2>/dev/null)"
 # UBSan's runtime goes into the image with a program that needs it, from the target files, and isn't
 # kept with a crash's core (it is QNX's, not the program's).
-FAKE_QEMU=exit:0 QNX_MAC_SYSROOT="${sysroot_lib%/target/qnx/aarch64le/lib}" run --json "$tmp/ub/prog"
+FAKE_QEMU=exit:0 QNX_MAC_SYSROOT="$build_sysroot" run --json "$tmp/ub/prog"
 check "one-shot, a UBSan program: libubsan.so.1 and libstdc++.so.6 installed with it" "same same" \
   "$(same_file "$sysroot_lib/libubsan.so.1" "$home/vm/payload/libubsan.so.1") $(same_file "$sysroot_lib/libstdc++.so.6" "$home/vm/payload/libstdc++.so.6")"
 check "one-shot, a UBSan program: in the image's /system/qnx-mac" 2 "$(grep -cE '^\[perms=755\] qnx-mac/lib(ubsan\.so\.1|stdc\+\+\.so\.6)=' "$home/vm/image/local/snippets/system_files.custom")"
@@ -1531,7 +1539,7 @@ check "one-shot, a UBSan program: not among the files a core keeps" 0 "$(tr '\0'
 FAKE_QEMU=exit:0 run --json "$tmp/prog"
 check "one-shot, a program without UBSan: no runtime" 0 "$(grep -c 'libubsan' "$home/vm/image/local/snippets/system_files.custom")"
 echo "the user's own libubsan" > "$tmp/libubsan.so.1"
-FAKE_QEMU=exit:0 QNX_MAC_SYSROOT="${sysroot_lib%/target/qnx/aarch64le/lib}" run --json --file "$tmp/libubsan.so.1" "$tmp/ub/prog"
+FAKE_QEMU=exit:0 QNX_MAC_SYSROOT="$build_sysroot" run --json --file "$tmp/libubsan.so.1" "$tmp/ub/prog"
 check "one-shot, a UBSan program with its own --file libubsan.so.1: that one, and libstdc++.so.6" "1 1" \
   "$(grep -c '^\[perms=755\] qnx-mac/libubsan.so.1=' "$home/vm/image/local/snippets/system_files.custom") $(grep -c 'qnx-mac/libstdc++.so.6=' "$home/vm/image/local/snippets/system_files.custom")"
 check "one-shot, a UBSan program with its own --file libubsan.so.1: the user's file, not the SDP's" "the user's own libubsan same" \
@@ -2171,7 +2179,7 @@ check "persistent --memcheck, 20 MB of events: cut at 16 MB, and said" "0 true y
   "$status $(mc '$m->{truncated}') $(mc '$m->{error} =~ /larger than 16.0 MB/ ? "yes" : $m->{error}')"
 # shellcheck disable=SC2016  # a Perl expression
 check "persistent --memcheck, cut: 100 leaks listed" 100 "$(mc 'scalar @{ $m->{leaks} }')"
-FAKE_PROG=rcheck:ubsan QNX_MAC_SYSROOT="${sysroot_lib%/target/qnx/aarch64le/lib}" run --json "$tmp/ub/prog"
+FAKE_PROG=rcheck:ubsan QNX_MAC_SYSROOT="$build_sysroot" run --json "$tmp/ub/prog"
 check "persistent: UBSan's report" "src/ub.c:3" "$(perl -MJSON::PP -e 'local $/; my $u = decode_json(<STDIN>)->{ubsan}[0]; print "$u->{file}:$u->{line}"' < "$tmp/out")"
 FAKE_PROG=rcheck:ubsan run --json "$tmp/prog"
 check "persistent, a program without UBSan's runtime: no ubsan" null "$(json_field ubsan)"
