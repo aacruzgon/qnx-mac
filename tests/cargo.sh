@@ -249,6 +249,8 @@ for flag in --help -h "--json --help"; do
 done
 fcargo build --help
 check "'qnx-mac cargo build --help' is cargo's" yes "$(args_have --help)"
+fcargo run -- -h
+check "'qnx-mac cargo run -- -h': -h is the program's, after cargo's --" "0 yes yes" "$status $(args_have --) $(args_have -h)"
 fcargo build --target aarch64-unknown-qnx
 check "--target aarch64-unknown-qnx is accepted" 0 "$status"
 fcargo run -- --target x86_64-apple-darwin

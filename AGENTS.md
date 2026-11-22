@@ -205,6 +205,13 @@ bug gets a case in the matching test script. Check that the case fails without t
   (with its row in SKILL.md's map of the references when what it covers changes). The skill's
   frontmatter stays within the Agent Skills specification (a description of at most 1024 characters,
   valid YAML), which `tests/skill.sh` checks.
+- Every command takes `-h` and `--help` (also with `--json`): its part of the usage on standard
+  output, exit 0, and nothing run, written or started (`tests/cli.sh` checks each with fakes that
+  fail when called). `command_usage` in `bin/qnx-mac` cuts that part from `usage` by its entries'
+  first words, so a new command or subcommand needs an entry there; a command whose arguments are
+  all its own goes in the `command_help` list before the dispatch, and one that takes a program or
+  passes arguments on handles `-h` in its own parser, before the program, so that one after it stays
+  the program's.
 - `--json` output is an interface for scripts and agents: add fields rather than renaming or
   removing them. It must stay valid JSON for any program output, including invalid UTF-8 and
   control characters.

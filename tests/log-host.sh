@@ -458,7 +458,7 @@ check "usage error with --json: one JSON result" "2 false unknown log option: --
 QNX_MAC_HOME="$tmp/home" "$root/bin/qnx-mac" log >"$out" 2>"$err"
 check "qnx-mac log with no VM" "1 qnx-mac: the persistent VM isn't running; start it with: qnx-mac vm start (qnx-mac log reads the system log of the persistent VM)" \
   "$? $(cat "$err")"
-check "qnx-mac log --help" "  qnx-mac log [options]" "$("$root/bin/qnx-mac" log --help | head -1 | cut -c1-23)"
+check "qnx-mac log --help" "Usage:|  qnx-mac log [options]" "$("$root/bin/qnx-mac" log --help | head -2 | cut -c1-23 | paste -sd '|' -)"
 
 # ------------------------------------------------------------------------------- --follow, --wait
 

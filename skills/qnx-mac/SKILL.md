@@ -16,6 +16,9 @@ Run `command -v qnx-mac`. If it isn't on `PATH`, this skill is usually a link in
 checkout: the CLI is `<checkout>/bin/qnx-mac`, where `<checkout>` is two folders above the real
 path of this skill's folder (`cd <skill folder> && pwd -P`). Otherwise ask the person where
 qnx-mac is. The examples below write `qnx-mac`; use the full path if it isn't on `PATH`.
+`qnx-mac <command> --help` (or `-h`, also with `--json`; `qnx-mac vm forward add --help` for a
+subcommand) prints that command's options as text and exits 0 without running anything; one after
+the program of `run`, `trace` or `debug`, or after `--`, is the program's.
 
 If you have no shell on the Mac but tools named `qnx_run`, `qnx_build` and so on (Claude Desktop
 with qnx-mac's MCP server, where this skill was uploaded as a zip), use those tools, as
