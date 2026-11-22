@@ -142,17 +142,21 @@ if [[ "$status" == 0 && "$*" == *mkqnximage* ]]; then
   # rest: _ <vm dir> <snippets dir> <seconds> <mkqnximage options>, and the manifest on standard
   # input. FAKE_VIEW_LAG=<seconds> gives the build the last build's post_start for that long, or for
   # good with "always", as a container that sees the Mac's files as they were before;
+  # FAKE_VIEW_LAG_FILE=payload lags a one-shot run's script, payload/.qnx-mac-run, instead.
   # FAKE_SYNC_SECONDS replaces how long the build waits for them. $FAKE_DIR/build-input keeps what the
   # build was given on its standard input; FAKE_BUILD_INPUT=none gives it nothing there.
-  post_start="${rest[2]}/post_start.custom"
+  post_start="${rest[2]}/post_start.custom" run_script="${rest[1]}/payload/.qnx-mac-run"
+  lagged="$post_start"
+  [[ "${FAKE_VIEW_LAG_FILE:-}" != payload ]] || lagged="$run_script"
+  last="$FAKE_DIR/last-${lagged##*/}" written="$FAKE_DIR/written-${lagged##*/}"
   if [[ -n "${FAKE_VIEW_LAG:-}" ]]; then
-    cp "$post_start" "$FAKE_DIR/written-post_start"
-    if [[ -f "$FAKE_DIR/last-post_start" ]] && ! cmp -s "$FAKE_DIR/last-post_start" "$post_start"; then
-      cp "$FAKE_DIR/last-post_start" "$post_start"
+    cp "$lagged" "$written"
+    if [[ -f "$last" ]] && ! cmp -s "$last" "$lagged"; then
+      cp "$last" "$lagged"
     else
-      echo "# an earlier post_start" > "$post_start"
+      echo "# an earlier ${lagged##*/}" > "$lagged"
     fi
-    [[ "$FAKE_VIEW_LAG" == always ]] || (sleep "$FAKE_VIEW_LAG"; cp "$FAKE_DIR/written-post_start" "$post_start") &
+    [[ "$FAKE_VIEW_LAG" == always ]] || (sleep "$FAKE_VIEW_LAG"; cp "$written" "$lagged") &
   fi
   [[ -z "${FAKE_SYNC_SECONDS:-}" ]] || rest[3]="$FAKE_SYNC_SECONDS"
   build=0
@@ -161,9 +165,11 @@ if [[ "$status" == 0 && "$*" == *mkqnximage* ]]; then
   (cd "$workdir" && HOME="$FAKE_DIR/sdp-home" exec bash -c "${script//\/tmp\/qnx-mac-vm/$FAKE_DIR/container-vm}" "${rest[@]}" < "$FAKE_DIR/build-input") ||
     build=$?
   wait
-  [[ "${FAKE_VIEW_LAG:-}" != always || ! -f "$FAKE_DIR/written-post_start" ]] || cp "$FAKE_DIR/written-post_start" "$post_start"
-  [[ ! -f "$post_start" ]] || cp "$post_start" "$FAKE_DIR/last-post_start"
-  rm -f "$FAKE_DIR/written-post_start"
+  [[ "${FAKE_VIEW_LAG:-}" != always || ! -f "$written" ]] || cp "$written" "$lagged"
+  for file in "$post_start" "$run_script"; do
+    [[ ! -f "$file" ]] || cp "$file" "$FAKE_DIR/last-${file##*/}"
+  done
+  rm -f "$written"
   exit "$build"
 fi
 exit "$status"
@@ -1775,6 +1781,17 @@ check "the build never sees this run's post_start: the error names the file" 1 \
 check "the build never sees this run's post_start: the log says which file" "1 1" \
   "$(grep -c "^qnx-mac: after 1s, the container still sees these files of the image as they were before qnx-mac wrote them:$" "$home/vm/image-build.log") $(grep -c '^image-files/snippets/post_start.custom: FAILED$' "$home/vm/image-build.log")"
 check "the build never sees this run's post_start: QNX not booted" "not started" "$(qemu_left)"
+# The same for the run's script in the payload, which the image build reads last and which lagged
+# most often of all.
+FAKE_QEMU=exit:0 run --json "$tmp/prog"
+FAKE_VIEW_LAG=1 FAKE_VIEW_LAG_FILE=payload FAKE_QEMU=exit:6 run --json --timeout 60 "$tmp/prog"
+check "the build sees the last run's script for a second: this run's script runs" "6 null" "$status $(json_field error)"
+check "the build sees the last run's script for a second: it waited" 1 \
+  "$(grep -c '^qnx-mac: the container saw the files qnx-mac wrote for the image as written at check [0-9]* (at first, not: payload/.qnx-mac-run)$' "$home/vm/image-build.log")"
+FAKE_VIEW_LAG=always FAKE_VIEW_LAG_FILE=payload FAKE_SYNC_SECONDS=1 FAKE_QEMU=exit:0 run --json --timeout 60 "$tmp/prog"
+check "the build never sees this run's script: 126, naming it" "126 1" \
+  "$status $(json_field error | grep -c "^building the image failed: after 1s, the container still sees these files of the image as they were before qnx-mac wrote them: payload/.qnx-mac-run; the log is $home/vm/image-build.log$")"
+check "the build never sees this run's script: QNX not booted" "not started" "$(qemu_left)"
 FAKE_BUILD_INPUT=none FAKE_QEMU=exit:0 run --json --timeout 60 "$tmp/prog"
 check "a build given no manifest: 126, saying so" "126 1" \
   "$status $(json_field error | grep -c "^building the image failed: the build got no list of the image's files on its standard input; the log is $home/vm/image-build.log$")"
