@@ -135,7 +135,7 @@ stdio process holds anyway, and identifies sessions and jobs by ids it hands out
 | Progress notifications | Yes, when the request has a `progressToken` | While a tool waits on a job or a debug session. Claude Code's idle timeout is reset by them **[docs]**; Codex's and Zed's 60-second limits are not, so they are a courtesy, not a way past timeouts. |
 | Cancellation (`notifications/cancelled`) | Yes | Per tool, see [Cancellation](#cancellation). |
 | Ping | Through rmcp | Answered automatically in the legacy era. |
-| Pagination | Through rmcp | 23 tools fit one page. |
+| Pagination | Through rmcp | The server lists every tool in one page, with no cursor: 33 by default, 43 with the opt-in ones. |
 | Resources and subscriptions | No | VS Code's Copilot doesn't show a native server's resources to the model, Zed doesn't support them **[docs]**; the session state they would hold is returned by `qnx_status` and `qnx_debug_wait` instead. |
 | Prompts | No | Zed and Claude Code would show them; VS Code's Copilot doesn't **[docs]**. The skill in `skills/qnx-mac` already teaches the workflow. A later version may add one or two. |
 | Completion | No | Only for prompts and resource templates. |
@@ -281,7 +281,7 @@ agent by hand. *Limits*: tools and prompts only; 60-second calls by default **[s
 `mcpServers.qnx-mac` (with `"type": "stdio"`) into `~/.cursor/mcp.json` or `.cursor/mcp.json` and
 prints an install link (`cursor://anysphere.cursor-deeplink/mcp/install?name=qnx-mac&config=<base64
 of the entry>`) **[docs]**; checking its tool-call time limit and environment, which forum reports
-disagree on; and staying within the 40 tools it sends to the model across all servers (19 today), so
+disagree on; and staying within the 40 tools it sends to the model across all servers (33 by default today), so
 new tools should replace or merge before they add.
 
 **A Claude Desktop extension bundle (`.mcpb`)**, for a double-click install. It would take a release

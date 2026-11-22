@@ -106,6 +106,7 @@ perl -c libexec/qnx-mac/watch-console.pl
 perl -c libexec/qnx-mac/vm-run.pl
 perl -c libexec/qnx-mac/debug-sources.pl
 perl -c libexec/qnx-mac/debug-input.pl
+perl -c container/gdb-run.pl
 perl -c libexec/qnx-mac/cargo-summary.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/memcheck.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/coverage.pl
