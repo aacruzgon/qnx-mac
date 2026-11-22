@@ -5382,11 +5382,15 @@ case "${1:-help}" in
     printf 'export QNX_MAC_CMAKE_TOOLCHAIN=%q\n' "$root/share/qnx-mac/qnx-mac.toolchain.cmake"
     ;;
   help)
+    # Text, also with --json, as every command's --help is: help --json run is help run.
     [[ $# -eq 0 ]] || shift
-    case "${1:-}" in
+    help_words=()
+    for help_word in "$@"; do [[ "$help_word" == --json ]] || help_words+=("$help_word"); done
+    case "${help_words[0]:-}" in
       "" | -h | --help) usage ;;
       *)
-        command_usage "$@" || { printf 'qnx-mac: no such command: %s\n' "$1" >&2; usage >&2; exit 2; } ;;
+        command_usage "${help_words[@]}" ||
+          { printf 'qnx-mac: no such command: %s\n' "${help_words[0]}" >&2; usage >&2; exit 2; } ;;
     esac ;;
   -h | --help) usage ;;
   *) usage >&2; exit 2 ;;

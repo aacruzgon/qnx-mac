@@ -499,6 +499,14 @@ help_run help
 [[ $status == 0 && "$(head -1 "$out")" == "qnx-mac: QNX 8.0 development on Apple Silicon" ]] &&
   grep -q '^  qnx-mac doctor' "$out" && grep -q '^  qnx-mac help' "$out" && grep -q '^Settings' "$out"
 verdict "help: the whole usage"
+# With --json too: the usage is text, as every command's --help is.
+help_run help --json
+[[ $status == 0 && "$(head -1 "$out")" == "qnx-mac: QNX 8.0 development on Apple Silicon" ]] &&
+  grep -q '^Settings' "$out" && [[ ! -s "$helpwork/err" ]]
+verdict "help --json: the whole usage, 0"
+help_ok run help --json run
+help_ok run help run --json
+help_ok "vm serial" help --json vm serial
 help_run --help
 [[ $status == 0 ]] && grep -q '^  qnx-mac skill status' "$out"
 verdict "--help: the whole usage"
