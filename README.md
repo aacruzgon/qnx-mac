@@ -129,6 +129,42 @@ tools image and the SDP's volume, `qnx-mac-tools:8.0` and `qnx-mac-sdp`), and `Q
 to see the commands the drivers run. The others belong to one feature each, and its section names
 them; `qnx-mac help` lists them all.
 
+### Exit statuses
+
+`qnx-mac run` exits with the program's exit status, or with one of its own, as do `qnx-mac trace`
+and `qnx-mac cargo run`:
+
+| Status | Meaning |
+| --- | --- |
+| 124 | The timeout passed. It counts from the start of the image build. |
+| 125 | QEMU stopped before the program finished. If QNX didn't finish booting, qnx-mac also shows the last console lines. In a persistent VM, also when `qnx-mac vm stop` shut it down during the run. |
+| 124 (persistent VM) | The timeout passed; it counts from the start of the deploy. The program is killed on QNX and the VM stays up. |
+| 126 | qnx-mac couldn't run the program: a bad option, a busy virtual machine, Docker not running, a failed image build, an image that booted another run's script ([Running programs](#running-programs)), and so on. With `--json`, it prints `{"ok":false,"exit_code":126,"error":"..."}`. |
+| 141 | qnx-mac's standard output was closed: whatever read it is gone (`qnx-mac run prog \| head -1`). Without `--json` the run stops at the first line that can't be written, and the program is stopped, on QNX too; with `--json` the program runs to its end and the result can't be printed. |
+| 151, 152, 154, 155 | A stop signal (SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU) stopped the program, and qnx-mac ended it as if that signal had killed it (below). |
+| 130, 143, 129 | qnx-mac was interrupted by SIGINT (Ctrl-C), SIGTERM or SIGHUP. The program and everything in its process group are stopped, on QNX too, and its directory in a persistent VM is removed. With `--json`, the one result says `"error":"interrupted"` (or `"interrupted by SIGTERM"`, `"interrupted by SIGHUP"`) and has the output so far. |
+
+QNX's shell gives a program killed by a signal the status 128 plus the signal number, so a segfault
+gives 139. For such a status qnx-mac names the signal it probably was, for example
+`exit status 139 (probably SIGSEGV)`, and `--json` gives `"signal":"SIGSEGV"`. It can only be
+probable, because a program that calls `exit(139)` gives the same status.
+
+A program that a stop signal stops (`raise(SIGSTOP)`, `kill(getpid(), SIGTSTP)`, or another process's
+`kill`) would usually never finish, since qnx-mac gives it no terminal and no job control to continue
+it. qnx-mac ends it with its process group as soon as it stops, even if something (a child of its
+own, say) would have continued it later, and reports it as a program killed by that signal, with
+QNX's numbers:
+
+```console
+$ qnx-mac run ./stops
+qnx-mac: exit status 151 (SIGSTOP) after 0.2s
+qnx-mac: the program was stopped by SIGSTOP (by itself or another process), so qnx-mac ended it as soon as it stopped
+```
+
+That is 151 for SIGSTOP, 152 for SIGTSTP, 154 for SIGTTIN and 155 for SIGTTOU, in both kinds of run,
+and with `--json` `"signal":"SIGSTOP"` and `"signal_source":"stop"`: the signal isn't a guess there,
+since QNX's shell said the program stopped. (Before, such a run exited 0.)
+
 ### Compiler drivers
 
 `bin/qnx-clang` and `bin/qnx-clang++` work like `gcc` and `g++`, so they work as `CC` and `CXX` in
@@ -1654,7 +1690,7 @@ killed, so output from a background process it started is lost after that. A pro
 VM: qnx-mac ends it with its group as soon as it stops, and the run reports it as
 one killed by that signal: exit status 128 plus the signal's number (151 for SIGSTOP, 152 SIGTSTP, 154
 SIGTTIN, 155 SIGTTOU), `"signal":"SIGSTOP"` and `"signal_source":"stop"` with `--json`, and a line
-that says so on standard error ([below](#exit-statuses)). A stopped program writes no coverage
+that says so on standard error ([Exit statuses](#exit-statuses)). A stopped program writes no coverage
 profile (only `--coverage-continuous` keeps its counts) and librcheck doesn't look for its leaks. Its group isn't the console's
 foreground group, but the console isn't a controlling terminal either way, so terminal calls on it
 fail with `ENOTTY` and never stop the program with `SIGTTOU`. One virtual
@@ -1940,41 +1976,6 @@ size and modification time under `~/.qnx-mac/qnx800`, so a `qnx-mac setup` resyn
 running VM keeps the image it booted; `vm status` says if a new one is due
 (`image_stale`); `vm stop` then `vm start` rebuilds it. `vm start --timeout <seconds>` (default 120)
 limits the image build and the boot together.
-
-#### Exit statuses
-
-qnx-mac exits with the program's exit status, or with one of its own:
-
-| Status | Meaning |
-| --- | --- |
-| 124 | The timeout passed. It counts from the start of the image build. |
-| 125 | QEMU stopped before the program finished. If QNX didn't finish booting, qnx-mac also shows the last console lines. In a persistent VM, also when `qnx-mac vm stop` shut it down during the run. |
-| 124 (persistent VM) | The timeout passed; it counts from the start of the deploy. The program is killed on QNX and the VM stays up. |
-| 126 | qnx-mac couldn't run the program: a bad option, a busy virtual machine, Docker not running, a failed image build, an image that booted another run's script ([Running programs](#running-programs)), and so on. With `--json`, it prints `{"ok":false,"exit_code":126,"error":"..."}`. |
-| 141 | qnx-mac's standard output was closed: whatever read it is gone (`qnx-mac run prog \| head -1`). Without `--json` the run stops at the first line that can't be written, and the program is stopped, on QNX too; with `--json` the program runs to its end and the result can't be printed. |
-| 151, 152, 154, 155 | A stop signal (SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU) stopped the program, and qnx-mac ended it as if that signal had killed it (below). |
-| 130, 143, 129 | qnx-mac was interrupted by SIGINT (Ctrl-C), SIGTERM or SIGHUP. The program and everything in its process group are stopped, on QNX too, and its directory in a persistent VM is removed. With `--json`, the one result says `"error":"interrupted"` (or `"interrupted by SIGTERM"`, `"interrupted by SIGHUP"`) and has the output so far. |
-
-QNX's shell gives a program killed by a signal the status 128 plus the signal number, so a segfault
-gives 139. For such a status qnx-mac names the signal it probably was, for example
-`exit status 139 (probably SIGSEGV)`, and `--json` gives `"signal":"SIGSEGV"`. It can only be
-probable, because a program that calls `exit(139)` gives the same status.
-
-A program that a stop signal stops (`raise(SIGSTOP)`, `kill(getpid(), SIGTSTP)`, or another process's
-`kill`) would usually never finish, since qnx-mac gives it no terminal and no job control to continue
-it. qnx-mac ends it with its process group as soon as it stops, even if something (a child of its
-own, say) would have continued it later, and reports it as a program killed by that signal, with
-QNX's numbers:
-
-```console
-$ qnx-mac run ./stops
-qnx-mac: exit status 151 (SIGSTOP) after 0.2s
-qnx-mac: the program was stopped by SIGSTOP (by itself or another process), so qnx-mac ended it as soon as it stopped
-```
-
-That is 151 for SIGSTOP, 152 for SIGTSTP, 154 for SIGTTIN and 155 for SIGTTOU, in both kinds of run,
-and with `--json` `"signal":"SIGSTOP"` and `"signal_source":"stop"`: the signal isn't a guess there,
-since QNX's shell said the program stopped. (Before, such a run exited 0.)
 
 ### CMake
 
