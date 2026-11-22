@@ -259,8 +259,9 @@ bug gets a case in the matching test script. Check that the case fails without t
   A snippet rewritten in place showed its earlier modification time (mkqnximage, which copies a
   snippet only when its copy is older, kept its copy; the clocks were 0.07 s apart), and one in a
   directory made anew its earlier bytes (1 of 80, a second after the Mac wrote it). So an image
-  build gets the SHA-256 of each file qnx-mac wrote for it in its arguments (`image_manifest`, never
-  a file) and waits until it sees them as written (`VM_BUILD_SCRIPT`), and the watcher stops a
+  build gets the SHA-256 of each file qnx-mac wrote for it on its standard input (`image_manifest`;
+  never a file, and never an argument, which Linux caps at 128 KiB, about 800 `--file` files with long
+  names) and waits until it sees them as written (`VM_BUILD_SCRIPT`), and the watcher stops a
   one-shot run whose console shows another run's start marker (126) rather than waiting for its
   timeout. Since then 0 of 240 runs failed, and in 17 of their builds the first check found a file
   as it was before and the next, 0.2 s later, as written: where the log named it, the run's script

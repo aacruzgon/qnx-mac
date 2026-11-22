@@ -914,19 +914,25 @@ build() {
 # A file rewritten in place showed its earlier modification time, so mkqnximage, which copies a
 # snippet only when its copy in output/option_files is older, kept its copy; one in a directory made
 # anew showed its earlier bytes. So the build is given the SHA-256 of every file qnx-mac wrote for it
-# (image_manifest), in its arguments rather than in a file, and waits up to <seconds> until it sees
-# them all as written, or fails saying which it doesn't (image_build_error). Then it copies the snippets into
-# local/snippets itself, after removing mkqnximage's copies, so that the copy is made whatever the
-# files' times say.
-# Usage: in_container ... -- bash -c "$VM_BUILD_SCRIPT" _ <vm dir> <snippets dir> <manifest> <seconds>
-#        <mkqnximage options>
+# (image_manifest) on its standard input, a pipe that the runtime can't serve stale as it can a file,
+# and that has no size limit, as an argument has (Linux takes at most 128 KiB in one, about 800
+# --file files with long names), and waits up to <seconds> until it sees them all as written, or
+# fails saying which it doesn't (image_build_error). Then it copies the snippets into local/snippets
+# itself, after removing mkqnximage's copies, so that the copy is made whatever the files' times say.
+# Usage: in_container ... -- bash -c "$VM_BUILD_SCRIPT" _ <vm dir> <snippets dir> <seconds>
+#        <mkqnximage options> <<< <manifest>
 CONTAINER_VM=/tmp/qnx-mac-vm
 # How long an image build waits for the container to see the files qnx-mac wrote for it.
 VM_BUILD_SYNC_SECONDS=30
 # shellcheck disable=SC2016  # expanded in the container
 VM_BUILD_SCRIPT='ln -sfn "$1" '"$CONTAINER_VM"' && cd "'"$CONTAINER_VM"'${PWD#"$1"}" || exit 1
-snippets="'"$CONTAINER_VM"'${2#"$1"}" manifest="$3" seconds="$4"
-shift 4
+snippets="'"$CONTAINER_VM"'${2#"$1"}" seconds="$3"
+shift 3
+manifest="$(cat)" && exec </dev/null || exit 1
+if [ -z "$manifest" ]; then
+  echo "qnx-mac: the build got no list of the image'"'"'s files on its standard input"
+  exit 1
+fi
 start=$SECONDS checks=1 first=""
 while ! seen="$(printf "%s\n" "$manifest" | (cd '"$CONTAINER_VM"' && sha256sum --check --strict --quiet - 2>&1))"; do
   [ -n "$first" ] || first="$(printf "%s\n" "$seen" | sed -n "s/: FAILED.*//p" | tr "\n" " ")"
@@ -968,6 +974,7 @@ image_build_error() {
     my ($header, @stale);
     while (<>) {
       chomp;
+      if (/^qnx-mac: (the build got no list of .*)$/) { print "$1\n"; exit }
       if (/^qnx-mac: (after \d+s, the container still sees these files of the image as they were before qnx-mac wrote them):$/) {
         $header = $1;
       } elsif (defined $header && /^(.*): FAILED(?: open or read)?$/) {
@@ -1288,17 +1295,20 @@ run_signal_exit() {
 # Runs a command in the background and waits for it: bash runs a trap only once the foreground
 # command has finished, so a signal for qnx-mac would wait for the whole run. Returns the command's
 # status. The command doesn't get the VM lock (descriptor 9), the trace lock (8) or the copies of the
-# run's output (6 and 7); with --log, its input is /dev/null and its output goes to the file. Redirections must
-# not be put on the call itself: bash would keep copies of the descriptors they replace, which the
-# command would inherit. Usage: run_wait [--log <file>] <command> [args...]
+# run's output (6 and 7); with --log, its input is /dev/null and its output goes to the file; with
+# --input, its input is that text and a newline. Redirections must not be put on the call itself:
+# bash would keep copies of the descriptors they replace, which the command would inherit.
+# Usage: run_wait [--log <file>] [--input <text>] <command> [args...]
 run_wait() {
-  local log=""
+  local log="" input="" has_input=0
   if [[ "$1" == --log ]]; then log="$2"; shift 2; fi
+  if [[ "$1" == --input ]]; then input="$2" has_input=1; shift 2; fi
   RUN_CHILD_FUNCTION=0
   if declare -F "$1" >/dev/null; then RUN_CHILD_FUNCTION=1; fi
   (
     exec 6>&- 7>&- 8>&- 9>&-
     if [[ -n "$log" ]]; then exec </dev/null >"$log" 2>&1; fi
+    if [[ "$has_input" == 1 ]]; then exec <<< "$input"; fi
     # A program replaces the subshell, so that signals reach it; a function needs the subshell.
     if [[ "$RUN_CHILD_FUNCTION" == 1 ]]; then "$@"; else exec "$@"; fi
   ) &
@@ -1880,8 +1890,9 @@ EOF
   # docker passes Ctrl-C only to the container's first process, so mkqnximage's own processes kept
   # building. With --init and this setting, tini passes it to all of them.
   local build_status=0
-  run_wait --log "$vm/image-build.log" in_container --init -e TINI_KILL_PROCESS_GROUP=1 --mount "$(bind_mount "$vm" "$vm")" -w "$vm/image" -- bash -c \
-    "$VM_BUILD_SCRIPT" _ "$vm" "$input/snippets" "$manifest" "$VM_BUILD_SYNC_SECONDS" \
+  run_wait --log "$vm/image-build.log" --input "$manifest" \
+    in_container --init -e TINI_KILL_PROCESS_GROUP=1 --mount "$(bind_mount "$vm" "$vm")" -w "$vm/image" -- bash -c \
+    "$VM_BUILD_SCRIPT" _ "$vm" "$input/snippets" "$VM_BUILD_SYNC_SECONDS" \
     --type=qemu --arch=aarch64le --noprompt --ssh-ident=none --hostname=qnx-mac ${force[@]+"${force[@]}"} --build \
     || build_status=$?
   # docker then exits 130 rather than dying of the signal, so bash wouldn't stop by itself.
@@ -2624,9 +2635,9 @@ vm_build_image() {
   # The redirections are inside the subshell: on the function call, bash would keep copies of the
   # descriptors they replace (the VM lock among them), which docker would inherit.
   (
-    exec </dev/null >"$VM_P/image-build.log" 2>&1 6>&- 7>&- 9>&-
+    exec <<< "$manifest" >"$VM_P/image-build.log" 2>&1 6>&- 7>&- 9>&-
     in_container --init -e TINI_KILL_PROCESS_GROUP=1 --mount "$(bind_mount "$VM_HOME" "$VM_HOME")" -w "$VM_P/image" -- bash -c \
-      "$VM_BUILD_SCRIPT" _ "$VM_HOME" "$input/snippets" "$manifest" "$VM_BUILD_SYNC_SECONDS" \
+      "$VM_BUILD_SCRIPT" _ "$VM_HOME" "$input/snippets" "$VM_BUILD_SYNC_SECONDS" \
       "${VM_MKQNXIMAGE_OPTIONS[@]}" --ssh-ident="$CONTAINER_VM/persistent/id_ed25519.pub" ${force[@]+"${force[@]}"} --build
   ) &
   build_pid=$!

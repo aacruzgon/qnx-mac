@@ -1580,7 +1580,8 @@ the build is given each of those files' SHA-256 and waits until it sees them all
 to 30 seconds. After that the build fails (`run` exits 126, `vm start` 1): its error (`error` with
 `--json`) names the first five files it still saw as they were, and its log names them all. The log
 is `~/.qnx-mac/vm/image-build.log` for `run`, `~/.qnx-mac/vm/persistent/image-build.log` for `vm
-start`. Before, `mkqnximage` sometimes built the last run's snippets
+start`. The list of files goes to the build on its standard input, so that any number of `--file`
+files fits. Before, `mkqnximage` sometimes built the last run's snippets
 into the image, so that QNX ran the last run's script and the run waited for its timeout (124).
 Should an image hold another run's script all the same, the run stops as soon as QNX prints that
 script's start, with status 126 and the error `QNX booted an image that holds another run's

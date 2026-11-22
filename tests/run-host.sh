@@ -117,6 +117,14 @@ fi
 if [[ "$*" == *sshd-auth* && "$*" != *mkqnximage* ]]; then
   exit "${FAKE_SSHD_AUTH:-0}"
 fi
+# Linux takes at most 128 KiB in one argument of a program it runs (MAX_ARG_STRLEN), which the
+# container's first program is.
+for arg in "$@"; do
+  if [[ ${#arg} -ge 131072 ]]; then
+    echo "docker: Error response from daemon: exec /sbin/docker-init: argument list too long" >&2
+    exit 126
+  fi
+done
 sleep "${FAKE_DOCKER_SLEEP:-0}"
 status="${FAKE_DOCKER_STATUS:-0}"
 if [[ "$status" == 0 && "$*" == *mkqnximage* ]]; then
@@ -131,10 +139,11 @@ if [[ "$status" == 0 && "$*" == *mkqnximage* ]]; then
       break
     fi
   done
-  # rest: _ <vm dir> <snippets dir> <manifest> <seconds> <mkqnximage options>. FAKE_VIEW_LAG=<seconds>
-  # gives the build the last build's post_start for that long, or for good with "always", as a
-  # container that sees the Mac's files as they were before; FAKE_SYNC_SECONDS replaces how long the
-  # build waits for them.
+  # rest: _ <vm dir> <snippets dir> <seconds> <mkqnximage options>, and the manifest on standard
+  # input. FAKE_VIEW_LAG=<seconds> gives the build the last build's post_start for that long, or for
+  # good with "always", as a container that sees the Mac's files as they were before;
+  # FAKE_SYNC_SECONDS replaces how long the build waits for them. $FAKE_DIR/build-input keeps what the
+  # build was given on its standard input; FAKE_BUILD_INPUT=none gives it nothing there.
   post_start="${rest[2]}/post_start.custom"
   if [[ -n "${FAKE_VIEW_LAG:-}" ]]; then
     cp "$post_start" "$FAKE_DIR/written-post_start"
@@ -145,9 +154,11 @@ if [[ "$status" == 0 && "$*" == *mkqnximage* ]]; then
     fi
     [[ "$FAKE_VIEW_LAG" == always ]] || (sleep "$FAKE_VIEW_LAG"; cp "$FAKE_DIR/written-post_start" "$post_start") &
   fi
-  [[ -z "${FAKE_SYNC_SECONDS:-}" ]] || rest[4]="$FAKE_SYNC_SECONDS"
+  [[ -z "${FAKE_SYNC_SECONDS:-}" ]] || rest[3]="$FAKE_SYNC_SECONDS"
   build=0
-  (cd "$workdir" && HOME="$FAKE_DIR/sdp-home" exec bash -c "${script//\/tmp\/qnx-mac-vm/$FAKE_DIR/container-vm}" "${rest[@]}") ||
+  cat > "$FAKE_DIR/build-input"
+  [[ "${FAKE_BUILD_INPUT:-}" != none ]] || : > "$FAKE_DIR/build-input"
+  (cd "$workdir" && HOME="$FAKE_DIR/sdp-home" exec bash -c "${script//\/tmp\/qnx-mac-vm/$FAKE_DIR/container-vm}" "${rest[@]}" < "$FAKE_DIR/build-input") ||
     build=$?
   wait
   [[ "${FAKE_VIEW_LAG:-}" != always || ! -f "$FAKE_DIR/written-post_start" ]] || cp "$FAKE_DIR/written-post_start" "$post_start"
@@ -1764,6 +1775,25 @@ check "the build never sees this run's post_start: the error names the file" 1 \
 check "the build never sees this run's post_start: the log says which file" "1 1" \
   "$(grep -c "^qnx-mac: after 1s, the container still sees these files of the image as they were before qnx-mac wrote them:$" "$home/vm/image-build.log") $(grep -c '^image-files/snippets/post_start.custom: FAILED$' "$home/vm/image-build.log")"
 check "the build never sees this run's post_start: QNX not booted" "not started" "$(qemu_left)"
+FAKE_BUILD_INPUT=none FAKE_QEMU=exit:0 run --json --timeout 60 "$tmp/prog"
+check "a build given no manifest: 126, saying so" "126 1" \
+  "$status $(json_field error | grep -c "^building the image failed: the build got no list of the image's files on its standard input; the log is $home/vm/image-build.log$")"
+# The manifest goes on the build's standard input: in one argument, Linux would take at most 128 KiB
+# of it, about 800 --file files with long names.
+mkdir "$tmp/many"
+many=()
+for i in $(seq -w 1 800); do
+  name="$tmp/many/f${i}_$(printf '%096d' 0)"
+  echo "$i" > "$name"
+  many+=(--file "$name")
+done
+FAKE_QEMU=exit:4 run --json --timeout 60 "${many[@]}" "$tmp/prog"
+check "800 --file files with long names: the program runs" "4 null" "$status $(json_field error)"
+check "800 --file files with long names: the manifest isn't in the container's arguments" 0 \
+  "$(grep -c "$(shasum -a 256 "$tmp/prog" | cut -d' ' -f1)" "$tmp/docker-args")"
+check "800 --file files with long names: all of them in the image" 800 \
+  "$(grep -c '^\[perms=755\] qnx-mac/f[0-9]*_0*=' "$home/vm/image-files/snippets/system_files.custom")"
+rm -rf "${tmp:?}/many"
 # The snippets are written in a directory made anew for each build, never rewritten in place.
 inode="$(stat -f %i "$home/vm/image-files/snippets")"
 FAKE_QEMU=exit:0 run --json "$tmp/prog"
@@ -1879,7 +1909,9 @@ check "the private key is mode 600" 600 "$(stat -f %Lp "$vm/id_ed25519")"
 check "the VM's disk is read as raw" 1 "$(grep -c "^file=$vm/image/output/disk-qemu,format=raw," "$tmp/qemu-args")"
 check "the public key is mode 600" 600 "$(stat -f %Lp "$vm/id_ed25519.pub")"
 # The container reaches the VM's directory through a link with no space in its path (see below).
-check "the image build has this VM's key, in its manifest too" 1 "$(tr '\n' ' ' < "$tmp/docker-args" | grep -c -- "_ $home/vm $home/vm/persistent/image-files/snippets .*persistent/id_ed25519.pub.* 30 .*--ssh-ident=/tmp/qnx-mac-vm/persistent/id_ed25519.pub")"
+check "the image build has this VM's key" 1 "$(grep -c -- "_ $home/vm $home/vm/persistent/image-files/snippets 30 .*--ssh-ident=/tmp/qnx-mac-vm/persistent/id_ed25519.pub" "$tmp/docker-args")"
+check "the image build has this VM's key in its manifest, on its standard input" "1 1" \
+  "$(grep -c '^[0-9a-f]\{64\}  persistent/id_ed25519.pub$' "$tmp/build-input") $(grep -c '^[0-9a-f]\{64\}  persistent/image-files/snippets/post_start.custom$' "$tmp/build-input")"
 check "the image build names sshd-auth" 1 "$(grep -c 'sshd-auth' "$tmp/docker-args" | head -1)"
 check "sshd-auth comes from the SDP" 1 "$(grep -c 'usr/libexec/sshd-auth' "$vm/image/local/snippets/system_files.custom")"
 check "the dumper script goes in the persistent image" 1 \
