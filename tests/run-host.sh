@@ -2090,6 +2090,11 @@ rm -f "$tmp/silent"
 FAKE_PROG=args run --json "$tmp/prog" "two words" "it's" 'say "hi"'
 check "run: uses the persistent VM" persistent "$(json_field vm)"
 check "run: arguments intact" "$(printf '[two words]\n[it'"'"'s]\n[say "hi"]')" "$(json_field stdout)"
+# -h and --help after the program are the program's, as is a program after --.
+FAKE_PROG=args run --json "$tmp/prog" --help -h
+check "run: --help and -h after the program are its arguments" "0 $(printf '[--help]\n[-h]')" "$status $(json_field stdout)"
+FAKE_PROG=args run --json -- "$tmp/prog" --help
+check "run: after --, the program and its --help" "0 [--help]" "$status $(json_field stdout)"
 FAKE_PROG=streams run --json "$tmp/prog"
 check "run: status 3" 3 "$status"
 check "run: separate stdout" "to stdout" "$(json_field stdout)"
@@ -3086,6 +3091,9 @@ refused "another qnx-mac trace (process 4242) is recording in the VM" "$tmp/prog
 kill "$holder" 2>/dev/null
 wait "$holder" 2>/dev/null
 check "trace -h: the trace part of the usage" 1 "$(QNX_MAC_HOME="$home" "$root/bin/qnx-mac" trace -h | grep -c '^  qnx-mac trace \[options\] <program>')"
+check "trace -h: only trace's" "" "$(QNX_MAC_HOME="$home" "$root/bin/qnx-mac" trace -h | grep '^  qnx-mac ' | grep -v '^  qnx-mac trace ')"
+FAKE_PROG=args trace --json "$tmp/prog" --help
+check "trace: --help after the program is its argument" "0 [--help]" "$status $(json_field stdout)"
 rm -rf "$tmp/nohome"
 (cd "$tmp/traces" && QNX_MAC_HOME="$tmp/nohome" "$root/bin/qnx-mac" trace --json "$tmp/prog" >"$tmp/out" 2>"$tmp/err")
 check "trace without a persistent VM: 126" "126 1" "$? $(grep -c 'start the persistent VM first: qnx-mac vm start' "$tmp/out")"

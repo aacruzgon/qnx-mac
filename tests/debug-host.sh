@@ -340,6 +340,13 @@ for case in "--bogus $program|unknown debug option" "--attach|--attach needs a p
   check "'qnx-mac debug $bad': nothing on stdout" "" "$(cat "$tmp/out")"
   contains "'qnx-mac debug $bad': says so" "${case#*|}" "$tmp/err"
 done
+for flag in --help -h "--interpreter mi2 --help"; do
+  # shellcheck disable=SC2086  # split on purpose
+  debug $flag
+  check "'qnx-mac debug $flag': 0, the debug part of the usage" "0 Usage:|  qnx-mac debug [options] <program> [args...]" \
+    "$status $(head -2 "$tmp/out" | paste -sd '|' -)"
+  check "'qnx-mac debug $flag': nothing on stderr" "" "$(cat "$tmp/err")"
+done
 debug
 check "no arguments: 126" 126 "$status"
 contains "no arguments: usage" "usage: qnx-mac debug" "$tmp/err"
@@ -444,6 +451,8 @@ contains "cleanup stops the program by its directory" "'$remote_dir'/*" "$tmp/ho
 contains "cleanup removes the directory" "rm -rf '$remote_dir'" "$tmp/hold-ended"
 check "cleanup happens once, in the shell on QNX" "" "$(grep -v 'read -r x' "$tmp/ssh-log" | grep -F "rm -rf '$remote_dir'" || true)"
 session_was_torn_down "a session"
+FAKE_GDB=exit:0 debug "$program" --help -h
+contains "-h and --help after the program are its arguments" 'set args "--help" "-h"' "$tmp/session.gdb"
 
 # A crash of GDB, which gdb-run.pl records in the session's status file: 128 + the signal, and a message
 # that says so, with GDB's last lines in MI. An exit status above 128 without the record is GDB's own.

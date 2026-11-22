@@ -129,7 +129,6 @@ Usage:
                                    path, the events, and for the program's process each thread's
                                    time per state, priorities and longest wait, messages, pulses
                                    and user events (the busiest processes with --seconds alone)
-      -h, --help                   Print this part of the usage
   qnx-mac log [options]            Show QNX's system log (slog2) from the persistent VM: what
                                    drivers, resource managers, system services and programs wrote
                                    with slog2f() or syslog(). One line per entry: time on the Mac's
@@ -161,7 +160,6 @@ Usage:
                                    one entry per line instead
       --max-output <bytes>         With --json, keep only the newest entries whose messages fit in
                                    this many bytes (at least 256); omitted counts the rest
-      -h, --help                   Print this part of the usage
   qnx-mac vm start [--json] [--timeout <seconds>]
                                    Boot a persistent QNX VM (rebuilding its image if needed); later
                                    qnx-mac runs deploy into it over SSH instead of booting. The
@@ -360,8 +358,8 @@ Usage:
                                    Homebrew's major version, whose profiles Homebrew's llvm-cov
                                    reads: another is refused, naming the installed ones that would do
       --print-config               Print the same settings as a .cargo/config.toml, for plain cargo
-      -h, --help                   Print this part of the usage; cargo's own help comes after the
-                                   cargo command, as in: qnx-mac cargo build --help
+                                   (cargo's own help comes after the cargo command, as in: qnx-mac
+                                   cargo build --help)
   qnx-mac editor [options] [<project directory>]
                                    Write a .clangd file in the project (default: the current
                                    directory), so that clangd-based editors read QNX code as
@@ -417,8 +415,8 @@ Usage:
       --session-idle-timeout <t>   Stop a debug session unused this long (default 30m)
   qnx-mac mcp install --client <client> [options]
                                    Add qnx-mac to an MCP client's configuration, building the
-                                   server first if needed. Clients: claude-code, codex,
-                                   claude-desktop, vscode, zed
+                                   server first if needed, once the options are checked. Clients:
+                                   claude-code, codex, claude-desktop, vscode, zed
       --scope user|project         The user's configuration (default) or the current project's
       --root <dir>                 As for serve; Claude Desktop needs one
       --allow-vm-shell, --allow-gdb-console, --allow-serial, --max-sessions <n>, --max-runs <n>,
@@ -460,7 +458,15 @@ Usage:
   qnx-mac env                      Print shell exports that put the drivers and tools on PATH and
                                    set CC, CXX, AR, RANLIB, STRIP, NM and the path to the CMake
                                    toolchain file as QNX_MAC_CMAKE_TOOLCHAIN: eval "$(qnx-mac env)"
+  qnx-mac help [<command> [<subcommand>]]
+                                   Print this usage, or a command's part of it
 
+Every command takes -h or --help, with --json too: qnx-mac <command> [<subcommand>] --help prints
+that part of this usage on standard output and exits 0, running nothing, as qnx-mac help <command>
+[<subcommand>] does. An option's value is its value, -h included: log --program -h filters by the
+name -h, and setup --package -h is refused. One that belongs to something else is passed on: after
+the program (run, trace, debug), the cargo command (cargo; one right after +<toolchain> is still
+qnx-mac's), the first compiler argument (build) or the tool (container), and after --.
 The compiler drivers bin/qnx-clang and bin/qnx-clang++ work like gcc and g++.
 Settings (environment): QNX_MAC_HOME, QNX_MAC_SYSROOT, QNX_MAC_LLVM, QNX_MAC_LLD,
 QNX_MAC_IMAGE, QNX_MAC_VOLUME, QNX_MAC_VERBOSE, QNX_MAC_DEBUG_HOST, QNX_MAC_MCP_TARGET,
@@ -477,6 +483,67 @@ QNX_MAC_COVERAGE_RUNTIME (a profile runtime archive to use instead of building o
 EOF
 }
 
+# Prints a command's part of the usage, or a subcommand's, after a Usage: line: the entries whose first
+# line starts with qnx-mac and those words, with their options. Words that name no entry give the
+# entries of the words before them (vm serial bogus: vm serial's), and a first word that names no
+# command fails. Usage: command_usage <command> [<subcommand>...]
+command_usage() {
+  local words=("$@") text
+  while true; do
+    # Reads to the end rather than stopping early, so that usage's writes never meet a closed pipe.
+    text="$(usage | awk -v p="  qnx-mac ${words[*]}" '
+      /^$/ { show = 0 }
+      /^  qnx-mac / { show = index($0, p " ") == 1 || $0 == p }
+      show')"
+    [[ -z "$text" && ${#words[@]} -gt 1 ]] || break
+    words=("${words[@]:0:${#words[@]}-1}")
+  done
+  [[ -n "$text" ]] || return 1
+  printf 'Usage:\n%s\n' "$text"
+}
+
+# Succeeds if the usage has an entry for these words, such as vm serial. Usage: usage_has <words>...
+usage_has() {
+  usage | awk -v p="  qnx-mac $*" 'index($0, p " ") == 1 || $0 == p { found = 1 } END { exit !found }'
+}
+
+# For a command whose arguments are all its own, with no program's or tool's among them: if -h or
+# --help comes before any --, and isn't an option's value (log --program -h filters by a name, as the
+# MCP server may pass it), prints the part of the usage for the command and the subcommands named
+# before any other word (qnx-mac vm serial attach /dev/cu.x --help: vm serial attach's) and exits 0,
+# before the command does anything. The options that take a value are the usage's: those followed by
+# <value> or a choice such as mi2|dap. Usage: command_help <command> [<arguments>...]
+command_help() {
+  local arg="" valued words=("$1") extend=true skip=false
+  for arg in "$@"; do
+    case "$arg" in
+      --) return 0 ;;
+      -h | --help) break ;;
+    esac
+  done
+  [[ "$arg" == -h || "$arg" == --help ]] || return 0
+  valued=" $(usage | perl -ne 'while (/(?<![\w-])(?:(-\w), )?(-{1,2}[A-Za-z][\w-]*) (?:<[^>]+>|[\w+]+\|[\w+|]+)/g) {
+    print "$_ " for grep { defined } $1, $2 }') "
+  shift
+  for arg in "$@"; do
+    if [[ "$skip" == true ]]; then
+      skip=false
+      continue
+    fi
+    case "$arg" in
+      --) return 0 ;;
+      -h | --help) command_usage "${words[@]}"; exit 0 ;;
+      -*) [[ "$valued" != *" $arg "* ]] || skip=true ;;
+      *)
+        if [[ "$extend" == true ]] && usage_has "${words[@]}" "$arg"; then
+          words+=("$arg")
+        else
+          extend=false
+        fi ;;
+    esac
+  done
+}
+
 # ---------------------------------------------------------------------------------------------- skill
 
 # qnx-mac skill: links skills/qnx-mac into the user's skills folders for Claude Code and Codex, or
@@ -486,10 +553,7 @@ skill_command() {
     usage | sed -n '/^  qnx-mac skill install/,/^  qnx-mac container/p' | sed '$d' >&2
     exit 2
   fi
-  if [[ "$1" == -h || "$1" == --help ]]; then
-    usage | sed -n '/^  qnx-mac skill install/,/^  qnx-mac container/p' | sed '$d'
-    return 0
-  fi
+  command_help skill "$@"
   exec perl "$root/libexec/qnx-mac/skill-install.pl" "$root" "$@"
 }
 
@@ -739,16 +803,36 @@ qnx-mac setup again, or pass --installer <file>."
   echo "$newest"
 }
 
+# Stops unless a --package value is package ids separated by commas: none empty, none that starts
+# with - (an option, such as -h), none with a space or a control character. Usage: setup_check_packages <value>
+setup_check_packages() {
+  local id ids
+  [[ "$1" != -* ]] ||
+    die "--package needs a package id, such as com.qnx.qnx800.target.qemuvirt, not an option: $1"
+  [[ "$1" != *[[:space:][:cntrl:]]* ]] || die "--package takes package ids separated by commas, with no spaces: $1"
+  IFS=, read -r -a ids <<< "$1,"
+  for id in ${ids[@]+"${ids[@]}"}; do
+    [[ -n "$id" && "$id" != -* ]] ||
+      die "--package takes package ids separated by commas, such as com.qnx.qnx800.target.qemuvirt; not: $1"
+  done
+  [[ "$1" != *, ]] || die "--package takes package ids separated by commas, such as com.qnx.qnx800.target.qemuvirt; not: $1"
+}
+
 setup() {
   local installer="" packages="" sync_only=false
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      # An option's value is its value, -h included: one that starts with - is refused here, before
+      # any step (setup --package -h would otherwise reach the myQNX login).
       --installer)
         [[ -n "${2:-}" ]] || die "--installer needs a file"
+        [[ "$2" != -* ]] ||
+          die "--installer needs the installer file, not an option: $2 (for a file whose name starts with -, give ./$2)"
         installer="$2"
         shift ;;
       --package)
         [[ -n "${2:-}" ]] || die "--package needs a package id"
+        setup_check_packages "$2"
         packages="${packages:+$packages,}$2"
         shift ;;
       --sync-only) sync_only=true ;;
@@ -1697,6 +1781,8 @@ run_program() {
       --memcheck-status)
         [[ $# -ge 2 ]] || run_fail "--memcheck-status needs a status, such as --memcheck-status 3"
         memcheck_status="$2"; shift ;;
+      # Only before the program: one after it is the program's. Text, also with --json.
+      -h | --help) command_usage run; exit 0 ;;
       --) shift; break ;;
       # Reported after the loop, so that a --json after it still applies.
       -*) unknown="${unknown:-$1}" ;;
@@ -2395,11 +2481,6 @@ trace_lock_take() {
 }
 
 trace_command() {
-  # -h prints this command's part of the usage.
-  if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then
-    usage | sed -n '/^  qnx-mac trace \[options\] <program>/,/^  qnx-mac vm start/p' | sed '$d'
-    return 0
-  fi
   local timeout=300 timeout_given=0 console=0 json=0 max_output="" files=() envs=() unknown="" core=1
   local output="" kev="" seconds="" max_mb=64 ring=0 fast=0 kernel_calls=1 interrupts=1 log=0
   say() {
@@ -2429,6 +2510,8 @@ trace_command() {
       # A name that starts with a dash would read as an option to cp and basename.
       --file) [[ $# -ge 2 ]] || run_fail "--file needs a file"; files+=("${2/#-/./-}"); shift ;;
       --env) [[ $# -ge 2 ]] || run_fail "--env needs NAME=VALUE"; envs+=("$2"); shift ;;
+      # Only before the program: one after it is the program's. Text, also with --json.
+      -h | --help) command_usage trace; exit 0 ;;
       --) shift; break ;;
       # Reported after the loop, so that a --json after it still applies.
       -*) unknown="${unknown:-$1}" ;;
@@ -2545,10 +2628,6 @@ trace_command() {
 # ssh options and the reader in the environment, and installs the reader in the VM the first time. Exits 0, 1 when the log couldn't be read, 2 for a usage error, or as an interrupt
 # gives (130, 143, 129; a --follow ends that way), 141 when standard output's reader is gone.
 log_command() {
-  if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then
-    usage | sed -n '/^  qnx-mac log \[options\]/,/^  qnx-mac vm start/p' | sed '$d'
-    return 0
-  fi
   vm_clear_stale
   local health
   health="$(vm_health)"
@@ -3197,9 +3276,8 @@ forward_helper() {
 # qnx-mac vm forward: ports on the Mac that lead to ports on QNX in the persistent VM.
 vm_forward() {
   case "${1:-}" in
-    add | list | rm)
-      mkdir -p "$VM_P"
-      forward_helper "$@" ;;
+    # vm-forward.pl makes the VM's directory once the arguments are accepted.
+    add | list | rm) forward_helper "$@" ;;
     *) usage >&2; exit 2 ;;
   esac
 }
@@ -3804,6 +3882,8 @@ debug_command() {
       --file) [[ $# -ge 2 ]] || debug_fail "--file needs a file"; files+=("$2"); shift ;;
       --interpreter) [[ $# -ge 2 ]] || debug_fail "--interpreter needs mi2 or dap"; DEBUG_INTERPRETER="$2"; shift ;;
       --interpreter=*) DEBUG_INTERPRETER="${1#*=}" ;;
+      # Only before the program: one after it is the program's.
+      -h | --help) command_usage debug; exit 0 ;;
       --) shift; break ;;
       -*) debug_fail "unknown debug option: $1" ;;
       *) break ;;
@@ -4134,6 +4214,11 @@ core_debug() {
     esac
     shift
   done
+  # Checked here, as qnx-mac debug checks it, before the store is opened.
+  case "$interpreter" in
+    "" | mi2 | dap) ;;
+    *) core_error 0 1 "--interpreter needs mi2 or dap" ;;
+  esac
   [[ ${#rest[@]} -ge 1 && ${#rest[@]} -le 2 ]] ||
     core_error 0 1 "usage: qnx-mac core debug [--interpreter mi2|dap] [--force] <id> [<program>]"
   # qnx-mac debug's arguments for the kept core, NUL-separated: --core, --file for each kept library,
@@ -4956,9 +5041,7 @@ cargo_coverage_check() {
 
 # Prints the qnx-mac cargo part of the usage. Usage: cargo_usage
 cargo_usage() {
-  echo "Usage:"
-  # Reads to the end rather than stopping early, so that usage's writes never meet a closed pipe.
-  usage | awk '/^  qnx-mac / { show = /^  qnx-mac cargo / } show'
+  command_usage cargo
 }
 
 cargo_command() {
@@ -5024,6 +5107,12 @@ cargo_command() {
   if [[ "${1:-}" == +* ]]; then
     toolchain="${1#+}"
     shift
+    # Right after the toolchain, before any cargo command, it is still qnx-mac's: cargo +nightly
+    # --help prints this usage, without asking rustup about the toolchain.
+    if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then
+      cargo_usage
+      exit 0
+    fi
   fi
 
   if [[ "$print_config" == true ]]; then
@@ -5198,6 +5287,89 @@ mcp_command() {
     "$cargo" build --release --locked --manifest-path "$root/mcp/Cargo.toml" --target-dir "$target" >&2 ||
       die "building the MCP server failed; cargo's messages are above"
   }
+  # Checks install's arguments as the server's parser does (mcp/src/options.rs, with the limits of
+  # mcp/src/limits.rs), and what install.rs refuses before it writes anything (each --root of a
+  # user-scope entry, Claude Desktop with --scope project or without a root), before a build that
+  # can take a minute: a bad value stops with the server's message and status (2, or 1 for what
+  # install.rs refuses), and builds nothing. An option's value is its value: --client -h is an
+  # unknown client. A relative root is the server's current directory joined with it, so
+  # --root '' is that directory, as in the server. Arguments that aren't UTF-8 aren't checked here:
+  # the server refuses them with 2 after the build (unless one is a user-scope root that doesn't
+  # exist, which this refuses with 1 first); its message replaces their bytes, which isn't worth
+  # copying.
+  mcp_install_check() {
+    local client="" scope=user roots=() root option value number scale cwd home path
+    mcp_install_usage_error() {
+      printf 'qnx-mac: %s\n' "$1" >&2
+      command_usage mcp install >&2
+      exit 2
+    }
+    while [[ $# -gt 0 ]]; do
+      option="$1"
+      case "$option" in
+        --client | --scope | --root | --qnx-mac | --max-sessions | --max-runs | --session-idle-timeout)
+          [[ $# -ge 2 ]] || mcp_install_usage_error "$option needs a value"
+          value="$2"
+          shift ;;
+        --allow-vm-shell | --allow-gdb-console | --allow-serial | --print | --force) shift; continue ;;
+        *) mcp_install_usage_error "unknown option for install: $option" ;;
+      esac
+      shift
+      case "$option" in
+        --client)
+          case "$value" in
+            claude-code | codex | claude-desktop | vscode | zed) client="$value" ;;
+            *) mcp_install_usage_error "unknown client $value: use claude-code, codex, claude-desktop, vscode or zed" ;;
+          esac ;;
+        --scope)
+          case "$value" in
+            user | project) scope="$value" ;;
+            *) mcp_install_usage_error "unknown scope $value: use user or project" ;;
+          esac ;;
+        --root) roots+=("$value") ;;
+        --max-sessions | --max-runs)
+          number=4
+          [[ "$option" == --max-sessions ]] || number=8
+          if ! [[ "$value" =~ ^0*[1-9][0-9]{0,2}$ ]] || (( 10#$value > number )); then
+            mcp_install_usage_error "$option must be a whole number from 1 to $number, not $value"
+          fi ;;
+        --session-idle-timeout)
+          scale=0
+          case "$value" in *s) scale=1 ;; *m) scale=60 ;; *h) scale=3600 ;; esac
+          number="${value%?}"
+          if [[ $scale == 0 || ! "$number" =~ ^0*[0-9]{1,9}$ ]] || (( 10#$number * scale < 1 || 10#$number * scale > 86400 )); then
+            mcp_install_usage_error "$option takes a duration such as 90s, 30m or 2h, from 1s to 24h, not $value"
+          fi ;;
+      esac
+    done
+    [[ -n "$client" ]] || mcp_install_usage_error "--client is required"
+    if [[ "$scope" == project ]]; then
+      [[ "$client" != claude-desktop ]] ||
+        die "Claude Desktop has no project configuration: install it with the user scope (the default) and --root"
+      return 0
+    fi
+    # The server's current directory is this one; its home is $HOME, which it compares with the
+    # current directory by their real paths (is_project in install.rs), and names as given.
+    cwd="$(pwd -P)"
+    if [[ ${#roots[@]} -eq 0 && "$client" == claude-desktop ]]; then
+      home="$(CDPATH='' cd -P -- "$HOME" 2>/dev/null && pwd -P)" || home="$HOME"
+      if [[ "$cwd" == / || "$cwd" == "$home" ]]; then
+        path="$HOME/my-qnx-project"
+        [[ "$HOME" != */ ]] || path="${HOME}my-qnx-project"
+        die "Claude Desktop has no project directory, so the server needs a root: add --root <your project directory>, for example: qnx-mac mcp install --client claude-desktop --root $path"
+      fi
+    fi
+    for root in ${roots[@]+"${roots[@]}"}; do
+      if [[ "$root" != /* ]]; then
+        if [[ "$cwd" == / ]]; then root="/$root"; else root="$cwd/$root"; fi
+      fi
+      [[ -e "$root" ]] || die "the root $root doesn't exist"
+      if [[ ! -d "$root" ]]; then
+        path="$(perl -MCwd=realpath -e 'print realpath($ARGV[0])' -- "$root")"
+        die "the root ${path:-$root} isn't a directory"
+      fi
+    done
+  }
   # Succeeds if a source of the server is newer than its binary.
   mcp_stale() {
     local newer
@@ -5222,6 +5394,7 @@ mcp_command() {
       ;;
     install)
       shift
+      mcp_install_check "$@"
       if [[ ! -x "$binary" ]] || mcp_stale; then
         mcp_build
       fi
@@ -5236,11 +5409,6 @@ mcp_command() {
 # qnx-mac new writes a project from a template in share/qnx-mac/templates; the Perl helper does the
 # work, and runs qnx-mac editor for the project's editor files.
 new_command() {
-  # -h prints this command's part of the usage.
-  if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then
-    usage | sed -n '/^  qnx-mac new \[options\]/,/^  qnx-mac mcp build/p' | sed '$d'
-    return 0
-  fi
   QNX_MAC_SYSROOT="$QNX_MAC_SYSROOT" exec perl "$root/libexec/qnx-mac/new-project.pl" "$root" "$@"
 }
 
@@ -5250,7 +5418,7 @@ new_command() {
 # (libexec/qnx-mac/coverage.pl, Coverage.pm), and the profile runtime that source-based coverage links
 # (libexec/qnx-mac/coverage-runtime).
 coverage_usage() {
-  usage | sed -n '/^  qnx-mac coverage /,/^  qnx-mac cargo \[options\]/p' | sed '$d'
+  command_usage coverage
 }
 coverage_command() {
   case "${1:-}" in
@@ -5276,6 +5444,19 @@ coverage_command() {
 
 # Sourced by a test that calls the internal functions directly: don't run a command.
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+
+# -h and --help print the command's part of the usage before it does anything. For the commands whose
+# arguments are all their own, that is here; run, trace, debug and cargo take it before the program or
+# the cargo command, build and container as their first argument (build's after --json).
+case "${1:-}" in
+  doctor | setup | log | vm | serial | core | coverage | editor | mcp | new | env) command_help "$@" ;;
+  build | container)
+    if [[ "${2:-}" == -h || "${2:-}" == --help ||
+      ( "$1" == build && "${2:-}" == --json && ( "${3:-}" == -h || "${3:-}" == --help ) ) ]]; then
+      command_usage "$1"
+      exit 0
+    fi ;;
+esac
 
 case "${1:-help}" in
   doctor) shift; doctor "$@" ;;
@@ -5310,6 +5491,17 @@ case "${1:-help}" in
     printf 'export CC=qnx-clang CXX=qnx-clang++ AR=qnx-ar RANLIB=qnx-ranlib STRIP=qnx-strip NM=qnx-nm\n'
     printf 'export QNX_MAC_CMAKE_TOOLCHAIN=%q\n' "$root/share/qnx-mac/qnx-mac.toolchain.cmake"
     ;;
-  help | -h | --help) usage ;;
+  help)
+    # Text, also with --json, as every command's --help is: help --json run is help run.
+    [[ $# -eq 0 ]] || shift
+    help_words=()
+    for help_word in "$@"; do [[ "$help_word" == --json ]] || help_words+=("$help_word"); done
+    case "${help_words[0]:-}" in
+      "" | -h | --help) usage ;;
+      *)
+        command_usage "${help_words[@]}" ||
+          { printf 'qnx-mac: no such command: %s\n' "${help_words[0]}" >&2; usage >&2; exit 2; } ;;
+    esac ;;
+  -h | --help) usage ;;
   *) usage >&2; exit 2 ;;
 esac

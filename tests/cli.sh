@@ -411,6 +411,209 @@ verdict "core: an unknown command shows the usage"
 [[ "$(stat -f %Lp "$corehome/cores")" == 700 ]]
 verdict "core: the store is private"
 
+# ------------------------------------------------------------------------------------------------ help
+# -h and --help print the command's part of the usage on standard output and exit 0, running nothing:
+# docker, ssh, scp, QEMU, cargo and cmake are fakes that record that they were called and fail, and
+# the scratch home and working directory stay empty. setup --help above all must only print.
+helpwork="$work/help"
+mkdir -p "$helpwork/bin" "$helpwork/home" "$helpwork/cwd"
+for tool in docker ssh scp qemu-system-aarch64 qemu-img cargo rustup cmake; do
+  printf '#!/bin/sh\necho "%s $*" >> "%s/called"\nexit 99\n' "$tool" "$helpwork" >"$helpwork/bin/$tool"
+  chmod +x "$helpwork/bin/$tool"
+done
+# help_run <args...>: runs qnx-mac in the scratch home and directory, with the failing fakes first on
+# PATH. Sets $out (standard output), $status and $helpwork/err.
+help_run() {
+  out="$helpwork/out"
+  rm -f "$helpwork/called"
+  (cd "$helpwork/cwd" && env HOME="$helpwork/home" PATH="$helpwork/bin:$PATH" \
+    QNX_MAC_HOME="$helpwork/home/.qnx-mac" QNX_MAC_SYSROOT="$helpwork/home/.qnx-mac/qnx800" \
+    "$qnx_mac" "$@" >"$out" 2>"$helpwork/err")
+  status=$?
+}
+# help_ok <words> <args...>: qnx-mac <args> prints the usage of qnx-mac <words>, and only that, and
+# runs nothing.
+help_ok() {
+  local words="$1" entries others
+  shift
+  help_run "$@"
+  entries="$(grep '^  qnx-mac ' "$out" | cut -c3- | sed 's/   .*//')"
+  others="$(printf '%s\n' "$entries" | grep -v -e "^qnx-mac $words " -e "^qnx-mac $words\$")"
+  [[ $status == 0 && ! -s "$helpwork/err" && ! -e "$helpwork/called" ]] &&
+    [[ "$(head -1 "$out")" == Usage: && -n "$entries" && -z "$others" ]] &&
+    [[ -z "$(find "$helpwork/home" "$helpwork/cwd" -mindepth 1)" ]]
+  verdict "qnx-mac $*: qnx-mac $words's usage, nothing else, nothing run"
+}
+for flag in --help -h; do
+  for command in doctor setup build run trace log vm serial debug core coverage cargo editor mcp new \
+    container env skill; do
+    help_ok "$command" "$command" "$flag"
+  done
+done
+# Its options are shown with it.
+help_run setup --help
+grep -q -- '--sync-only' "$out" && grep -q -- '--installer <file>' "$out"
+verdict "setup --help: with setup's options"
+help_run run -h
+grep -q -- '--memcheck-status <n>' "$out" && grep -q -- '--log  ' "$out"
+verdict "run -h: with run's options"
+# With --json, before or after it, the usage is still text.
+help_ok doctor doctor --json --help
+help_ok run run --json --help
+help_ok run run --help --json
+help_ok run run --timeout 5 --json -h
+help_ok trace trace --json -h
+help_ok log log --json --help
+help_ok build build --json --help
+help_ok "core list" core list --json --help
+help_ok "vm status" vm status --json --help
+help_ok "skill status" skill status --json --help
+help_ok new new --json -h
+# A subcommand's part: what comes before -h that names a subcommand.
+help_ok "vm start" vm start --help
+help_ok "vm shell" vm shell -h
+help_ok "vm forward" vm forward --help
+help_ok "vm forward add" vm forward add 8080 --help
+help_ok "vm serial" vm serial -h
+help_ok "vm serial attach" vm serial attach /dev/cu.nothing --baud 9600 --help
+help_ok "vm serial step" vm serial step 3 -h
+help_ok "serial record" serial record /dev/cu.nothing --output x.pcapng --help
+help_ok "core show" core show latest --help
+help_ok "coverage report" coverage report --help
+help_ok "coverage runtime" coverage runtime -h
+help_ok "mcp serve" mcp serve --root /tmp --help
+help_ok "mcp install" mcp install --client zed -h
+help_ok "skill install" skill install --zip x.zip --help
+help_ok new new cli demo --help
+# An option's value isn't -h: after a value, it is.
+help_ok log log --program demo --help
+help_ok "vm forward add" vm forward add --host-port 8081 8080 -h
+# A word that names no subcommand gives the group's.
+help_ok vm vm nosuch --help
+# qnx-mac help <command> [<subcommand>] is the same.
+help_ok run help run
+help_ok "vm serial" help vm serial
+help_ok "vm serial replay" help vm serial replay
+help_ok cargo help cargo
+help_run help
+[[ $status == 0 && "$(head -1 "$out")" == "qnx-mac: QNX 8.0 development on Apple Silicon" ]] &&
+  grep -q '^  qnx-mac doctor' "$out" && grep -q '^  qnx-mac help' "$out" && grep -q '^Settings' "$out"
+verdict "help: the whole usage"
+# With --json too: the usage is text, as every command's --help is.
+help_run help --json
+[[ $status == 0 && "$(head -1 "$out")" == "qnx-mac: QNX 8.0 development on Apple Silicon" ]] &&
+  grep -q '^Settings' "$out" && [[ ! -s "$helpwork/err" ]]
+verdict "help --json: the whole usage, 0"
+help_ok run help --json run
+help_ok run help run --json
+help_ok "vm serial" help --json vm serial
+help_run --help
+[[ $status == 0 ]] && grep -q '^  qnx-mac skill status' "$out"
+verdict "--help: the whole usage"
+help_run help nosuch
+[[ $status == 2 ]] && grep -q 'no such command: nosuch' "$helpwork/err" && [[ ! -s "$out" ]]
+verdict "help nosuch: 2, and says so"
+# One that belongs to something else is passed on: to the program, the compiler, the tool, after --.
+help_run run "$helpwork/nosuch" --help
+[[ $status == 126 ]] && ! grep -q '^Usage:' "$out" && grep -q 'nosuch' "$helpwork/err"
+verdict "run <program> --help: the program's, not run's"
+help_run run -- --help
+[[ $status == 126 ]] && ! grep -q '^Usage:' "$out"
+verdict "run -- --help: a program named --help"
+help_run debug "$helpwork/nosuch" -h
+[[ $status == 126 ]] && ! grep -q '^Usage:' "$out"
+verdict "debug <program> -h: the program's, not debug's"
+help_run container qcc --help
+[[ $status == 1 ]] && ! grep -q '^Usage:' "$out" && grep -q '^docker info' "$helpwork/called"
+verdict "container qcc --help: the tool's"
+help_run vm shell -- uname --help
+[[ $status != 0 ]] && ! grep -q '^Usage:' "$out"
+verdict "vm shell -- uname --help: the command's"
+help_run build -c "$helpwork/nosuch.c" --help
+[[ $status != 0 ]] && ! grep -q '^Usage:' "$out"
+verdict "build <arguments> --help: the compiler's"
+# -h as an option's value is that value: log --program -h filters by the name -h, as the MCP server's
+# qnx_log may ask (here, with no VM, the log can't be read).
+help_run log --program -h
+[[ $status == 1 ]] && ! grep -q '^Usage:' "$out" && grep -q "persistent VM isn't running" "$helpwork/err"
+verdict "log --program -h: -h is the program's name"
+help_run log --json --buffer-set --help
+[[ $status == 1 ]] && ! grep -q '^Usage:' "$out" && is_json
+verdict "log --json --buffer-set --help: --help is the buffer set's name"
+# value_refused <status> <message> <args...>: qnx-mac <args> exits with <status>, says <message> on
+# standard error, prints no usage on standard output, and runs and writes nothing.
+value_refused() {
+  local want="$1" message="$2"
+  shift 2
+  help_run "$@"
+  [[ $status == "$want" ]] && grep -qF -- "$message" "$helpwork/err" && ! grep -q '^Usage:' "$out" &&
+    [[ ! -e "$helpwork/called" && -z "$(find "$helpwork/home" "$helpwork/cwd" -mindepth 1)" ]]
+  verdict "qnx-mac $*: $want, $message, nothing run or written"
+}
+# The options shown with a short form or a choice take a value too (-n, --headers c|c++,
+# --interpreter mi2|dap, --scope user|project).
+value_refused 2 "--lines needs a number" log -n -h
+value_refused 1 "--headers needs c or c++" editor --headers -h
+value_refused 1 "--interpreter needs mi2 or dap" core debug --interpreter -h latest
+value_refused 1 "--interpreter needs mi2 or dap" core debug --interpreter bogus latest
+# A value checked before the command's first step: before the build of the MCP server (cargo is a
+# fake that records it was called), the VM's directory, a recording's folder.
+value_refused 2 "unknown scope -h: use user or project" mcp install --scope -h
+value_refused 2 "unknown client -h: use claude-code" mcp install --client -h
+value_refused 2 "unknown client bogus" mcp install --client bogus
+value_refused 2 "unknown scope bogus" mcp install --client zed --scope bogus
+value_refused 2 "--max-sessions must be a whole number from 1 to 4, not -h" mcp install --client zed --max-sessions -h
+value_refused 2 "--max-runs must be a whole number from 1 to 8, not 9" mcp install --client zed --max-runs 9
+value_refused 2 "--session-idle-timeout takes a duration" mcp install --client zed --session-idle-timeout 25h
+value_refused 2 "--root needs a value" mcp install --client zed --root
+value_refused 1 "the root $helpwork/nosuch doesn't exist" mcp install --client zed --root "$helpwork/nosuch"
+value_refused 2 "unknown option for install: --bogus" mcp install --client zed --bogus
+value_refused 2 "--client is required" mcp install --print
+value_refused 2 "--host-port must be a port number" vm forward add --host-port -h 8080
+value_refused 2 "the guest port must be a port number" vm forward add bogus
+value_refused 1 "the persistent VM isn't running" vm serial attach /dev/cu.nothing --record -h
+# cargo +<toolchain> --help, before any cargo command, is qnx-mac's: rustup isn't asked about the
+# toolchain. After the cargo command it stays cargo's.
+help_ok cargo cargo +nightly --help
+help_ok cargo cargo +nightly -h
+help_ok cargo cargo --json +nightly -h
+help_run cargo +nightly build --help
+[[ $status != 0 ]] && ! grep -q '^Usage:' "$out" && grep -q '^rustup ' "$helpwork/called"
+verdict "cargo +nightly build --help: cargo's, after the toolchain is checked"
+# setup refuses a value that starts with - (an option, such as -h) before any step: with the
+# repository's fake docker first on PATH and standard input /dev/null, no docker call is made and
+# nothing is written (setup --package -h started adding packages and read the login from /dev/tty).
+setup_refused() {
+  local message="$1" case="$work/setup-refused"
+  shift
+  rm -rf "$case"
+  mkdir -p "$case/home" "$case/cwd" "$case/fake"
+  out="$case/out"
+  (cd "$case/cwd" && env HOME="$case/home" PATH="$fakebin:$helpwork/bin:$PATH" FAKE_DIR="$case/fake" \
+    QNX_MAC_HOME="$case/home/.qnx-mac" QNX_MAC_SYSROOT="$case/home/.qnx-mac/qnx800" \
+    perl -e 'alarm 20; exec @ARGV' "$qnx_mac" setup "$@" </dev/null >"$out" 2>"$case/err")
+  status=$?
+  [[ $status == 1 ]] && grep -qF -- "$message" "$case/err" && ! grep -q '^Usage:' "$out" &&
+    [[ ! -e "$case/fake/calls" && -z "$(find "$case/home" "$case/cwd" -mindepth 1)" ]]
+  verdict "setup $*: refused before any step, nothing run or written"
+}
+setup_refused "--package needs a package id, such as com.qnx.qnx800.target.qemuvirt, not an option: -h" --package -h
+setup_refused "not an option: --help" --package --help
+setup_refused "--installer needs the installer file, not an option: -h" --installer -h
+setup_refused "--package takes package ids separated by commas" --package com.qnx.qnx800.a,-h
+setup_refused "--package takes package ids separated by commas" --package com.qnx.qnx800.a,,b
+setup_refused "--package takes package ids separated by commas" --package com.qnx.qnx800.a,
+setup_refused "--package takes package ids separated by commas, with no spaces" --package "com.qnx.qnx800.a b"
+setup_refused "not an option: -h" --sync-only --package -h
+# Unknown options keep their statuses.
+for case in "126|run --bogus" "126|trace --bogus" "126|debug --bogus" "1|doctor --bogus" "1|setup --bogus" \
+  "1|editor --bogus" "2|vm bogus" "2|serial bogus" "2|mcp bogus" "2|coverage bogus" "2|log --bogus" "2|bogus"; do
+  # shellcheck disable=SC2086  # split on purpose
+  help_run ${case#*|}
+  [[ $status == "${case%%|*}" ]] && ! grep -q '^Usage:' "$out"
+  verdict "qnx-mac ${case#*|}: ${case%%|*}, as before"
+done
+
 # A test stopped with SIGINT (Ctrl-C, or kill -INT to the script alone) ends instead of carrying on
 # with its next command: each script traps it.
 for script in "$root"/tests/*.sh; do

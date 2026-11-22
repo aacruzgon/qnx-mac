@@ -63,6 +63,7 @@ runs QNX.
 | `examples/hello/` | A small program and Makefile |
 | `skills/qnx-mac/` | The Agent Skill for using qnx-mac: `SKILL.md` (finding the CLI, the setup check, build, run and the JSON, exit statuses, a map of the references) and `references/<topic>.md`, one per feature; `.claude/skills/` and `.agents/skills/` link to it, and `qnx-mac skill install` links it into the user's skills folders or zips it |
 | `tests/skill.sh` | The skill's frontmatter against the Agent Skills specification, and its links; `qnx-mac skill` in scratch home directories |
+| `tests/doc-links.sh` | Every relative link and `#anchor` in README.md, AGENTS.md, CLAUDE.md, `docs/`, the skill and the templates' README leads to a file and a heading that exist |
 | `mcp/` | The MCP server (`qnx-mac-mcp`), a Rust crate that `qnx-mac mcp` builds and runs; `mcp/tests/fake-qnx-mac` is the stand-in its tests drive it with, `mcp/tests/golden/` the JSON of the real `bin/qnx-mac` |
 | `docs/mcp.md` | The MCP server's design: protocol, clients, tools, debug sessions, tests |
 | `docs/rust-style.md` | The house style for Rust code, with the crate's lint table and checks |
@@ -105,6 +106,7 @@ perl -c libexec/qnx-mac/watch-console.pl
 perl -c libexec/qnx-mac/vm-run.pl
 perl -c libexec/qnx-mac/debug-sources.pl
 perl -c libexec/qnx-mac/debug-input.pl
+perl -c container/gdb-run.pl
 perl -c libexec/qnx-mac/cargo-summary.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/memcheck.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/coverage.pl
@@ -141,7 +143,8 @@ perl -c tests/vscode-dap.pl
 /bin/bash tests/mcp-golden.sh    # qnx-mac's JSON for the MCP server: fails if mcp/tests/golden changed; needs LLVM and the target files
 /bin/bash tests/serial-host.sh   # vm serial, recording and replay with a fake QEMU and fake boards; a few minutes
 /bin/bash tests/forward-host.sh  # vm forward with a fake ssh master that relays TCP; needs curl; a minute and a half
-/bin/bash tests/skill.sh        # the skill's frontmatter and links, qnx-mac skill install, uninstall and status; a few seconds
+/bin/bash tests/skill.sh         # the skill's frontmatter and links, qnx-mac skill install, uninstall and status; a few seconds
+/bin/bash tests/doc-links.sh     # every relative link and #anchor in the Markdown documents resolves; a second
 ```
 
 These need the installed SDP (`bin/qnx-mac doctor` shows all `ok`). Run them when you change the
@@ -202,6 +205,17 @@ bug gets a case in the matching test script. Check that the case fails without t
   (with its row in SKILL.md's map of the references when what it covers changes). The skill's
   frontmatter stays within the Agent Skills specification (a description of at most 1024 characters,
   valid YAML), which `tests/skill.sh` checks.
+- Every command takes `-h` and `--help` (also with `--json`): its part of the usage on standard
+  output, exit 0, and nothing run, written or started (`tests/cli.sh` checks each with fakes that
+  fail when called). `command_usage` in `bin/qnx-mac` cuts that part from `usage` by its entries'
+  first words, so a new command or subcommand needs an entry there; a command whose arguments are
+  all its own goes in the `command_help` list before the dispatch, and one that takes a program or
+  passes arguments on handles `-h` in its own parser, before the program, so that one after it stays
+  the program's. An option's value is its value, `-h` included (`command_help` skips the values of
+  the options the usage shows with `<value>` or a choice such as `mi2|dap`): `log --program -h` is a
+  name, as the MCP server may pass it. So a command checks each value before its first step (a
+  container, a build, a login, a directory or file written): `setup --package -h` and `mcp install
+  --client -h` are refused with nothing run, which `tests/cli.sh` checks.
 - `--json` output is an interface for scripts and agents: add fields rather than renaming or
   removing them. It must stay valid JSON for any program output, including invalid UTF-8 and
   control characters.

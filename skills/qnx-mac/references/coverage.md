@@ -18,8 +18,9 @@ qnx-mac coverage report --uncovered                       # file:first-last for 
   accumulate, for each program's latest build: run each test, then report once. Programs of one name
   from different directories are kept apart (by build ID); one run through a link is the program it
   leads to. After a rebuild, the earlier build's profiles are left out, never added to the new
-  counts, and `warning` says how many: run the tests again for the whole picture, and `qnx-mac
-  coverage clean [<dir>]` removes the old ones. A test rebuilt but not run again ("`<path>` was
+  counts, and `warning` says how many: run the tests again for the whole picture. `qnx-mac coverage
+  clean [<dir>]` removes every profile, the new build's too, and `coverage.profdata`, to start over;
+  the copies of each program's latest build stay. A test rebuilt but not run again ("`<path>` was
   rebuilt since it last ran: run it again"), or older than an edited source ("`<path>` is older than
   its source `<file>`: build it and run it again", such as an integration test after `cargo test
   --lib`), counts for nothing until it runs again: build and run all the tests before the report.

@@ -1,1 +1,1 @@
-Build, run, debug and test C, C++ and Rust programs for QNX 8.0 on an Apple Silicon Mac with qnx-mac (QEMU, JSON results, MCP tools) — crashes, heap checks, traces, slog2, serial.
+Build, run, debug and test C, C++ and Rust programs for QNX 8.0 on an Apple Silicon Mac with qnx-mac (QEMU, JSON, MCP tools) — crashes, heap checks, coverage, traces, slog2, serial, forwards.

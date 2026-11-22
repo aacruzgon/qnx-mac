@@ -1,6 +1,6 @@
 ---
 name: qnx-mac
-description: Build C, C++ and Rust programs for QNX 8.0 (aarch64le) natively on an Apple Silicon Mac and run them on QNX in QEMU with qnx-mac's CLI and JSON. Use to write, port, build, test or debug a QNX program on a Mac; when a project uses qnx-clang, qnx-clang++, qnx-ar, `qnx-mac run` or `qnx-mac cargo` (Rust's aarch64-unknown-qnx); when checking that code works on QNX (message passing, pulses, resource managers, threads, POSIX); for a QNX program that crashed, corrupts memory or leaks (core files, heap checker, UBSan); for which lines tests reach (code coverage); for a serial board on the Mac or its recording (`qnx-mac vm serial`); for a new project from a template (`qnx-mac new`, resource manager, timer, sensor); for why threads block, at which priority (kernel event traces, `qnx-mac trace`); to reach a QNX HTTP or WebSocket server from the Mac (`qnx-mac vm forward`); for what a driver or program wrote to QNX's system log, slog2 (`qnx-mac log`, `run --log`). Not for installing the SDP (the person does that).
+description: Build C, C++ and Rust programs for QNX 8.0 (aarch64le) natively on an Apple Silicon Mac and run them on QNX in QEMU with qnx-mac (CLI, JSON, MCP). Use to write, port, build, test or debug a QNX program on a Mac; when a project uses qnx-clang, qnx-clang++, qnx-ar, qnx-mac's CMake toolchain, `qnx-mac run` or `qnx-mac cargo` (Rust, aarch64-unknown-qnx); to check that code works on QNX (message passing, pulses, resource managers, threads, POSIX); for a QNX program that crashed, corrupts memory or leaks (core files, heap checker, UBSan); for which lines tests reach (code coverage); for a serial board on the Mac or its recording (`qnx-mac vm serial`); for a new project (`qnx-mac new` templates); for why threads block or run late (kernel event traces, `qnx-mac trace`); to reach a QNX HTTP server from the Mac (`qnx-mac vm forward`); for what a driver or program wrote to slog2, the system log (`qnx-mac log`, `run --log`); for clangd's false errors (`qnx-mac editor`). Not for installing the SDP (the person does that).
 license: Apache-2.0
 compatibility: macOS on Apple Silicon with qnx-mac set up (QNX SDP 8.0 installed under the person's license), Homebrew LLVM and lld, QEMU and a Docker-compatible container runtime.
 ---
@@ -16,6 +16,10 @@ Run `command -v qnx-mac`. If it isn't on `PATH`, this skill is usually a link in
 checkout: the CLI is `<checkout>/bin/qnx-mac`, where `<checkout>` is two folders above the real
 path of this skill's folder (`cd <skill folder> && pwd -P`). Otherwise ask the person where
 qnx-mac is. The examples below write `qnx-mac`; use the full path if it isn't on `PATH`.
+`qnx-mac <command> --help` (or `-h`, also with `--json`; `qnx-mac vm forward add --help` for a
+subcommand) prints that command's options as text and exits 0 without running anything; one after
+the program of `run`, `trace` or `debug`, or after `--`, is the program's, and an option's value is
+its value, `-h` included (`qnx-mac log --program -h` filters by the name `-h`).
 
 If you have no shell on the Mac but tools named `qnx_run`, `qnx_build` and so on (Claude Desktop
 with qnx-mac's MCP server, where this skill was uploaded as a zip), use those tools, as
@@ -34,15 +38,18 @@ It prints `{"ok":true|false,"checks":[{"name","status","detail","fix"?}...]}`. `
 `warn`, `fail`, or `skip` (not checked because an earlier check failed), and `fix`, when present,
 says how to repair it. `ok` is false when any check is `fail`.
 
-- `sdp`, `license` or `target-files` not ok: stop and ask the person to run `qnx-mac setup` in their
-  own terminal. It asks for their myQNX email and password. **Never run `qnx-mac setup` yourself,
-  and never ask for, type or handle myQNX credentials or license keys.**
+- `tools-image`, `sdp`, `license` or `target-files` not ok: stop and ask the person to run `qnx-mac
+  setup` in their own terminal (`qnx-mac setup --sync-only` for `target-files` alone). It asks for
+  their myQNX email and password. **Never run `qnx-mac setup` yourself, and never ask for, type or
+  handle myQNX credentials or license keys.**
 - `clang`, `lld` or `qemu` not ok: the fix is `brew install llvm lld` or `brew install qemu`. Ask
   before installing. Without QEMU (`warn`) you can build but not run.
 - `container-runtime` not ok: ask the person to start OrbStack or Docker Desktop. But if you run
   in a sandbox (as Codex does by default), first retry `doctor` outside it: a sandbox that blocks
   the Docker socket makes `doctor` report "docker is installed but not running" while Docker is
   fine.
+- `coverage-runtime` is always `ok`: its detail says whether the code coverage runtime is built yet
+  ([references/coverage.md](references/coverage.md)); nothing else needs it.
 
 `build` works inside a sandbox that can write to the project folder. `doctor`, `run` and
 `container` need the Docker socket, and `run` also needs to write `~/.qnx-mac/vm`, so in a sandbox
@@ -139,7 +146,7 @@ qnx-mac vm shell [-- <command> [args...]]
 same status as `exit_code`, so `$?` works in scripts too.
 
 ```json
-{"ok":true,"exit_code":0,"signal":null,"signal_source":null,"vm":"one-shot","boot_seconds":2.1,"run_seconds":0.0,"output":"three=3","stdout":"three=3","stderr":"","core":null}
+{"ok":true,"exit_code":0,"signal":null,"signal_source":null,"boot_seconds":2.1,"run_seconds":0.0,"output":"three=3","stdout":"three=3","stderr":"","vm":"one-shot","core":null,"memcheck":null,"ubsan":null,"log":null,"coverage":null}
 ```
 
 | Field | Meaning |
@@ -166,7 +173,7 @@ same status as `exit_code`, so `$?` works in scripts too.
 | --- | --- | --- |
 | The program's | It ran and exited with that status | Read `output` |
 | 151, 152, 154, 155 with `signal_source` `"stop"` | A stop signal (SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU) stopped the program, by itself or from another process, and qnx-mac ended it: status 128 + QNX's number, as if killed by that signal | Find what stops it (`raise(SIGSTOP)`, a job-control call); a stopped program writes no coverage profile without `--coverage-continuous` |
-| 124 | The timeout passed, counted from the start of the image build | Look for a hang or deadlock in the program; raise `--timeout` only if it's slow on purpose |
+| 124 | The timeout passed, counted from the start of the image build (in a persistent VM, of the deploy); the program was killed | Look for a hang or deadlock in the program; raise `--timeout` only if it's slow on purpose |
 | 125 | QEMU stopped before the program finished, or `qnx-mac vm stop` stopped the persistent VM during the run | Read `error` and `console_tail`; the program may have shut down or rebooted QNX |
 | 126 | qnx-mac couldn't run it: bad option, VM busy, Docker not running, image build failed or the image booted another run's script | Read `error`; for "another qnx-mac run ... is using the virtual machine", wait and retry, don't kill it; for "QNX booted an image that holds another run's script" or "the container still sees these files of the image as they were", run it again; after "lost the connection to the VM" the program may have run (the error says whether it had started): check its effects before running it again; if the error ends with "it may still start in the VM", run `qnx-mac vm stop` first, since it can start after that check |
 | 141 | qnx-mac's standard output was closed before it was done (its reader exited) | Don't pipe `run` into a command that exits early; read the whole output |

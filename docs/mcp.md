@@ -135,7 +135,7 @@ stdio process holds anyway, and identifies sessions and jobs by ids it hands out
 | Progress notifications | Yes, when the request has a `progressToken` | While a tool waits on a job or a debug session. Claude Code's idle timeout is reset by them **[docs]**; Codex's and Zed's 60-second limits are not, so they are a courtesy, not a way past timeouts. |
 | Cancellation (`notifications/cancelled`) | Yes | Per tool, see [Cancellation](#cancellation). |
 | Ping | Through rmcp | Answered automatically in the legacy era. |
-| Pagination | Through rmcp | 23 tools fit one page. |
+| Pagination | Through rmcp | The server lists every tool in one page, with no cursor: 33 by default, 43 with the opt-in ones. |
 | Resources and subscriptions | No | VS Code's Copilot doesn't show a native server's resources to the model, Zed doesn't support them **[docs]**; the session state they would hold is returned by `qnx_status` and `qnx_debug_wait` instead. |
 | Prompts | No | Zed and Claude Code would show them; VS Code's Copilot doesn't **[docs]**. The skill in `skills/qnx-mac` already teaches the workflow. A later version may add one or two. |
 | Completion | No | Only for prompts and resource templates. |
@@ -222,16 +222,26 @@ Design consequences, the lowest common denominator:
 
 ## Client support
 
-The two lists below are what the server promises. When the server ships, `README.md` shows the same
-two lists, with the same clients, configuration commands and limits, in its "Coding agents" section
-(see [Changes to bin/qnx-mac](#changes-to-binqnx-mac)); a client moves from one list to the other in
-the same change in both files.
+The two lists below are what the server promises, and how to set up each client. `README.md`'s
+"The MCP server" names the supported clients and links here; a client moves from one list to the
+other in the same change in both files.
+
+```sh
+bin/qnx-mac mcp install --client claude-code     # or codex, claude-desktop, vscode, zed
+```
+
+`install` builds the server the first time, then writes the client's configuration (or, where the
+client's file can't be rewritten, prints the entry to add): an entry named `qnx-mac` that runs the
+checkout's `bin/qnx-mac mcp serve` with a `PATH` that has docker, QEMU and ssh. `--root <dir>`,
+`--scope project`, `--print` and `--force` are described in the README and in
+[What install writes](#what-install-writes).
 
 ### Supported now
 
 **Claude Desktop** (macOS). *Configuration*: `qnx-mac mcp install --client claude-desktop --root
-<dir>` writes `mcpServers.qnx-mac` into `~/Library/Application Support/Claude/claude_desktop_config.json`;
-quit and reopen Claude. *Tested*: the configuration that install writes is started by the MCP client
+<dir>` merges `mcpServers.qnx-mac` into `~/Library/Application Support/Claude/claude_desktop_config.json`,
+keeping your other servers and a backup of the file (`<file>.qnx-mac-backup`, the first time); then
+quit Claude and open it again from the Dock. *Tested*: the configuration that install writes is started by the MCP client
 test exactly as Claude Desktop starts it, from `/` with launchd's environment (see
 [Testing](#testing-in-the-clients)); the owner tries it in the app with [the steps below](#trying-it-in-claude-desktop).
 *Limits*: a tool call ends after 60 seconds, progress or not, which the 45-second waits stay under
@@ -243,11 +253,12 @@ it has no project directory, so `--root` must be given; Claude asks before each 
 `claude mcp add-json`) or `--scope project` (`.mcp.json`). *Tested*: `mcp/tests/clients/claude-code.sh`
 runs `claude -p --strict-mcp-config --mcp-config` against the built server, when asked (it spends the
 account's tokens); a spike proved the method **[tested]**. *Limits*: connects with 2026-07-28; output
-over 25,000 tokens is cut, so runs return 16 KiB per stream by default; read-only tools run in
-parallel, which the session queue absorbs.
+over 25,000 tokens is cut, so runs return 16 KiB per stream by default (`max_output_bytes`, up to
+256 KiB); read-only tools run in parallel, which the session queue absorbs.
 
 **Codex** (CLI). *Configuration*: `qnx-mac mcp install --client codex`, through `codex mcp add` into
-`~/.codex/config.toml`. *Tested*: `mcp/tests/clients/codex.sh` installs into a scratch `CODEX_HOME`
+`~/.codex/config.toml`; for a project (`--scope project`) it prints the table to add to
+`.codex/config.toml`, which `codex mcp add` can't write. *Tested*: `mcp/tests/clients/codex.sh` installs into a scratch `CODEX_HOME`
 and checks it with `codex mcp list --json` (no model), then, when asked, calls tools with `codex exec`;
 both methods proved in a spike **[tested]**. *Limits*: 60-second tool calls and 10-second start-up by
 default; only a fixed list of environment variables reaches the server, plus `env`; stops the server
@@ -262,7 +273,7 @@ uses nothing else that Copilot leaves out (resources and prompts). *Configuratio
 tools available"; no `cwd`, which the workspace-root form doesn't take). Not `.vscode/mcp.json` or
 the profile `mcp.json`: those use the `servers` format of VS Code's Local harness, which "is
 deprecated and will be removed in February 2027", and the docs say to use the native destinations
-for new configurations. The setting `chat.mcp.workspaceRootConfig.enabled` (experimental) only
+for new configurations. Reload the window, and Copilot's agent mode lists the tools. The setting `chat.mcp.workspaceRootConfig.enabled` (experimental) only
 decides whether **MCP: Add Server** offers a root `.mcp.json`; "existing `.mcp.json` files remain
 available when this setting is off" **[docs: [MCP configuration reference](https://code.visualstudio.com/docs/copilot/reference/mcp-configuration),
 sections "Configuration file", "Portable configuration", "Settings", read 2026-11-11]**. *Tested*: the install test checks the file;
@@ -281,7 +292,7 @@ agent by hand. *Limits*: tools and prompts only; 60-second calls by default **[s
 `mcpServers.qnx-mac` (with `"type": "stdio"`) into `~/.cursor/mcp.json` or `.cursor/mcp.json` and
 prints an install link (`cursor://anysphere.cursor-deeplink/mcp/install?name=qnx-mac&config=<base64
 of the entry>`) **[docs]**; checking its tool-call time limit and environment, which forum reports
-disagree on; and staying within the 40 tools it sends to the model across all servers (19 today), so
+disagree on; and staying within the 40 tools it sends to the model across all servers (33 by default today), so
 new tools should replace or merge before they add.
 
 **A Claude Desktop extension bundle (`.mcpb`)**, for a double-click install. It would take a release
@@ -480,7 +491,15 @@ qnx-mac is used from a git checkout, so the server is built from that checkout.
   binary, it warns on standard error and runs it anyway (the JSON it reads only gains fields).
 - `qnx-mac mcp install --client <name> [options]`: builds the server if it is missing or stale, then
   writes the client's configuration (below). It is `qnx-mac-mcp install`, in Rust, so JSON is merged
-  with a real parser.
+  with a real parser. Before the build, `bin/qnx-mac` checks the options as the server's parser does
+  (`mcp/src/options.rs`, with `limits.rs`'s ranges), and what `install.rs` refuses before it writes
+  anything: an unknown option, client or scope, a missing value or one out of range exits 2 with the
+  server's message; a `--root` of a user-scope entry that doesn't exist or isn't a directory (a
+  relative one, `''` included, is taken from the current directory), Claude Desktop with `--scope
+  project`, and Claude Desktop without `--root` from `/` or the home directory exit 1; and nothing is
+  built (`tests/mcp-cli.sh` reads the limits from `limits.rs`, so the two can't drift apart
+  unnoticed). An argument that isn't UTF-8 isn't checked: the server refuses it with 2, after the
+  build.
 - No release binaries or Homebrew formula: qnx-mac has neither today. A signed release binary and
   an `.mcpb` bundle for Claude Desktop are possible later; see [Decisions](#decisions-to-confirm).
 
@@ -1699,8 +1718,8 @@ JSON keeps every field and adds statuses 129/130/143 with `"error":"interrupted.
 so far, which this design relies on for cancellation, and `active_sessions` to `vm stop`:
 
 1. **`qnx-mac mcp build|serve|install`**, as in [Shipping](#shipping-and-installing), with the usage
-   text, README (in its "Coding agents" section, the [Supported now and Future support
-   lists](#client-support), and Rust in Requirements) and `skills/qnx-mac/SKILL.md` (a pointer to the
+   text, README (in its "Coding agents" section, then with the [Supported now and Future support
+   lists](#client-support), which have since moved here, and Rust in Requirements) and `skills/qnx-mac/SKILL.md` (a pointer to the
    MCP server). The implementation worker writes the README part when the server ships.
    `.gitignore` gets `mcp/target/`.
 2. **Bounded run output.** `run --json` keeps all of the program's output in Perl's memory and prints
