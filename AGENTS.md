@@ -239,7 +239,9 @@ bug gets a case in the matching test script. Check that the case fails without t
   A run is never started twice, unless the program itself removes qnx-mac's claim directories beside
   its run directory (`<remote dir>.claim.run.*`).
   `debug`'s start of `pdebug` is claimed with its mark (`/tmp/qnx-mac-<hex>.pdebug`, a directory), so
-  that a start that QNX's sshd took up late is never left running as root.
+  that a start that QNX's sshd took up late is never left running as root: the attempt writes its own
+  pid in the mark and only then starts `pdebug` (`exec`), unless the mark holds `stop`, which a kill
+  that finds the mark but no pid makes first (`debug_kill_marked`).
   One case stays open, in README: an attempt that sshd starts only after every check and cleanup
   connection failed (about ten seconds) runs once, after the run's 126.
   An interactive `vm shell` and its `--` command are never tried again.

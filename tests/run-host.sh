@@ -3091,7 +3091,33 @@ check "debug's pdebug, started late after its connection failed silently: only t
 check "debug's pdebug, started late: the marks left are only claims, which vm stop doesn't count" "" \
   "$(cd "$tmp/remote" && for m in qnx-mac-*.pdebug; do [[ ! -e "$m" || -d "$m" && ! -s "$m/pid" ]] || echo "$m"; done)"
 pdebugs_kill; claims_reset
-rm -rf "${tmp:?}/remote"/qnx-mac-*.pdebug "$tmp/bin/pdebug" "$tmp/bin/netstat"
+rm -rf "${tmp:?}/remote"/qnx-mac-*.pdebug
+# The late start made its mark, then took longer to start pdebug than the kill of its attempt waits
+# for a pid (a stand-in mkdir on QNX stops it for 3 seconds once it has made the mark; the kill's own
+# mkdir of the mark waits half a second, so that the mark is there first): its pdebug never runs.
+cat > "$tmp/bin/mkdir" <<'MKDIR'
+#!/bin/bash
+last="${!#}"
+[[ "$last" == *.pdebug ]] || exec /bin/mkdir "$@"
+if [[ -f "$FAKE_DIR/mkdir-calls" ]] && grep -qxF -- "$last" "$FAKE_DIR/mkdir-calls"; then
+  sleep 0.5
+  exec /bin/mkdir "$@"
+fi
+printf '%s\n' "$last" >> "$FAKE_DIR/mkdir-calls"
+/bin/mkdir "$@" || exit
+sleep 3
+MKDIR
+chmod +x "$tmp/bin/mkdir"
+rm -f "$tmp/mkdir-calls"
+pid="$(FAKE_SSH_LATE='pdebug -f' FAKE_SSH_LATE_SECONDS=0 pdebug_start)"
+while read -r late; do while kill -0 "$late" 2>/dev/null; do sleep 0.2; done; done < "$tmp/late-pids"
+sleep 1
+check "debug's pdebug, started late and slow to start pdebug after its mark: only the session's runs" "1 yes" \
+  "$(pdebugs_alive) $(kill -0 "$pid" 2>/dev/null && echo yes || echo "no: $pid")"
+check "debug's pdebug, started late and slow: the marks left are only claims" "" \
+  "$(cd "$tmp/remote" && for m in qnx-mac-*.pdebug; do [[ ! -e "$m" || -d "$m" && ! -s "$m/pid" ]] || echo "$m"; done)"
+pdebugs_kill; claims_reset
+rm -rf "${tmp:?}/remote"/qnx-mac-*.pdebug "$tmp/bin/mkdir" "$tmp/mkdir-calls" "$tmp/bin/pdebug" "$tmp/bin/netstat"
 
 # A running VM keeps its lock across commands, so a one-shot run can't get in.
 check "the lock is held for the VM's life" left "$(lock)"

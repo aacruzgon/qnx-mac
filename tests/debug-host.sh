@@ -507,8 +507,9 @@ session_was_torn_down "GDB crashed and stayed for the end of its input"
 FAKE_GDB=exit:0 debug --env E1=1 --env 'E2=it'"'"'s $HOME `x`' --env LD_LIBRARY_PATH=/mine "$program"
 check "--env: a session" 0 "$status"
 remote_dir="$(sed -n 's/^scp .* -> root@127.0.0.1:\(.*\)$/\1/p' "$tmp/ssh-log" | head -1)"
-contains "--env: on pdebug's command line" "E1='1' E2='it'\\''s \$HOME \`x\`' LD_LIBRARY_PATH='$remote_dir':'/mine' pdebug -f" "$tmp/ssh-log"
-prefix="$(sed -n 's/^ssh \(.*\)pdebug -f .*/\1/p' "$tmp/ssh-log" | head -1)"
+contains "--env: on pdebug's command line" "E1='1' E2='it'\\''s \$HOME \`x\`' LD_LIBRARY_PATH='$remote_dir':'/mine' exec pdebug -f" "$tmp/ssh-log"
+# The assignments alone, between the check of the mark's stop and pdebug.
+prefix="$(sed -n 's/^ssh .*; fi; \(.*\)exec pdebug -f .*/\1/p' "$tmp/ssh-log" | head -1)"
 # shellcheck disable=SC2016  # meant literally
 check "--env: the values reach pdebug intact" "$(printf '%s\n' 1 'it'"'"'s $HOME `x`' "$remote_dir:/mine")" \
   "$(printf '#!/bin/sh\nprintf "%%s\\n" "$E1" "$E2" "$LD_LIBRARY_PATH"\n' > "$tmp/show-env"; chmod +x "$tmp/show-env"
@@ -517,7 +518,7 @@ contains "--env: the program is still on GDB's command line" "$program" "$run_ar
 lacks "--env: nothing of it reaches GDB" "E1" "$tmp/session.gdb"
 FAKE_GDB=exit:0 debug --env PATH=/nonexistent "$program"
 check "--env PATH: a session" 0 "$status"
-contains "--env PATH: pdebug is found with QNX's own PATH" "PATH='/nonexistent' \"\$(command -v pdebug || echo pdebug)\" -f" "$tmp/ssh-log"
+contains "--env PATH: pdebug is found with QNX's own PATH" "PATH='/nonexistent' exec \"\$(command -v pdebug || echo pdebug)\" -f" "$tmp/ssh-log"
 reset_logs
 FAKE_GDB=exit:0 "$root/bin/qnx-gdb" -i=dap --env E1=from-an-editor "$program" </dev/null >"$tmp/out" 2>"$tmp/err"
 check "bin/qnx-gdb --env: a session" 0 "$?"
