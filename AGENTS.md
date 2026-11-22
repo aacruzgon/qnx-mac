@@ -275,16 +275,31 @@ bug gets a case in the matching test script. Check that the case fails without t
   "No ED25519 host key is known"), or none, and docker refuses the mount ("bind source path does
   not exist"). Mount a copy in a directory new to the runtime (`debug_mount_copy`, the session's
   directory, removed with it), or a directory that is never replaced itself: qnx-mac's `container/`,
-  the target files, the Rust toolchain's, one-shot `run`'s `$QNX_MAC_HOME/vm` (its `payload` inside
-  is made anew for each run), `qnx-mac container`'s `$PWD`, and `debug`'s project directory (never a
-  source's own directory, which `rm -rf build` and a build replace). What was replaced (a new file)
-  inside a mounted directory was always seen as it is now: 0 of 12 one-shot runs with a rebuilt
-  program, 0 of 7 containers, after pauses of up to four minutes; and with the program's directory
-  removed and built again in a 180 s pause between `vm stop` and `vm start`, the first session
-  failed 3 of 3 with that directory mounted and passed 8 of 8 with the folder above it
+  the target files, the Rust toolchain's, one-shot `run`'s `$QNX_MAC_HOME/vm` (its `payload` and
+  `image-files` inside are made anew for each run), `qnx-mac container`'s `$PWD`, and `debug`'s
+  project directory (never a source's own directory, which `rm -rf build` and a build replace). What
+  was replaced (a new file) inside a mounted directory was always seen as it is now after a pause: 0
+  of 12 one-shot runs with a rebuilt program, 0 of 7 containers, after pauses of up to four
+  minutes; and with the program's directory removed and built again in a 180 s pause between `vm
+  stop` and `vm start`, the first session failed 3 of 3 with that directory mounted and passed 8 of
+  8 with the folder above it
   (`tests/debug-restart.sh`). A source written in place (the same inode, as some editors save) was
   seen as it is in 30 of 30 sessions (GDB's `list`, on `/Volumes/P7` and the internal disk); under
-  `$TMPDIR` an audit saw files written in place stay stale for minutes in new containers.
+  `$TMPDIR` an audit saw files written in place stay stale for minutes in new containers. The image
+  builds read files the Mac wrote a moment before, and in loops of one-shot runs under `$TMPDIR` a
+  container now and then saw them as they were: mkqnximage built the last run's snippets into the
+  image, and QNX booted the last run's script (6 of 80 runs in an audit, 1 of 248 in a second set).
+  A snippet rewritten in place showed its earlier modification time (mkqnximage, which copies a
+  snippet only when its copy is older, kept its copy; the clocks were 0.07 s apart), and one in a
+  directory made anew its earlier bytes (1 of 80, a second after the Mac wrote it). So an image
+  build gets the SHA-256 of each file qnx-mac wrote for it on its standard input (`image_manifest`;
+  never a file, and never an argument, which Linux caps at 128 KiB, about 800 `--file` files with long
+  names) and waits until it sees them as written (`VM_BUILD_SCRIPT`), and the watcher stops a
+  one-shot run whose console shows another run's start marker (126) rather than waiting for its
+  timeout. Since then 0 of 240 runs failed, and in 17 of their builds the first check found a file
+  as it was before and the next, 0.2 s later, as written: where the log named it, the run's script
+  in the payload in 7 of 8, which mkqnximage reads seconds later, so that it was mostly current by
+  then. Give any other container that reads files qnx-mac has just written the same check.
 - The MCP server's tool names, parameters and output fields are an interface, like `--json`: add
   rather than rename or remove, and update [docs/mcp.md](docs/mcp.md) in the same change. The server
   reads `bin/qnx-mac`'s `--json` output, so a change to that output updates the golden files in

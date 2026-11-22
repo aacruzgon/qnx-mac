@@ -145,6 +145,14 @@ sub handle_line {
         print "$line\n" if $console && !$json;
         push @recent, $line;
         shift @recent if @recent > 30;
+        # Before the program, only QNX's boot writes to the console: another token's start marker
+        # means the image holds another run's script, and this run's start would never come: the run
+        # stops at once rather than at its timeout.
+        if ($line =~ /\b(qnx-mac-[0-9a-f]{16}) start\z/ && $1 ne $token) {
+            $failure = "QNX booted an image that holds another run's script ($1, not this run's $token): "
+                . "the image build didn't see this run's files, so the program may not have run. Run the command again";
+            $status = 126;
+        }
         return;
     }
     if ($events) {

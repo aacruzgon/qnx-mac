@@ -1619,6 +1619,21 @@ fail with `ENOTTY` and never stop the program with `SIGTTOU`. One virtual
 machine runs at a time, and Ctrl-C stops it, also while the image is being built. The image and
 console log are in `~/.qnx-mac/vm`.
 
+What qnx-mac adds to the image (the program, its files, the script that runs it, and the snippets it
+gives `mkqnximage`) is written in directories made anew for each build, `payload` and `image-files`.
+The container runtime can show a container a file the Mac wrote a moment ago as it was before, so
+the build is given each of those files' SHA-256 and waits until it sees them all as written, for up
+to 30 seconds. After that the build fails (`run` exits 126, `vm start` 1): its error (`error` with
+`--json`) names the first five files it still saw as they were, and its log names them all. The log
+is `~/.qnx-mac/vm/image-build.log` for `run`, `~/.qnx-mac/vm/persistent/image-build.log` for `vm
+start`. The list of files goes to the build on its standard input, so that any number of `--file`
+files fits. Before, `mkqnximage` sometimes built the last run's snippets
+into the image, so that QNX ran the last run's script and the run waited for its timeout (124).
+Should an image hold another run's script all the same, the run stops as soon as QNX prints that
+script's start, with status 126 and the error `QNX booted an image that holds another run's
+script`. The program may not have run, or may have been stopped as it started; run the command
+again.
+
 ### The persistent VM
 
 `qnx-mac vm start` boots a QNX VM and leaves it running, so `qnx-mac run` copies the program in over
@@ -1893,7 +1908,7 @@ qnx-mac exits with the program's exit status, or with one of its own:
 | 124 | The timeout passed. It counts from the start of the image build. |
 | 125 | QEMU stopped before the program finished. If QNX didn't finish booting, qnx-mac also shows the last console lines. In a persistent VM, also when `qnx-mac vm stop` shut it down during the run. |
 | 124 (persistent VM) | The timeout passed; it counts from the start of the deploy. The program is killed on QNX and the VM stays up. |
-| 126 | qnx-mac couldn't run the program: a bad option, a busy virtual machine, Docker not running, a failed image build, and so on. With `--json`, it prints `{"ok":false,"exit_code":126,"error":"..."}`. |
+| 126 | qnx-mac couldn't run the program: a bad option, a busy virtual machine, Docker not running, a failed image build, an image that booted another run's script ([Running programs](#running-programs)), and so on. With `--json`, it prints `{"ok":false,"exit_code":126,"error":"..."}`. |
 | 141 | qnx-mac's standard output was closed: whatever read it is gone (`qnx-mac run prog \| head -1`). Without `--json` the run stops at the first line that can't be written, and the program is stopped, on QNX too; with `--json` the program runs to its end and the result can't be printed. |
 | 130, 143, 129 | qnx-mac was interrupted by SIGINT (Ctrl-C), SIGTERM or SIGHUP. The program and everything in its process group are stopped, on QNX too, and its directory in a persistent VM is removed. With `--json`, the one result says `"error":"interrupted"` (or `"interrupted by SIGTERM"`, `"interrupted by SIGHUP"`) and has the output so far. |
 
