@@ -85,7 +85,7 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac log [options]` | Shows QNX's system log (slog2) from the persistent VM: what drivers, resource managers, system services and programs that call `slog2f()` or `syslog()` wrote, filtered by `--program`, `--buffer-set`, `--pid` and `--severity`, the last `--lines` (default 100), with control characters escaped. `--follow` prints new entries until Ctrl-C, `--wait <s>` waits a bounded time for them, and `--json` prints one result. See [The system log](#the-system-log). |
 | `qnx-mac coverage report\|clean\|runtime` | Reports on the profiles `run --coverage` brought back, with Homebrew's `llvm-cov` (text, per function, lcov, HTML, JSON, or the lines never run), removes them, or builds the profile runtime for QNX now. See [Code coverage](#code-coverage). |
 | `qnx-mac cargo [options] <cargo command> [args...]` | Runs cargo for Rust's `aarch64-unknown-qnx`: std built from the toolchain's `rust-src`, linked by `qnx-clang`, C code from the `cc` crate compiled by `qnx-clang`, and `cargo run`, `test` and `bench` running each program on QNX with `qnx-mac run`. `--json` prints one result, `--timeout`, `--env`, `--file` and the `--memcheck` options go to `qnx-mac run`, `--coverage` builds with code coverage and brings back each test binary's profile, `--print-config` prints the same settings for plain cargo, and `--help` prints this command's usage. See [Rust](#rust). |
-| `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces an existing `.clangd`, `--headers c\|c++` says how to read `.h` files, `--print` prints the configuration and writes nothing, `--vscode` also writes VS Code's settings for it (see [VS Code](#vs-code)), and `--zed` writes a Zed debug configuration (see [Debugging](#debugging)). |
+| `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces the project's existing `.clangd`, `--force-target` the target files' one that another qnx-mac checkout wrote, `--headers c\|c++` says how to read `.h` files, `--print` prints the configuration and writes nothing, `--vscode` also writes VS Code's settings for it (see [VS Code](#vs-code)), and `--zed` writes a Zed debug configuration (see [Debugging](#debugging)). |
 | `qnx-mac new [options] <template> <name> [<dir>]` | Writes a QNX project from a template into `<dir>` (default `./<name>`): CMake with a `qnx` preset, clangd's and VS Code's files, a README, and tests that `ctest` runs on QNX. `--list` lists the templates; `--json` prints one result. See [Starting a project](#starting-a-project). |
 | `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
 | `qnx-mac mcp build\|serve\|install` | Builds the [MCP server](#the-mcp-server) for coding agents, runs it on standard input and output as MCP clients do, or adds it to a client's configuration (`install --client claude-code\|codex\|claude-desktop\|vscode\|zed`, building it first if needed). |
@@ -243,9 +243,15 @@ wrote into an existing one is removed again, the error naming it. `--no-configur
            "cmake/qnx-mac.cmake", "cmake/qnx-mac.local.cmake", "include/temp-logger/temp-logger.h",
            "src/temp-logger.c", "tests/temp-logger_test.c"],
  "kept": [], "configured": true, "configure_error": null,
- "editor": {"clangd": true, "vscode": true, "zed": false}, "editor_error": null,
+ "editor": {"clangd": true, "vscode": true, "zed": false, "clangd_target": true,
+            "clangd_target_warning": null}, "editor_error": null,
  "next": ["cmake --build --preset qnx", "qnx-mac vm start", "ctest --preset qnx"]}
 ```
+
+`editor.clangd_target` says whether the `.clangd` at the root of the target files, for the SDP's
+headers ([Editors](#editors)), is this checkout's, and `editor.clangd_target_warning` why
+not when `qnx-mac editor` left it as it is (another checkout's, a symbolic link on the target files'
+path, a file that isn't qnx-mac's, target files that aren't writable). Neither makes `new` fail.
 
 `qnx-mac new --list --json` gives `{"ok": true, "templates": [{"name", "version", "description",
 "programs", "tests"}]}`; a refusal is `{"ok": false, "error": "..."}`.
@@ -279,8 +285,30 @@ prints, to each file by its extension: the target, QNX's predefined macros (`__Q
 - clangd matches extensions without regard to case on macOS, so `.C` and `.H` files are read as C.
 
 qnx-mac then writes a `.clangd` at the root of the target files too, so that the SDP's headers that
-go to definition opens are read with QNX's flags. If the target files aren't writable, it warns and
-carries on: the project's `.clangd` works without it.
+go to definition opens are read with QNX's flags. Whenever it leaves that file as it is, it says why
+in a line that starts with `qnx-mac: warning:` and carries on, with exit status 0: the project's
+`.clangd` works without it.
+
+- **Not writable**: make the target files writable and run `qnx-mac editor --force` again.
+- **Another checkout's**: the file names the qnx-mac checkout that wrote it (its
+  `share/qnx-mac/include`). While that checkout exists, its paths work, and replacing them with this
+  checkout's would break the SDP's headers in every editor once this one is removed, as a worktree
+  is. So `editor` leaves it, naming both checkouts, unless `--force-target`, which gives it this
+  checkout's paths: run that only from the checkout you keep, never from a worktree or a scratch
+  checkout. `--force` doesn't touch it: that flag is for the project's own `.clangd`. A file that
+  names this checkout, or a checkout that no longer exists, is written again.
+- **A symbolic link on the path**: it doesn't write the file through a link on the target files'
+  path (the `qnx800` folder itself, or a folder above it, such as a `QNX_MAC_HOME` that is a link,
+  also before a `..` in `QNX_MAC_SYSROOT`): the file would land in the folder the link leads to,
+  which may be another qnx-mac home's target files, and give its editors this checkout's paths. The
+  one link it writes through is your own `~/.qnx-mac/qnx800` (`~` from the user database, not
+  `$HOME`) when that folder is the only link on the path, as when you keep the target files on
+  another disk. For any other link, if the target files are yours alone, run `qnx-mac editor
+  --force` with `QNX_MAC_SYSROOT` set to their real path; the warning leaves that advice out when
+  the real path is your own `~/.qnx-mac/qnx800`. A scratch `QNX_MAC_HOME` for tests needs a `qnx800`
+  folder of its own, with links to the libraries inside it, as `tests/editor.sh` makes one. macOS's
+  own links (`/var` and `/tmp` lead into `/private`) are root's and don't count.
+- **Not qnx-mac's**: a `.clangd` without qnx-mac's first line is yours, and is never replaced.
 
 - **Single files and Make projects** need nothing else. If a Makefile passes flags of its own, such
   as `-Iinclude` or `-DDEBUG`, list them one per line in a `compile_flags.txt` next to the
@@ -300,11 +328,12 @@ carries on: the project's `.clangd` works without it.
 
 The `.clangd` contains absolute paths to your target files, so keep it out of version control, and
 run `qnx-mac editor --force` again after moving them or updating qnx-mac. qnx-mac never replaces an
-existing `.clangd` without `--force`. With `--vscode` or `--zed`, a `.clangd` that already holds
-exactly what it would write is up to date, so those files can be added to a project set up before
-without `--force`. It never writes through a `.clangd` that is a symbolic link,
-or over a directory, even with `--force`. `--print` prints the configuration for you to merge into
-your own, and writes nothing. It doesn't write a `compile_commands.json`, so it never touches yours.
+existing `.clangd` without `--force`. With `--vscode`, `--zed` or `--force-target`, a `.clangd` that
+already holds exactly what it would write is up to date, so those files can be added to a project
+set up before, or the target files' `.clangd` replaced, without `--force`. It never writes through a
+`.clangd` that is a symbolic link, or over a directory, even with `--force`. `--print` prints the
+configuration for you to merge into your own, and writes nothing. It doesn't write a
+`compile_commands.json`, so it never touches yours.
 
 ### Which clangd
 
@@ -1211,7 +1240,8 @@ names, and stay in your coverage directory.
 and writes a trace you open in [ui.perfetto.dev](https://ui.perfetto.dev) or `chrome://tracing`: each
 thread's states over time (`RUNNING`, `READY`, `MUTEX`, `SEND`, `REPLY`, `RECEIVE`, ...) with its
 priority, which thread each CPU ran, arrows from each message to its receiver and from the reply
-back, pulses, signals, interrupts, kernel calls, and the program's own events.
+back (a message sent just as the recording stopped, whose receive isn't in the trace, has its send
+but no arrow), pulses, signals, interrupts, kernel calls, and the program's own events.
 
 ```text
 $ qnx-mac vm start
@@ -1262,7 +1292,10 @@ nothing when nobody is tracing.
 
 `trace` exits with the program's status, or with `run`'s 124, 125, 126, 129, 130, 141 and 143. A
 **timeout** tells `tracelogger` to stop, kills the program, and still writes the trace: a hung
-program's trace ends with its threads where they were stuck (`MUTEX`, `REPLY`, ...). Ctrl-C kills
+program's trace ends with its threads where they were stuck (`MUTEX`, `REPLY`, ...). As for `run` in
+the persistent VM, the timeout counts from the deploy's start, so the trace covers a little less than
+`--timeout`, and seconds less when the Mac is busy (copying the program took 0.4 s on an idle Mac and
+2.4 s with every CPU busy). Ctrl-C kills
 both at once and writes nothing. Everything that could keep the trace from being made is checked before the program
 starts, with status 126: the persistent VM must be running (`qnx-mac vm start`; one-shot runs don't
 trace), the container runtime too (the SDP's `traceprinter` decodes the trace in it), and only one
@@ -1299,11 +1332,20 @@ starts until it sets its own. `messages_sent` counts every message the process
 sent, the C library's to QNX's servers included. `user_events` keeps the first 200, each with its
 `text` when it holds one and its words as `values` (`trace_logi`'s two numbers; QNX's tools can't
 always tell a short string from numbers, so both are given). `text` is rebuilt from the words as
-UTF-8, so quotes, accents, tabs and newlines come through as the program logged them. `truncated` says the recording was cut,
-and `truncated_by` why: `max_mb`, `seconds` (the end is missing, in a ring too), `memory` (QNX's
-`/dev/shmem`, which is RAM, filled up first: `tracelogger` stops without an error then, so qnx-mac
-tells it from `--max-mb` by the file's size), `tracelogger` (it failed; `tracelogger_error` has its
-message), or `ring` (the ring lost the program's start). Without a program, `process` is
+UTF-8, so quotes, accents, tabs and newlines come through as the program logged them. `truncated`
+says the recording was cut, and `truncated_by` why. A recording that tracelogger stopped by itself
+is one whose trace lacks the program's end (its `PROCDESTROY`; qnx-mac stops tracelogger only after
+the program has ended, and QNX can still list a tracelogger that has stopped as running, for
+seconds): `max_mb`, `seconds` (the end is missing, in a ring too), `memory` (QNX's `/dev/shmem`,
+which is RAM, filled up first: `tracelogger` stops without an error then, so qnx-mac tells it from
+`--max-mb` by the file's size), `tracelogger` (it failed; `tracelogger_error` has its message), or
+`ring` (the ring lost the program's start). After a timeout, qnx-mac stops tracelogger before the
+program, so the program's end is never in the trace; it is still cut by `max_mb` when the file
+reached `--max-mb`, and by `seconds` when the trace lasted about `--seconds` (at most half a second
+less) and at least a second less than the program had (the timeout less `deploy_seconds`; a trace
+that tracelogger recorded to the timeout lasts that long or a little longer). Any other timeout's
+trace is `truncated: false`: it covers the program until the timeout, unless QNX's `/dev/shmem`
+filled up first, which a timeout leaves unsaid. Without a program, `process` is
 null and `processes` lists the ten busiest processes, each with `running_seconds`. `trace` is null
 when no trace was made (refused, interrupted); when the program ran but the trace failed,
 `trace.error` says why and `kev_path` names the raw file. `unparsed_lines` counts lines of
@@ -2030,7 +2072,11 @@ so that `list` in a std frame shows its lines.
   pulse program, static assertions on QNX's macros and type sizes, C and C++ headers, a file of
   every C++ extension, the SDP's headers and a CMake project have no errors, in paths with a `'`,
   and that clangd sees exactly the drivers' macros. It also checks `--print`, existing, linked and
-  read-only files, and the note on Apple's clangd.
+  read-only files, the target files' `.clangd` left as it is (behind a link, also before a `..`, or
+  another checkout's that still exists, also with `--force`) or written (this checkout's, a checkout
+  that is gone, another's with `--force-target`),
+  `qnx-mac new --json`'s `clangd_target`, and the note on Apple's clangd. It uses target files of
+  its own; so do `tests/new.sh` and `tests/vscode-core.sh`.
 - `tests/gonogo.cpp` and `tests/gonogo.c` exercise what a mismatched toolchain tends to break: static
   constructors, C++ exceptions, libc++ containers, threads, thread-local storage, floating point,
   math, QNX message passing (`MsgSend`, `MsgReceive`, `MsgReply`), FIFO scheduling and

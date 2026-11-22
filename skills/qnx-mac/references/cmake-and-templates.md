@@ -36,11 +36,14 @@ cd temp-logger && cmake --build --preset qnx && qnx-mac vm start && ctest --pres
 | `c`, `cpp` | A plain C11 or C++17 program with a small library and its test |
 
 `--json` prints `{"ok":true,"template","template_version","name","directory","files":[...],"kept":[],
-"configured":true|false,"configure_error":null|"...","editor":{"clangd","vscode","zed"},"editor_error",
+"configured":true|false,"configure_error":null|"...","editor":{"clangd","vscode","zed","clangd_target",
+"clangd_target_warning"},"editor_error",
 "next":[...]}`, or `{"ok":false,"error":"..."}` with exit status 1 for a bad name (1 to 32
 characters: a lowercase letter, then lowercase letters, digits, `-` and `_`), an unknown template or
 a directory that exists and isn't empty, and 126 if the files couldn't be written. Run the commands
-in `next` in `directory`. `new --list --json` gives `{"ok":true,"templates":[{"name","version",
+in `next` in `directory`. `editor.clangd_target` is false, with `clangd_target_warning` saying why,
+when the target files' `.clangd` (for the SDP's headers) was left as it is; the project still works
+(see editor.md). `new --list --json` gives `{"ok":true,"templates":[{"name","version",
 "description","programs","tests"}]}`.
 
 - The project has a `qnx` CMake preset (`cmake --preset qnx`, `cmake --build --preset qnx`, `ctest

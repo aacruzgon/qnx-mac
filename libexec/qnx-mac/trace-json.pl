@@ -15,6 +15,15 @@
 #   --cut-by <reason>    tracelogger stopped before the program ended, and why: max_mb (the file
 #                        reached --max-mb), seconds (--seconds ran out), memory (QNX's /dev/shmem
 #                        filled up first) or tracelogger (it failed: --tracelogger-error says how)
+#   --cut-if-unended <reason>  The trace is cut, for this reason (max_mb, seconds or memory), if the
+#                        program's end (its PROCDESTROY) isn't in it: tracelogger stopped first. The
+#                        trace is what can say so: qnx-mac stops tracelogger only after the program
+#                        has ended
+#   --seconds-span <min>:<max>  After a timeout, when qnx-mac stopped tracelogger before the program,
+#                        so that the program's end is never in the trace: the trace is cut by
+#                        --seconds (reason: seconds) if it lasts at least <min> and less than <max>
+#                        seconds, unless it is a ring that lost the program's start (and so lasts
+#                        only as long as the ring held)
 #   --tracelogger-error <text>  tracelogger's own error, when it failed
 #   --ring               The trace was recorded in ring mode: it is cut if the program's start is
 #                        missing from it (reason: ring)
@@ -59,8 +68,10 @@ sub fail { print STDERR $_[0]; exit 1 }
 
 my %opt;
 Getopt::Long::GetOptions(\%opt, 'output=s', 'summary=s', 'pid=i', 'path=s', 'kev-path=s', 'bytes-kev=i',
-    'cut-by=s', 'tracelogger-error=s', 'ring') && @ARGV == 1 && defined $opt{output}
+    'cut-by=s', 'cut-if-unended=s', 'seconds-span=s', 'tracelogger-error=s', 'ring') && @ARGV == 1 && defined $opt{output}
     && (!defined $opt{'cut-by'} || $opt{'cut-by'} =~ /^(?:max_mb|seconds|memory|tracelogger)$/)
+    && (!defined $opt{'cut-if-unended'} || $opt{'cut-if-unended'} =~ /^(?:max_mb|seconds|memory)$/)
+    && (!defined $opt{'seconds-span'} || $opt{'seconds-span'} =~ /^\d+(?:\.\d+)?:\d+(?:\.\d+)?$/)
     or do { print STDERR "usage: trace-json.pl --output <file> [--summary <file>] [--pid <n>] [options] <traceprinter output>\n"; exit 2 };
 my $input = $ARGV[0];
 
@@ -179,7 +190,7 @@ sub thread_event {
 
 # The first pass: the header, and the final name of every process and thread, so that tracks and the
 # CPU slices written before a thread named itself still carry its name.
-my ($cps, $cpu_count, $logger_args, %proc_name, %thread_name, %created, %parent);
+my ($cps, $cpu_count, $logger_args, %proc_name, %thread_name, %created, %destroyed, %parent);
 open(my $in, '<', $input) or fail("trace-json: can't read $input: $!\n");
 while (my $line = <$in>) {
     if ($line =~ /^E /) {
@@ -196,6 +207,8 @@ while (my $line = <$in>) {
             $created{$p->{pid}} = 1;
             $parent{$p->{pid}} //= $p->{ppid} if defined $p->{ppid};
             $proc_name{$p->{pid}} = $name if defined $name;
+        } elsif ($event eq 'PROCDESTROY' && defined $p->{pid}) {
+            $destroyed{$p->{pid}} = 1;
         } elsif ($event eq 'PROCTHREAD_NAME' && defined $p->{pid} && defined $p->{tid}) {
             my ($track) = thread_track($p->{pid}, $p->{tid}, 'NAME');
             $thread_name{"$p->{pid}:$track"} = $name if defined $name;
@@ -412,21 +425,28 @@ while (my $line = <$in>) {
     my ($pid, $tid) = current($cpu);
     if ($class eq 'COMM') {
         my $p = params($rest);
-        # SND_MESSAGE names the rcvid the receiver will see; REC_MESSAGE that rcvid again, in the
-        # receiver; REPLY_MESSAGE the thread the reply goes to.
+        # SND_MESSAGE names the rcvid the receiver will see and the receiving process; REC_MESSAGE
+        # that rcvid again, in the receiver, with the receiver's own pid; REPLY_MESSAGE the thread
+        # the reply goes to. An rcvid is only unique within its server (procnto and io-sock hand out
+        # the same one at once), so a message waits for its receive under both. Its flow is written
+        # at the receive, both ends at once: a send whose receive comes after tracelogger stopped
+        # (the shell's last message to procnto, as it waits for tracelogger) gets no flow, rather
+        # than a start with no end.
         if ($event eq 'SND_MESSAGE') {
             $messages_sent{$pid}++;
             instant($pid, $tid, $ts, 'send', 'ipc', args_json($p));
             if (defined $p->{rcvid}) {
-                my $id = ++$flows;
-                $flow{"rcv:$p->{rcvid}"} = $id;
-                $flow{"reply:$pid:$tid"} = $id;
-                flow('s', $id, $pid, $tid, $ts, 'message');
+                $flow{"rcv:" . ($p->{pid} // '') . ":$p->{rcvid}"} = [$pid, $tid, $ts];
+                $flow{"reply:$pid:$tid"} = 1;
             }
         } elsif ($event eq 'REC_MESSAGE') {
             instant($pid, $tid, $ts, 'receive', 'ipc', args_json($p));
-            my $id = defined $p->{rcvid} ? delete $flow{"rcv:$p->{rcvid}"} : undef;
-            flow('f', $id, $pid, $tid, $ts, 'message') if defined $id;
+            my $from = defined $p->{rcvid} ? delete $flow{"rcv:" . ($p->{pid} // '') . ":$p->{rcvid}"} : undef;
+            if ($from) {
+                my $id = ++$flows;
+                flow('s', $id, @$from, 'message');
+                flow('f', $id, $pid, $tid, $ts, 'message');
+            }
         } elsif ($event eq 'REPLY_MESSAGE') {
             instant($pid, $tid, $ts, 'reply', 'ipc', args_json($p));
             my $to = defined $p->{pid} && defined $p->{tid} ? track_of($p->{pid}, $p->{tid}) : undef;
@@ -494,8 +514,15 @@ if (defined $opt{pid}) {
     emit(sprintf '{"ph":"M","pid":%d,"name":"process_sort_index","args":{"sort_index":-2}}', $opt{pid});
 }
 my $seconds = seconds_between($first, $last);
-# Why the trace is cut, if it is: tracelogger stopped first, or a ring lost the program's start.
-my $truncated_by = $opt{'cut-by'} // ($opt{ring} && defined $opt{pid} && !$created{$opt{pid}} ? 'ring' : undef);
+# Why the trace is cut, if it is: tracelogger stopped first (it failed, the program's end isn't in the
+# trace, or after a timeout it lasted as long as --seconds and not as long as the program ran), or a
+# ring lost the program's start.
+my ($span_min, $span_max) = split /:/, $opt{'seconds-span'} // '';
+my $truncated_by = $opt{'cut-by'}
+    // (defined $opt{'cut-if-unended'} && defined $opt{pid} && !$destroyed{$opt{pid}} ? $opt{'cut-if-unended'} : undef)
+    // (defined $span_max && defined $opt{pid} && (!$opt{ring} || $created{$opt{pid}})
+        && $seconds >= $span_min && $seconds < $span_max ? 'seconds' : undef)
+    // ($opt{ring} && defined $opt{pid} && !$created{$opt{pid}} ? 'ring' : undef);
 my $json = JSON::PP->new->canonical->utf8;
 # Who the trace is about, for a reader of the file (qnx_trace_query reads it too).
 my %other = (source => 'qnx-mac trace', timing => 'emulated', mode => $mode, cpus => $cpu_count // scalar(keys %cpus),

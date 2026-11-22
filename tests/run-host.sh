@@ -94,8 +94,9 @@ case "$1" in
 esac
 echo "$*" >> "$FAKE_DIR/docker-args"
 # qnx-mac trace's decode: traceprinter writes <run dir>/trace.txt from the <run dir>/trace.kev it was
-# given (the last argument), here tests/trace/traceprinter.txt; FAKE_TRACEPRINTER=fail fails as on a
-# damaged file, slow takes a minute, in a container of its own (named with --name).
+# given (the last argument), here tests/trace/traceprinter.txt, with the program's end (its
+# PROCDESTROY) when the fake tracelogger recorded it; FAKE_TRACEPRINTER=fail fails as on a damaged
+# file, slow takes a minute, in a container of its own (named with --name).
 if [[ "$*" == *traceprinter* ]]; then
   dir="${*: -1}"
   [[ -s "$dir/trace.kev" ]] || { echo "traceprinter: no $dir/trace.kev" >&2; exit 1; }
@@ -111,6 +112,8 @@ if [[ "$*" == *traceprinter* ]]; then
     exit 1
   fi
   cp "$FAKE_TRACE_FIXTURE" "$dir/trace.txt"
+  ended="$(cat "$FAKE_DIR/tracelogger-saw-end" 2>/dev/null)"
+  [[ -z "$ended" ]] || echo "E 1800 0 PROCESS|PROCDESTROY| ppid:77 pid:$ended" >> "$dir/trace.txt"
   exit 0
 fi
 # qnx-mac vm start asks whether the SDP has sshd-auth, separately from the image build.
@@ -525,7 +528,13 @@ EOF
 # QNX does when another one runs; early writes a whole trace and exits at once, as when -S is reached;
 # stuck ignores SIGINT, as one stopped with slay -s STOP does, until it is killed; nomem writes the
 # header and fails, as a ring QNX can't allocate does; dies writes the header and fails a second
-# later, with the program running.
+# later, with the program running; lingers ends its -s recording and then, as a real one's process
+# can, stays two seconds without threads (fake pidin lists none), which kill -0 still finds; ending
+# ends its recording (-s, or as early does) and then, as a real one can under load, stays two
+# seconds with a thread that pidin lists (MUTEX?), not answering SIGINT. A SIGINT that stops the
+# recording after the program has ended (the pid in the run's directory's .qnx-mac-pid is gone)
+# records the program's end, in tracelogger-saw-end, which the fake traceprinter gives as the
+# program's PROCDESTROY.
 cat > "$tmp/bin/tracelogger" <<'EOF'
 #!/bin/bash
 echo "$*" > "$FAKE_DIR/tracelogger-args"
@@ -535,16 +544,32 @@ while [[ $# -gt 0 ]]; do
   case "$1" in -f) file="$2"; shift ;; -s) seconds="$2"; shift ;; esac
   shift
 done
+# Ending by itself: as ending, the process stays a while, with a thread in pidin.
+ended() {
+  [[ "${FAKE_TRACELOGGER:-record}" != ending* ]] || { touch "$FAKE_DIR/tracelogger-ending"; trap '' INT; sleep 2; }
+  exit 0
+}
 case "${FAKE_TRACELOGGER:-record}" in
   busy) echo "tracelogger: tracelog_acquire: Resource busy" >&2; exit 255 ;;
-  early) printf 'KEV header, then events' > "$file"; head -c "${FAKE_TRACE_BYTES:-0}" /dev/zero >> "$file"; exit 0 ;;
+  early|ending-early) printf 'KEV header, then events' > "$file"; head -c "${FAKE_TRACE_BYTES:-0}" /dev/zero >> "$file"; ended ;;
   nomem) printf 'KEV header' > "$file"; echo "Enabling events"; echo "tracelogger: tracelog_start: Not enough memory" >&2; exit 255 ;;
   dies) printf 'KEV header' > "$file"; sleep 1; echo "tracelogger: write: No space left on device" >&2; exit 255 ;;
 esac
 printf 'KEV header' > "$file"
-trap 'printf ", then events" >> "$file"; exit 0' INT
+stopped() {
+  local p
+  p="$(cat .qnx-mac-pid 2>/dev/null)"
+  printf ", then events" >> "$file"
+  [[ -z "$p" ]] || kill -0 "$p" 2>/dev/null || echo "$p" > "$FAKE_DIR/tracelogger-saw-end"
+  exit 0
+}
+trap stopped INT
 [[ "${FAKE_TRACELOGGER:-record}" != stuck ]] || trap '' INT
-if [[ -n "$seconds" ]]; then sleep "$seconds"; printf ', then events' >> "$file"; exit 0; fi
+if [[ -n "$seconds" ]]; then
+  sleep "$seconds"; printf ', then events' >> "$file"
+  [[ "${FAKE_TRACELOGGER:-record}" != lingers ]] || { touch "$FAKE_DIR/tracelogger-ended"; trap '' INT; sleep 2; }
+  ended
+fi
 while :; do sleep 0.05 & wait $!; done
 EOF
 chmod +x "$tmp/bin/tracelogger"
@@ -622,6 +647,12 @@ case "$*" in
   *%P*) echo '     pid  group name'; cat "$FAKE_DIR/pidin-alive" 2>/dev/null ;;
   # Each process and its parent: the Mac's.
   *"%a %e"*) echo '     pid   ppid'; ps -A -o pid=,ppid= ;;
+  # A process's threads' states: none for the fake tracelogger once it has ended (lingers).
+  "-p "*" -F %J")
+    pid="${2:-}"; echo 'STATE'
+    if [ "$pid" = "$(cat "$FAKE_DIR/tracelogger-pid" 2>/dev/null)" ] && [ -e "$FAKE_DIR/tracelogger-ended" ]; then exit 0; fi
+    if [ "$pid" = "$(cat "$FAKE_DIR/tracelogger-pid" 2>/dev/null)" ] && [ -e "$FAKE_DIR/tracelogger-ending" ]; then echo 'MUTEX?'; exit 0; fi
+    kill -0 "$pid" 2>/dev/null && echo 'NANOSLEEP' ;;
   *) exit 1 ;;
 esac
 EOF
@@ -637,6 +668,13 @@ chmod +x "$tmp/closed-stdout"
 mkdir -p "$tmp/remote"
 export PATH="$tmp/bin:$PATH" FAKE_DIR="$tmp" FAKE_QEMU=die FAKE_TEST_PID=$$
 
+# The runs find their target files from their QNX_MAC_HOME, $home, whose qnx800 has none, and later
+# from $tmp/sysroot, the test's own, as in a plain environment: never from a QNX_MAC_SYSROOT given to
+# the test, which only the builds above (and the ones that name $build_sysroot) use. Otherwise the
+# reader's key, which covers the target files' slog2 library, would be the given sysroot's, and runs
+# with $tmp/sysroot wouldn't find the reader seeded for them.
+build_sysroot="${sysroot_lib%/target/qnx/aarch64le/lib}"
+unset QNX_MAC_SYSROOT
 home="$tmp/home"
 # The key as the runs compute it, with their QNX_MAC_HOME (whose qnx800 has no target files).
 reader_key="$(QNX_MAC_HOME="$home" /bin/bash -c 'source "$1" && slog_reader_key' _ "$root/bin/qnx-mac")"
@@ -1274,12 +1312,12 @@ check "one-shot, the same exit 134 without --memcheck: 134" "134 SIGABRT status"
 # UBSan's reports become the result's ubsan, without --memcheck too, which then isn't in force, for a
 # program built with UBSan's runtime (NEEDED libubsan.so.1), and only for one.
 rm -f "$tmp/rcheck-env"
-FAKE_QEMU=script FAKE_PROG=rcheck:ubsan QNX_MAC_SYSROOT="${sysroot_lib%/target/qnx/aarch64le/lib}" run --json "$tmp/ub/prog"
+FAKE_QEMU=script FAKE_PROG=rcheck:ubsan QNX_MAC_SYSROOT="$build_sysroot" run --json "$tmp/ub/prog"
 check "one-shot: UBSan's report" "src/ub.c 3 14 signed integer overflow: 2147483647 + 1 cannot be represented in type 'int'" \
   "$(perl -MJSON::PP -e 'local $/; my $u = decode_json(<STDIN>)->{ubsan}[0]; print "$u->{file} $u->{line} $u->{column} $u->{message}"' < "$tmp/out")"
 check "one-shot without --memcheck: memcheck null, no librcheck" "null " "$(json_field memcheck) $(rcheck_env)"
 check "one-shot without --memcheck: stderr whole" 3 "$(json_field stderr | grep -c .)"
-FAKE_QEMU=script FAKE_PROG=rcheck:ubsan QNX_MAC_SYSROOT="${sysroot_lib%/target/qnx/aarch64le/lib}" run "$tmp/ub/prog"
+FAKE_QEMU=script FAKE_PROG=rcheck:ubsan QNX_MAC_SYSROOT="$build_sysroot" run "$tmp/ub/prog"
 check "one-shot plain: UBSan's reports are counted" 1 "$(grep -c '^qnx-mac: UBSan reported 1 runtime error (above)$' "$tmp/err")"
 FAKE_QEMU=script FAKE_PROG=rcheck:ubsan run --json "$tmp/prog"
 check "one-shot, a program without UBSan's runtime: its 'runtime error' lines aren't UBSan's" "null 3" "$(json_field ubsan) $(json_field stderr | grep -c .)"
@@ -1512,8 +1550,9 @@ coverage_oneshot_checks() {
   mkdir -p "$tmp/cov/noid"
   sed 's/argc > 5/argc > 4/' "$tmp/cov/cov.c" > "$tmp/cov/noid/noid.c"
   noid_build() {
-    (cd "$tmp/cov/noid" && "$root/bin/qnx-clang" -g -fprofile-instr-generate -fcoverage-mapping -c noid.c -o prog.o &&
-      "$root/bin/qnx-clang" -Wl,--build-id=none prog.o "$tmp/cov/runtime.o" -o prog)
+    (cd "$tmp/cov/noid" &&
+      QNX_MAC_SYSROOT="$build_sysroot" "$root/bin/qnx-clang" -g -fprofile-instr-generate -fcoverage-mapping -c noid.c -o prog.o &&
+      QNX_MAC_SYSROOT="$build_sysroot" "$root/bin/qnx-clang" -Wl,--build-id=none prog.o "$tmp/cov/runtime.o" -o prog)
   }
   noid_build || exit 1
   check "a program linked with --build-id=none: no build ID" "" "$(build_id "$tmp/cov/noid/prog")"
@@ -1573,7 +1612,7 @@ done
 check "a refused --memcheck builds no image" "" "$(cat "$tmp/docker-args" 2>/dev/null)"
 # UBSan's runtime goes into the image with a program that needs it, from the target files, and isn't
 # kept with a crash's core (it is QNX's, not the program's).
-FAKE_QEMU=exit:0 QNX_MAC_SYSROOT="${sysroot_lib%/target/qnx/aarch64le/lib}" run --json "$tmp/ub/prog"
+FAKE_QEMU=exit:0 QNX_MAC_SYSROOT="$build_sysroot" run --json "$tmp/ub/prog"
 check "one-shot, a UBSan program: libubsan.so.1 and libstdc++.so.6 installed with it" "same same" \
   "$(same_file "$sysroot_lib/libubsan.so.1" "$home/vm/payload/libubsan.so.1") $(same_file "$sysroot_lib/libstdc++.so.6" "$home/vm/payload/libstdc++.so.6")"
 check "one-shot, a UBSan program: in the image's /system/qnx-mac" 2 "$(grep -cE '^\[perms=755\] qnx-mac/lib(ubsan\.so\.1|stdc\+\+\.so\.6)=' "$home/vm/image/local/snippets/system_files.custom")"
@@ -1581,7 +1620,7 @@ check "one-shot, a UBSan program: not among the files a core keeps" 0 "$(tr '\0'
 FAKE_QEMU=exit:0 run --json "$tmp/prog"
 check "one-shot, a program without UBSan: no runtime" 0 "$(grep -c 'libubsan' "$home/vm/image/local/snippets/system_files.custom")"
 echo "the user's own libubsan" > "$tmp/libubsan.so.1"
-FAKE_QEMU=exit:0 QNX_MAC_SYSROOT="${sysroot_lib%/target/qnx/aarch64le/lib}" run --json --file "$tmp/libubsan.so.1" "$tmp/ub/prog"
+FAKE_QEMU=exit:0 QNX_MAC_SYSROOT="$build_sysroot" run --json --file "$tmp/libubsan.so.1" "$tmp/ub/prog"
 check "one-shot, a UBSan program with its own --file libubsan.so.1: that one, and libstdc++.so.6" "1 1" \
   "$(grep -c '^\[perms=755\] qnx-mac/libubsan.so.1=' "$home/vm/image/local/snippets/system_files.custom") $(grep -c 'qnx-mac/libstdc++.so.6=' "$home/vm/image/local/snippets/system_files.custom")"
 check "one-shot, a UBSan program with its own --file libubsan.so.1: the user's file, not the SDP's" "the user's own libubsan same" \
@@ -2269,7 +2308,7 @@ check "persistent --memcheck, 20 MB of events: cut at 16 MB, and said" "0 true y
   "$status $(mc '$m->{truncated}') $(mc '$m->{error} =~ /larger than 16.0 MB/ ? "yes" : $m->{error}')"
 # shellcheck disable=SC2016  # a Perl expression
 check "persistent --memcheck, cut: 100 leaks listed" 100 "$(mc 'scalar @{ $m->{leaks} }')"
-FAKE_PROG=rcheck:ubsan QNX_MAC_SYSROOT="${sysroot_lib%/target/qnx/aarch64le/lib}" run --json "$tmp/ub/prog"
+FAKE_PROG=rcheck:ubsan QNX_MAC_SYSROOT="$build_sysroot" run --json "$tmp/ub/prog"
 check "persistent: UBSan's report" "src/ub.c:3" "$(perl -MJSON::PP -e 'local $/; my $u = decode_json(<STDIN>)->{ubsan}[0]; print "$u->{file}:$u->{line}"' < "$tmp/out")"
 FAKE_PROG=rcheck:ubsan run --json "$tmp/prog"
 check "persistent, a program without UBSan's runtime: no ubsan" null "$(json_field ubsan)"
@@ -2736,7 +2775,7 @@ check "concurrent runs: no directory left" "" "$(ls "$tmp/remote")"
 # qnx-mac trace, with a fake tracelogger and traceprinter: the options, the lock, a busy tracelogger,
 # and the .kev file removed from QNX's /dev/shmem however the trace ends.
 trace() {
-  rm -f "$tmp/tracelogger-args" "$tmp/tracelogger-pid" "$tmp/fake-prog-pid" "$tmp/decoded.kev"
+  rm -f "$tmp/tracelogger-args" "$tmp/tracelogger-pid" "$tmp/tracelogger-ended" "$tmp/tracelogger-ending" "$tmp/tracelogger-saw-end" "$tmp/fake-prog-pid" "$tmp/decoded.kev"
   (cd "$tmp/traces" && QNX_MAC_HOME="$home" "$root/bin/qnx-mac" trace "$@" >"$tmp/out" 2>"$tmp/err")
   status=$?
 }
@@ -2759,7 +2798,8 @@ check "trace: the program's status" 3 "$status"
 check "trace: one JSON result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
 check "trace: the trace's path, by default in the current directory" "$tmp/traces/prog-trace.json" "$(trace_field path)"
 check "trace: the trace is written" valid "$(valid_json "$tmp/traces/prog-trace.json")"
-check "trace: the summary" "$(grep -c '^E ' "$FAKE_TRACE_FIXTURE") wide emulated false null" \
+# The fixture's events and the program's end, which tracelogger recorded as it was stopped after it.
+check "trace: the summary" "$(($(grep -c '^E ' "$FAKE_TRACE_FIXTURE") + 1)) wide emulated false null" \
   "$(for f in events mode timing truncated error; do printf '%s ' "$(trace_field "$f")"; done | sed 's/ $//')"
 check "trace: the .kev file came back for traceprinter" "KEV header, then events" "$(cat "$tmp/decoded.kev")"
 check "trace: tracelogger's options by default" "-w -c -S 64M -f" "$(sed 's/ \/.*//' "$tmp/tracelogger-args")"
@@ -2798,6 +2838,34 @@ check "trace --seconds with a program: says the end is missing" 1 \
 FAKE_PROG=nap trace --ring --seconds 0.5 "$tmp/prog"
 check "trace --ring --seconds: the end is missing, not the start" "1 0" \
   "$(grep -c 'stopped after --seconds 0.5 before the program ended' "$tmp/err") $(grep -c "start isn't in the trace" "$tmp/err")"
+# A tracelogger whose recording ended at --seconds, but whose process is still there, without
+# threads, when the program ends (QNX hasn't finished removing it): the trace is still cut.
+for mode in "" --ring; do
+  FAKE_TRACELOGGER=lingers FAKE_PROG=nap trace --json ${mode:+"$mode"} --seconds 0.5 "$tmp/prog"
+  check "trace ${mode:+$mode }--seconds, tracelogger ended but not yet gone: cut by --seconds" "0 true seconds yes" \
+    "$status $(trace_field truncated) $(trace_field truncated_by) $([[ -e "$tmp/tracelogger-ended" ]] && echo yes || echo no)"
+done
+check "trace --seconds, tracelogger ended but not yet gone: nothing left" "" "$(trace_left)"
+# A tracelogger that has ended its recording but is still ending when the program ends, with a thread
+# that pidin lists (MUTEX?, as on QNX under load): the program's end isn't in the trace, so it is cut,
+# with each reason as tracelogger's own stop gives it.
+for mode in "" --ring; do
+  FAKE_TRACELOGGER=ending FAKE_PROG=nap trace --json ${mode:+"$mode"} --seconds 0.5 "$tmp/prog"
+  check "trace ${mode:+$mode }--seconds, tracelogger still ending with a thread: cut by --seconds" "0 true seconds yes" \
+    "$status $(trace_field truncated) $(trace_field truncated_by) $([[ -e "$tmp/tracelogger-ending" ]] && echo yes || echo no)"
+done
+FAKE_TRACE_BYTES=1000000 FAKE_TRACELOGGER=ending-early FAKE_PROG=nap trace --json --max-mb 1 "$tmp/prog"
+check "trace --max-mb, tracelogger still ending with a thread: cut by --max-mb" "0 true max_mb yes" \
+  "$status $(trace_field truncated) $(trace_field truncated_by) $([[ -e "$tmp/tracelogger-ending" ]] && echo yes || echo no)"
+FAKE_TRACELOGGER=ending-early FAKE_PROG=nap trace --json "$tmp/prog"
+check "trace, tracelogger stopping short of --max-mb and still ending: memory" "0 true memory" \
+  "$status $(trace_field truncated) $(trace_field truncated_by)"
+check "trace, tracelogger still ending: nothing left" "" "$(trace_left)"
+# A ring without --seconds stops only when told: the program's end is in it, and the start, which the
+# fixture doesn't have, is what is missing.
+FAKE_PROG=nap trace --json --ring "$tmp/prog"
+check "trace --ring, stopped after the program: cut by the ring alone" "0 true ring" \
+  "$status $(trace_field truncated) $(trace_field truncated_by)"
 FAKE_TRACE_BYTES=1000000 FAKE_TRACELOGGER=early FAKE_PROG=nap trace --json --max-mb 1 "$tmp/prog"
 check "trace: tracelogger stopping at --max-mb cuts the trace" "0 true max_mb" "$status $(trace_field truncated) $(trace_field truncated_by)"
 FAKE_TRACE_BYTES=1000000 FAKE_TRACELOGGER=early FAKE_PROG=nap trace --max-mb 1 "$tmp/prog"
@@ -2876,6 +2944,27 @@ check "trace timeout: the whole .kev came back" "KEV header, then events" "$(cat
 check "trace timeout: the summary is about the program" "$(cat "$tmp/fake-prog-pid")" \
   "$(perl -MJSON::PP -e 'local $/; my $p = decode_json(<STDIN>)->{trace}{process}; print ref $p ? $p->{pid} : "null"' < "$tmp/out")"
 check "trace timeout: nothing left" "" "$(trace_left)"
+check "trace timeout: no claim that the trace was cut" "false null" "$(trace_field truncated) $(trace_field truncated_by)"
+# After a timeout the program's end is never in the trace, but a file that reached --max-mb, or with
+# --seconds a trace about as long as it and well short of the time the program had, was still cut.
+# The fixture lasts 0.002 s; the long one 3.5 s.
+FAKE_PROG="sleep" trace --json --timeout 3 --seconds 0.5 "$tmp/prog"
+check "trace timeout, tracelogger stopped first by --seconds: cut by seconds" "124 true seconds" \
+  "$status $(trace_field truncated) $(trace_field truncated_by)"
+FAKE_TRACE_BYTES=1000000 FAKE_TRACELOGGER=early FAKE_PROG="sleep" trace --json --timeout 3 --max-mb 1 "$tmp/prog"
+check "trace timeout, tracelogger stopped first at --max-mb: cut by max_mb" "124 true max_mb" \
+  "$status $(trace_field truncated) $(trace_field truncated_by)"
+{ cat "$FAKE_TRACE_FIXTURE"; echo 'E 3577E0 0 THREAD|THRUNNING| pid:1 tid:1 priority:0 policy:1'; } > "$tmp/long-trace.txt"
+FAKE_TRACE_FIXTURE="$tmp/long-trace.txt" FAKE_PROG="sleep" trace --json --timeout 4 --seconds 0.5 "$tmp/prog"
+check "trace timeout, a trace as long as the program had: no claim" "124 false null 3.5" \
+  "$status $(trace_field truncated) $(trace_field truncated_by) $(trace_field seconds)"
+FAKE_PROG="sleep" trace --json --timeout 4 --seconds 2 "$tmp/prog"
+check "trace timeout, a trace well short of --seconds: no claim" "124 false null" \
+  "$status $(trace_field truncated) $(trace_field truncated_by)"
+FAKE_TRACE_BYTES=1000000 FAKE_TRACELOGGER=early FAKE_PROG="sleep" trace --json --ring --timeout 3 --max-mb 1 --seconds 0.5 "$tmp/prog"
+check "trace --ring timeout, the program's start missing: cut by the ring, never max_mb" "124 true ring" \
+  "$status $(trace_field truncated) $(trace_field truncated_by)"
+check "trace timeout with --seconds and --max-mb: nothing left" "" "$(trace_left)"
 
 # Decoding fails: 126, the raw trace kept next to the output, the error naming it.
 FAKE_TRACEPRINTER=fail FAKE_PROG=exit:0 trace --json -o broken.json "$tmp/prog"

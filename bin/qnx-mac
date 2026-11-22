@@ -365,9 +365,17 @@ Usage:
   qnx-mac editor [options] [<project directory>]
                                    Write a .clangd file in the project (default: the current
                                    directory), so that clangd-based editors read QNX code as
-                                   qnx-clang and qnx-clang++ compile it
-      --force                      Replace the project's existing .clangd (with --vscode or --zed,
-                                   one that is already what would be written needs no --force)
+                                   qnx-clang and qnx-clang++ compile it, and one at the root of the
+                                   target files, for the SDP's headers (never through a symbolic
+                                   link on their path, unless it is your own ~/.qnx-mac/qnx800).
+                                   One it leaves as it is gets a warning, with status 0
+      --force                      Replace the project's existing .clangd (with --vscode, --zed or
+                                   --force-target, one that is already what would be written
+                                   needs no --force); never the target files' .clangd
+      --force-target               Replace the target files' .clangd when another qnx-mac
+                                   checkout, which still exists, wrote it, giving the SDP's headers
+                                   this checkout's paths. Not from a worktree or a scratch
+                                   checkout: once it is removed, they lose QNX's flags
       --headers c|c++              Read .h files as C or C++ (default: C++ if the project has
                                    C++ files, else C)
       --print                      Print the configuration, and write nothing
@@ -2242,9 +2250,16 @@ run_in_vm() {
 # start (another one is running: QNX allows one), it says so, with its last line, and the run ends
 # there. $w is its status if it already ended. In ring mode the ring is the kernel's buffers, -k per
 # CPU of about 16 KB each, so --max-mb is divided among QNX's CPUs.
+# tracelogger_runs says whether tracelogger is still there after the header: kill -0 finds it and
+# pidin lists a thread of it (when pidin can't say, kill -0 decides). kill -0 alone isn't enough: a
+# tracelogger that has failed, or ended a short --seconds, can stay a process without threads for a
+# while. Only its "ended" is relied on: a tracelogger that is ending can still have threads in pidin
+# (MUTEX?, REPLY) for seconds under load, which is why the stop step doesn't ask it.
 # Usage: trace_start_script <token>
 trace_start_script() {
   local token="$1" options="$trace_options"
+  printf '%s' "tracelogger_runs() { kill -0 \$t 2>/dev/null || return 1; tls=\$(pidin -p \$t -F '%J' 2>/dev/null) || return 0; "
+  printf '%s' "printf '%s\\n' \"\$tls\" | ( read -r h; while read -r x; do case \$x in *[A-Z]*) exit 0 ;; esac; done; exit 1 ); }; "
   if [[ "$ring" == 1 ]]; then
     printf '%s' "n=\$(getconf _SC_NPROCESSORS_ONLN 2>/dev/null); [ \"\$n\" -gt 0 ] 2>/dev/null || n=1; "
     options+=" -k \$(( ($max_mb * 64 + n - 1) / n ))"
@@ -2252,7 +2267,7 @@ trace_start_script() {
   printf '%s' "k='/dev/shmem/$token.kev'; tracelogger $options -f \"\$k\" </dev/null >.qnx-mac-tracelogger.log 2>&1 & t=\$!; "
   printf '%s' "echo \$t > .qnx-mac-tracelogger; i=0; "
   printf '%s' "while [ ! -s \"\$k\" ] && kill -0 \$t 2>/dev/null && [ \$i -lt 50 ]; do sleep 0.1; i=\$((i + 1)); done; "
-  printf '%s' "w=; if [ -s \"\$k\" ]; then sleep 0.2; kill -0 \$t 2>/dev/null || { wait \$t; w=\$?; }; fi; "
+  printf '%s' "w=; if [ -s \"\$k\" ]; then sleep 0.2; tracelogger_runs || { wait \$t; w=\$?; }; fi; "
   printf '%s' "if [ ! -s \"\$k\" ] || { [ -n \"\$w\" ] && [ \"\$w\" != 0 ]; }; then "
   printf '%s' "if [ -n \"\$w\" ]; then ts=\$w; else kill -KILL \$t 2>/dev/null; wait \$t; ts=\$?; fi; m=; "
   printf '%s' "while IFS= read -r l; do m=\$l; done < .qnx-mac-tracelogger.log; "
@@ -2260,17 +2275,16 @@ trace_start_script() {
 }
 
 # The QNX shell text that stops tracelogger once the program has ended: SIGINT makes it write what it
-# holds and exit. One that had already stopped (--max-mb, --seconds, an error) cut the recording
-# short, unless there is no program. It prints tracelogger's status and its last line, which says
-# what went wrong when the status isn't 0. Usage: trace_stop_script <token>
+# holds and exit; one that has already stopped by itself (--max-mb, --seconds, an error) is only
+# waited for. Whether it stopped before the program ended is the trace's to say (vm-run.pl): the
+# program's end isn't in it. The shell can't tell: a tracelogger that is ending still has threads in
+# pidin, for seconds under load, and kill -0 finds it for longer. It prints tracelogger's status and
+# its last line, which says what went wrong when the status isn't 0. Usage: trace_stop_script <token>
 trace_stop_script() {
-  local early=1
-  [[ "$trace_system" == 0 ]] || early=0
-  printf '%s' "if [ -n \"\$w\" ]; then e=$early; ts=\$w; "
-  printf '%s' "elif kill -0 \$t 2>/dev/null; then e=0; kill -INT \$t 2>/dev/null; wait \$t; ts=\$?; "
-  printf '%s' "else e=$early; wait \$t; ts=\$?; fi; m=; "
+  printf '%s' "if [ -n \"\$w\" ]; then ts=\$w; "
+  printf '%s' "else kill -0 \$t 2>/dev/null && kill -INT \$t 2>/dev/null; wait \$t; ts=\$?; fi; m=; "
   printf '%s' "while IFS= read -r l; do m=\$l; done < .qnx-mac-tracelogger.log; "
-  printf '%s' "echo \"$1 trace \$ts \$e \$m\" >&3;"
+  printf '%s' "echo \"$1 trace \$ts \$m\" >&3;"
 }
 
 # Says why a trace's output file can't be written there, or nothing if it can. Usage: trace_path_problem <file>
@@ -4255,28 +4269,113 @@ write_file() {
   error="$( (printf '%s\n' "$2" > "$1") 2>&1)" || die "couldn't write $1: ${error##*: }"
 }
 
+# Prints the first symbolic link on an absolute path, the path itself included, that isn't root's,
+# or nothing. macOS's own links (/var, /tmp and /etc lead into /private) are root's and don't count.
+# Usage: user_link_on_path <absolute path>
+user_link_on_path() {
+  local left="${1#/}" prefix="" part
+  while [[ -n "$left" ]]; do
+    part="${left%%/*}"
+    if [[ "$left" == */* ]]; then left="${left#*/}"; else left=""; fi
+    [[ -n "$part" && "$part" != . ]] || continue
+    prefix+="/$part"
+    if [[ -L "$prefix" && "$(stat -f %u "$prefix" 2>/dev/null)" != 0 ]]; then
+      printf '%s' "$prefix"
+      return 0
+    fi
+  done
+}
+
+# The person's own default target files, ~/.qnx-mac/qnx800, with ~ from the user database.
+own_sysroot() {
+  printf '%s/.qnx-mac/qnx800' "$(perl -e 'print((getpwuid($<))[7] // "")' 2>/dev/null || true)"
+}
+
+# The checkout whose headers a .clangd that qnx-mac wrote names (its share/qnx-mac/include), or
+# nothing. Usage: clangd_checkout <file>
+clangd_checkout() {
+  sed -n "s|^    - '\(.*\)/share/qnx-mac/include'\$|\1|p" "$1" 2>/dev/null | head -1 | sed "s/''/'/g" || true
+}
+
+# Says what became of the target files' .clangd to whoever asked (qnx-mac new, in
+# QNX_MAC_EDITOR_TARGET_RESULT): "ok" when it is this checkout's, else "left" and the warning.
+# Usage: sysroot_clangd_result ok | left <warning>
+sysroot_clangd_result() {
+  [[ -n "${QNX_MAC_EDITOR_TARGET_RESULT:-}" ]] || return 0
+  printf '%s\n%s\n' "$1" "${2:-}" > "$QNX_MAC_EDITOR_TARGET_RESULT" 2>/dev/null || true
+}
+
+# Leaves the target files' .clangd as it is, with a warning. Usage: sysroot_clangd_left <warning>
+sysroot_clangd_left() {
+  echo "qnx-mac: warning: $1" >&2
+  sysroot_clangd_result left "$1"
+}
+
 # Writes the target files' .clangd, so that the SDP's headers, opened by going to a definition, are
 # read as QNX headers too. It is qnx-mac's own: someone else's is left alone. Writing it is best
-# effort, since the project's .clangd works without it: a failure only warns.
+# effort, since the project's .clangd works without it: a failure, or a file left as it is, only
+# warns, with qnx-mac editor's status still 0.
+# A symbolic link on the target files' path, the folder itself or one above, would put the file in
+# the folder it leads to, which can be another qnx-mac home's target files: a scratch home whose
+# qnx800 is a link to ~/.qnx-mac/qnx800 rewrote the person's .clangd with a scratch checkout's paths.
+# So the file is written through a link only for the person's own default target files: the path
+# is ~/.qnx-mac/qnx800, ~ from the user database (not $HOME, which a scratch home may change), and
+# that folder is the only link on it (target files kept on another disk, say). The path is checked
+# as it was given (EDITOR_SYSROOT_GIVEN) and as cd made it: a link before a .. leads elsewhere, and
+# cd, which takes .. from the text, falls back on the real path when that one doesn't exist.
+# Nor is a .clangd that another checkout wrote replaced while that checkout's headers still exist,
+# unless --force-target (replace_target) asks: its editors work, and a worktree's paths would break
+# them once the worktree is removed. --force, which the refusal of an existing project .clangd
+# advises, is the project's alone: on 2026-11-21 it replaced the person's file from a worktree.
+# Expects QNX_MAC_SYSROOT absolute, as qnx-mac editor makes it.
 write_sysroot_clangd() {
-  local file="$QNX_MAC_SYSROOT/.clangd" first="" content error
+  local file="$QNX_MAC_SYSROOT/.clangd" first="" content error link real own_real advice other here
+  link="$(user_link_on_path "${EDITOR_SYSROOT_GIVEN:-$QNX_MAC_SYSROOT}")"
+  [[ -n "$link" ]] || link="$(user_link_on_path "$QNX_MAC_SYSROOT")"
+  if [[ -n "$link" ]]; then
+    if [[ "$link" != "$QNX_MAC_SYSROOT" || "$QNX_MAC_SYSROOT" != "$(own_sysroot)" ]]; then
+      real="$(cd "$QNX_MAC_SYSROOT" 2>/dev/null && pwd -P || true)"
+      own_real="$(cd "$(own_sysroot)" 2>/dev/null && pwd -P || true)"
+      # Advice to name the real path is for target files of the person's own other than the
+      # default ones: that is how 2026-11-15's agent would have rewritten the person's file.
+      advice=" If those target files are yours alone, run qnx-mac editor --force again with QNX_MAC_SYSROOT=${real:-<their real path>}."
+      if [[ -n "$real" && ("$real" == "$own_real" || "$real" == "$(own_sysroot)") ]]; then
+        advice=" They are your own ~/.qnx-mac/qnx800, whose .clangd is written only by a qnx-mac editor run with your own default target files."
+        real="$real, your own ~/.qnx-mac/qnx800"
+      else
+        real="${real:-the folder it leads to}, which may be another qnx-mac home's target files"
+      fi
+      sysroot_clangd_left "left the target files' .clangd as it is: $link is a symbolic link, so $file would be written in $real, whose editors would then get this checkout's paths. SDP headers that you open by going to a definition will show false errors; the project's .clangd works without it.$advice A home for tests needs a qnx800 folder of its own, with links to the libraries inside it."
+      return 0
+    fi
+  fi
   if [[ -L "$file" || (-e "$file" && ! -f "$file") ]]; then
-    echo "qnx-mac: left $file as it is: it isn't a regular file" >&2
+    sysroot_clangd_left "left $file as it is: it isn't a regular file"
     return 0
   fi
   [[ -f "$file" ]] && first="$(head -1 "$file" 2>/dev/null || true)"
   if [[ -e "$file" && "$first" != "$EDITOR_MARK"* ]]; then
-    echo "qnx-mac: left $file as it is: qnx-mac didn't write it" >&2
+    sysroot_clangd_left "left $file as it is: qnx-mac didn't write it"
     return 0
   fi
   content="$(sysroot_clangd)" || exit 1
-  [[ "$(cat "$file" 2>/dev/null || true)" != "$content" ]] || return 0
+  if [[ "$(cat "$file" 2>/dev/null || true)" == "$content" ]]; then
+    sysroot_clangd_result ok
+    return 0
+  fi
+  other="$(clangd_checkout "$file")"
+  if [[ -n "$other" && -d "$other/share/qnx-mac/include" && "${replace_target:-false}" != true ]]; then
+    other="$(cd "$other" && pwd -P)" here="$(cd "$root" && pwd -P)"
+    if [[ "$other" != "$here" ]]; then
+      sysroot_clangd_left "left $file as it is: another qnx-mac checkout, $other, wrote it and still exists, so SDP headers that you open by going to a definition keep its paths, which work. This checkout is $here. To give them this checkout's paths instead, run qnx-mac editor --force-target from it, but not from a worktree or a scratch checkout: once that is removed, the SDP's headers lose QNX's flags in every editor."
+      return 0
+    fi
+  fi
   if error="$( (printf '%s\n' "$content" > "$file") 2>&1)"; then
     echo "qnx-mac: wrote $file, so that the SDP's headers open with QNX's flags" >&2
+    sysroot_clangd_result ok
   else
-    echo "qnx-mac: warning: couldn't write $file (${error##*: }), so SDP headers that you open by" \
-      "going to a definition will show false errors. The project's .clangd works without it. To" \
-      "fix that, make the target files writable and run qnx-mac editor --force again." >&2
+    sysroot_clangd_left "couldn't write $file (${error##*: }), so SDP headers that you open by going to a definition will show false errors. The project's .clangd works without it. To fix that, make the target files writable and run qnx-mac editor --force again."
   fi
 }
 
@@ -4507,10 +4606,11 @@ write_zed() {
 }
 
 editor() {
-  local dir="" replace=false print=false headers="" vscode=false zed=false up_to_date=false
+  local dir="" replace=false replace_target=false print=false headers="" vscode=false zed=false up_to_date=false
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --force) replace=true ;;
+      --force-target) replace_target=true ;;
       --print) print=true ;;
       --vscode) vscode=true ;;
       --zed) zed=true ;;
@@ -4550,6 +4650,10 @@ editor() {
 
   # The flags hold the target files' path, which must be absolute to work from any directory.
   [[ -d "$QNX_MAC_SYSROOT" ]] || die "QNX target files not found in $QNX_MAC_SYSROOT. Run: qnx-mac setup"
+  # write_sysroot_clangd looks for links on the path as given too: cd takes .. from the text, and
+  # falls back on the real path, through a link, when the text's doesn't exist.
+  EDITOR_SYSROOT_GIVEN="$QNX_MAC_SYSROOT"
+  [[ "$EDITOR_SYSROOT_GIVEN" == /* ]] || EDITOR_SYSROOT_GIVEN="$PWD/$EDITOR_SYSROOT_GIVEN"
   QNX_MAC_SYSROOT="$(cd "$QNX_MAC_SYSROOT" && pwd)"
   export QNX_MAC_SYSROOT
 
@@ -4594,10 +4698,16 @@ is. clangd's configuration must be a file: remove the directory and run qnx-mac 
   elif [[ -e "$file" && ! -f "$file" ]]; then
     die "$file isn't a regular file, so it was left as it is."
   elif [[ -e "$file" && "$replace" == false ]]; then
-    # Adding an editor's files to a project set up before needs no --force: a .clangd with exactly
-    # what would be written is up to date. Any other is still someone's to replace.
-    if [[ ("$vscode" == true || "$zed" == true) && "$(cat "$file" 2>/dev/null || true)" == "$project" ]]; then
+    # Adding an editor's files to a project set up before, or replacing the target files' .clangd
+    # as the warning about another checkout's says, needs no --force: a .clangd with exactly what
+    # would be written is up to date. Any other is still someone's to replace.
+    if [[ ("$vscode" == true || "$zed" == true || "$replace_target" == true) &&
+      "$(cat "$file" 2>/dev/null || true)" == "$project" ]]; then
       up_to_date=true
+    elif [[ "$replace_target" == true ]]; then
+      die "$file already exists, so it was left as it is, and so was the target files' .clangd. Run \
+qnx-mac editor --force --force-target to replace both, or qnx-mac editor --print to print the \
+configuration and merge it in yourself."
     else
       die "$file already exists, so it was left as it is. Run qnx-mac editor --force to replace it, \
 or qnx-mac editor --print to print the configuration and merge it in yourself."

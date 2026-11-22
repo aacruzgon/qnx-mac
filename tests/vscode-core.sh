@@ -91,9 +91,19 @@ check "the crash: SIGSEGV" 139 "$?"
 id="$(perl -MJSON::PP -e 'local $/; my $c = JSON::PP->new->decode(<STDIN>)->{core}; print ref $c && defined $c->{id} ? $c->{id} : ""' <"$out/run.json")"
 check "the crash: its core is kept" yes "$([[ -n "$id" && -f "$QNX_MAC_CORE_STORE/$id/core" ]] && echo yes || echo "no: $(cat "$out/run.json")")"
 
-# The project's launch.json, as qnx-mac editor --vscode writes it.
-(cd "$project" && "$qnx_mac" editor --vscode) >"$out/editor.out" 2>&1
+# The project's launch.json, as qnx-mac editor --vscode writes it. The editor also writes a .clangd at
+# the root of the target files, with this checkout's paths: it gets target files of its own, a folder
+# with links to the real ones inside it (which nothing is written through), as tests/editor.sh does,
+# so that no run of this test rewrites the person's.
+real_sysroot="${QNX_MAC_SYSROOT:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/qnx800}"
+real_clangd_before="$(cat "$real_sysroot/.clangd" 2>/dev/null)"
+mkdir -p "$out/qnx800"
+ln -s "$real_sysroot/target" "$out/qnx800/target"
+ln -s "$real_sysroot/gcc" "$out/qnx800/gcc"
+(cd "$project" && QNX_MAC_SYSROOT="$out/qnx800" "$qnx_mac" editor --vscode) >"$out/editor.out" 2>&1
 check "editor --vscode writes launch.json" yes "$([[ -f "$project/.vscode/launch.json" ]] && echo yes || echo no)"
+check "editor --vscode: the .clangd goes to the test's own target files, not to $real_sysroot" "yes yes" \
+  "$([[ -f "$out/qnx800/.clangd" ]] && echo yes || echo no) $([[ "$(cat "$real_sysroot/.clangd" 2>/dev/null)" == "$real_clangd_before" ]] && echo yes || echo no)"
 
 # The configuration as VS Code passes it to the adapter: comments gone, ${workspaceFolder} and the
 # prompts' answers in place. Usage: resolve <configuration> <program answer> <core answer> <file>

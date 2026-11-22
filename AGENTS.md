@@ -418,6 +418,14 @@ bug gets a case in the matching test script. Check that the case fails without t
   `libexec/qnx-mac/trace-json.pl`, which reads only `traceprinter`'s text and counts what it doesn't
   understand in `unparsed_lines`; its test fixture is written by hand, never saved SDP output.
   `qnx_trace_query` reads the trace file a line at a time, so keep one event per line.
+  Whether tracelogger stopped by itself before the program ended (`--max-mb`, `--seconds`, a full
+  `/dev/shmem`) is the trace's to say: the program's end (its `PROCDESTROY`) isn't in it
+  (`trace-json.pl --cut-if-unended`; not after a timeout, which stops tracelogger before it kills the
+  program). Never ask QNX whether tracelogger still runs: one that has stopped recording can stay a
+  process without threads that `kill -0` finds, or keep threads that `pidin` lists (`MUTEX?`,
+  `REPLY`) for seconds under load, past the program's end, and the trace would not be called cut
+  short. The stop step only sends SIGINT when `kill -0` finds it; `tracelogger_runs` (a thread in
+  `pidin`) is used only for its "ended", after the file's header.
 - `qnx-mac skill install` links the user's skills folders (`~/.claude/skills/qnx-mac`,
   `~/.agents/skills/qnx-mac`) to this checkout's `skills/qnx-mac`: it makes a link only where nothing
   is, replaces a link that leads elsewhere only with `--force`, and never removes or replaces a
@@ -430,7 +438,19 @@ bug gets a case in the matching test script. Check that the case fails without t
   tests run with a scratch `HOME`, never the person's.
 - `qnx-mac editor` takes the compile flags from `qnx-clang --print-compile-flags`, so a flag added to
   the driver reaches editors without other changes; users run `qnx-mac editor --force` again to
-  pick it up. Keep that mode printing every flag the driver compiles with.
+  pick it up. Keep that mode printing every flag the driver compiles with. It writes the target
+  files' `.clangd` through no symbolic link on their path that isn't root's (`user_link_on_path`),
+  except the person's own `~/.qnx-mac/qnx800` (`own_sysroot`, `~` from the user database) when that
+  folder is the only link: on 2026-11-15 a scratch home whose `qnx800` was a link to the person's
+  rewrote their `.clangd` with a worktree's paths. The path is checked as given too, since `cd`
+  hides a link before a `..`. Nor does it replace, without `--force-target`, a qnx-mac `.clangd` that
+  names another checkout's `share/qnx-mac/include` that still exists: a worktree's paths would break
+  the person's editors once it is removed. `--force` is the project's `.clangd`'s alone (the refusal
+  of an existing one advises it, and on 2026-11-21 it replaced the person's file from a worktree).
+  Every file it leaves is a `qnx-mac: warning:` line, exit 0, and `new --json`'s
+  `editor.clangd_target` false with `clangd_target_warning`. A scratch home gets a real `qnx800`
+  folder with links inside it, as `tests/editor.sh`, `new.sh` and `vscode-core.sh` make one;
+  no test runs `qnx-mac editor` against the default home.
 
 ## Commits and pull requests
 
