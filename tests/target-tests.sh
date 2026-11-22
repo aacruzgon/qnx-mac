@@ -117,6 +117,25 @@ else
   failed+=("run-log-flood")
 fi
 
+# A program that a stop signal stops, by itself or from another process (tests/vm-probe.c): QNX's
+# shell takes the stop for the program's end, with status 0; the run reports it as killed by that
+# signal, and ends it, in whichever kind of run this is.
+"$root/bin/qnx-mac" build -std=gnu17 -O2 -Wall -Wextra "$root/tests/vm-probe.c" -o "$out/vm-probe" >/dev/null
+for probe_case in "stop STOP 151" "stopped-by TTOU 155"; do
+  read -r stop_mode stop_signal stop_status <<< "$probe_case"
+  "$root/bin/qnx-mac" run --json --no-core --timeout 120 "$out/vm-probe" "$stop_mode" "$stop_signal" >"$out/stop.json" || true
+  # shellcheck disable=SC2016  # a Perl expression
+  stop_result="$(perl -MJSON::PP -e 'local $/; my $j = JSON::PP->new->utf8->decode(<STDIN>);
+    print join(" ", $j->{exit_code}, $j->{signal} // "null", $j->{signal_source} // "null", $j->{stdout} =~ /continued/ ? "continued" : "no")' \
+    < "$out/stop.json" 2>&1)"
+  if [[ "$stop_result" == "$stop_status SIG$stop_signal stop no" ]]; then
+    echo "target-tests: ok a program $stop_mode SIG$stop_signal ($(perl -MJSON::PP -e 'local $/; print JSON::PP->new->decode(<STDIN>)->{vm}' < "$out/stop.json"))"
+  else
+    echo "target-tests: FAIL a program $stop_mode SIG$stop_signal: expected [$stop_status SIG$stop_signal stop no], got [$stop_result]"
+    failed+=("stop-$stop_signal")
+  fi
+done
+
 # Rust: the project in tests/rust, built with qnx-mac cargo and run and tested on QNX. Skipped without
 # a Rust toolchain that has rust-src.
 if ! /bin/bash "$root/tests/cargo.sh" --target; then

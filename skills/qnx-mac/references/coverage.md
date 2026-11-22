@@ -33,10 +33,11 @@ qnx-mac coverage report --uncovered                       # file:first-last for 
   and Rust's library are left out; `--ignore <regex>` leaves out more (such as test sources).
 
 **When to use `--coverage-continuous`.** A program writes its profile only when it exits normally.
-If it crashes, calls `abort()` or `_exit()`, is killed, times out, or never returns from `main` (a
-resource manager, a server), plain mode brings back nothing: the result says so. Then build with
+If it crashes, calls `abort()` or `_exit()`, is killed, stops (`raise(SIGSTOP)`: qnx-mac then ends
+it, `signal_source` `"stop"`), times out, or never returns from `main` (a resource manager, a
+server), plain mode brings back nothing: the result says so. Then build with
 `-fprofile-continuous` too and run with `--coverage-continuous`: its counters are the profile file
-itself, so a crash, a kill or a timeout keeps them. A timeout keeps them in the persistent VM only
+itself, so a crash, a kill, a stop or a timeout keeps them. A timeout keeps them in the persistent VM only
 (`qnx-mac vm start`): a one-shot run's profiles come back only after the program ends. Don't use it
 for a program that forks: the parent's lines after `fork()` then show as never run (plain mode
 counts the lines before a fork twice instead, but never hides a line that ran). A binary built

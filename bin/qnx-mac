@@ -26,6 +26,10 @@ Usage:
                                    (QEMU stopped), 126 (qnx-mac couldn't run the program), or
                                    130, 143 or 129 (interrupted by SIGINT, SIGTERM or SIGHUP),
                                    or 141 (standard output closed: nobody read the result). A
+                                   program that a stop signal stops is ended as soon as it stops,
+                                   even if something would continue it later, and exits as if
+                                   killed by it: 151 SIGSTOP, 152 SIGTSTP, 154 SIGTTIN, 155
+                                   SIGTTOU (--json's signal_source "stop"). A
                                    program built with -fsanitize=undefined gets UBSan's runtime
                                    (libubsan.so.1, libstdc++.so.6) from the target files, and its
                                    reports are --json's ubsan
@@ -361,9 +365,17 @@ Usage:
   qnx-mac editor [options] [<project directory>]
                                    Write a .clangd file in the project (default: the current
                                    directory), so that clangd-based editors read QNX code as
-                                   qnx-clang and qnx-clang++ compile it
-      --force                      Replace the project's existing .clangd (with --vscode or --zed,
-                                   one that is already what would be written needs no --force)
+                                   qnx-clang and qnx-clang++ compile it, and one at the root of the
+                                   target files, for the SDP's headers (never through a symbolic
+                                   link on their path, unless it is your own ~/.qnx-mac/qnx800).
+                                   One it leaves as it is gets a warning, with status 0
+      --force                      Replace the project's existing .clangd (with --vscode, --zed or
+                                   --force-target, one that is already what would be written
+                                   needs no --force); never the target files' .clangd
+      --force-target               Replace the target files' .clangd when another qnx-mac
+                                   checkout, which still exists, wrote it, giving the SDP's headers
+                                   this checkout's paths. Not from a worktree or a scratch
+                                   checkout: once it is removed, they lose QNX's flags
       --headers c|c++              Read .h files as C or C++ (default: C++ if the project has
                                    C++ files, else C)
       --print                      Print the configuration, and write nothing
@@ -1835,6 +1847,7 @@ set -m
 p=\$!
 wait \$p
 s=\$?
+$(stop_status_script "$token")
 echo \$s >/tmp/.qnx-mac-status
 echo "$token ended \$s"
 $LOG_AFTER
@@ -1852,8 +1865,8 @@ EOF
     # console as its standard error. The command is on lines of its own (an argument may hold a
     # newline), between "exec" and the closing parenthesis.
     # shellcheck disable=SC2016  # expanded by QNX's shell
-    printf 'cd /tmp 2>/dev/null || cd /\n%s\nexport LD_LIBRARY_PATH\nexec 3>&2 2>/dev/null\n%s\nset -m\n(\nexec </dev/null 2>&3 3>&-\n%sexec %s %s\n) &\np=$!\nwait $p\ns=$?\necho "%s ended $s"\n%s\nkill -KILL -- -$p 2>/dev/null\nset +m\n%s\n' \
-      "$library_path" "$LOG_BEFORE" "$exports" "$pid_wrapper" "$command_line" "$token" "$LOG_AFTER" "$(oneshot_core_script "$token" "$name" "$core" "$memcheck_file" "$log_file")" > "$vm/payload/.qnx-mac-run"
+    printf 'cd /tmp 2>/dev/null || cd /\n%s\nexport LD_LIBRARY_PATH\nexec 3>&2 2>/dev/null\n%s\nset -m\n(\nexec </dev/null 2>&3 3>&-\n%sexec %s %s\n) &\np=$!\nwait $p\ns=$?\n%s\necho "%s ended $s"\n%s\nkill -KILL -- -$p 2>/dev/null\nset +m\n%s\n' \
+      "$library_path" "$LOG_BEFORE" "$exports" "$pid_wrapper" "$command_line" "$(stop_status_script "$token")" "$token" "$LOG_AFTER" "$(oneshot_core_script "$token" "$name" "$core" "$memcheck_file" "$log_file")" > "$vm/payload/.qnx-mac-run"
   fi
 
   # The snippets go in a directory of this build's own, from which the build copies them into the
@@ -2028,6 +2041,54 @@ vm_ssh_answers() {
   vm_ssh true </dev/null >/dev/null 2>&1
 }
 
+# Succeeds if ssh's exit status <status> and standard error <text> tell of a connection that failed
+# before the VM's SSH server took it up, and may be tried again: refused, reset or closed under load,
+# or ssh's 255 with nothing said, which is how a reset of QEMU's backlog of one shows (ssh reports it at
+# INFO, which LogLevel=ERROR leaves out; VmKit.pm's ssh_retry is the same test). ssh says the same
+# nothing for a connection lost after its command started, so only a command that is safe to run twice
+# may be tried again on it. Usage: vm_ssh_retry <status> <text>
+vm_ssh_retry() {
+  [[ "$1" == 255 ]] || return 1
+  case "$2" in
+    *[![:space:]]*) ;;
+    *) return 0 ;;
+  esac
+  case "$2" in
+    *kex_exchange_identification* | *"Connection reset"* | *"Connection closed"* | *"Connection timed out"* | *"lost connection"* | *"Broken pipe"* | \
+      *"setsockopt SO_KEEPALIVE: Invalid argument"*) return 0 ;;
+  esac
+  return 1
+}
+
+# Runs a command that is safe to run twice in the VM, as vm_ssh does but with its output discarded, and
+# again, up to three times, when the connection failed as vm_ssh_retry says. Usage: vm_ssh_again <command>
+vm_ssh_again() {
+  local attempt error status
+  for attempt in 1 2 3; do
+    status=0
+    error="$(vm_ssh "$1" </dev/null 2>&1 >/dev/null)" || status=$?
+    [[ $status != 0 ]] || return 0
+    vm_ssh_retry "$status" "$error" || return "$status"
+    [[ $attempt == 3 ]] || sleep 0.5
+  done
+  return "$status"
+}
+
+# vm_ssh_answers, tried up to three times when the connection failed as vm_ssh_retry says, so that one
+# reset doesn't make a running VM look unhealthy (vm status, and what vm start, shell, log and debug
+# decide from it). Not for a booting VM, whose connections fail that way until its sshd is up.
+vm_ssh_answers_retrying() {
+  local attempt error status
+  for attempt in 1 2 3; do
+    status=0
+    error="$(vm_ssh true </dev/null 2>&1 >/dev/null)" || status=$?
+    [[ $status != 0 ]] || return 0
+    vm_ssh_retry "$status" "$error" || return 1
+    [[ $attempt == 3 ]] || sleep 0.5
+  done
+  return 1
+}
+
 # Succeeds if the vm start that wrote a "starting" state is still at work: its process is alive, and
 # is still that vm start (same start time), not a later process that got its id.
 vm_owner_alive() {
@@ -2075,7 +2136,7 @@ vm_health() {
     vm_owner_alive && echo starting || echo stopped
   elif [[ "$state" == stopping ]]; then
     echo stopping
-  elif vm_ssh_answers; then
+  elif vm_ssh_answers_retrying; then
     echo running
   else
     echo unhealthy
@@ -2119,6 +2180,26 @@ run_remove_stale_dirs() {
   # Earlier versions named them run.<unique>, with no process id: none of those is still running a
   # day later.
   find "$VM_P" -mindepth 1 -maxdepth 1 -type d -name 'run.??????' -mtime +0 -exec rm -rf {} + 2>/dev/null || true
+}
+
+# The QNX shell text that, after "wait $p" has set s, finds whether the program (job $p) has stopped
+# rather than ended, and then makes s 128 + the stop signal's number and says "<token> stopped
+# <number>" (with <redirect>, as "ended" is said). QNX's ksh returns from wait when a job stops, with
+# status 0, and leaves no way to continue it: nothing else reads the run's terminal. Its jobs say
+# which signal stopped it, as pdksh's do: "Stopped (signal)" SIGSTOP, "Stopped" SIGTSTP, "Stopped (tty
+# input)" SIGTTIN, "Stopped (tty output)" SIGTTOU (QNX's numbers 23, 24, 26 and 27), as waitpid's
+# WSTOPSIG gives them. The program is then killed with its group, as after any end. jobs is asked
+# only when the program is still there after wait, as a stopped one is: jobs also reports the jobs
+# that ended (tracelogger's, say), and a shell may then lose their status for a later wait. Its
+# variable is qs: t is tracelogger's process id in a trace's script.
+# Usage: stop_status_script <token> [<redirect>]
+stop_status_script() {
+  # shellcheck disable=SC2016  # expanded by QNX's shell
+  printf '%s' 'qs=; if kill -0 "$p" 2>/dev/null; then case "$(jobs -l 2>/dev/null)" in *" $p Stopped (signal)"*) qs=23 ;; '
+  # shellcheck disable=SC2016
+  printf '%s' '*" $p Stopped (tty input)"*) qs=26 ;; *" $p Stopped (tty output)"*) qs=27 ;; *" $p Stopped"*) qs=24 ;; esac; fi; '
+  # shellcheck disable=SC2016
+  printf '[ -z "$qs" ] || { s=$((128 + qs)); echo "%s stopped $qs"%s; }' "$1" "${2:+ $2}"
 }
 
 # Deploys the program and files into the running VM and runs it, through vm-run.pl. The run's
@@ -2206,7 +2287,7 @@ run_in_vm() {
   else
     # The --env variables are assignments before the command, so they are the program's alone.
     # shellcheck disable=SC2016  # $d is expanded by the QNX shell
-    remote+="${LOG_BEFORE:+$LOG_BEFORE }$(env_assignments '"$d"' ${MEMCHECK_ENVS[@]+"${MEMCHECK_ENVS[@]}"} ${envs[@]+"${envs[@]}"})$command_line </dev/null 2>&3 3>&- & p=\$!; echo \$p > .qnx-mac-pid; wait \$p; s=\$?; "
+    remote+="${LOG_BEFORE:+$LOG_BEFORE }$(env_assignments '"$d"' ${MEMCHECK_ENVS[@]+"${MEMCHECK_ENVS[@]}"} ${envs[@]+"${envs[@]}"})$command_line </dev/null 2>&3 3>&- & p=\$!; echo \$p > .qnx-mac-pid; wait \$p; s=\$?; $(stop_status_script "$token" '>&3'); "
   fi
   # The program's status is said as soon as it has ended, so that what comes after (run --log's
   # capture, which has a time limit of its own, the group's kill, tracelogger's stop) counts neither
@@ -2214,7 +2295,10 @@ run_in_vm() {
   remote+="echo \"$token ended \$s \$p\" >&3; ${LOG_AFTER:+$LOG_AFTER }"
   remote+="kill -KILL -- -\$p 2>/dev/null; "
   [[ -z "${trace_options:-}" ]] || remote+="$(trace_stop_script "$token") "
-  remote+="cd /; rm -rf \"\$d\"; echo \"$token exit \$s \$p\" >&3"
+  # The attempts' claims beside the directory (vm-run.pl's claim_prefix, <dir>.claim.run.<n>) go after
+  # it: once the directory is gone, no attempt can start the program again (cd fails), and a check
+  # takes the attempt for one that started.
+  remote+="cd /; rm -rf \"\$d\" \"\$d\".claim.run.*; echo \"$token exit \$s \$p\" >&3"
   vm_ssh_options
   port="$(state_get ssh_port)"
   [[ "$console" != 1 ]] || say "--console has no effect: the persistent VM's console is in $VM_P/console.log"
@@ -2251,9 +2335,16 @@ run_in_vm() {
 # start (another one is running: QNX allows one), it says so, with its last line, and the run ends
 # there. $w is its status if it already ended. In ring mode the ring is the kernel's buffers, -k per
 # CPU of about 16 KB each, so --max-mb is divided among QNX's CPUs.
+# tracelogger_runs says whether tracelogger is still there after the header: kill -0 finds it and
+# pidin lists a thread of it (when pidin can't say, kill -0 decides). kill -0 alone isn't enough: a
+# tracelogger that has failed, or ended a short --seconds, can stay a process without threads for a
+# while. Only its "ended" is relied on: a tracelogger that is ending can still have threads in pidin
+# (MUTEX?, REPLY) for seconds under load, which is why the stop step doesn't ask it.
 # Usage: trace_start_script <token>
 trace_start_script() {
   local token="$1" options="$trace_options"
+  printf '%s' "tracelogger_runs() { kill -0 \$t 2>/dev/null || return 1; tls=\$(pidin -p \$t -F '%J' 2>/dev/null) || return 0; "
+  printf '%s' "printf '%s\\n' \"\$tls\" | ( read -r h; while read -r x; do case \$x in *[A-Z]*) exit 0 ;; esac; done; exit 1 ); }; "
   if [[ "$ring" == 1 ]]; then
     printf '%s' "n=\$(getconf _SC_NPROCESSORS_ONLN 2>/dev/null); [ \"\$n\" -gt 0 ] 2>/dev/null || n=1; "
     options+=" -k \$(( ($max_mb * 64 + n - 1) / n ))"
@@ -2261,7 +2352,7 @@ trace_start_script() {
   printf '%s' "k='/dev/shmem/$token.kev'; tracelogger $options -f \"\$k\" </dev/null >.qnx-mac-tracelogger.log 2>&1 & t=\$!; "
   printf '%s' "echo \$t > .qnx-mac-tracelogger; i=0; "
   printf '%s' "while [ ! -s \"\$k\" ] && kill -0 \$t 2>/dev/null && [ \$i -lt 50 ]; do sleep 0.1; i=\$((i + 1)); done; "
-  printf '%s' "w=; if [ -s \"\$k\" ]; then sleep 0.2; kill -0 \$t 2>/dev/null || { wait \$t; w=\$?; }; fi; "
+  printf '%s' "w=; if [ -s \"\$k\" ]; then sleep 0.2; tracelogger_runs || { wait \$t; w=\$?; }; fi; "
   printf '%s' "if [ ! -s \"\$k\" ] || { [ -n \"\$w\" ] && [ \"\$w\" != 0 ]; }; then "
   printf '%s' "if [ -n \"\$w\" ]; then ts=\$w; else kill -KILL \$t 2>/dev/null; wait \$t; ts=\$?; fi; m=; "
   printf '%s' "while IFS= read -r l; do m=\$l; done < .qnx-mac-tracelogger.log; "
@@ -2269,17 +2360,16 @@ trace_start_script() {
 }
 
 # The QNX shell text that stops tracelogger once the program has ended: SIGINT makes it write what it
-# holds and exit. One that had already stopped (--max-mb, --seconds, an error) cut the recording
-# short, unless there is no program. It prints tracelogger's status and its last line, which says
-# what went wrong when the status isn't 0. Usage: trace_stop_script <token>
+# holds and exit; one that has already stopped by itself (--max-mb, --seconds, an error) is only
+# waited for. Whether it stopped before the program ended is the trace's to say (vm-run.pl): the
+# program's end isn't in it. The shell can't tell: a tracelogger that is ending still has threads in
+# pidin, for seconds under load, and kill -0 finds it for longer. It prints tracelogger's status and
+# its last line, which says what went wrong when the status isn't 0. Usage: trace_stop_script <token>
 trace_stop_script() {
-  local early=1
-  [[ "$trace_system" == 0 ]] || early=0
-  printf '%s' "if [ -n \"\$w\" ]; then e=$early; ts=\$w; "
-  printf '%s' "elif kill -0 \$t 2>/dev/null; then e=0; kill -INT \$t 2>/dev/null; wait \$t; ts=\$?; "
-  printf '%s' "else e=$early; wait \$t; ts=\$?; fi; m=; "
+  printf '%s' "if [ -n \"\$w\" ]; then ts=\$w; "
+  printf '%s' "else kill -0 \$t 2>/dev/null && kill -INT \$t 2>/dev/null; wait \$t; ts=\$?; fi; m=; "
   printf '%s' "while IFS= read -r l; do m=\$l; done < .qnx-mac-tracelogger.log; "
-  printf '%s' "echo \"$1 trace \$ts \$e \$m\" >&3;"
+  printf '%s' "echo \"$1 trace \$ts \$m\" >&3;"
 }
 
 # Says why a trace's output file can't be written there, or nothing if it can. Usage: trace_path_problem <file>
@@ -2690,8 +2780,16 @@ vm_kill_qemu() {
   [[ -n "$pid" ]] || return 0
   if [[ "$clean" == 1 ]]; then
     # With -no-reboot, a reboot request makes QEMU exit by itself, after QNX has unmounted its disks.
-    vm_ssh "shutdown -S reboot" </dev/null >/dev/null 2>&1 || true
-    vm_wait_gone "$pid" 20 && return 0
+    # A request whose connection failed as vm_ssh_retry says may never have reached QNX: it is sent
+    # again, up to three times, while QEMU hasn't begun to exit (two requests reach one shutdown).
+    local attempt status error
+    for attempt in 1 2 3; do
+      status=0
+      error="$(vm_ssh "shutdown -S reboot" </dev/null 2>&1 >/dev/null)" || status=$?
+      vm_wait_gone "$pid" 4 && return 0
+      if [[ $status == 0 ]] || ! vm_ssh_retry "$status" "$error"; then break; fi
+    done
+    vm_wait_gone "$pid" 16 && return 0
   fi
   kill "$pid" 2>/dev/null || true
   vm_wait_gone "$pid" 20 && return 0
@@ -2905,7 +3003,7 @@ vm_start() {
 
   # What runs and debug sessions left in /tmp, which is on the persistent disk, when they ended with
   # an earlier VM (stopped or killed while they ran): nothing can be using it yet.
-  vm_ssh 'rm -rf /tmp/qnx-mac-*' </dev/null >/dev/null 2>&1 || true
+  vm_ssh_again 'rm -rf /tmp/qnx-mac-*' || true
   vm_state_write state=running "pid=$VM_QEMU_PID" "started=$VM_STARTED_AT" "ssh_port=$port" \
     "ssh_user=$VM_USER" "ssh_key=$VM_KEY" "known_hosts=$VM_KNOWN_HOSTS" "image=$VM_P/image" \
     "console=$VM_P/console.log"
@@ -3008,9 +3106,10 @@ vm_stop() {
     if [[ -f "$VM_STATE" ]]; then
       sed 's/^state=.*/state=stopping/' "$VM_STATE" > "$VM_STATE.$$" && mv -f "$VM_STATE.$$" "$VM_STATE"
     fi
-    # Each run or debug session in progress has its directory in /tmp (vm start removed older ones);
-    # what sits beside one (<dir>.coverage, <dir>.memcheck) isn't another.
-    if active="$(vm_ssh 'ls -d /tmp/qnx-mac-* 2>/dev/null | grep -v "[.][a-z]*\$" | wc -l' </dev/null 2>/dev/null)"; then
+    # Each run or debug session in progress has its directory in /tmp (vm start removed older ones),
+    # /tmp/qnx-mac-<hex>; what sits beside one (<dir>.coverage, <dir>.memcheck, a claim <dir>.claim.run.1)
+    # or a pdebug's mark (<hex>.pdebug) isn't another.
+    if active="$(vm_ssh 'ls -d /tmp/qnx-mac-* 2>/dev/null | grep "^/tmp/qnx-mac-[0-9a-f]*\$" | wc -l' </dev/null 2>/dev/null)"; then
       active="$(printf '%s' "$active" | tr -dc 0-9)"
       active="${active:-0}"
     else
@@ -3271,7 +3370,7 @@ debug_teardown() {
   elif [[ -n "${DEBUG_REMOTE_DIR:-}" || -n "${DEBUG_PDEBUG_PID:-}" ]]; then
     # No shell on QNX is waiting to clean up: it never started, or the VM's sshd dropped its connection,
     # which happens under load. Nothing else would stop pdebug or remove the directory.
-    VM_CONNECT_TIMEOUT=5 vm_ssh "$(debug_remote_cleanup)" </dev/null >/dev/null 2>&1 || true
+    VM_CONNECT_TIMEOUT=5 vm_ssh_again "$(debug_remote_cleanup)" || true
   fi
   if [[ -n "${DEBUG_WORK:-}" ]]; then
     rm -rf "$DEBUG_WORK" || true
@@ -3308,18 +3407,16 @@ debug_signal() {
 # Copies a local directory to a new directory on the VM. Under load the VM's sshd can drop a connection
 # before it starts, so such failures are tried again; nothing has run yet. Usage: vm_copy_dir <local> <remote>
 vm_copy_dir() {
-  local src="$1" dest="$2" attempt error=""
+  local src="$1" dest="$2" attempt error="" status
   vm_ssh_options
   for attempt in 1 2 3 4; do
     # A failed attempt may have left part of the directory, and scp copies into an existing one.
     [[ $attempt == 1 ]] || vm_ssh "rm -rf '$dest'" </dev/null >/dev/null 2>&1 || true
-    if error="$(scp -O -q -r -P "$(state_get ssh_port)" "${VM_SSH_OPTIONS[@]}" "$src" "$VM_USER@127.0.0.1:$dest" 2>&1 </dev/null)"; then
-      return 0
-    fi
-    case "$error" in
-      *kex_exchange_identification* | *"Connection reset"* | *"Connection closed"* | *"lost connection"* | *"Broken pipe"*) ;;
-      *) break ;;
-    esac
+    status=0
+    error="$(scp -O -q -r -P "$(state_get ssh_port)" "${VM_SSH_OPTIONS[@]}" "$src" "$VM_USER@127.0.0.1:$dest" 2>&1 </dev/null)" || status=$?
+    [[ $status != 0 ]] || return 0
+    # scp says "lost connection" and exits 1 when its ssh fails, even silently.
+    if [[ -z "$error" ]] || ! vm_ssh_retry 255 "$error"; then break; fi
     sleep "$attempt"
   done
   printf '%s\n' "$error" >&2
@@ -3343,20 +3440,56 @@ debug_start_pdebug() {
     # shellcheck disable=SC2016  # expanded on QNX
     [[ "$pair" != PATH=* ]] || pdebug='"$(command -v pdebug || echo pdebug)"'
   done
+  local mark
   for attempt in 1 2 3 4 5; do
     port=$((DEBUG_GUEST_PORT_FIRST + RANDOM % DEBUG_GUEST_PORT_RANGE))
-    # pdebug -f: runs in the foreground of its own shell, so the process id printed is pdebug's.
-    pid="$(vm_start_program "${environment}$pdebug -f $port" </dev/null)" || continue
-    [[ "$pid" =~ ^[0-9]+$ ]] || continue
-    # It needs a moment to bind its port; netstat lists listening sockets as *.port.
-    if vm_ssh "i=0; while [ \$i -lt 100 ]; do kill -0 $pid 2>/dev/null || exit 1; netstat -an | grep -q '[.]$port ' && exit 0; sleep 0.1; i=\$((i+1)); done; exit 1" </dev/null >/dev/null 2>&1; then
+    # pdebug -f: runs in the foreground of its own shell, so the process id printed is pdebug's. It is
+    # also written into a mark of this attempt's on QNX, a directory that the attempt makes first, and
+    # ends if it can't: a connection lost after pdebug started (which ssh may not report:
+    # vm_ssh_retry) prints nothing, and QNX's sshd may start the command after its connection failed,
+    # so the next attempt must find out which (debug_kill_marked). The shell that becomes pdebug (exec)
+    # writes its own process id there first (sh's $PPID), then starts pdebug only if the mark has no
+    # stop in it: a kill that finds no pid makes stop first, so that the attempt's pdebug never starts,
+    # however late. The mark's name ends in a suffix, so that vm stop doesn't count it as a run.
+    mark="/tmp/qnx-mac-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n').pdebug"
+    # shellcheck disable=SC2016  # expanded on QNX
+    pid="$(vm_ssh "m='$mark'; mkdir \"\$m\" 2>/dev/null || exit 126; "'{ sh -c '\''echo $PPID'\'' > "$m/pid"; if [ -d "$m/stop" ]; then rm -rf "$m"; exit 0; fi; '"${environment}exec $pdebug -f $port; } </dev/null >/dev/null 2>&1 & echo \$!" </dev/null)" || pid=""
+    # It needs a moment to bind its port; netstat lists listening sockets as *.port. Then the attempt
+    # has written its pid, and its mark can go.
+    if [[ "$pid" =~ ^[0-9]+$ ]] &&
+      vm_ssh "i=0; while [ \$i -lt 100 ]; do kill -0 $pid 2>/dev/null || exit 1; netstat -an | grep -q '[.]$port ' && { rm -rf '$mark'; exit 0; }; sleep 0.1; i=\$((i+1)); done; exit 1" </dev/null >/dev/null 2>&1; then
       DEBUG_PDEBUG_PID="$pid"
       DEBUG_GUEST_PORT="$port"
       return 0
     fi
-    vm_ssh "kill -KILL $pid 2>/dev/null" </dev/null >/dev/null 2>&1 || true
+    debug_kill_marked "$mark" "$pid"
   done
   return 1
+}
+
+# Kills the pdebug that a failed attempt of debug_start_pdebug started, if it did: <pid>, when the
+# attempt printed it, else the process id in <mark>. Without a pid, the mark is made first: if that
+# works, the attempt never started and now can't, and the mark stays, saying so (vm start removes it).
+# If the attempt made it, <mark>/stop is made next, and then the pid read: the attempt writes its pid
+# before it looks for stop, so one that has no pid yet will find stop and never start pdebug, however
+# late it goes on (it then removes the mark). Only when stop can't be made (a full /tmp) is the pid
+# waited for, up to 2 seconds. A mark goes only with its pdebug.
+# Safe to repeat, so a connection that failed as vm_ssh_retry says is tried again, up to three times.
+# Usage: debug_kill_marked <mark> [<pid>]
+debug_kill_marked() {
+  local attempt status error
+  for attempt in 1 2 3; do
+    status=0
+    # shellcheck disable=SC2016  # expanded on QNX
+    error="$(vm_ssh "m='$1'; p='$2'; "'if [ -z "$p" ]; then if mkdir "$m" 2>/dev/null; then : > "$m/claimed"; exit 0; fi;'\
+' if ! mkdir "$m/stop" 2>/dev/null && [ ! -d "$m/stop" ]; then i=0;'\
+' while [ ! -s "$m/pid" ] && [ ! -f "$m/claimed" ] && [ $i -lt 20 ]; do sleep 0.1; i=$((i + 1)); done; fi;'\
+' p=$(cat "$m/pid" 2>/dev/null); case "$p" in "" | *[!0-9]*) exit 0 ;; esac; fi; kill -KILL "$p" 2>/dev/null; rm -rf "$m"; exit 0' \
+      </dev/null 2>&1 >/dev/null)" || status=$?
+    [[ $status != 0 ]] || return 0
+    vm_ssh_retry "$status" "$error" || return 0
+    sleep 0.5
+  done
 }
 
 # The docker --mount options that show a Mac path in the container at the same path, or at <path in
@@ -4229,28 +4362,113 @@ write_file() {
   error="$( (printf '%s\n' "$2" > "$1") 2>&1)" || die "couldn't write $1: ${error##*: }"
 }
 
+# Prints the first symbolic link on an absolute path, the path itself included, that isn't root's,
+# or nothing. macOS's own links (/var, /tmp and /etc lead into /private) are root's and don't count.
+# Usage: user_link_on_path <absolute path>
+user_link_on_path() {
+  local left="${1#/}" prefix="" part
+  while [[ -n "$left" ]]; do
+    part="${left%%/*}"
+    if [[ "$left" == */* ]]; then left="${left#*/}"; else left=""; fi
+    [[ -n "$part" && "$part" != . ]] || continue
+    prefix+="/$part"
+    if [[ -L "$prefix" && "$(stat -f %u "$prefix" 2>/dev/null)" != 0 ]]; then
+      printf '%s' "$prefix"
+      return 0
+    fi
+  done
+}
+
+# The person's own default target files, ~/.qnx-mac/qnx800, with ~ from the user database.
+own_sysroot() {
+  printf '%s/.qnx-mac/qnx800' "$(perl -e 'print((getpwuid($<))[7] // "")' 2>/dev/null || true)"
+}
+
+# The checkout whose headers a .clangd that qnx-mac wrote names (its share/qnx-mac/include), or
+# nothing. Usage: clangd_checkout <file>
+clangd_checkout() {
+  sed -n "s|^    - '\(.*\)/share/qnx-mac/include'\$|\1|p" "$1" 2>/dev/null | head -1 | sed "s/''/'/g" || true
+}
+
+# Says what became of the target files' .clangd to whoever asked (qnx-mac new, in
+# QNX_MAC_EDITOR_TARGET_RESULT): "ok" when it is this checkout's, else "left" and the warning.
+# Usage: sysroot_clangd_result ok | left <warning>
+sysroot_clangd_result() {
+  [[ -n "${QNX_MAC_EDITOR_TARGET_RESULT:-}" ]] || return 0
+  printf '%s\n%s\n' "$1" "${2:-}" > "$QNX_MAC_EDITOR_TARGET_RESULT" 2>/dev/null || true
+}
+
+# Leaves the target files' .clangd as it is, with a warning. Usage: sysroot_clangd_left <warning>
+sysroot_clangd_left() {
+  echo "qnx-mac: warning: $1" >&2
+  sysroot_clangd_result left "$1"
+}
+
 # Writes the target files' .clangd, so that the SDP's headers, opened by going to a definition, are
 # read as QNX headers too. It is qnx-mac's own: someone else's is left alone. Writing it is best
-# effort, since the project's .clangd works without it: a failure only warns.
+# effort, since the project's .clangd works without it: a failure, or a file left as it is, only
+# warns, with qnx-mac editor's status still 0.
+# A symbolic link on the target files' path, the folder itself or one above, would put the file in
+# the folder it leads to, which can be another qnx-mac home's target files: a scratch home whose
+# qnx800 is a link to ~/.qnx-mac/qnx800 rewrote the person's .clangd with a scratch checkout's paths.
+# So the file is written through a link only for the person's own default target files: the path
+# is ~/.qnx-mac/qnx800, ~ from the user database (not $HOME, which a scratch home may change), and
+# that folder is the only link on it (target files kept on another disk, say). The path is checked
+# as it was given (EDITOR_SYSROOT_GIVEN) and as cd made it: a link before a .. leads elsewhere, and
+# cd, which takes .. from the text, falls back on the real path when that one doesn't exist.
+# Nor is a .clangd that another checkout wrote replaced while that checkout's headers still exist,
+# unless --force-target (replace_target) asks: its editors work, and a worktree's paths would break
+# them once the worktree is removed. --force, which the refusal of an existing project .clangd
+# advises, is the project's alone: on 2026-11-21 it replaced the person's file from a worktree.
+# Expects QNX_MAC_SYSROOT absolute, as qnx-mac editor makes it.
 write_sysroot_clangd() {
-  local file="$QNX_MAC_SYSROOT/.clangd" first="" content error
+  local file="$QNX_MAC_SYSROOT/.clangd" first="" content error link real own_real advice other here
+  link="$(user_link_on_path "${EDITOR_SYSROOT_GIVEN:-$QNX_MAC_SYSROOT}")"
+  [[ -n "$link" ]] || link="$(user_link_on_path "$QNX_MAC_SYSROOT")"
+  if [[ -n "$link" ]]; then
+    if [[ "$link" != "$QNX_MAC_SYSROOT" || "$QNX_MAC_SYSROOT" != "$(own_sysroot)" ]]; then
+      real="$(cd "$QNX_MAC_SYSROOT" 2>/dev/null && pwd -P || true)"
+      own_real="$(cd "$(own_sysroot)" 2>/dev/null && pwd -P || true)"
+      # Advice to name the real path is for target files of the person's own other than the
+      # default ones: that is how 2026-11-15's agent would have rewritten the person's file.
+      advice=" If those target files are yours alone, run qnx-mac editor --force again with QNX_MAC_SYSROOT=${real:-<their real path>}."
+      if [[ -n "$real" && ("$real" == "$own_real" || "$real" == "$(own_sysroot)") ]]; then
+        advice=" They are your own ~/.qnx-mac/qnx800, whose .clangd is written only by a qnx-mac editor run with your own default target files."
+        real="$real, your own ~/.qnx-mac/qnx800"
+      else
+        real="${real:-the folder it leads to}, which may be another qnx-mac home's target files"
+      fi
+      sysroot_clangd_left "left the target files' .clangd as it is: $link is a symbolic link, so $file would be written in $real, whose editors would then get this checkout's paths. SDP headers that you open by going to a definition will show false errors; the project's .clangd works without it.$advice A home for tests needs a qnx800 folder of its own, with links to the libraries inside it."
+      return 0
+    fi
+  fi
   if [[ -L "$file" || (-e "$file" && ! -f "$file") ]]; then
-    echo "qnx-mac: left $file as it is: it isn't a regular file" >&2
+    sysroot_clangd_left "left $file as it is: it isn't a regular file"
     return 0
   fi
   [[ -f "$file" ]] && first="$(head -1 "$file" 2>/dev/null || true)"
   if [[ -e "$file" && "$first" != "$EDITOR_MARK"* ]]; then
-    echo "qnx-mac: left $file as it is: qnx-mac didn't write it" >&2
+    sysroot_clangd_left "left $file as it is: qnx-mac didn't write it"
     return 0
   fi
   content="$(sysroot_clangd)" || exit 1
-  [[ "$(cat "$file" 2>/dev/null || true)" != "$content" ]] || return 0
+  if [[ "$(cat "$file" 2>/dev/null || true)" == "$content" ]]; then
+    sysroot_clangd_result ok
+    return 0
+  fi
+  other="$(clangd_checkout "$file")"
+  if [[ -n "$other" && -d "$other/share/qnx-mac/include" && "${replace_target:-false}" != true ]]; then
+    other="$(cd "$other" && pwd -P)" here="$(cd "$root" && pwd -P)"
+    if [[ "$other" != "$here" ]]; then
+      sysroot_clangd_left "left $file as it is: another qnx-mac checkout, $other, wrote it and still exists, so SDP headers that you open by going to a definition keep its paths, which work. This checkout is $here. To give them this checkout's paths instead, run qnx-mac editor --force-target from it, but not from a worktree or a scratch checkout: once that is removed, the SDP's headers lose QNX's flags in every editor."
+      return 0
+    fi
+  fi
   if error="$( (printf '%s\n' "$content" > "$file") 2>&1)"; then
     echo "qnx-mac: wrote $file, so that the SDP's headers open with QNX's flags" >&2
+    sysroot_clangd_result ok
   else
-    echo "qnx-mac: warning: couldn't write $file (${error##*: }), so SDP headers that you open by" \
-      "going to a definition will show false errors. The project's .clangd works without it. To" \
-      "fix that, make the target files writable and run qnx-mac editor --force again." >&2
+    sysroot_clangd_left "couldn't write $file (${error##*: }), so SDP headers that you open by going to a definition will show false errors. The project's .clangd works without it. To fix that, make the target files writable and run qnx-mac editor --force again."
   fi
 }
 
@@ -4481,10 +4699,11 @@ write_zed() {
 }
 
 editor() {
-  local dir="" replace=false print=false headers="" vscode=false zed=false up_to_date=false
+  local dir="" replace=false replace_target=false print=false headers="" vscode=false zed=false up_to_date=false
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --force) replace=true ;;
+      --force-target) replace_target=true ;;
       --print) print=true ;;
       --vscode) vscode=true ;;
       --zed) zed=true ;;
@@ -4524,6 +4743,10 @@ editor() {
 
   # The flags hold the target files' path, which must be absolute to work from any directory.
   [[ -d "$QNX_MAC_SYSROOT" ]] || die "QNX target files not found in $QNX_MAC_SYSROOT. Run: qnx-mac setup"
+  # write_sysroot_clangd looks for links on the path as given too: cd takes .. from the text, and
+  # falls back on the real path, through a link, when the text's doesn't exist.
+  EDITOR_SYSROOT_GIVEN="$QNX_MAC_SYSROOT"
+  [[ "$EDITOR_SYSROOT_GIVEN" == /* ]] || EDITOR_SYSROOT_GIVEN="$PWD/$EDITOR_SYSROOT_GIVEN"
   QNX_MAC_SYSROOT="$(cd "$QNX_MAC_SYSROOT" && pwd)"
   export QNX_MAC_SYSROOT
 
@@ -4568,10 +4791,16 @@ is. clangd's configuration must be a file: remove the directory and run qnx-mac 
   elif [[ -e "$file" && ! -f "$file" ]]; then
     die "$file isn't a regular file, so it was left as it is."
   elif [[ -e "$file" && "$replace" == false ]]; then
-    # Adding an editor's files to a project set up before needs no --force: a .clangd with exactly
-    # what would be written is up to date. Any other is still someone's to replace.
-    if [[ ("$vscode" == true || "$zed" == true) && "$(cat "$file" 2>/dev/null || true)" == "$project" ]]; then
+    # Adding an editor's files to a project set up before, or replacing the target files' .clangd
+    # as the warning about another checkout's says, needs no --force: a .clangd with exactly what
+    # would be written is up to date. Any other is still someone's to replace.
+    if [[ ("$vscode" == true || "$zed" == true || "$replace_target" == true) &&
+      "$(cat "$file" 2>/dev/null || true)" == "$project" ]]; then
       up_to_date=true
+    elif [[ "$replace_target" == true ]]; then
+      die "$file already exists, so it was left as it is, and so was the target files' .clangd. Run \
+qnx-mac editor --force --force-target to replace both, or qnx-mac editor --print to print the \
+configuration and merge it in yourself."
     else
       die "$file already exists, so it was left as it is. Run qnx-mac editor --force to replace it, \
 or qnx-mac editor --print to print the configuration and merge it in yourself."

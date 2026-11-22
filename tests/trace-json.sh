@@ -116,6 +116,28 @@ check "the message's flow" "s:8200:8200:1281,f:300:300:1286" \
 check "the reply's flow" "s:300:300:1409,f:8200:8200:1409" \
   "$(query "$trace" 'map { "$_->{ph}:$_->{pid}:$_->{tid}:$_->{ts}" } grep { $_->{ph} =~ /^[sf]$/ && $_->{name} eq "reply" } @e')"
 check "the flow's end binds to the enclosing slice" "e,e" "$(query "$trace" 'map { $_->{bp} } grep { $_->{ph} eq "f" } @e')"
+# An rcvid is unique only within its server: here procnto (pid 1) and the program's server-25 are
+# given the same one at once (the second sender is io-sock's thread 2, on the track of its second
+# creation), and each receive ends its own sender's flow. A send whose receive comes after the trace
+# stopped, as the shell's last one to procnto does in a real trace, gets no flow rather than a start
+# with no end. REC_MESSAGE's pid is the receiver's own, as in every receive of real traces.
+{ cat "$fixture"
+  printf 'E 1810 0 THREAD|THRUNNING| pid:8200 tid:1 priority:10 policy:2\n'
+  printf 'E 1811 0 COMM|SND_MESSAGE| rcvid:0x00000011 pid:1\n'
+  printf 'E 1812 1 THREAD|THRUNNING| pid:300 tid:2 priority:21 policy:2\n'
+  printf 'E 1812 1 COMM|SND_MESSAGE| rcvid:0x00000011 pid:8200\n'
+  printf 'E 1813 0 THREAD|THRUNNING| pid:1 tid:1 priority:10 policy:1\n'
+  printf 'E 1813 0 COMM|REC_MESSAGE| rcvid:0x00000011 pid:1\n'
+  printf 'E 1814 1 THREAD|THRUNNING| pid:8200 tid:4 priority:25 policy:1\n'
+  printf 'E 1814 1 COMM|REC_MESSAGE| rcvid:0x00000011 pid:8200\n'
+  printf 'E 1820 0 THREAD|THRUNNING| pid:8200 tid:1 priority:10 policy:2\n'
+  printf 'E 1821 0 COMM|SND_MESSAGE| rcvid:0x00000012 pid:1\n'; } > "$out/flows.txt"
+input="$out/flows.txt" convert flows --pid 8200
+check "flows: each receive ends its own server's message, and a send never received has none" \
+  "8200:8200:1281>300:300:1286 8200:8200:2065>1:1:2067 300:1000002:2066>8200:4:2068 unmatched:0" \
+  "$(query "$out/flows.json" 'my %f; for (grep { $_->{ph} =~ /^[sf]$/ && $_->{name} eq "message" } @e) { $f{$_->{id}}{$_->{ph}} = "$_->{pid}:$_->{tid}:$_->{ts}" } join(" ", map { "$_->{s}>$_->{f}" } sort { (split /:/, $a->{s})[2] <=> (split /:/, $b->{s})[2] } grep { $_->{s} && $_->{f} } values %f) . " unmatched:" . scalar(grep { !$_->{s} || !$_->{f} } values %f)')"
+check "flows: the sends are still on the senders' tracks" "2065 2066 2081" \
+  "$(query "$out/flows.json" 'join " ", map { $_->{ts} } grep { $_->{ph} eq "i" && $_->{name} eq "send" && $_->{ts} > 2000 } @e')"
 
 # Instants: the pulse, the interrupt, user events, kernel calls and the failed one.
 check "the pulse received by server-25" "rec_pulse:8200:4" \
@@ -191,6 +213,36 @@ check "ring, without the program's start: truncated by the ring" "true ring" "$(
 # A ring stopped by --seconds: it has the program's start; the end is what is missing.
 input="$out/ring-cut.txt" convert ring-seconds --pid 8200 --ring --cut-by seconds
 check "ring stopped by --seconds: truncated by seconds" "true seconds" "$(query "$out/ring-seconds.summary.json" 'b($j->{truncated}) . " " . b($j->{truncated_by})')"
+# Whether tracelogger stopped by itself first is the trace's to say: the program's end (its
+# PROCDESTROY) is missing. The fixture has the loader's end (8201), not the program's.
+convert unended --pid 8200 --cut-if-unended seconds
+check "the program's end missing: cut, for the reason given" "true seconds" "$(query "$out/unended.summary.json" 'b($j->{truncated}) . " " . b($j->{truncated_by})')"
+{ cat "$fixture"; echo 'E 1800 0 PROCESS|PROCDESTROY| ppid:77 pid:8200'; } > "$out/ended.txt"
+input="$out/ended.txt" convert ended --pid 8200 --cut-if-unended max_mb
+check "the program's end in the trace: not cut" "false null" "$(query "$out/ended.summary.json" 'b($j->{truncated}) . " " . b($j->{truncated_by})')"
+# In a ring: the end missing outranks the start missing; with the end there, the ring's rule decides.
+input="$out/ring-cut.txt" convert ring-unended --pid 8200 --ring --cut-if-unended seconds
+check "ring, the program's start and end missing: cut by seconds" "true seconds" "$(query "$out/ring-unended.summary.json" 'b($j->{truncated}) . " " . b($j->{truncated_by})')"
+grep -v 'PROCCREATE.*pid:8200' "$out/ended.txt" > "$out/ring-ended.txt"
+input="$out/ring-ended.txt" convert ring-ended --pid 8200 --ring --cut-if-unended seconds
+check "ring, the program's end there and its start missing: cut by the ring" "true ring" "$(query "$out/ring-ended.summary.json" 'b($j->{truncated}) . " " . b($j->{truncated_by})')"
+convert unended-bad --pid 8200 --cut-if-unended tracelogger
+check "--cut-if-unended takes only a reason tracelogger stops for by itself" 2 "$status"
+# After a timeout, which stops tracelogger before the program, the program's end is never in the
+# trace: it was cut by --seconds if it lasted between the two bounds vm-run.pl gives (about --seconds,
+# and well short of the time the program had). The fixture lasts 0.002 s (cycles are hexadecimal).
+span() {  # Usage: span <name> <options...>: the summary's truncated and truncated_by
+  convert "$@"
+  query "$out/$1.summary.json" 'b($j->{truncated}) . " " . b($j->{truncated_by})'
+}
+check "a timeout, the trace within --seconds-span: cut by seconds" "true seconds" "$(span within --pid 8200 --seconds-span 0:1)"
+check "a timeout, the trace shorter than --seconds-span: no claim" "false null" "$(span short --pid 8200 --seconds-span 0.5:4)"
+check "a timeout, the trace as long as --seconds-span's end: no claim" "false null" "$(span long --pid 8200 --seconds-span 0:0.002)"
+check "a timeout, a ring with the program's start: cut by seconds" "true seconds" "$(span ring-span --pid 8200 --ring --seconds-span 0:1)"
+check "a timeout, a ring without the program's start: cut by the ring" "true ring" "$(input="$out/ring-cut.txt" span ring-cut-span --pid 8200 --ring --seconds-span 0:1)"
+check "a timeout, without --pid: no claim" "false null" "$(span no-pid --seconds-span 0:1)"
+convert span-bad --pid 8200 --seconds-span 2
+check "--seconds-span takes <min>:<max>" 2 "$status"
 
 # A system-wide trace: the busiest processes, the kernel's idle threads not counted.
 convert system --kev-path /tmp/x.kev

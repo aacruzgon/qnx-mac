@@ -143,7 +143,7 @@ CPU showing which thread ran.
 | `THREAD` state changes (`THRUNNING`, `THREADY`, `THMUTEX`, `THREPLY`, ...) | `X` slices on the thread's track, named `<STATE> <priority>`, with `cpu` and `priority` arguments | 5,688 |
 | `THRUNNING`, per CPU | `X` slices on the CPU's track, named `process/thread` | 2,198 |
 | `PROCCREATE_NAME`, `PROCTHREAD_NAME` | `process_name`, `thread_name` metadata | 114 |
-| `COMM` `SND_MESSAGE` → `REC_MESSAGE` → `REPLY_MESSAGE` | flow arrows sender → receiver and back, matched by `rcvid` and by the replied-to thread | 736 flows |
+| `COMM` `SND_MESSAGE` → `REC_MESSAGE` → `REPLY_MESSAGE` | flow arrows sender → receiver and back, matched by the receiving process and `rcvid` (an rcvid is unique only within its server) and by the replied-to thread; a send whose receive the trace doesn't hold gets no arrow | 736 flows |
 | other `COMM` (`SND_PULSE*`, `REC_PULSE`, `SIGNAL`, `MSG_ERROR`) | instants on the running thread | 1,437 instants |
 | `USREVENT` | instants named `user <code>: <string>` | 17 |
 | `INTERRUPT` `INT_DELIVER` | instants on the CPU's track | 168 |
@@ -430,6 +430,22 @@ kernel calls included, and the trace in the current directory (no store, no list
   `--seconds`, `seconds`; else `memory`. In a ring an early stop is `--seconds`, and the trace has the
   program's start and lacks its end, not the reverse as the text output said before. The summary's
   `truncated_by` gives the reason, with `tracelogger_error` when tracelogger failed.
+- **Whether a trace was cut** is the trace's to say: the program's `PROCDESTROY` isn't in it
+  (`trace-json.pl --cut-if-unended`), since qnx-mac stops tracelogger only after the program has
+  ended. Asking QNX whether tracelogger still ran at the program's end gave wrong answers under load
+  [tested: with 11 busy CPUs on the Mac, `--ring --seconds 1` of a 3-second program said not cut in 2
+  of 15 runs]: a tracelogger that has stopped recording can stay a process without threads that
+  `kill -0` finds, or keep threads that `pidin` lists, in states such as `MUTEX?` and `REPLY`, for
+  seconds. With the trace deciding, 0 of 32 such runs failed, and 32 of 32 traces of a program that
+  ended first (wide and `--fast`) had its `PROCDESTROY` and weren't called cut [tested]. Not after a
+  timeout, which tells tracelogger to stop before it kills the program, so that the end is never
+  there. Then a file of at least 90% of `--max-mb` is `max_mb`, and with `--seconds` a trace that
+  lasted at least `--seconds` less half a second and less than the time the program had (the timeout
+  less the deploy) less a second is `seconds` (`trace-json.pl --seconds-span`); anything else makes no
+  claim. A hang traced to the timeout lasted 0.03 to 0.13 s longer than the timeout less the deploy,
+  idle (6 s: 5.72 to 5.86 s of trace), and 0.11 to 0.31 s longer with 11 busy CPUs on the Mac;
+  `--seconds 2` gave 2.005 s of trace, and 2.002 s without kernel calls or interrupts [tested]. The
+  second's margin is more than three times the largest difference seen.
 - **traceprinter's container** is named `<run token>-traceprinter`: killing docker's client (at an
   interrupt, or a timeout while it decodes) leaves the container running, so qnx-mac `docker kill`s
   it by name [tested: before, it ran 8 to 10 seconds after the run had exited 130].

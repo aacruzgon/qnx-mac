@@ -159,10 +159,14 @@ if [[ "$*" == *"coreinfo -l"* ]]; then
 fi
 [[ "$*" != *gdb-session.sh* ]] || exec perl "$FAKE_DIR/fake-gdb-mi"
 # qnx-mac trace's decode: traceprinter's output is tests/trace/traceprinter.txt, whose program (pid
-# 8200) becomes the traced fake program, so that the summary describes it.
+# 8200) becomes the traced fake program, so that the summary describes it, with the program's end
+# (its PROCDESTROY) when the fake tracelogger recorded it.
 if [[ "$*" == *traceprinter* ]]; then
   dir="${*: -1}"
   sed "s/pid:8200/pid:$(cat "$FAKE_DIR/fake-prog-pid" 2>/dev/null || echo 8200)/g" "$FAKE_TRACE_FIXTURE" > "$dir/trace.txt"
+  ended="$(cat "$FAKE_DIR/tracelogger-saw-end" 2>/dev/null)"
+  rm -f "$FAKE_DIR/tracelogger-saw-end"
+  [[ -z "$ended" ]] || echo "E 1800 0 PROCESS|PROCDESTROY| ppid:77 pid:$ended" >> "$dir/trace.txt"
   exit 0
 fi
 sleep "${FAKE_DOCKER_SLEEP:-0}"
@@ -239,6 +243,10 @@ remote="${remote//\/tmp\/qnx-mac-/$FAKE_DIR/remote/qnx-mac-}"
 remote="${remote//\/data\/var\/dumper/$FAKE_DIR/dumper}"
 remote="${remote//\/data\/qnx-mac/$FAKE_DIR/data/qnx-mac}"
 remote="${remote//\/dev\/shmem\//$FAKE_DIR/shmem/}"
+# The jobs that QNX's ksh would list for a stopped program (FAKE_PROG=stop), which kill -0 still
+# finds, as in tests/run-host.sh.
+# shellcheck disable=SC2016  # the remote shell's own text
+remote='jobs() { if [ -f "$FAKE_DIR/fake-jobs" ]; then cat "$FAKE_DIR/fake-jobs"; else builtin jobs "$@"; fi; }; kill() { if [ "$1" = -0 ] && [ -f "$FAKE_DIR/fake-jobs" ] && grep -q " $2 " "$FAKE_DIR/fake-jobs"; then return 0; fi; builtin kill "$@"; }; '"$remote"
 exec perl -MPOSIX -e 'POSIX::setsid(); exec "/bin/sh", "-c", $ARGV[0]' "$remote"
 EOF
 cat > "$tmp/bin/scp" <<'EOF'
@@ -291,6 +299,8 @@ case "${FAKE_PROG:-exit:0}" in
     echo logged ;;
   libpath) printf '%s\n%s\n' "$PWD" "$LD_LIBRARY_PATH" ;;
   lines) for ((i = 1; i <= 400; i++)); do echo "line $i"; done ;;
+  # A program that SIGSTOP stopped, as QNX's ksh shows it: wait gives 0, jobs -l names the signal.
+  stop) echo stopping; printf '[1] + %s Stopped (signal)     ./prog\n' "$$" > "$FAKE_DIR/fake-jobs" ;;
   # A core named as dumper names it, and the status of a program killed by SIGSEGV.
   crash) mkdir -p "$FAKE_DIR/dumper"; echo "core of $$" > "$FAKE_DIR/dumper/prog-$$.core"; exit 139 ;;
   # As a program built with coverage (run --coverage), as in tests/run-host.sh: its profile where
@@ -345,7 +355,8 @@ while (my $line = <STDIN>) {
 EOF
 # QNX's tracelogger, for qnx-mac trace (as in tests/run-host.sh): writes a header to its -f file,
 # and the rest when SIGINT stops it or -s runs out; FAKE_TRACELOGGER=busy fails as QNX does when
-# another one runs.
+# another one runs. A SIGINT after the program has ended (the pid in the run's .qnx-mac-pid is
+# gone) records the program's end, in tracelogger-saw-end, for the fake traceprinter.
 cat > "$tmp/bin/tracelogger" <<'EOF'
 #!/bin/bash
 file="" seconds=""
@@ -355,7 +366,14 @@ while [[ $# -gt 0 ]]; do
 done
 [[ "${FAKE_TRACELOGGER:-record}" != busy ]] || { echo "tracelogger: tracelog_acquire: Resource busy" >&2; exit 255; }
 printf 'KEV header' > "$file"
-trap 'printf ", then events" >> "$file"; exit 0' INT
+stopped() {
+  local p
+  p="$(cat .qnx-mac-pid 2>/dev/null)"
+  printf ", then events" >> "$file"
+  [[ -z "$p" ]] || kill -0 "$p" 2>/dev/null || echo "$p" > "$FAKE_DIR/tracelogger-saw-end"
+  exit 0
+}
+trap stopped INT
 if [[ -n "$seconds" ]]; then sleep "$seconds"; printf ', then events' >> "$file"; exit 0; fi
 while :; do sleep 0.05 & wait $!; done
 EOF
@@ -487,6 +505,9 @@ FAKE_PROG=lines qm run --json --max-output 1024 "$tmp/prog"
 write run-persistent-max-output "$tmp/out"
 FAKE_PROG=crash qm run --json "$tmp/prog" crash
 write run-persistent-core "$tmp/out"
+FAKE_PROG=stop qm run --json "$tmp/prog"
+write run-persistent-stopped "$tmp/out"
+rm -f "$tmp/fake-jobs"
 FAKE_PROG=memcheck qm run --json --memcheck --memcheck-status 3 "$tmp/ub/prog"
 write run-persistent-memcheck "$tmp/out"
 FAKE_PROG=memcheck-crash qm run --json --memcheck "$tmp/prog"

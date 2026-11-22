@@ -4,6 +4,8 @@
    "directory" : "/private/tmp/qnx-mac-golden/new/probe",
    "editor" : {
       "clangd" : false,
+      "clangd_target" : false,
+      "clangd_target_warning" : null,
       "vscode" : false,
       "zed" : false
    },

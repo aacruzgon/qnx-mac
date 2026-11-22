@@ -306,6 +306,217 @@ foreign_sysroot_file() {
   [[ "$now" == "CompileFlags: {Add: [-DMINE]}" ]] && grep -q "didn't write it" foreign.log
 }
 check "a .clangd in the target files that qnx-mac didn't write is left alone" foreign_sysroot_file
+
+# A symbolic link on the target files' path would have the .clangd written in the folder it leads
+# to, which may be another home's: on 2026-11-15 a scratch home whose qnx800 was a link to the
+# person's ~/.qnx-mac/qnx800 rewrote the person's .clangd with a scratch checkout's paths. Each case
+# uses fake homes under $work: a qnx800 folder whose target and gcc are links to this test's target
+# files (which no write goes through), and never a link to ~/.qnx-mac.
+homes="$work/homes"
+# Usage: fake_target_files <folder>: target files in that folder, with a .clangd of qnx-mac's own
+# that names the folder, as another home's would be.
+fake_target_files() {
+  mkdir -p "$1" && ln -s "$sysroot/target" "$1/target" && ln -s "$sysroot/gcc" "$1/gcc" &&
+    printf '%s\n# the target files in %s\n' "# Written by qnx-mac editor for clangd" "$1" > "$1/.clangd"
+}
+# Usage: linked_sysroot <case>: qnx-mac editor with a home or sysroot of that layout leaves the
+# folder that the link leads to as it was, says why, and still writes the project's .clangd.
+linked_sysroot() {
+  local layout="$1" real before listing status=0 run=(env -u QNX_MAC_SYSROOT)
+  rm -rf "$homes" && mkdir -p "$homes/project-$layout"
+  case "$layout" in
+    scratch-home)  # 2026-11-15: a scratch home whose qnx800 is a link to another home's
+      real="$homes/person/.qnx-mac/qnx800"
+      fake_target_files "$real" && mkdir -p "$homes/scratch" && ln -s "$real" "$homes/scratch/qnx800"
+      run+=("QNX_MAC_HOME=$homes/scratch") ;;
+    sysroot-link)  # QNX_MAC_SYSROOT is itself a link
+      real="$homes/disk/qnx800"
+      fake_target_files "$real" && ln -s "$real" "$homes/sysroot"
+      run=(env "QNX_MAC_SYSROOT=$homes/sysroot") ;;
+    parent-link)  # a link part-way up: the home is a link to another home
+      real="$homes/person/.qnx-mac/qnx800"
+      fake_target_files "$real" && ln -s "$homes/person/.qnx-mac" "$homes/scratch"
+      run+=("QNX_MAC_HOME=$homes/scratch") ;;
+    fake-home)  # ~/.qnx-mac/qnx800 is a link, but ~ is a scratch HOME, not the person's
+      real="$homes/person/.qnx-mac/qnx800"
+      fake_target_files "$real" && mkdir -p "$homes/scratch/.qnx-mac" &&
+        ln -s "$real" "$homes/scratch/.qnx-mac/qnx800"
+      run+=(-u QNX_MAC_HOME "HOME=$homes/scratch") ;;
+  esac
+  before="$(cat "$real/.clangd")" listing="$(ls -A "$real")"
+  "${run[@]}" "$root/bin/qnx-mac" editor "$homes/project-$layout" 2> linked.log || status=$?
+  cat linked.log
+  [[ $status == 0 ]] || { echo "qnx-mac editor exited $status"; return 1; }
+  [[ "$(cat "$real/.clangd")" == "$before" ]] || { echo "$real/.clangd was rewritten"; return 1; }
+  [[ "$(ls -A "$real")" == "$listing" ]] || { echo "files were added to $real"; return 1; }
+  grep -q "^qnx-mac: warning: left the target files' .clangd as it is: .* is a symbolic link, so .* would be written in $real," linked.log &&
+    grep -q "QNX_MAC_SYSROOT=$real\. A home for tests" linked.log &&
+    [[ -f "$homes/project-$layout/.clangd" ]]
+}
+check "target files reached through a scratch home's qnx800 link are left alone" linked_sysroot scratch-home
+check "target files whose QNX_MAC_SYSROOT is a link are left alone" linked_sysroot sysroot-link
+check "target files below a link part-way up the path are left alone" linked_sysroot parent-link
+check "a qnx800 link in a scratch HOME's .qnx-mac is left alone" linked_sysroot fake-home
+# Ordinary target files still get their .clangd, also through macOS's own /var link (root's), as a
+# home made from $TMPDIR is reached.
+plain_sysroot() {
+  local plain="$homes/plain" status=0
+  rm -rf "$homes" && mkdir -p "$homes/project-plain" && fake_target_files "$plain/qnx800" || return 1
+  [[ "$plain" != /private/* || "$(cd "${plain#/private}" 2>/dev/null && pwd -P)" != "$plain" ]] || plain="${plain#/private}"
+  env -u QNX_MAC_SYSROOT "QNX_MAC_HOME=$plain" "$root/bin/qnx-mac" editor "$homes/project-plain" 2> plain.log || status=$?
+  cat plain.log
+  [[ $status == 0 ]] && grep -q "^qnx-mac: wrote $plain/qnx800/.clangd, so that" plain.log &&
+    grep -qF -- "$plain/qnx800/target/qnx/usr/include'" "$homes/plain/qnx800/.clangd"
+}
+check "ordinary target files, also under /var, still get their .clangd" plain_sysroot
+# The person's own ~/.qnx-mac/qnx800 may be a link of theirs (target files on another disk): the
+# .clangd is written where it leads. own_sysroot, the user database's ~, is replaced here, so that
+# the test needn't touch the person's home.
+own_linked_sysroot() {
+  rm -rf "$homes" && mkdir -p "$homes/mine/.qnx-mac" && fake_target_files "$homes/disk/qnx800" &&
+    rm "$homes/disk/qnx800/.clangd" && ln -s "$homes/disk/qnx800" "$homes/mine/.qnx-mac/qnx800" || return 1
+  QNX_MAC_SYSROOT="$homes/mine/.qnx-mac/qnx800" /bin/bash -c 'own="$2" && source "$1" && own_sysroot() { printf "%s" "$own"; } &&
+    write_sysroot_clangd' _ "$root/bin/qnx-mac" "$homes/mine/.qnx-mac/qnx800" 2> own.log
+  cat own.log
+  grep -q "^qnx-mac: wrote $homes/mine/.qnx-mac/qnx800/.clangd, so that" own.log &&
+    [[ -f "$homes/disk/qnx800/.clangd" && ! -L "$homes/mine/.qnx-mac/qnx800/.clangd" ]] || return 1
+  # The same link with a link above it is refused: only the folder itself may be one.
+  ln -s "$homes/mine" "$homes/mine-link" && rm "$homes/disk/qnx800/.clangd"
+  QNX_MAC_SYSROOT="$homes/mine-link/.qnx-mac/qnx800" /bin/bash -c 'own="$2" && source "$1" && own_sysroot() { printf "%s" "$own"; } &&
+    write_sysroot_clangd' _ "$root/bin/qnx-mac" "$homes/mine-link/.qnx-mac/qnx800" 2> own.log
+  cat own.log
+  grep -q "^qnx-mac: warning: left the target files' .clangd as it is: $homes/mine-link is a symbolic link" own.log &&
+    [[ ! -e "$homes/disk/qnx800/.clangd" ]]
+}
+check "the person's own ~/.qnx-mac/qnx800, a link of theirs, gets its .clangd" own_linked_sysroot
+# The refusal's advice to name the real path in QNX_MAC_SYSROOT is left out when the real path is the
+# person's own ~/.qnx-mac/qnx800 (own_sysroot, replaced here): following it there is what rewrote
+# their file on 2026-11-15.
+own_real_advice() {
+  rm -rf "$homes" && mkdir -p "$homes/scratch" "$homes/project-own" &&
+    fake_target_files "$homes/mine/.qnx-mac/qnx800" && ln -s "$homes/mine/.qnx-mac/qnx800" "$homes/scratch/qnx800" || return 1
+  local before
+  before="$(cat "$homes/mine/.qnx-mac/qnx800/.clangd")"
+  QNX_MAC_SYSROOT="$homes/scratch/qnx800" /bin/bash -c 'own="$2" && source "$1" && own_sysroot() { printf "%s" "$own"; } &&
+    editor "$3"' _ "$root/bin/qnx-mac" "$homes/mine/.qnx-mac/qnx800" "$homes/project-own" 2> own.log || return 1
+  cat own.log
+  [[ "$(cat "$homes/mine/.qnx-mac/qnx800/.clangd")" == "$before" ]] &&
+    grep -q "^qnx-mac: warning: left the target files' .clangd as it is: $homes/scratch/qnx800 is a symbolic link, so .* would be written in $homes/mine/.qnx-mac/qnx800, your own ~/.qnx-mac/qnx800," own.log &&
+    ! grep -q "QNX_MAC_SYSROOT=" own.log
+}
+check "a link to the person's own target files: no advice to name them in QNX_MAC_SYSROOT" own_real_advice
+# A .. after a link leads to the link's parent, not the text's: with no folder where the text leads,
+# cd falls back on that real path. The path as given is checked too.
+dotdot_sysroot() {
+  local status=0 before
+  rm -rf "$homes" && mkdir -p "$homes/other/deep" "$homes/project-dotdot" && fake_target_files "$homes/other/qnx800" &&
+    ln -s "$homes/other/deep" "$homes/l" || return 1
+  before="$(cat "$homes/other/qnx800/.clangd")"
+  env "QNX_MAC_SYSROOT=$homes/l/../qnx800" "$root/bin/qnx-mac" editor "$homes/project-dotdot" 2> dotdot.log || status=$?
+  cat dotdot.log
+  [[ $status == 0 && "$(cat "$homes/other/qnx800/.clangd")" == "$before" && ! -e "$homes/qnx800" ]] &&
+    grep -q "^qnx-mac: warning: left the target files' .clangd as it is: $homes/l is a symbolic link, so $homes/other/qnx800/.clangd would be written" dotdot.log &&
+    [[ -f "$homes/project-dotdot/.clangd" ]]
+}
+check "a .. after a link in QNX_MAC_SYSROOT doesn't hide the link" dotdot_sysroot
+# A plain .. that leads where its text does still gets the .clangd.
+dotdot_plain() {
+  rm -rf "$homes" && mkdir -p "$homes/a" "$homes/project-dotdot" && fake_target_files "$homes/qnx800" || return 1
+  env "QNX_MAC_SYSROOT=$homes/a/../qnx800" "$root/bin/qnx-mac" editor "$homes/project-dotdot" 2> dotdot.log || return 1
+  cat dotdot.log
+  grep -q "^qnx-mac: wrote $homes/qnx800/.clangd, so that" dotdot.log
+}
+check "a .. without a link in QNX_MAC_SYSROOT: the .clangd is written" dotdot_plain
+
+# The target files' .clangd names the checkout whose qnx-mac wrote it (its share/qnx-mac/include).
+# One that another checkout wrote, which still exists, is that checkout's: a worktree's editor would
+# give it paths that break once the worktree is removed, so it is replaced only with --force-target.
+# --force is the project's .clangd's alone: the refusal of an existing one advises it, and on
+# 2026-11-21 it replaced the person's file from a worktree without a word. One that names this
+# checkout, or a checkout that is gone, is written as before. Each case has target files of its own
+# and a fake checkout, never the person's.
+# Usage: checkout_clangd <file> <checkout>: a .clangd as qnx-mac writes one, naming that checkout.
+checkout_clangd() {
+  { printf '%s for clangd: the SDP headers below are read with qnx-clang++'"'"'s flags,\n' "# Written by qnx-mac editor"
+    printf -- "---\nCompileFlags:\n  Add:\n    - '-isystem'\n    - '%s/share/qnx-mac/include'\n" "$(printf '%s' "$2" | sed "s/'/''/g")"; } > "$1"
+}
+# Usage: other_checkout <case>: a qnx-mac editor run, and what it did to the target files' .clangd
+# and the project's. The cases: other, other-force (a project .clangd of the person's, then --force,
+# as the refusal says), force-target, force-target-current (a project .clangd that is up to date),
+# force-target-mine (one of the person's: refused, both left), both (--force --force-target), this
+# and gone.
+other_checkout() {
+  local case="$1" status=0 before options=() expect project="$homes/project-other" mine=$'CompileFlags: {Add: [-DMINE]}'
+  rm -rf "$homes" && mkdir -p "$project" "$homes/other's checkout/share/qnx-mac/include" &&
+    fake_target_files "$homes/qnx800" || return 1
+  case "$case" in
+    this) checkout_clangd "$homes/qnx800/.clangd" "$root" ;;
+    gone) checkout_clangd "$homes/qnx800/.clangd" "$homes/removed worktree" ;;
+    *) checkout_clangd "$homes/qnx800/.clangd" "$homes/other's checkout" ;;
+  esac
+  case "$case" in
+    other-force | force-target-mine | both) printf '%s\n' "$mine" > "$project/.clangd" ;;
+    force-target-current)
+      env "QNX_MAC_SYSROOT=$homes/qnx800" "$root/bin/qnx-mac" editor --print "$project" > "$project/.clangd" || return 1 ;;
+  esac
+  case "$case" in
+    other-force) options=(--force) ;;
+    force-target*) options=(--force-target) ;;
+    both) options=(--force --force-target) ;;
+  esac
+  before="$(cat "$homes/qnx800/.clangd")"
+  env "QNX_MAC_SYSROOT=$homes/qnx800" "$root/bin/qnx-mac" editor ${options[@]+"${options[@]}"} "$project" 2> other.log || status=$?
+  cat other.log
+  if [[ "$case" == force-target-mine ]]; then
+    [[ $status == 1 && "$(cat "$project/.clangd")" == "$mine" ]] || { echo "status $status, or the project's .clangd was replaced"; return 1; }
+    [[ "$(cat "$homes/qnx800/.clangd")" == "$before" ]] || { echo "the other checkout's .clangd was rewritten"; return 1; }
+    grep -q "already exists, so it was left as it is, and so was the target files' .clangd\. Run qnx-mac editor --force --force-target to replace both" other.log
+    return
+  fi
+  [[ $status == 0 && "$(head -1 "$project/.clangd")" == "# Written by qnx-mac editor"* ]] || { echo "status $status, or no project .clangd"; return 1; }
+  if [[ "$case" == other || "$case" == other-force ]]; then
+    [[ "$(cat "$homes/qnx800/.clangd")" == "$before" ]] || { echo "the other checkout's .clangd was rewritten"; return 1; }
+    expect="^qnx-mac: warning: left $homes/qnx800/.clangd as it is: another qnx-mac checkout, $homes/other's checkout, wrote it and still exists"
+    grep -q "$expect" other.log && grep -qF "This checkout is $root. " other.log &&
+      grep -q "run qnx-mac editor --force-target from it, but not from a worktree or a scratch checkout" other.log
+  else
+    grep -q "^qnx-mac: wrote $homes/qnx800/.clangd, so that" other.log &&
+      grep -qF -- "- '$root/share/qnx-mac/include'" "$homes/qnx800/.clangd" || return 1
+    [[ "$case" != force-target-current ]] || grep -q "^qnx-mac: $project/.clangd is up to date$" other.log
+  fi
+}
+check "a .clangd that another checkout wrote, which still exists, is left alone" other_checkout other
+check "... also with --force, which a project's existing .clangd asks for" other_checkout other-force
+check "... and replaced with --force-target" other_checkout force-target
+check "... also when the project's .clangd is up to date" other_checkout force-target-current
+check "... but --force-target alone leaves both when the project's .clangd is the person's" other_checkout force-target-mine
+check "... and --force --force-target replaces both" other_checkout both
+check "a .clangd that names this checkout is written again" other_checkout this
+check "a .clangd that names a checkout that is gone is written again" other_checkout gone
+# qnx-mac new says in --json whether the target files' .clangd is this checkout's, and why not.
+# Usage: new_target <case>: qnx-mac new with target files whose .clangd is that case's.
+new_target() {
+  local case="$1" out
+  rm -rf "$homes" && mkdir -p "$homes/other's checkout/share/qnx-mac/include" && fake_target_files "$homes/qnx800" || return 1
+  case "$case" in
+    other) checkout_clangd "$homes/qnx800/.clangd" "$homes/other's checkout" ;;
+    linked) mv "$homes/qnx800" "$homes/real" && ln -s "$homes/real" "$homes/qnx800" ;;
+    written) rm "$homes/qnx800/.clangd" ;;
+  esac
+  out="$(env "QNX_MAC_SYSROOT=$homes/qnx800" PATH=/usr/bin:/bin "$root/bin/qnx-mac" new --json --no-configure resmgr probe "$homes/probe" 2> new.log)" || return 1
+  cat new.log
+  printf '%s\n' "$out"
+  printf '%s' "$out" | perl -MJSON::PP -e '
+    my $e = decode_json(do { local $/; <STDIN> })->{editor};
+    my ($case, $homes) = @ARGV;
+    my $w = $e->{clangd_target_warning};
+    exit(!($e->{clangd} && ($case eq "written"
+      ? $e->{clangd_target} && !defined $w
+      : !$e->{clangd_target} && defined $w && index($w, $case eq "other" ? "another qnx-mac checkout, $homes/other\x27s checkout," : "$homes/qnx800 is a symbolic link") >= 0)))' "$case" "$homes"
+}
+check "new --json: the target files' .clangd written" new_target written
+check "new --json: the target files' .clangd another checkout's, with the warning" new_target other
+check "new --json: the target files' .clangd behind a link, with the warning" new_target linked
 unknown_option() {
   ! "$root/bin/qnx-mac" editor --bogus 2> /dev/null
 }

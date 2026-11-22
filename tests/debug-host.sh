@@ -241,6 +241,12 @@ if [[ -n "$forward" ]]; then
 fi
 echo "ssh $remote" >> "$FAKE_DIR/ssh-log"
 [[ "${FAKE_SSH:-up}" == up ]] || { echo "ssh: connect to host 127.0.0.1 port 22: Connection refused" >&2; exit 255; }
+# FAKE_SSH_RESET_ON=<text>: the first connection (but the one that holds the session) whose command
+# holds <text> is reset as QEMU's backlog of one resets one: status 255, and nothing said.
+if [[ -n "${FAKE_SSH_RESET_ON:-}" && "$remote" == *"$FAKE_SSH_RESET_ON"* && "$remote" != *"read -r x"* && ! -e "$FAKE_DIR/reset-on" ]]; then
+  printf '%s\n' "$remote" > "$FAKE_DIR/reset-on"
+  exit 255
+fi
 # The VM's host key, recorded on first contact, as StrictHostKeyChecking=accept-new does.
 [[ -z "$known" || -e "$known" ]] || echo "[127.0.0.1]:$port ssh-ed25519 AAAAfake${FAKE_HOST_KEY:-1}" > "$known"
 case "$remote" in
@@ -501,8 +507,9 @@ session_was_torn_down "GDB crashed and stayed for the end of its input"
 FAKE_GDB=exit:0 debug --env E1=1 --env 'E2=it'"'"'s $HOME `x`' --env LD_LIBRARY_PATH=/mine "$program"
 check "--env: a session" 0 "$status"
 remote_dir="$(sed -n 's/^scp .* -> root@127.0.0.1:\(.*\)$/\1/p' "$tmp/ssh-log" | head -1)"
-contains "--env: on pdebug's command line" "E1='1' E2='it'\\''s \$HOME \`x\`' LD_LIBRARY_PATH='$remote_dir':'/mine' pdebug -f" "$tmp/ssh-log"
-prefix="$(sed -n 's/^ssh \(.*\)pdebug -f .*/\1/p' "$tmp/ssh-log" | head -1)"
+contains "--env: on pdebug's command line" "E1='1' E2='it'\\''s \$HOME \`x\`' LD_LIBRARY_PATH='$remote_dir':'/mine' exec pdebug -f" "$tmp/ssh-log"
+# The assignments alone, between the check of the mark's stop and pdebug.
+prefix="$(sed -n 's/^ssh .*; fi; \(.*\)exec pdebug -f .*/\1/p' "$tmp/ssh-log" | head -1)"
 # shellcheck disable=SC2016  # meant literally
 check "--env: the values reach pdebug intact" "$(printf '%s\n' 1 'it'"'"'s $HOME `x`' "$remote_dir:/mine")" \
   "$(printf '#!/bin/sh\nprintf "%%s\\n" "$E1" "$E2" "$LD_LIBRARY_PATH"\n' > "$tmp/show-env"; chmod +x "$tmp/show-env"
@@ -511,7 +518,7 @@ contains "--env: the program is still on GDB's command line" "$program" "$run_ar
 lacks "--env: nothing of it reaches GDB" "E1" "$tmp/session.gdb"
 FAKE_GDB=exit:0 debug --env PATH=/nonexistent "$program"
 check "--env PATH: a session" 0 "$status"
-contains "--env PATH: pdebug is found with QNX's own PATH" "PATH='/nonexistent' \"\$(command -v pdebug || echo pdebug)\" -f" "$tmp/ssh-log"
+contains "--env PATH: pdebug is found with QNX's own PATH" "PATH='/nonexistent' exec \"\$(command -v pdebug || echo pdebug)\" -f" "$tmp/ssh-log"
 reset_logs
 FAKE_GDB=exit:0 "$root/bin/qnx-gdb" -i=dap --env E1=from-an-editor "$program" </dev/null >"$tmp/out" 2>"$tmp/err"
 check "bin/qnx-gdb --env: a session" 0 "$?"
@@ -550,6 +557,14 @@ grep -v 'read -r x' "$tmp/ssh-log" > "$tmp/ssh-log-others"
 contains "a lost connection to QNX: pdebug is still stopped" "kill -KILL 777" "$tmp/ssh-log-others"
 contains "a lost connection to QNX: the directory is still removed" "rm -rf '/tmp/qnx-mac-" "$tmp/ssh-log-others"
 session_was_torn_down "a lost connection to QNX"
+# And when the cleanup's own connection is then reset silently, it is sent again.
+rm -f "$tmp/reset-on"
+FAKE_SSH_RESET_ON="kill -KILL 777" FAKE_HOLD_LOST=1 FAKE_GDB=exit:0 debug "$program"
+grep -v 'read -r x' "$tmp/ssh-log" > "$tmp/ssh-log-others"
+check "a lost connection to QNX, the cleanup reset silently: sent again" "2 yes" \
+  "$(grep -c 'kill -KILL 777' "$tmp/ssh-log-others") $([[ -e "$tmp/reset-on" ]] && echo yes || echo no)"
+session_was_torn_down "a lost connection to QNX, the cleanup reset silently"
+rm -f "$tmp/reset-on"
 
 # A second pdebug port is tried if the first won't bind, and a pdebug that never starts is reported.
 FAKE_PDEBUG_FAILS=1 FAKE_GDB=exit:0 debug "$program"

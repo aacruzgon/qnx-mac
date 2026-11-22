@@ -94,8 +94,9 @@ case "$1" in
 esac
 echo "$*" >> "$FAKE_DIR/docker-args"
 # qnx-mac trace's decode: traceprinter writes <run dir>/trace.txt from the <run dir>/trace.kev it was
-# given (the last argument), here tests/trace/traceprinter.txt; FAKE_TRACEPRINTER=fail fails as on a
-# damaged file, slow takes a minute, in a container of its own (named with --name).
+# given (the last argument), here tests/trace/traceprinter.txt, with the program's end (its
+# PROCDESTROY) when the fake tracelogger recorded it; FAKE_TRACEPRINTER=fail fails as on a damaged
+# file, slow takes a minute, in a container of its own (named with --name).
 if [[ "$*" == *traceprinter* ]]; then
   dir="${*: -1}"
   [[ -s "$dir/trace.kev" ]] || { echo "traceprinter: no $dir/trace.kev" >&2; exit 1; }
@@ -111,6 +112,8 @@ if [[ "$*" == *traceprinter* ]]; then
     exit 1
   fi
   cp "$FAKE_TRACE_FIXTURE" "$dir/trace.txt"
+  ended="$(cat "$FAKE_DIR/tracelogger-saw-end" 2>/dev/null)"
+  [[ -z "$ended" ]] || echo "E 1800 0 PROCESS|PROCDESTROY| ppid:77 pid:$ended" >> "$dir/trace.txt"
   exit 0
 fi
 # qnx-mac vm start asks whether the SDP has sshd-auth, separately from the image build.
@@ -230,7 +233,9 @@ if [[ "$FAKE_QEMU" == exit:* || "$FAKE_QEMU" == unterminated* || "$FAKE_QEMU" ==
     sed -e "s#'/system/qnx-mac/prog'#'$FAKE_DIR/fake-prog'#" -e "s#/tmp/.qnx-mac-#$FAKE_DIR/oneshot-#g" \
       -e "s#/data/var/dumper#$FAKE_DIR/dumper#g" -e "s#/system/bin/env #/usr/bin/env #g" -e "s#/dev/shmem/#$FAKE_DIR/shmem/#g" \
       -e "s#/system/qnx-mac/.qnx-mac-slog#$QNX_MAC_HOME/vm/payload/.qnx-mac-slog#g" \
-      "$QNX_MAC_HOME/vm/payload/.qnx-mac-run" > "$FAKE_DIR/oneshot-run"
+      -e '1i\
+jobs() { if [ -f "$FAKE_DIR/fake-jobs" ]; then cat "$FAKE_DIR/fake-jobs"; else builtin jobs "$@"; fi; }; kill() { if [ "$1" = -0 ] && [ -f "$FAKE_DIR/fake-jobs" ] && grep -q " $2 " "$FAKE_DIR/fake-jobs"; then return 0; fi; builtin kill "$@"; }
+' "$QNX_MAC_HOME/vm/payload/.qnx-mac-run" > "$FAKE_DIR/oneshot-run"
     # Without the variations below, the console is written as the script runs, as QEMU writes it
     # (a copy in $FAKE_DIR/oneshot-console).
     if [[ -z "${FAKE_CONSOLE_NOISE:-}${FAKE_CONSOLE_CUT:-}" ]]; then
@@ -263,8 +268,17 @@ exec -a qemu-system-aarch64 perl -e '$SIG{$_} = sub { exit 1 } for qw(INT HUP TE
 EOF
 # Fakes of ssh and scp for the persistent VM: they run the remote commands on the Mac, with deploy
 # directories under $FAKE_DIR/remote instead of QNX's /tmp. FAKE_SSH=down makes every connection fail,
-# FAKE_SSH_REFUSE=<n> makes the first n connections fail as an overloaded sshd does, and a deployed
-# file named prog becomes $FAKE_DIR/fake-prog, a script standing in for the QNX program.
+# FAKE_SSH_REFUSE=<n> makes the first n connections fail as an overloaded sshd does, FAKE_SSH_SILENT=<n>
+# the first n as a reset of QEMU's backlog of one does (status 255, and at LogLevel=ERROR nothing
+# printed), FAKE_SSH_LOSE=1 loses the run's own connection as silently once its command has started
+# (the command goes on, its output lost), and a deployed
+# file named prog becomes $FAKE_DIR/fake-prog, a script standing in for the QNX program. For the first
+# connection whose command holds a given text: FAKE_SSH_RESET_ON=<text> resets it as silently, before
+# its command runs; FAKE_SSH_DROP=<text> runs its command to its end, then fails as silently, its
+# output lost; FAKE_SSH_LATE=<text> fails as silently at once, and its command starts
+# FAKE_SSH_LATE_SECONDS later, as one that QNX's sshd took up late (a pid in $FAKE_DIR/late-pids), with
+# every connection for FAKE_SSH_BLACKOUT seconds after it failing as silently; FAKE_SSH_RO_ON=<text>
+# runs its command with QNX's /tmp read-only.
 cat > "$tmp/bin/ssh" <<'EOF'
 #!/bin/bash
 # One line per connection: a remote command can hold a newline (an --env value).
@@ -293,6 +307,16 @@ refused="$(cat "$FAKE_DIR/refused" 2>/dev/null || echo 0)"
 if [[ "$refused" -lt "${FAKE_SSH_REFUSE:-0}" ]]; then
   echo $((refused + 1)) > "$FAKE_DIR/refused"
   echo "kex_exchange_identification: read: Connection reset by peer" >&2
+  exit 255
+fi
+silent="$(cat "$FAKE_DIR/silent" 2>/dev/null || echo 0)"
+if [[ "$silent" -lt "${FAKE_SSH_SILENT:-0}" ]]; then
+  echo $((silent + 1)) > "$FAKE_DIR/silent"
+  exit 255
+fi
+[[ "$(date +%s)" -ge "$(cat "$FAKE_DIR/blackout" 2>/dev/null || echo 0)" ]] || exit 255
+if [[ -n "${FAKE_SSH_RESET_ON:-}" && "$remote" == *"$FAKE_SSH_RESET_ON"* && ! -e "$FAKE_DIR/reset-on" ]]; then
+  printf '%s\n' "$remote" > "$FAKE_DIR/reset-on"
   exit 255
 fi
 [[ "$forward" == 0 ]] || { trap 'exit 0' TERM; while :; do sleep 0.05 & wait $!; done; }
@@ -331,6 +355,38 @@ fi
 if [[ -n "${FAKE_COVERAGE_PACE:-}" && "$remote" == *"coverage-file-end"* ]]; then
   remote="($remote) | perl '$FAKE_DIR/pace.pl'"
 fi
+# shellcheck disable=SC2016  # the remote command's own text
+if [[ "${FAKE_SSH_LOSE:-0}" == 1 && "$remote" == *'echo $$ > .qnx-mac-shell'* && ! -e "$FAKE_DIR/lost" ]]; then
+  touch "$FAKE_DIR/lost"
+  perl -MPOSIX -e 'POSIX::setsid(); exec "/bin/sh", "-c", $ARGV[0]' "$remote" </dev/null >/dev/null 2>&1 &
+  sleep 0.5
+  exit 255
+fi
+if [[ -n "${FAKE_SSH_DROP:-}" && "$remote" == *"$FAKE_SSH_DROP"* && ! -e "$FAKE_DIR/dropped" ]]; then
+  touch "$FAKE_DIR/dropped"
+  /bin/sh -c "$remote" </dev/null >/dev/null 2>&1
+  exit 255
+fi
+if [[ -n "${FAKE_SSH_LATE:-}" && "$remote" == *"$FAKE_SSH_LATE"* && ! -e "$FAKE_DIR/late" ]]; then
+  touch "$FAKE_DIR/late"
+  echo $(($(date +%s) + ${FAKE_SSH_BLACKOUT:-0})) > "$FAKE_DIR/blackout"
+  perl -MPOSIX -e 'POSIX::setsid(); select(undef, undef, undef, $ARGV[1]); exec "/bin/sh", "-c", $ARGV[0]' \
+    "$remote" "${FAKE_SSH_LATE_SECONDS:-1}" </dev/null >/dev/null 2>&1 &
+  echo "$!" >> "$FAKE_DIR/late-pids"
+  exit 255
+fi
+# FAKE_SSH_RO_ON=<text>: such a command runs with the deploy directories, and /tmp that holds them,
+# read-only.
+if [[ -n "${FAKE_SSH_RO_ON:-}" && "$remote" == *"$FAKE_SSH_RO_ON"* ]]; then
+  chmod a-w "$FAKE_DIR/remote" "$FAKE_DIR"/remote/qnx-mac-*/
+  /bin/sh -c "$remote" </dev/null
+  s=$?
+  chmod u+w "$FAKE_DIR/remote" "$FAKE_DIR"/remote/qnx-mac-*/
+  exit "$s"
+fi
+# The jobs that QNX's ksh would list for a stopped program (FAKE_PROG=stop:*), which kill -0 still finds.
+# shellcheck disable=SC2016  # the remote shell's own text
+remote='jobs() { if [ -f "$FAKE_DIR/fake-jobs" ]; then cat "$FAKE_DIR/fake-jobs"; else builtin jobs "$@"; fi; }; kill() { if [ "$1" = -0 ] && [ -f "$FAKE_DIR/fake-jobs" ] && grep -q " $2 " "$FAKE_DIR/fake-jobs"; then return 0; fi; builtin kill "$@"; }; '"$remote"
 # The remote command runs in a session of its own, as under sshd. Like ssh, the fake can be killed
 # without that stopping the remote command, and when the VM (QEMU) stops, the session goes with it
 # and the connection closes.
@@ -425,6 +481,18 @@ case "${FAKE_PROG:-exit:0}" in
     esac ;;
   args) for a in "$@"; do printf '[%s]\n' "$a"; done ;;
   exit:*) exit "${FAKE_PROG#exit:}" ;;
+  # As a program that a stop signal stops (stop:STOP, TSTP, TTIN, TTOU) leaves QNX's ksh: wait returns
+  # 0, and jobs -l names the signal as pdksh does. macOS's sh can't show that (its wait doesn't return
+  # for a stopped job), so the fakes give the run's shell a jobs function that prints this file.
+  stop:*) case "${FAKE_PROG#stop:}" in
+      STOP) said="Stopped (signal)" ;; TSTP) said="Stopped" ;; TTIN) said="Stopped (tty input)" ;; TTOU) said="Stopped (tty output)" ;;
+    esac
+    echo "stopping"
+    printf '[1] + %s %-20s ./prog\n' "$$" "$said" > "$FAKE_DIR/fake-jobs" ;;
+  # Each run of it counted, for the checks that a program never runs twice.
+  count) echo run >> "$FAKE_DIR/runs"; echo counted; sleep "${FAKE_COUNT_SLEEP:-0}" ;;
+  # The same, for a program that removes files of qnx-mac's that it finds in its directory.
+  countrm) rm -rf ./.qnx-mac-attempt.*; echo run >> "$FAKE_DIR/runs"; echo counted; sleep "${FAKE_COUNT_SLEEP:-0}" ;;
   streams) echo "to stdout"; echo "to stderr" >&2; exit 3 ;;
   bytes) printf 'a\377\001b\n' ;;
   sleep) echo "$$" > "$FAKE_DIR/fake-prog-pid"; echo waiting; sleep 120 ;;
@@ -534,7 +602,13 @@ EOF
 # QNX does when another one runs; early writes a whole trace and exits at once, as when -S is reached;
 # stuck ignores SIGINT, as one stopped with slay -s STOP does, until it is killed; nomem writes the
 # header and fails, as a ring QNX can't allocate does; dies writes the header and fails a second
-# later, with the program running.
+# later, with the program running; lingers ends its -s recording and then, as a real one's process
+# can, stays two seconds without threads (fake pidin lists none), which kill -0 still finds; ending
+# ends its recording (-s, or as early does) and then, as a real one can under load, stays two
+# seconds with a thread that pidin lists (MUTEX?), not answering SIGINT. A SIGINT that stops the
+# recording after the program has ended (the pid in the run's directory's .qnx-mac-pid is gone)
+# records the program's end, in tracelogger-saw-end, which the fake traceprinter gives as the
+# program's PROCDESTROY.
 cat > "$tmp/bin/tracelogger" <<'EOF'
 #!/bin/bash
 echo "$*" > "$FAKE_DIR/tracelogger-args"
@@ -544,16 +618,32 @@ while [[ $# -gt 0 ]]; do
   case "$1" in -f) file="$2"; shift ;; -s) seconds="$2"; shift ;; esac
   shift
 done
+# Ending by itself: as ending, the process stays a while, with a thread in pidin.
+ended() {
+  [[ "${FAKE_TRACELOGGER:-record}" != ending* ]] || { touch "$FAKE_DIR/tracelogger-ending"; trap '' INT; sleep 2; }
+  exit 0
+}
 case "${FAKE_TRACELOGGER:-record}" in
   busy) echo "tracelogger: tracelog_acquire: Resource busy" >&2; exit 255 ;;
-  early) printf 'KEV header, then events' > "$file"; head -c "${FAKE_TRACE_BYTES:-0}" /dev/zero >> "$file"; exit 0 ;;
+  early|ending-early) printf 'KEV header, then events' > "$file"; head -c "${FAKE_TRACE_BYTES:-0}" /dev/zero >> "$file"; ended ;;
   nomem) printf 'KEV header' > "$file"; echo "Enabling events"; echo "tracelogger: tracelog_start: Not enough memory" >&2; exit 255 ;;
   dies) printf 'KEV header' > "$file"; sleep 1; echo "tracelogger: write: No space left on device" >&2; exit 255 ;;
 esac
 printf 'KEV header' > "$file"
-trap 'printf ", then events" >> "$file"; exit 0' INT
+stopped() {
+  local p
+  p="$(cat .qnx-mac-pid 2>/dev/null)"
+  printf ", then events" >> "$file"
+  [[ -z "$p" ]] || kill -0 "$p" 2>/dev/null || echo "$p" > "$FAKE_DIR/tracelogger-saw-end"
+  exit 0
+}
+trap stopped INT
 [[ "${FAKE_TRACELOGGER:-record}" != stuck ]] || trap '' INT
-if [[ -n "$seconds" ]]; then sleep "$seconds"; printf ', then events' >> "$file"; exit 0; fi
+if [[ -n "$seconds" ]]; then
+  sleep "$seconds"; printf ', then events' >> "$file"
+  [[ "${FAKE_TRACELOGGER:-record}" != lingers ]] || { touch "$FAKE_DIR/tracelogger-ended"; trap '' INT; sleep 2; }
+  ended
+fi
 while :; do sleep 0.05 & wait $!; done
 EOF
 chmod +x "$tmp/bin/tracelogger"
@@ -631,6 +721,12 @@ case "$*" in
   *%P*) echo '     pid  group name'; cat "$FAKE_DIR/pidin-alive" 2>/dev/null ;;
   # Each process and its parent: the Mac's.
   *"%a %e"*) echo '     pid   ppid'; ps -A -o pid=,ppid= ;;
+  # A process's threads' states: none for the fake tracelogger once it has ended (lingers).
+  "-p "*" -F %J")
+    pid="${2:-}"; echo 'STATE'
+    if [ "$pid" = "$(cat "$FAKE_DIR/tracelogger-pid" 2>/dev/null)" ] && [ -e "$FAKE_DIR/tracelogger-ended" ]; then exit 0; fi
+    if [ "$pid" = "$(cat "$FAKE_DIR/tracelogger-pid" 2>/dev/null)" ] && [ -e "$FAKE_DIR/tracelogger-ending" ]; then echo 'MUTEX?'; exit 0; fi
+    kill -0 "$pid" 2>/dev/null && echo 'NANOSLEEP' ;;
   *) exit 1 ;;
 esac
 EOF
@@ -646,6 +742,13 @@ chmod +x "$tmp/closed-stdout"
 mkdir -p "$tmp/remote"
 export PATH="$tmp/bin:$PATH" FAKE_DIR="$tmp" FAKE_QEMU=die FAKE_TEST_PID=$$
 
+# The runs find their target files from their QNX_MAC_HOME, $home, whose qnx800 has none, and later
+# from $tmp/sysroot, the test's own, as in a plain environment: never from a QNX_MAC_SYSROOT given to
+# the test, which only the builds above (and the ones that name $build_sysroot) use. Otherwise the
+# reader's key, which covers the target files' slog2 library, would be the given sysroot's, and runs
+# with $tmp/sysroot wouldn't find the reader seeded for them.
+build_sysroot="${sysroot_lib%/target/qnx/aarch64le/lib}"
+unset QNX_MAC_SYSROOT
 home="$tmp/home"
 # The key as the runs compute it, with their QNX_MAC_HOME (whose qnx800 has no target files).
 reader_key="$(QNX_MAC_HOME="$home" /bin/bash -c 'source "$1" && slog_reader_key' _ "$root/bin/qnx-mac")"
@@ -992,6 +1095,22 @@ FAKE_QEMU=script FAKE_PROG=exit:139 run --json "$tmp/prog"
 check "one-shot 139 without a core: core null" "139 null status" "$status $(json_field core) $(json_field signal_source)"
 FAKE_QEMU=script FAKE_PROG=exit:0 run --json "$tmp/prog"
 check "one-shot success: no core, no signal" "0 null null" "$status $(json_field core) $(json_field signal_source)"
+# A program that a stop signal stopped: QNX's ksh returns 0 from wait, and its jobs name the signal.
+# The run reports it as killed by that signal (128 + QNX's number), says so, and the script ends it.
+for pair in STOP:151 TSTP:152 TTIN:154 TTOU:155; do
+  rm -f "$tmp/fake-jobs"
+  FAKE_QEMU=script FAKE_PROG="stop:${pair%%:*}" run --json "$tmp/prog"
+  check "one-shot, stopped by SIG${pair%%:*}: its status, signal and source" "${pair#*:} false SIG${pair%%:*} stop stopping" \
+    "$status $(json_field ok) $(json_field signal) $(json_field signal_source) $(json_field stdout)"
+done
+rm -f "$tmp/fake-jobs"
+FAKE_QEMU=script FAKE_PROG=stop:STOP run "$tmp/prog"
+check "one-shot, stopped: says so" "151 qnx-mac: exit status 151 (SIGSTOP) after
+qnx-mac: the program was stopped by SIGSTOP (by itself or another process), so qnx-mac ended it as soon as it stopped" \
+  "$status $(grep -E '^qnx-mac: (exit status|the program was stopped)' "$tmp/err" | sed 's/after [0-9.]*s$/after/')"
+rm -f "$tmp/fake-jobs"
+FAKE_QEMU=script FAKE_PROG=exit:151 run --json "$tmp/prog"
+check "one-shot exit 151 of its own: not a stop" "151 SIGSTOP status" "$status $(json_field signal) $(json_field signal_source)"
 # --no-core, a core too large for the console, and a transfer cut short: the program's status, and why.
 before="$(core_ids)"
 FAKE_QEMU=script FAKE_PROG=crash run --json --no-core "$tmp/prog"
@@ -1267,12 +1386,12 @@ check "one-shot, the same exit 134 without --memcheck: 134" "134 SIGABRT status"
 # UBSan's reports become the result's ubsan, without --memcheck too, which then isn't in force, for a
 # program built with UBSan's runtime (NEEDED libubsan.so.1), and only for one.
 rm -f "$tmp/rcheck-env"
-FAKE_QEMU=script FAKE_PROG=rcheck:ubsan QNX_MAC_SYSROOT="${sysroot_lib%/target/qnx/aarch64le/lib}" run --json "$tmp/ub/prog"
+FAKE_QEMU=script FAKE_PROG=rcheck:ubsan QNX_MAC_SYSROOT="$build_sysroot" run --json "$tmp/ub/prog"
 check "one-shot: UBSan's report" "src/ub.c 3 14 signed integer overflow: 2147483647 + 1 cannot be represented in type 'int'" \
   "$(perl -MJSON::PP -e 'local $/; my $u = decode_json(<STDIN>)->{ubsan}[0]; print "$u->{file} $u->{line} $u->{column} $u->{message}"' < "$tmp/out")"
 check "one-shot without --memcheck: memcheck null, no librcheck" "null " "$(json_field memcheck) $(rcheck_env)"
 check "one-shot without --memcheck: stderr whole" 3 "$(json_field stderr | grep -c .)"
-FAKE_QEMU=script FAKE_PROG=rcheck:ubsan QNX_MAC_SYSROOT="${sysroot_lib%/target/qnx/aarch64le/lib}" run "$tmp/ub/prog"
+FAKE_QEMU=script FAKE_PROG=rcheck:ubsan QNX_MAC_SYSROOT="$build_sysroot" run "$tmp/ub/prog"
 check "one-shot plain: UBSan's reports are counted" 1 "$(grep -c '^qnx-mac: UBSan reported 1 runtime error (above)$' "$tmp/err")"
 FAKE_QEMU=script FAKE_PROG=rcheck:ubsan run --json "$tmp/prog"
 check "one-shot, a program without UBSan's runtime: its 'runtime error' lines aren't UBSan's" "null 3" "$(json_field ubsan) $(json_field stderr | grep -c .)"
@@ -1505,8 +1624,9 @@ coverage_oneshot_checks() {
   mkdir -p "$tmp/cov/noid"
   sed 's/argc > 5/argc > 4/' "$tmp/cov/cov.c" > "$tmp/cov/noid/noid.c"
   noid_build() {
-    (cd "$tmp/cov/noid" && "$root/bin/qnx-clang" -g -fprofile-instr-generate -fcoverage-mapping -c noid.c -o prog.o &&
-      "$root/bin/qnx-clang" -Wl,--build-id=none prog.o "$tmp/cov/runtime.o" -o prog)
+    (cd "$tmp/cov/noid" &&
+      QNX_MAC_SYSROOT="$build_sysroot" "$root/bin/qnx-clang" -g -fprofile-instr-generate -fcoverage-mapping -c noid.c -o prog.o &&
+      QNX_MAC_SYSROOT="$build_sysroot" "$root/bin/qnx-clang" -Wl,--build-id=none prog.o "$tmp/cov/runtime.o" -o prog)
   }
   noid_build || exit 1
   check "a program linked with --build-id=none: no build ID" "" "$(build_id "$tmp/cov/noid/prog")"
@@ -1566,7 +1686,7 @@ done
 check "a refused --memcheck builds no image" "" "$(cat "$tmp/docker-args" 2>/dev/null)"
 # UBSan's runtime goes into the image with a program that needs it, from the target files, and isn't
 # kept with a crash's core (it is QNX's, not the program's).
-FAKE_QEMU=exit:0 QNX_MAC_SYSROOT="${sysroot_lib%/target/qnx/aarch64le/lib}" run --json "$tmp/ub/prog"
+FAKE_QEMU=exit:0 QNX_MAC_SYSROOT="$build_sysroot" run --json "$tmp/ub/prog"
 check "one-shot, a UBSan program: libubsan.so.1 and libstdc++.so.6 installed with it" "same same" \
   "$(same_file "$sysroot_lib/libubsan.so.1" "$home/vm/payload/libubsan.so.1") $(same_file "$sysroot_lib/libstdc++.so.6" "$home/vm/payload/libstdc++.so.6")"
 check "one-shot, a UBSan program: in the image's /system/qnx-mac" 2 "$(grep -cE '^\[perms=755\] qnx-mac/lib(ubsan\.so\.1|stdc\+\+\.so\.6)=' "$home/vm/image/local/snippets/system_files.custom")"
@@ -1574,7 +1694,7 @@ check "one-shot, a UBSan program: not among the files a core keeps" 0 "$(tr '\0'
 FAKE_QEMU=exit:0 run --json "$tmp/prog"
 check "one-shot, a program without UBSan: no runtime" 0 "$(grep -c 'libubsan' "$home/vm/image/local/snippets/system_files.custom")"
 echo "the user's own libubsan" > "$tmp/libubsan.so.1"
-FAKE_QEMU=exit:0 QNX_MAC_SYSROOT="${sysroot_lib%/target/qnx/aarch64le/lib}" run --json --file "$tmp/libubsan.so.1" "$tmp/ub/prog"
+FAKE_QEMU=exit:0 QNX_MAC_SYSROOT="$build_sysroot" run --json --file "$tmp/libubsan.so.1" "$tmp/ub/prog"
 check "one-shot, a UBSan program with its own --file libubsan.so.1: that one, and libstdc++.so.6" "1 1" \
   "$(grep -c '^\[perms=755\] qnx-mac/libubsan.so.1=' "$home/vm/image/local/snippets/system_files.custom") $(grep -c 'qnx-mac/libstdc++.so.6=' "$home/vm/image/local/snippets/system_files.custom")"
 check "one-shot, a UBSan program with its own --file libubsan.so.1: the user's file, not the SDP's" "the user's own libubsan same" \
@@ -1960,6 +2080,11 @@ check "vm status: exit 0" 0 "$status"
 FAKE_SSH=down vm_cmd status --json
 check "vm status: SSH not answering is not running" unhealthy "$(vm_field state)"
 check "vm status: exit 1 when unhealthy" 1 "$status"
+# One connection reset as silently as QEMU's backlog of one does doesn't make a running VM unhealthy.
+rm -f "$tmp/silent"
+FAKE_SSH_SILENT=1 vm_cmd status --json
+check "vm status: one silent reset: still running" "running 0 1" "$(vm_field state) $status $(cat "$tmp/silent")"
+rm -f "$tmp/silent"
 
 # A running VM is used by run, and the JSON says so; arguments with spaces and quotes survive.
 FAKE_PROG=args run --json "$tmp/prog" "two words" "it's" 'say "hi"'
@@ -1989,6 +2114,21 @@ FAKE_PROG=exit:139 run --json "$tmp/prog"
 check "persistent 139 without a core: core null" "139 null status" "$status $(json_field core) $(json_field signal_source)"
 FAKE_PROG=exit:0 run --json "$tmp/prog"
 check "persistent success: no core" "0 null null" "$status $(json_field core) $(json_field signal_source)"
+# A program that a stop signal stopped, in the persistent VM: as in a one-shot run.
+for pair in STOP:151 TSTP:152 TTIN:154 TTOU:155; do
+  rm -f "$tmp/fake-jobs"
+  FAKE_PROG="stop:${pair%%:*}" run --json "$tmp/prog"
+  check "persistent, stopped by SIG${pair%%:*}: its status, signal and source" "${pair#*:} false SIG${pair%%:*} stop stopping" \
+    "$status $(json_field ok) $(json_field signal) $(json_field signal_source) $(json_field stdout)"
+done
+rm -f "$tmp/fake-jobs"
+FAKE_PROG=stop:TTIN run "$tmp/prog"
+check "persistent, stopped: says so" "154 qnx-mac: exit status 154 (SIGTTIN) after
+qnx-mac: the program was stopped by SIGTTIN (by itself or another process), so qnx-mac ended it as soon as it stopped" \
+  "$status $(grep -E '^qnx-mac: (exit status|the program was stopped)' "$tmp/err" | sed 's/after [0-9.]*s$/after/')"
+rm -f "$tmp/fake-jobs"
+FAKE_PROG=exit:151 run --json "$tmp/prog"
+check "persistent exit 151 of its own: not a stop" "151 SIGSTOP status" "$status $(json_field signal) $(json_field signal_source)"
 before="$(core_ids)"
 FAKE_PROG=crash run --json --no-core "$tmp/prog"
 check "persistent --no-core: skipped" "139 --no-core core" "$status $(core_field skipped) $(json_field signal_source)"
@@ -2102,6 +2242,34 @@ check "run: nothing left behind after a run" "" "$(ls "$tmp/remote")"
 rm -f "$tmp/ssh-log" "$tmp/refused"
 FAKE_SSH_REFUSE=2 FAKE_PROG=exit:0 run --json "$tmp/prog"
 check "run: survives connections refused under load" 0 "$status"
+# A reset that ssh doesn't report (QEMU's backlog of one; LogLevel=ERROR): status 255 with nothing
+# printed. Before the run's command started, it is tried again, once a new connection has made sure
+# that the attempt never started and now can't; after it started, never, so that the program never
+# runs twice.
+rm -f "$tmp/ssh-log" "$tmp/silent" "$tmp/runs"
+FAKE_SSH_SILENT=1 FAKE_PROG=count run --json "$tmp/prog"
+check "run: a silent reset before the program started is tried again" "0 counted" "$status $(json_field stdout)"
+check "run: a silent reset before the program started: the program ran once" 1 "$(cat "$tmp/runs" 2>/dev/null | grep -c run)"
+check "run: a silent reset before the program started: the attempt was claimed first" 1 "$(grep -c "mkdir \"\$c\"" "$tmp/ssh-log")"
+check "run: a silent reset before the program started: nothing left behind" "" "$(ls -A "$tmp/remote")"
+rm -f "$tmp/ssh-log" "$tmp/silent" "$tmp/runs" "$tmp/lost"
+FAKE_SSH_LOSE=1 FAKE_COUNT_SLEEP=2 FAKE_PROG=count run --json "$tmp/prog"
+check "run: a silent loss after the program started: 126" 126 "$status"
+check "run: a silent loss after the program started: says so" \
+  "lost the connection to the VM (ssh failed without a message, after the program had started)" "$(json_field error)"
+sleep 2.5
+check "run: a silent loss after the program started: the program ran once" 1 "$(cat "$tmp/runs" 2>/dev/null | grep -c run)"
+check "run: a silent loss after the program started: nothing left behind" "" "$(ls -A "$tmp/remote")"
+# Silent resets of every connection: the run's tries and the checks run out, and it says so.
+rm -f "$tmp/silent" "$tmp/runs"
+FAKE_SSH_SILENT=1000 FAKE_PROG=count run --json --timeout 20 "$tmp/prog"
+check "run: silent resets of every connection: 126" 126 "$status"
+check "run: silent resets of every connection: never ran" 0 "$(cat "$tmp/runs" 2>/dev/null | grep -c run)"
+check "run: silent resets of every connection: says why it gave up, and what to do" \
+  "lost the connection to the VM (ssh failed without a message, and a new connection couldn't tell whether the program had started); it may still start in the VM: run qnx-mac vm stop before running it again" \
+  "$(json_field error)"
+# Its directory couldn't be removed either, as on a VM that no longer answers.
+rm -rf "${tmp:?}/remote" "$tmp/silent"
 
 # The program runs in its deploy directory.
 FAKE_PROG=cwd run --json "$tmp/prog"
@@ -2297,7 +2465,7 @@ check "persistent --memcheck, 20 MB of events: cut at 16 MB, and said" "0 true y
   "$status $(mc '$m->{truncated}') $(mc '$m->{error} =~ /larger than 16.0 MB/ ? "yes" : $m->{error}')"
 # shellcheck disable=SC2016  # a Perl expression
 check "persistent --memcheck, cut: 100 leaks listed" 100 "$(mc 'scalar @{ $m->{leaks} }')"
-FAKE_PROG=rcheck:ubsan QNX_MAC_SYSROOT="${sysroot_lib%/target/qnx/aarch64le/lib}" run --json "$tmp/ub/prog"
+FAKE_PROG=rcheck:ubsan QNX_MAC_SYSROOT="$build_sysroot" run --json "$tmp/ub/prog"
 check "persistent: UBSan's report" "src/ub.c:3" "$(perl -MJSON::PP -e 'local $/; my $u = decode_json(<STDIN>)->{ubsan}[0]; print "$u->{file}:$u->{line}"' < "$tmp/out")"
 FAKE_PROG=rcheck:ubsan run --json "$tmp/prog"
 check "persistent, a program without UBSan's runtime: no ubsan" null "$(json_field ubsan)"
@@ -2418,6 +2586,11 @@ check "persistent, a UBSan program: copied once" 1 "$(grep -c '^scp .*libubsan.s
 aged 40 "$lib/$libs_dir/.complete"
 FAKE_PROG=libpath run --json "$tmp/ub/prog"
 check "persistent, a UBSan program again: not copied again" "0 1" "$status $(grep -c '^scp .*libubsan.so.1' "$tmp/ssh-log")"
+# The kit's check, reset silently: tried again (it only marks the kit, and is safe to repeat).
+rm -f "$tmp/reset-on"
+FAKE_SSH_RESET_ON='qk_d=' FAKE_PROG=libpath run --json "$tmp/ub/prog"
+check "persistent, a UBSan program, the kit's check reset silently: tried again" "0 1 yes" \
+  "$status $(grep -c '^scp .*libubsan.so.1' "$tmp/ssh-log") $([[ -e "$tmp/reset-on" ]] && echo yes || echo no)"
 check "persistent, a UBSan program again: its version marked as used" yes \
   "$([[ -f "$lib/$libs_dir/.complete" && -z "$(find "$lib/$libs_dir/.complete" -mtime +60s)" ]] && echo yes || echo no)"
 # The lock: one that another call holds is waited for, then the unused versions go; one left behind
@@ -2443,6 +2616,150 @@ run --json "$tmp/ub/prog"
 check "persistent, a UBSan program, the runtime not in the target files: 126, says so" "126 yes" \
   "$status $(if [[ "$(json_field error)" == *"needs libstdc++.so.6 (UBSan's runtime"*"qnx-mac setup --sync-only"* ]]; then echo yes; else json_field error; fi)"
 echo stdcxx > "$tmp/sysroot/target/qnx/aarch64le/lib/libstdc++.so.6"
+
+# The claims of a run's attempts (vm-run.pl's claim_prefix) stay until the run's end, beside its
+# directory: a step lost silently once it had run is never run again (a new connection can't take a
+# finished attempt for one that never started), and a program can't remove its own run's claim.
+claims_reset() {
+  rm -f "$tmp/ssh-log" "$tmp/dropped" "$tmp/reset-on" "$tmp/silent" "$tmp/runs" "$tmp/lost" "$tmp/late" \
+    "$tmp/blackout" "$tmp/late-pids"
+}
+# How many connections' commands held <text>, and the claims left on QNX.
+sent() { grep -c -- "$1" "$tmp/ssh-log"; }
+claims_left() { find "$tmp/remote" -maxdepth 1 -name '*.claim.*' 2>/dev/null | sed 's#.*/##' | tr '\n' ' '; }
+# shellcheck disable=SC2016  # the remote commands' own text
+{
+  claims_reset; rm -rf "$tmp/dumper"
+  FAKE_SSH_DROP='rm -f "$f"' FAKE_PROG=crash run --json --no-core "$tmp/prog"
+  check "--no-core, the core's removal lost once it had run: not run again" "139 1 1" \
+    "$status $(sent 'rm -f "$f"') $(sent "mkdir \"\$c\"")"
+  check "--no-core, the core's removal lost once it had run: no claim left" "" "$(claims_left)"
+  claims_reset; rm -rf "$tmp/dumper"
+  FAKE_SSH_RESET_ON='rm -f "$f"' FAKE_PROG=crash run --json --no-core "$tmp/prog"
+  check "--no-core, the core's removal reset before it ran: claimed, run again" "139 --no-core 2" \
+    "$status $(core_field skipped) $(sent 'rm -f "$f"')"
+  check "--no-core, the core's removal reset before it ran: no claim left" "" "$(claims_left)"
+  claims_reset; rm -rf "$tmp/dumper" "$home/cores"
+  FAKE_SSH_DROP='exec cat "$f.run"' FAKE_PROG=crash run --json "$tmp/prog"
+  skipped="$(core_field skipped)"
+  [[ "$skipped" != "couldn't copy it from QNX: ssh failed without a message, after the command had started; it is still at /data/var/dumper/prog-"* ]] ||
+    skipped=said
+  check "a core's copy lost once it had run: not run again, said, given back" "139 1 said yes" \
+    "$status $(sent 'exec cat "$f.run"') $skipped $([[ -n "$(ls "$tmp/dumper" 2>/dev/null)" ]] && echo yes || echo no)"
+  rm -rf "$tmp/dumper"
+  claims_reset
+  FAKE_SSH_DROP="grep -v -E '^EV=" FAKE_PROG=rcheck:errors run --json --memcheck "$tmp/prog"
+  check "--memcheck, the events' copy lost once it had run: not run again, said" "0 1 yes" \
+    "$status $(sent "grep -v -E '^EV=") $(mc '$m->{error} =~ /\Acouldn.t copy librcheck.s events from the VM: ssh failed without a message/ ? "yes" : $m->{error}')"
+  check "--memcheck, the events' copy lost: nothing left on QNX" "" "$(memcheck_left)"
+  claims_reset
+  FAKE_SSH_DROP=coverage-file-end FAKE_PROG=coverage:ok run --json --coverage="$tmp/pcov-drop" "$tmp/cov/prog"
+  check "--coverage, the profiles' copy lost once it had run: not run again, said" "0 1 false yes" \
+    "$status $(sent coverage-file-end) $(cov '$c->{complete}') $(cov '$c->{error} =~ /ssh failed without a message/ ? "yes" : $c->{error}')"
+  check "--coverage, the profiles' copy lost: nothing left on QNX" "" "$(memcheck_left)"
+  claims_reset; log_reset
+  FAKE_SSH_DROP=".slog'; s=" FAKE_PROG=slog run --json --log "$tmp/prog"
+  check "--log, the capture's copy lost once it had run: not run again, said" "0 1 couldn't copy the system log's entries from the VM: ssh failed without a message, after the command had started" \
+    "$status $(sent ".slog'; s=") $(log_field '$l->{error}')"
+  check "--log, the capture's copy lost: nothing left on QNX" "" "$(memcheck_left)"
+  claims_reset; log_reset
+  FAKE_SSH_RESET_ON=".slog'; s=" FAKE_PROG=slog run --json --log "$tmp/prog"
+  check "--log, the capture's copy reset before it ran: claimed, run again" "0 2 2" \
+    "$status $(sent ".slog'; s=") $(log_field '$l->{matched}')"
+  check "--log, the capture's copy reset: nothing left on QNX" "" "$(memcheck_left)"
+  rm -rf "$tmp/shmem/slogger2" "$tmp/slog-lines"
+}
+# The run's own claim is beside its directory: a program that removes what qnx-mac keeps in its
+# directory, and whose connection is then lost silently, still runs once.
+claims_reset
+FAKE_SSH_LOSE=1 FAKE_COUNT_SLEEP=2 FAKE_PROG=countrm run --json "$tmp/prog"
+check "run: a program that removes qnx-mac's files in its directory, then a silent loss: 126, started" \
+  "126 lost the connection to the VM (ssh failed without a message, after the program had started)" "$status $(json_field error)"
+sleep 2.5
+check "run: a program that removes qnx-mac's files in its directory: ran once" 1 "$(cat "$tmp/runs" 2>/dev/null | grep -c run)"
+check "run: a program that removes qnx-mac's files in its directory: nothing left behind" "" "$(ls -A "$tmp/remote")"
+# The run's command removes its own claims as it ends, after its directory: a run that ended well
+# makes no connection after its own, and one whose output was lost once it had run to its end is
+# taken for one that started, never run again.
+claims_reset
+FAKE_PROG=count run --json "$tmp/prog"
+check "run: a plain run: one connection, the run's own, and nothing left behind" "0 1 1|" \
+  "$status $(cat "$tmp/runs" 2>/dev/null | grep -c run) $(grep -c '^ssh ' "$tmp/ssh-log")|$(ls -A "$tmp/remote")"
+claims_reset
+FAKE_SSH_DROP='.qnx-mac-shell' FAKE_PROG=count run --json "$tmp/prog"
+check "run: the output lost once the run's command had ended: 126, started, ran once, nothing left" \
+  "126 lost the connection to the VM (ssh failed without a message, after the program had started) 1|" \
+  "$status $(json_field error) $(cat "$tmp/runs" 2>/dev/null | grep -c run)|$(ls -A "$tmp/remote")"
+# A claim that QNX won't let qnx-mac make (a full or read-only /tmp): the program never runs, and the
+# run says why.
+claims_reset
+FAKE_SSH_RO_ON='.qnx-mac-shell' FAKE_PROG=count run --json "$tmp/prog"
+error="$(json_field error)"
+[[ "$error" != "couldn't start the program in the VM: qnx-mac couldn't mark its attempt as started (mkdir: "*"Permission denied)" ]] ||
+  error=said
+check "run: the run's claim can't be made: 126, why" "126 said" "$status $error"
+check "run: the run's claim can't be made: never ran, nothing left behind" "0|" "$(cat "$tmp/runs" 2>/dev/null | grep -c run)|$(ls -A "$tmp/remote")"
+claims_reset; log_reset
+# shellcheck disable=SC2016
+FAKE_SSH_RO_ON=".slog'; s=" FAKE_PROG=slog run --json --log "$tmp/prog"
+# shellcheck disable=SC2016
+check "--log: the copy's claim can't be made: the program's status, why" "0 yes" \
+  "$status $(log_field '$l->{error} =~ /\Acouldn.t copy the system log.s entries from the VM: qnx-mac couldn.t mark its attempt as started \(mkdir: .*Permission denied\)\z/ ? "yes" : $l->{error}')"
+rm -rf "$tmp/shmem/slogger2" "$tmp/slog-lines"
+# An attempt whose command QNX's sshd starts only after its connection failed silently, with no
+# connection getting through for a while: a check that can't be made gives up (126); the program
+# never runs, since the run's directory was removed before the attempt started.
+claims_reset
+FAKE_SSH_LATE='.qnx-mac-shell' FAKE_SSH_LATE_SECONDS=7 FAKE_SSH_BLACKOUT=4 FAKE_PROG=count run --json "$tmp/prog"
+check "run: an attempt started late, after the checks failed: 126" "126 lost the connection to the VM (ssh failed without a message, and a new connection couldn't tell whether the program had started)" \
+  "$status $(json_field error)"
+while read -r late; do while kill -0 "$late" 2>/dev/null; do sleep 0.2; done; done < "$tmp/late-pids"
+check "run: an attempt started late, after the checks failed: never ran" 0 "$(cat "$tmp/runs" 2>/dev/null | grep -c run)"
+rm -rf "${tmp:?}/remote"/qnx-mac-*.claim.*
+# The open case: no connection gets through for longer than the checks and the cleanup take, so the
+# run's directory stays, and the attempt that sshd starts after that runs the program once. The error
+# says so, and what to do.
+claims_reset
+FAKE_SSH_LATE='.qnx-mac-shell' FAKE_SSH_LATE_SECONDS=16 FAKE_SSH_BLACKOUT=14 FAKE_PROG=count run --json "$tmp/prog"
+check "run: an attempt started late, after the checks and the cleanup failed: 126, may still start" \
+  "126 lost the connection to the VM (ssh failed without a message, and a new connection couldn't tell whether the program had started); it may still start in the VM: run qnx-mac vm stop before running it again" \
+  "$status $(json_field error)"
+while read -r late; do while kill -0 "$late" 2>/dev/null; do sleep 0.2; done; done < "$tmp/late-pids"
+check "run: an attempt started late, after the checks and the cleanup failed: ran once, later" 1 "$(cat "$tmp/runs" 2>/dev/null | grep -c run)"
+rm -rf "${tmp:?}/remote"/qnx-mac-*.claim.*
+# The run's command ends (it removes its directory, then its claims) while the check of its attempt,
+# after a silent loss, is between its tests: a stand-in mkdir on QNX widens that moment, in the check's
+# mkdir of the attempt's claim (the second mkdir of <dir>.claim.run.1; the attempt's own is the first).
+# FAKE_MKDIR_SLOW=before:<s> waits before it, so that the claim is gone and the check's mkdir makes it;
+# after:<s> waits after a mkdir that failed (the claim was there), so that the claim is gone when the
+# check looks again. Either way the program ran once to its end: never taken for one that didn't start.
+cat > "$tmp/bin/mkdir" <<'MKDIR'
+#!/bin/bash
+last="${!#}"
+if [[ -n "${FAKE_MKDIR_SLOW:-}" && "$last" == *.claim.run.1 ]]; then
+  n="$(grep -cxF -- "$last" "$FAKE_DIR/mkdir-calls" 2>/dev/null)"
+  printf '%s\n' "$last" >> "$FAKE_DIR/mkdir-calls"
+  if [[ "${n:-0}" -ge 1 ]]; then
+    [[ "${FAKE_MKDIR_SLOW%%:*}" != before ]] || sleep "${FAKE_MKDIR_SLOW#*:}"
+    /bin/mkdir "$@" && exit 0
+    s=$?
+    [[ "${FAKE_MKDIR_SLOW%%:*}" != after ]] || sleep "${FAKE_MKDIR_SLOW#*:}"
+    exit "$s"
+  fi
+fi
+exec /bin/mkdir "$@"
+MKDIR
+chmod +x "$tmp/bin/mkdir"
+for slow in before after; do
+  claims_reset; rm -f "$tmp/mkdir-calls"
+  FAKE_MKDIR_SLOW="$slow:4" FAKE_SSH_LOSE=1 FAKE_COUNT_SLEEP=2 FAKE_PROG=count run --json "$tmp/prog"
+  check "run: the run's command ended during its attempt's check (mkdir slow $slow): 126, started" \
+    "126 lost the connection to the VM (ssh failed without a message, after the program had started)" "$status $(json_field error)"
+  check "run: the run's command ended during its attempt's check (mkdir slow $slow): ran once, the check's mkdir slowed" \
+    "1 2" "$(cat "$tmp/runs" 2>/dev/null | grep -c run) $(grep -c 'claim[.]run[.]1$' "$tmp/mkdir-calls")"
+  rm -rf "${tmp:?}/remote"/qnx-mac-*.claim.*
+done
+rm -f "$tmp/bin/mkdir" "$tmp/mkdir-calls"
 
 # What the program leaves running in its process group is killed when it exits.
 rm -f "$tmp/fake-orphan-pid"
@@ -2615,7 +2932,7 @@ check "concurrent runs: no directory left" "" "$(ls "$tmp/remote")"
 # qnx-mac trace, with a fake tracelogger and traceprinter: the options, the lock, a busy tracelogger,
 # and the .kev file removed from QNX's /dev/shmem however the trace ends.
 trace() {
-  rm -f "$tmp/tracelogger-args" "$tmp/tracelogger-pid" "$tmp/fake-prog-pid" "$tmp/decoded.kev"
+  rm -f "$tmp/tracelogger-args" "$tmp/tracelogger-pid" "$tmp/tracelogger-ended" "$tmp/tracelogger-ending" "$tmp/tracelogger-saw-end" "$tmp/fake-prog-pid" "$tmp/decoded.kev"
   (cd "$tmp/traces" && QNX_MAC_HOME="$home" "$root/bin/qnx-mac" trace "$@" >"$tmp/out" 2>"$tmp/err")
   status=$?
 }
@@ -2638,7 +2955,8 @@ check "trace: the program's status" 3 "$status"
 check "trace: one JSON result" "valid 1" "$(valid_json "$tmp/out") $(grep -c . "$tmp/out")"
 check "trace: the trace's path, by default in the current directory" "$tmp/traces/prog-trace.json" "$(trace_field path)"
 check "trace: the trace is written" valid "$(valid_json "$tmp/traces/prog-trace.json")"
-check "trace: the summary" "$(grep -c '^E ' "$FAKE_TRACE_FIXTURE") wide emulated false null" \
+# The fixture's events and the program's end, which tracelogger recorded as it was stopped after it.
+check "trace: the summary" "$(($(grep -c '^E ' "$FAKE_TRACE_FIXTURE") + 1)) wide emulated false null" \
   "$(for f in events mode timing truncated error; do printf '%s ' "$(trace_field "$f")"; done | sed 's/ $//')"
 check "trace: the .kev file came back for traceprinter" "KEV header, then events" "$(cat "$tmp/decoded.kev")"
 check "trace: tracelogger's options by default" "-w -c -S 64M -f" "$(sed 's/ \/.*//' "$tmp/tracelogger-args")"
@@ -2646,6 +2964,13 @@ check "trace: the .kev file is in QNX's /dev/shmem" yes \
   "$([[ "$(cat "$tmp/tracelogger-args")" == *" -f $tmp/shmem/qnx-mac-"*.kev ]] && echo yes || echo no)"
 check "trace: nothing left" "" "$(trace_left)"
 check "trace: the run fields are run's" "persistent 3" "$(json_field vm) $(json_field exit_code)"
+# A traced program that a stop signal stops: its status says the signal, and the trace is made, from
+# tracelogger's own status (the run's script keeps tracelogger's process id apart from the stop's).
+rm -f "$tmp/fake-jobs"
+FAKE_PROG=stop:TSTP trace --json "$tmp/prog"
+check "trace of a stopped program: its status and signal, the trace made" "152 SIGTSTP stop $tmp/traces/prog-trace.json false" \
+  "$status $(json_field signal) $(json_field signal_source) $(trace_field path) $(trace_field truncated)"
+rm -f "$tmp/fake-jobs"
 FAKE_PROG=exit:0 trace --fast --no-kernel-calls --no-interrupts --max-mb 8 -o fast.json --kev raw.kev "$tmp/prog"
 check "trace --fast --no-kernel-calls --no-interrupts --max-mb 8: tracelogger's options" "0 -c -S 8M -F1 -F2 -f" \
   "$status $(sed 's/ \/.*//' "$tmp/tracelogger-args")"
@@ -2670,6 +2995,34 @@ check "trace --seconds with a program: says the end is missing" 1 \
 FAKE_PROG=nap trace --ring --seconds 0.5 "$tmp/prog"
 check "trace --ring --seconds: the end is missing, not the start" "1 0" \
   "$(grep -c 'stopped after --seconds 0.5 before the program ended' "$tmp/err") $(grep -c "start isn't in the trace" "$tmp/err")"
+# A tracelogger whose recording ended at --seconds, but whose process is still there, without
+# threads, when the program ends (QNX hasn't finished removing it): the trace is still cut.
+for mode in "" --ring; do
+  FAKE_TRACELOGGER=lingers FAKE_PROG=nap trace --json ${mode:+"$mode"} --seconds 0.5 "$tmp/prog"
+  check "trace ${mode:+$mode }--seconds, tracelogger ended but not yet gone: cut by --seconds" "0 true seconds yes" \
+    "$status $(trace_field truncated) $(trace_field truncated_by) $([[ -e "$tmp/tracelogger-ended" ]] && echo yes || echo no)"
+done
+check "trace --seconds, tracelogger ended but not yet gone: nothing left" "" "$(trace_left)"
+# A tracelogger that has ended its recording but is still ending when the program ends, with a thread
+# that pidin lists (MUTEX?, as on QNX under load): the program's end isn't in the trace, so it is cut,
+# with each reason as tracelogger's own stop gives it.
+for mode in "" --ring; do
+  FAKE_TRACELOGGER=ending FAKE_PROG=nap trace --json ${mode:+"$mode"} --seconds 0.5 "$tmp/prog"
+  check "trace ${mode:+$mode }--seconds, tracelogger still ending with a thread: cut by --seconds" "0 true seconds yes" \
+    "$status $(trace_field truncated) $(trace_field truncated_by) $([[ -e "$tmp/tracelogger-ending" ]] && echo yes || echo no)"
+done
+FAKE_TRACE_BYTES=1000000 FAKE_TRACELOGGER=ending-early FAKE_PROG=nap trace --json --max-mb 1 "$tmp/prog"
+check "trace --max-mb, tracelogger still ending with a thread: cut by --max-mb" "0 true max_mb yes" \
+  "$status $(trace_field truncated) $(trace_field truncated_by) $([[ -e "$tmp/tracelogger-ending" ]] && echo yes || echo no)"
+FAKE_TRACELOGGER=ending-early FAKE_PROG=nap trace --json "$tmp/prog"
+check "trace, tracelogger stopping short of --max-mb and still ending: memory" "0 true memory" \
+  "$status $(trace_field truncated) $(trace_field truncated_by)"
+check "trace, tracelogger still ending: nothing left" "" "$(trace_left)"
+# A ring without --seconds stops only when told: the program's end is in it, and the start, which the
+# fixture doesn't have, is what is missing.
+FAKE_PROG=nap trace --json --ring "$tmp/prog"
+check "trace --ring, stopped after the program: cut by the ring alone" "0 true ring" \
+  "$status $(trace_field truncated) $(trace_field truncated_by)"
 FAKE_TRACE_BYTES=1000000 FAKE_TRACELOGGER=early FAKE_PROG=nap trace --json --max-mb 1 "$tmp/prog"
 check "trace: tracelogger stopping at --max-mb cuts the trace" "0 true max_mb" "$status $(trace_field truncated) $(trace_field truncated_by)"
 FAKE_TRACE_BYTES=1000000 FAKE_TRACELOGGER=early FAKE_PROG=nap trace --max-mb 1 "$tmp/prog"
@@ -2748,6 +3101,27 @@ check "trace timeout: the whole .kev came back" "KEV header, then events" "$(cat
 check "trace timeout: the summary is about the program" "$(cat "$tmp/fake-prog-pid")" \
   "$(perl -MJSON::PP -e 'local $/; my $p = decode_json(<STDIN>)->{trace}{process}; print ref $p ? $p->{pid} : "null"' < "$tmp/out")"
 check "trace timeout: nothing left" "" "$(trace_left)"
+check "trace timeout: no claim that the trace was cut" "false null" "$(trace_field truncated) $(trace_field truncated_by)"
+# After a timeout the program's end is never in the trace, but a file that reached --max-mb, or with
+# --seconds a trace about as long as it and well short of the time the program had, was still cut.
+# The fixture lasts 0.002 s; the long one 3.5 s.
+FAKE_PROG="sleep" trace --json --timeout 3 --seconds 0.5 "$tmp/prog"
+check "trace timeout, tracelogger stopped first by --seconds: cut by seconds" "124 true seconds" \
+  "$status $(trace_field truncated) $(trace_field truncated_by)"
+FAKE_TRACE_BYTES=1000000 FAKE_TRACELOGGER=early FAKE_PROG="sleep" trace --json --timeout 3 --max-mb 1 "$tmp/prog"
+check "trace timeout, tracelogger stopped first at --max-mb: cut by max_mb" "124 true max_mb" \
+  "$status $(trace_field truncated) $(trace_field truncated_by)"
+{ cat "$FAKE_TRACE_FIXTURE"; echo 'E 3577E0 0 THREAD|THRUNNING| pid:1 tid:1 priority:0 policy:1'; } > "$tmp/long-trace.txt"
+FAKE_TRACE_FIXTURE="$tmp/long-trace.txt" FAKE_PROG="sleep" trace --json --timeout 4 --seconds 0.5 "$tmp/prog"
+check "trace timeout, a trace as long as the program had: no claim" "124 false null 3.5" \
+  "$status $(trace_field truncated) $(trace_field truncated_by) $(trace_field seconds)"
+FAKE_PROG="sleep" trace --json --timeout 4 --seconds 2 "$tmp/prog"
+check "trace timeout, a trace well short of --seconds: no claim" "124 false null" \
+  "$status $(trace_field truncated) $(trace_field truncated_by)"
+FAKE_TRACE_BYTES=1000000 FAKE_TRACELOGGER=early FAKE_PROG="sleep" trace --json --ring --timeout 3 --max-mb 1 --seconds 0.5 "$tmp/prog"
+check "trace --ring timeout, the program's start missing: cut by the ring, never max_mb" "124 true ring" \
+  "$status $(trace_field truncated) $(trace_field truncated_by)"
+check "trace timeout with --seconds and --max-mb: nothing left" "" "$(trace_left)"
 
 # Decoding fails: 126, the raw trace kept next to the output, the error naming it.
 FAKE_TRACEPRINTER=fail FAKE_PROG=exit:0 trace --json -o broken.json "$tmp/prog"
@@ -2932,17 +3306,92 @@ check "ssh uses the VM's known hosts" no "$(grep -qv -- "UserKnownHostsFile=\"$v
 check "vm_start_program: starts in the background" 1 "$(helper vm_start_program "/proc/boot/foo a" | grep -c .)"
 check "vm_start_program: sends the command" 1 "$(grep -c '/proc/boot/foo a </dev/null >/dev/null 2>&1 & echo' "$tmp/ssh-raw")"
 
+# debug's pdebug, started with the fakes above (which run QNX's commands here): a stand-in that
+# listens, as the fake netstat shows, until it is killed. A failed attempt's pdebug is killed (it
+# gives root on QNX), also when its start's connection failed silently and QNX's sshd started it
+# only later.
+cat > "$tmp/bin/pdebug" <<'PDEBUG'
+#!/bin/bash
+echo "$$" >> "$FAKE_DIR/pdebug-pids"
+printf 'tcp        0      0  *.%s      *.*     LISTEN\n' "$2" >> "$FAKE_DIR/pdebug-listen"
+exec perl -e 'sleep 60' "$FAKE_DIR/pdebug"
+PDEBUG
+# netstat -an as QNX's lists the fake pdebugs' ports; anything else is the Mac's.
+cat > "$tmp/bin/netstat" <<'NETSTAT'
+#!/bin/sh
+[ "$*" = -an ] || exec /usr/sbin/netstat "$@"
+cat "$FAKE_DIR/pdebug-listen" 2>/dev/null
+NETSTAT
+chmod +x "$tmp/bin/pdebug" "$tmp/bin/netstat"
+pdebug_start() {  # Prints the pid of the pdebug debug_start_pdebug started, as it says.
+  # shellcheck disable=SC2016  # expanded by the helper's bash
+  helper eval 'DEBUG_REMOTE_DIR=""; DEBUG_ENV=(); debug_start_pdebug && echo "$DEBUG_PDEBUG_PID"' 2>/dev/null
+}
+pdebugs_alive() { local p n=0; while read -r p; do kill -0 "$p" 2>/dev/null && n=$((n + 1)); done < "$tmp/pdebug-pids"; echo "$n"; }
+pdebugs_kill() {
+  local p
+  [[ ! -f "$tmp/pdebug-pids" ]] || while read -r p; do kill "$p" 2>/dev/null; done < "$tmp/pdebug-pids"
+  rm -f "$tmp/pdebug-pids" "$tmp/pdebug-listen"
+}
+claims_reset; pdebugs_kill
+# shellcheck disable=SC2016  # the remote command's own text
+pid="$(FAKE_SSH_RESET_ON='netstat -an' pdebug_start)"
+# Two starts (the first pdebug may be killed before it has written its pid), one left running.
+check "debug's pdebug, its check reset: the first one killed, the second the session's" "1 2 1 yes" \
+  "$(grep -c 'netstat -an' "$tmp/reset-on") $(grep -c 'pdebug -f' "$tmp/ssh-log") $(pdebugs_alive) $(kill -0 "$pid" 2>/dev/null && echo yes || echo "no: $pid")"
+pdebugs_kill; claims_reset
+pid="$(FAKE_SSH_LATE='pdebug -f' FAKE_SSH_LATE_SECONDS=1.5 pdebug_start)"
+while read -r late; do while kill -0 "$late" 2>/dev/null; do sleep 0.2; done; done < "$tmp/late-pids"
+sleep 0.5
+check "debug's pdebug, started late after its connection failed silently: only the session's runs" "1 yes" \
+  "$(pdebugs_alive) $(kill -0 "$pid" 2>/dev/null && echo yes || echo "no: $pid")"
+check "debug's pdebug, started late: the marks left are only claims, which vm stop doesn't count" "" \
+  "$(cd "$tmp/remote" && for m in qnx-mac-*.pdebug; do [[ ! -e "$m" || -d "$m" && ! -s "$m/pid" ]] || echo "$m"; done)"
+pdebugs_kill; claims_reset
+rm -rf "${tmp:?}/remote"/qnx-mac-*.pdebug
+# The late start made its mark, then took longer to start pdebug than the kill of its attempt waits
+# for a pid (a stand-in mkdir on QNX stops it for 3 seconds once it has made the mark; the kill's own
+# mkdir of the mark waits half a second, so that the mark is there first): its pdebug never runs.
+cat > "$tmp/bin/mkdir" <<'MKDIR'
+#!/bin/bash
+last="${!#}"
+[[ "$last" == *.pdebug ]] || exec /bin/mkdir "$@"
+if [[ -f "$FAKE_DIR/mkdir-calls" ]] && grep -qxF -- "$last" "$FAKE_DIR/mkdir-calls"; then
+  sleep 0.5
+  exec /bin/mkdir "$@"
+fi
+printf '%s\n' "$last" >> "$FAKE_DIR/mkdir-calls"
+/bin/mkdir "$@" || exit
+sleep 3
+MKDIR
+chmod +x "$tmp/bin/mkdir"
+rm -f "$tmp/mkdir-calls"
+pid="$(FAKE_SSH_LATE='pdebug -f' FAKE_SSH_LATE_SECONDS=0 pdebug_start)"
+while read -r late; do while kill -0 "$late" 2>/dev/null; do sleep 0.2; done; done < "$tmp/late-pids"
+sleep 1
+check "debug's pdebug, started late and slow to start pdebug after its mark: only the session's runs" "1 yes" \
+  "$(pdebugs_alive) $(kill -0 "$pid" 2>/dev/null && echo yes || echo "no: $pid")"
+check "debug's pdebug, started late and slow: the marks left are only claims" "" \
+  "$(cd "$tmp/remote" && for m in qnx-mac-*.pdebug; do [[ ! -e "$m" || -d "$m" && ! -s "$m/pid" ]] || echo "$m"; done)"
+pdebugs_kill; claims_reset
+rm -rf "${tmp:?}/remote"/qnx-mac-*.pdebug "$tmp/bin/mkdir" "$tmp/mkdir-calls" "$tmp/bin/pdebug" "$tmp/bin/netstat"
+
 # A running VM keeps its lock across commands, so a one-shot run can't get in.
 check "the lock is held for the VM's life" left "$(lock)"
 
 # vm stop says how many runs and debug sessions it ends (their directories on QNX), and vm start
 # removes what runs and sessions that ended with an earlier VM left in /tmp, which is on the
 # persistent disk.
-mkdir -p "$tmp/remote/qnx-mac-1111" "$tmp/remote/qnx-mac-2222" "$tmp/remote/other" "$tmp/remote/qnx-mac-3333.coverage"
+mkdir -p "$tmp/remote/qnx-mac-1111" "$tmp/remote/qnx-mac-2222" "$tmp/remote/other" "$tmp/remote/qnx-mac-3333.coverage" \
+  "$tmp/remote/qnx-mac-1111.claim.run.1" "$tmp/remote/qnx-mac-4444.claim.core.2" "$tmp/remote/qnx-mac-5555.pdebug"
 vm_cmd stop
-check "vm stop: says it ends runs in progress, not what is left beside one" 1 "$(grep -c 'ending 2 runs or debug sessions' "$tmp/err")"
-FAKE_QEMU=hang vm_cmd start
-check "vm start: removes directories left in /tmp" other "$(ls "$tmp/remote")"
+check "vm stop: says it ends runs in progress, not what is left beside one, claims and pdebug's marks included" 1 \
+  "$(grep -c 'ending 2 runs or debug sessions' "$tmp/err")"
+# Its cleanup is tried again when its connection is reset silently.
+rm -f "$tmp/reset-on"
+FAKE_SSH_RESET_ON='rm -rf /tmp/qnx-mac-*' FAKE_QEMU=hang vm_cmd start
+check "vm start: removes directories left in /tmp, after a silent reset" "other yes" \
+  "$(ls "$tmp/remote") $([[ -e "$tmp/reset-on" ]] && echo yes || echo no)"
 rm -rf "$tmp/remote/other"
 mkdir -p "$tmp/remote/qnx-mac-3333"
 vm_cmd stop --json
@@ -2962,6 +3411,15 @@ FAKE_QEMU=hang vm_cmd start
 pid="$(cat "$tmp/qemu-pid")"
 FAKE_SHUTDOWN_HANGS=1 vm_cmd stop
 check "vm stop kills QEMU when the guest doesn't stop" stopped "$(qemu_left2 "$pid")"
+# A shutdown request whose connection is reset silently may never have reached QNX: it is sent again,
+# and the guest's shutdown stops QEMU, without the 20 seconds of waiting before a kill.
+FAKE_QEMU=hang vm_cmd start
+pid="$(cat "$tmp/qemu-pid")"
+rm -f "$tmp/reset-on" "$tmp/ssh-log"
+started=$SECONDS
+FAKE_SSH_RESET_ON='shutdown -S reboot' vm_cmd stop
+check "vm stop, the shutdown request reset silently: sent again, QEMU stopped by it" "2 stopped yes" \
+  "$(grep -c 'shutdown -S reboot' "$tmp/ssh-log") $(qemu_left2 "$pid") $([[ $((SECONDS - started)) -lt 15 ]] && echo yes || echo "no: $((SECONDS - started))s")"
 vm_cmd stop --json
 check "vm stop with nothing running" false "$(json_field was_running)"
 

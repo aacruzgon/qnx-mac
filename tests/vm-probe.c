@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 int main(int argc, char** argv) {
@@ -34,6 +35,46 @@ int main(int argc, char** argv) {
     }
     if (strcmp(mode, "abort") == 0) {
         abort();
+    }
+    if (strcmp(mode, "stop") == 0 || strcmp(mode, "stopped-by") == 0 || strcmp(mode, "waitstop") == 0) {
+        // stop <signal>: stops itself with that signal (STOP, TSTP, TTIN or TTOU). stopped-by <signal>:
+        // a child sends it to this process. waitstop <signal>: a child stops itself, and this process
+        // prints what waitpid(WUNTRACED) says of it. A process that is continued prints "continued"
+        // and exits 7.
+        const char* name = argc > 2 ? argv[2] : "STOP";
+        int sig = strcmp(name, "TSTP") == 0 ? SIGTSTP
+                : strcmp(name, "TTIN") == 0 ? SIGTTIN
+                : strcmp(name, "TTOU") == 0 ? SIGTTOU
+                : SIGSTOP;
+        printf("stopping with SIG%s (%d) as process %d\n", name, sig, getpid());
+        fflush(stdout);
+        if (strcmp(mode, "waitstop") == 0) {
+            pid_t child = fork();
+            if (child == 0) {
+                raise(sig);
+                _exit(7);
+            }
+            int status = 0;
+            pid_t got = waitpid(child, &status, WUNTRACED);
+            printf("waitpid %d status 0x%x stopped %d stopsig %d exited %d signaled %d\n", got == child, status,
+                   WIFSTOPPED(status), WIFSTOPPED(status) ? WSTOPSIG(status) : 0, WIFEXITED(status),
+                   WIFSIGNALED(status));
+            kill(child, SIGKILL);
+            waitpid(child, &status, 0);
+            return 0;
+        }
+        if (strcmp(mode, "stopped-by") == 0) {
+            pid_t parent = getpid();
+            if (fork() == 0) {
+                kill(parent, sig);
+                _exit(0);
+            }
+            sleep(30);
+        } else {
+            raise(sig);
+        }
+        puts("continued");
+        return 7;
     }
     if (strcmp(mode, "sleep") == 0) {
         printf("sleeping as process %d\n", getpid());

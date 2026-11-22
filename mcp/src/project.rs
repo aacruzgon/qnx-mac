@@ -42,7 +42,11 @@ pub struct TemplateList {
 }
 
 /// Which editor files `qnx-mac new` wrote, through `qnx-mac editor`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the fields of qnx-mac new's JSON, one flag per file it may write"
+)]
 pub struct EditorFiles {
     /// `.clangd`, so that clangd reads the code as qnx-clang compiles it.
     pub clangd: bool,
@@ -50,6 +54,15 @@ pub struct EditorFiles {
     pub vscode: bool,
     /// `.zed/debug.json` (never asked for by this server).
     pub zed: bool,
+    /// Whether the `.clangd` at the root of the target files, for the SDP's headers, is this
+    /// checkout's: written now, or already so.
+    #[serde(default)]
+    pub clangd_target: bool,
+    /// Why that `.clangd` was left as it is, when it was: another qnx-mac checkout wrote it, a
+    /// symbolic link is on the target files' path, qnx-mac didn't write it, or it couldn't be written.
+    /// The project's `.clangd` works without it.
+    #[serde(default)]
+    pub clangd_target_warning: Option<String>,
 }
 
 /// A project `qnx-mac new --json` wrote.

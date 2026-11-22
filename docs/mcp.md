@@ -788,7 +788,8 @@ QNX.
   started it, it would turn coverage on for every run, and a tool call that wants coverage asks.
 - **Output**: a job reply; `result` has `run --json`'s fields: `ok`, `exit_code`, `signal`,
   `signal_source` (`core` when a core file confirms the signal, `status` when it is inferred from
-  the status, `memcheck` for a crash librcheck caught), `vm` (`one-shot` or `persistent`), `boot_seconds`, `run_seconds`, `deploy_seconds?`,
+  the status, `memcheck` for a crash librcheck caught, `stop` for a program that a stop signal
+  stopped and qnx-mac ended, with `exit_code` 128 + its number), `vm` (`one-shot` or `persistent`), `boot_seconds`, `run_seconds`, `deploy_seconds?`,
   `output` (stdout and stderr interleaved; for writes to both within a few milliseconds of each other
   the order is best effort, since they come back on two channels), `stdout`, `stderr`, `error?`,
   `console_tail?`, `core` (the crash's core file, kept with
@@ -999,7 +1000,10 @@ README and tests that `ctest` runs on QNX; configured once if CMake is installed
   letter, then lowercase letters, digits, `-` and `_`), `directory?` (a path inside a root, default
   `<name>` in the first root; qnx-mac makes parents that don't exist).
 - **Output**: `qnx-mac new --json`'s result: `{ok, template, template_version, name, directory,
-  files, kept, configured, configure_error, editor: {clangd, vscode, zed}, editor_error, next}`.
+  files, kept, configured, configure_error, editor: {clangd, vscode, zed, clangd_target,
+  clangd_target_warning}, editor_error, next}`. `clangd_target` says whether the target files'
+  `.clangd` (for the SDP's headers) is this checkout's; `clangd_target_warning` says why it was left
+  as it is (another checkout's, a symbolic link on their path), which doesn't make the call fail.
 - The directory must not exist, or be empty: the server checks before calling qnx-mac and never
   passes `--force`, so nothing of the user's is touched. A new directory is checked as a new build
   output is ([Paths](#paths)): no `..`, no dot-directory.

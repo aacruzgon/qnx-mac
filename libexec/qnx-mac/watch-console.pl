@@ -82,6 +82,9 @@ $start //= $begin;
 my ($booted_at, $status, $failure);
 # The program's status once the script says it ended, the core being received, and the result.
 my ($ended_status, $ended_at, $receiving, $core);
+# The stop signal's number, when a stop signal stopped the program ("<token> stopped <number>", just
+# before "ended"): its status is then 128 + that, and the script ended it.
+my $stopped;
 # --memcheck: librcheck's events being received ({ bytes, gzipped, base64 }), and the result.
 my $memcheck_on = Memcheck::enabled();
 my ($events, $memcheck, $memcheck_why);
@@ -243,7 +246,19 @@ sub handle_line {
             return;
         }
     }
-    my $at = index($line, "$token ended ");
+    my $at = index($line, "$token stopped ");
+    if ($at >= 0 && !defined $ended_at) {
+        my $before = substr($line, 0, $at);
+        if ($spool) {
+            $spool->add('stdout', $before) if $before ne '';
+        } else {
+            program_line('stdout', $before) if $before ne '';
+        }
+        ($stopped) = substr($line, $at + length("$token stopped ")) =~ /\A(\d+)/;
+        $stopped = RunResult::stop_signal($stopped);
+        return;
+    }
+    $at = index($line, "$token ended ");
     if ($at >= 0) {
         my $before = substr($line, 0, $at);
         # Standard output with no newline yet: with --json, the marked lines of the program's last
@@ -547,6 +562,9 @@ if ($log_on && !defined $run_log) {
         : defined $ended_at ? "the system log's entries didn't arrive over the console"
         : "the program didn't finish, and a one-shot run's log entries come only after it has" };
 }
+# Whether a stop signal stopped the program, which the script then ended: its status says that signal.
+sub program_stopped { return defined $stopped && defined $status && $status == 128 + $stopped ? 1 : 0 }
+
 # --coverage: the profiles that came, written into the coverage directory and summarised.
 my $coverage;
 if ($coverage_on) {
@@ -554,6 +572,7 @@ if ($coverage_on) {
     $coverage = Coverage::finish(
         receiver => $coverage_in,
         signal => defined $program_status && $program_status > 128 ? signal_name($program_status) : undef,
+        stopped => !defined $failure && program_stopped(),
         failure => !defined $failure ? undef : $status == 124 ? 'timeout' : defined $interrupted ? 'interrupted' : 'lost',
         why => !defined $failure ? ($coverage_in && $coverage_in->receiving ? "the profiles didn't finish arriving over the console" : "the profiles didn't arrive over the console")
             : $status == 124 && defined $booted_at ? "the program didn't finish, and a one-shot run's profiles come back only after it has (in the persistent VM, qnx-mac vm start, continuous mode keeps a timed-out program's counts)"
@@ -566,7 +585,8 @@ strip_core_from_log();
 my $qnx_signal;
 ($status, $qnx_signal) = Memcheck::signal_status($memcheck, $status) unless defined $failure;
 my $signal = !defined $failure ? signal_name($status) : undef;
-my $signal_source = !defined $signal ? undef : defined $qnx_signal ? 'memcheck' : $core ? 'core' : 'status';
+my $was_stopped = !defined $failure && program_stopped();
+my $signal_source = !defined $signal ? undef : $was_stopped ? 'stop' : defined $qnx_signal ? 'memcheck' : $core ? 'core' : 'status';
 my $program_status = $status;
 $status = Memcheck::apply_status($memcheck, $status) unless defined $failure;
 if (defined $result_mark) {
@@ -610,7 +630,8 @@ if ($json) {
     print STDERR Coverage::report_text($coverage);
 } else {
     printf STDERR "qnx-mac: exit status %d%s after %.1fs\n", $program_status,
-        Memcheck::signal_text($signal, $core, $qnx_signal), ($ended_at // $end) - $booted_at;
+        $was_stopped ? " ($signal)" : Memcheck::signal_text($signal, $core, $qnx_signal), ($ended_at // $end) - $booted_at;
+    print STDERR RunResult::stopped_text($signal) if $was_stopped;
     print STDERR CoreStore::run_report_text($core);
     print STDERR Memcheck::report_text($memcheck, $core), $ubsan->report_text;
     print STDERR "qnx-mac: exiting with $status (--memcheck-status), for memcheck's findings\n" if $memcheck && $memcheck->{status_applied};

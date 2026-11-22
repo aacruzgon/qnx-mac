@@ -258,6 +258,22 @@ done
 check "concurrent runs: each gets its own result" "" "$parallel"
 check "concurrent runs: no deploy directory is left" "" "$(deploy_dirs)"
 
+# A program that a stop signal stops, by itself or from another process: QNX's shell returns from
+# wait as if it had ended, with status 0. The run reports it as killed by that signal, and ends it.
+for probe_case in "stop STOP 151" "stop TSTP 152" "stop TTIN 154" "stop TTOU 155" "stopped-by STOP 151" "stopped-by TTOU 155"; do
+  read -r stop_mode stop_signal stop_status <<< "$probe_case"
+  run --timeout 60 "$probe" "$stop_mode" "$stop_signal"
+  check "a program $stop_mode SIG$stop_signal: its status, signal and source, ended at once" \
+    "$stop_status false SIG$stop_signal stop no" \
+    "$status $(json "$result" ok) $(json "$result" signal) $(json "$result" signal_source) $(json "$result" stdout | grep -q continued && echo continued || echo no)"
+done
+"$qnx_mac" run --timeout 60 "$probe" stop STOP >/dev/null 2>"$out/vm-tests.err"
+check "a stopped program: the text says so" \
+  "qnx-mac: the program was stopped by SIGSTOP (by itself or another process), so qnx-mac ended it as soon as it stopped" \
+  "$(grep 'was stopped by' "$out/vm-tests.err")"
+left_probes="$("$qnx_mac" vm shell -- /bin/sh -c 'pidin -F "%N" | grep -c vm-probe')"
+check "a stopped program: nothing of it is left on QNX" "0 []" "$left_probes [$(deploy_dirs)]"
+
 # vm shell: one command, its status and exact arguments.
 "$qnx_mac" vm shell -- /bin/sh -c 'exit 9'
 check "vm shell: the command's status" 9 "$?"
