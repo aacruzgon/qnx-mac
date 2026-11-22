@@ -415,8 +415,8 @@ Usage:
       --session-idle-timeout <t>   Stop a debug session unused this long (default 30m)
   qnx-mac mcp install --client <client> [options]
                                    Add qnx-mac to an MCP client's configuration, building the
-                                   server first if needed. Clients: claude-code, codex,
-                                   claude-desktop, vscode, zed
+                                   server first if needed, once the options are checked. Clients:
+                                   claude-code, codex, claude-desktop, vscode, zed
       --scope user|project         The user's configuration (default) or the current project's
       --root <dir>                 As for serve; Claude Desktop needs one
       --allow-vm-shell, --allow-gdb-console, --allow-serial, --max-sessions <n>, --max-runs <n>,
@@ -462,9 +462,11 @@ Usage:
                                    Print this usage, or a command's part of it
 
 Every command takes -h or --help, with --json too: qnx-mac <command> [<subcommand>] --help prints
-that part of this usage on standard output and exits 0, running nothing. One that belongs to
-something else is passed on: after the program (run, trace, debug), the cargo command (cargo), the
-first compiler argument (build) or the tool (container), and after --.
+that part of this usage on standard output and exits 0, running nothing, as qnx-mac help <command>
+[<subcommand>] does. An option's value is its value, -h included: log --program -h filters by the
+name -h, and setup --package -h is refused. One that belongs to something else is passed on: after
+the program (run, trace, debug), the cargo command (cargo; one right after +<toolchain> is still
+qnx-mac's), the first compiler argument (build) or the tool (container), and after --.
 The compiler drivers bin/qnx-clang and bin/qnx-clang++ work like gcc and g++.
 Settings (environment): QNX_MAC_HOME, QNX_MAC_SYSROOT, QNX_MAC_LLVM, QNX_MAC_LLD,
 QNX_MAC_IMAGE, QNX_MAC_VOLUME, QNX_MAC_VERBOSE, QNX_MAC_DEBUG_HOST, QNX_MAC_MCP_TARGET,
@@ -801,16 +803,36 @@ qnx-mac setup again, or pass --installer <file>."
   echo "$newest"
 }
 
+# Stops unless a --package value is package ids separated by commas: none empty, none that starts
+# with - (an option, such as -h), none with a space or a control character. Usage: setup_check_packages <value>
+setup_check_packages() {
+  local id ids
+  [[ "$1" != -* ]] ||
+    die "--package needs a package id, such as com.qnx.qnx800.target.qemuvirt, not an option: $1"
+  [[ "$1" != *[[:space:][:cntrl:]]* ]] || die "--package takes package ids separated by commas, with no spaces: $1"
+  IFS=, read -r -a ids <<< "$1,"
+  for id in ${ids[@]+"${ids[@]}"}; do
+    [[ -n "$id" && "$id" != -* ]] ||
+      die "--package takes package ids separated by commas, such as com.qnx.qnx800.target.qemuvirt; not: $1"
+  done
+  [[ "$1" != *, ]] || die "--package takes package ids separated by commas, such as com.qnx.qnx800.target.qemuvirt; not: $1"
+}
+
 setup() {
   local installer="" packages="" sync_only=false
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      # An option's value is its value, -h included: one that starts with - is refused here, before
+      # any step (setup --package -h would otherwise reach the myQNX login).
       --installer)
         [[ -n "${2:-}" ]] || die "--installer needs a file"
+        [[ "$2" != -* ]] ||
+          die "--installer needs the installer file, not an option: $2 (for a file whose name starts with -, give ./$2)"
         installer="$2"
         shift ;;
       --package)
         [[ -n "${2:-}" ]] || die "--package needs a package id"
+        setup_check_packages "$2"
         packages="${packages:+$packages,}$2"
         shift ;;
       --sync-only) sync_only=true ;;
@@ -3254,9 +3276,8 @@ forward_helper() {
 # qnx-mac vm forward: ports on the Mac that lead to ports on QNX in the persistent VM.
 vm_forward() {
   case "${1:-}" in
-    add | list | rm)
-      mkdir -p "$VM_P"
-      forward_helper "$@" ;;
+    # vm-forward.pl makes the VM's directory once the arguments are accepted.
+    add | list | rm) forward_helper "$@" ;;
     *) usage >&2; exit 2 ;;
   esac
 }
@@ -4193,6 +4214,11 @@ core_debug() {
     esac
     shift
   done
+  # Checked here, as qnx-mac debug checks it, before the store is opened.
+  case "$interpreter" in
+    "" | mi2 | dap) ;;
+    *) core_error 0 1 "--interpreter needs mi2 or dap" ;;
+  esac
   [[ ${#rest[@]} -ge 1 && ${#rest[@]} -le 2 ]] ||
     core_error 0 1 "usage: qnx-mac core debug [--interpreter mi2|dap] [--force] <id> [<program>]"
   # qnx-mac debug's arguments for the kept core, NUL-separated: --core, --file for each kept library,
@@ -5261,6 +5287,62 @@ mcp_command() {
     "$cargo" build --release --locked --manifest-path "$root/mcp/Cargo.toml" --target-dir "$target" >&2 ||
       die "building the MCP server failed; cargo's messages are above"
   }
+  # Checks install's arguments as the server's parser does (mcp/src/options.rs, with the limits of
+  # mcp/src/limits.rs), and each --root of a user-scope entry as install.rs does, before a build that
+  # can take a minute: a bad value stops with the server's message and status (2, or 1 for a root),
+  # and builds nothing. An option's value is its value: --client -h is an unknown client.
+  mcp_install_check() {
+    local client=false scope=user roots=() root option value number scale
+    mcp_install_usage_error() {
+      printf 'qnx-mac: %s\n' "$1" >&2
+      command_usage mcp install >&2
+      exit 2
+    }
+    while [[ $# -gt 0 ]]; do
+      option="$1"
+      case "$option" in
+        --client | --scope | --root | --qnx-mac | --max-sessions | --max-runs | --session-idle-timeout)
+          [[ $# -ge 2 ]] || mcp_install_usage_error "$option needs a value"
+          value="$2"
+          shift ;;
+        --allow-vm-shell | --allow-gdb-console | --allow-serial | --print | --force) shift; continue ;;
+        *) mcp_install_usage_error "unknown option for install: $option" ;;
+      esac
+      shift
+      case "$option" in
+        --client)
+          case "$value" in
+            claude-code | codex | claude-desktop | vscode | zed) client=true ;;
+            *) mcp_install_usage_error "unknown client $value: use claude-code, codex, claude-desktop, vscode or zed" ;;
+          esac ;;
+        --scope)
+          case "$value" in
+            user | project) scope="$value" ;;
+            *) mcp_install_usage_error "unknown scope $value: use user or project" ;;
+          esac ;;
+        --root) roots+=("$value") ;;
+        --max-sessions | --max-runs)
+          number=4
+          [[ "$option" == --max-sessions ]] || number=8
+          if ! [[ "$value" =~ ^0*[1-9][0-9]{0,2}$ ]] || (( 10#$value > number )); then
+            mcp_install_usage_error "$option must be a whole number from 1 to $number, not $value"
+          fi ;;
+        --session-idle-timeout)
+          scale=0
+          case "$value" in *s) scale=1 ;; *m) scale=60 ;; *h) scale=3600 ;; esac
+          number="${value%?}"
+          if [[ $scale == 0 || ! "$number" =~ ^0*[0-9]{1,9}$ ]] || (( 10#$number * scale < 1 || 10#$number * scale > 86400 )); then
+            mcp_install_usage_error "$option takes a duration such as 90s, 30m or 2h, from 1s to 24h, not $value"
+          fi ;;
+      esac
+    done
+    [[ "$client" == true ]] || mcp_install_usage_error "--client is required"
+    [[ "$scope" == user ]] || return 0
+    for root in ${roots[@]+"${roots[@]}"}; do
+      [[ -e "$root" ]] || die "the root $root doesn't exist"
+      [[ -d "$root" ]] || die "the root $root isn't a directory"
+    done
+  }
   # Succeeds if a source of the server is newer than its binary.
   mcp_stale() {
     local newer
@@ -5285,6 +5367,7 @@ mcp_command() {
       ;;
     install)
       shift
+      mcp_install_check "$@"
       if [[ ! -x "$binary" ]] || mcp_stale; then
         mcp_build
       fi

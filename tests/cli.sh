@@ -540,6 +540,38 @@ verdict "log --program -h: -h is the program's name"
 help_run log --json --buffer-set --help
 [[ $status == 1 ]] && ! grep -q '^Usage:' "$out" && is_json
 verdict "log --json --buffer-set --help: --help is the buffer set's name"
+# value_refused <status> <message> <args...>: qnx-mac <args> exits with <status>, says <message> on
+# standard error, prints no usage on standard output, and runs and writes nothing.
+value_refused() {
+  local want="$1" message="$2"
+  shift 2
+  help_run "$@"
+  [[ $status == "$want" ]] && grep -qF -- "$message" "$helpwork/err" && ! grep -q '^Usage:' "$out" &&
+    [[ ! -e "$helpwork/called" && -z "$(find "$helpwork/home" "$helpwork/cwd" -mindepth 1)" ]]
+  verdict "qnx-mac $*: $want, $message, nothing run or written"
+}
+# The options shown with a short form or a choice take a value too (-n, --headers c|c++,
+# --interpreter mi2|dap, --scope user|project).
+value_refused 2 "--lines needs a number" log -n -h
+value_refused 1 "--headers needs c or c++" editor --headers -h
+value_refused 1 "--interpreter needs mi2 or dap" core debug --interpreter -h latest
+value_refused 1 "--interpreter needs mi2 or dap" core debug --interpreter bogus latest
+# A value checked before the command's first step: before the build of the MCP server (cargo is a
+# fake that records it was called), the VM's directory, a recording's folder.
+value_refused 2 "unknown scope -h: use user or project" mcp install --scope -h
+value_refused 2 "unknown client -h: use claude-code" mcp install --client -h
+value_refused 2 "unknown client bogus" mcp install --client bogus
+value_refused 2 "unknown scope bogus" mcp install --client zed --scope bogus
+value_refused 2 "--max-sessions must be a whole number from 1 to 4, not -h" mcp install --client zed --max-sessions -h
+value_refused 2 "--max-runs must be a whole number from 1 to 8, not 9" mcp install --client zed --max-runs 9
+value_refused 2 "--session-idle-timeout takes a duration" mcp install --client zed --session-idle-timeout 25h
+value_refused 2 "--root needs a value" mcp install --client zed --root
+value_refused 1 "the root $helpwork/nosuch doesn't exist" mcp install --client zed --root "$helpwork/nosuch"
+value_refused 2 "unknown option for install: --bogus" mcp install --client zed --bogus
+value_refused 2 "--client is required" mcp install --print
+value_refused 2 "--host-port must be a port number" vm forward add --host-port -h 8080
+value_refused 2 "the guest port must be a port number" vm forward add bogus
+value_refused 1 "the persistent VM isn't running" vm serial attach /dev/cu.nothing --record -h
 # cargo +<toolchain> --help, before any cargo command, is qnx-mac's: rustup isn't asked about the
 # toolchain. After the cargo command it stays cargo's.
 help_ok cargo cargo +nightly --help
@@ -548,6 +580,31 @@ help_ok cargo cargo --json +nightly -h
 help_run cargo +nightly build --help
 [[ $status != 0 ]] && ! grep -q '^Usage:' "$out" && grep -q '^rustup ' "$helpwork/called"
 verdict "cargo +nightly build --help: cargo's, after the toolchain is checked"
+# setup refuses a value that starts with - (an option, such as -h) before any step: with the
+# repository's fake docker first on PATH and standard input /dev/null, no docker call is made and
+# nothing is written (setup --package -h started adding packages and read the login from /dev/tty).
+setup_refused() {
+  local message="$1" case="$work/setup-refused"
+  shift
+  rm -rf "$case"
+  mkdir -p "$case/home" "$case/cwd" "$case/fake"
+  out="$case/out"
+  (cd "$case/cwd" && env HOME="$case/home" PATH="$fakebin:$helpwork/bin:$PATH" FAKE_DIR="$case/fake" \
+    QNX_MAC_HOME="$case/home/.qnx-mac" QNX_MAC_SYSROOT="$case/home/.qnx-mac/qnx800" \
+    perl -e 'alarm 20; exec @ARGV' "$qnx_mac" setup "$@" </dev/null >"$out" 2>"$case/err")
+  status=$?
+  [[ $status == 1 ]] && grep -qF -- "$message" "$case/err" && ! grep -q '^Usage:' "$out" &&
+    [[ ! -e "$case/fake/calls" && -z "$(find "$case/home" "$case/cwd" -mindepth 1)" ]]
+  verdict "setup $*: refused before any step, nothing run or written"
+}
+setup_refused "--package needs a package id, such as com.qnx.qnx800.target.qemuvirt, not an option: -h" --package -h
+setup_refused "not an option: --help" --package --help
+setup_refused "--installer needs the installer file, not an option: -h" --installer -h
+setup_refused "--package takes package ids separated by commas" --package com.qnx.qnx800.a,-h
+setup_refused "--package takes package ids separated by commas" --package com.qnx.qnx800.a,,b
+setup_refused "--package takes package ids separated by commas" --package com.qnx.qnx800.a,
+setup_refused "--package takes package ids separated by commas, with no spaces" --package "com.qnx.qnx800.a b"
+setup_refused "not an option: -h" --sync-only --package -h
 # Unknown options keep their statuses.
 for case in "126|run --bogus" "126|trace --bogus" "126|debug --bogus" "1|doctor --bogus" "1|setup --bogus" \
   "1|editor --bogus" "2|vm bogus" "2|serial bogus" "2|mcp bogus" "2|coverage bogus" "2|log --bogus" "2|bogus"; do

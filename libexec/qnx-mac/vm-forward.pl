@@ -32,6 +32,7 @@ use lib $FindBin::RealBin;
 use B ();
 use Errno qw(EADDRINUSE EACCES EINTR);
 use Fcntl qw(:flock O_RDWR O_CREAT);
+use File::Path qw(make_path);
 use IO::Select;
 use IO::Socket::INET;
 use JSON::PP ();
@@ -80,6 +81,8 @@ my %blind_warned;
 # QNX_MAC_HOME can be longer.
 # No directory yet: no VM was ever started here, and no forward saved.
 my $no_dir = !chdir $vm_dir;
+# The directory itself is made as qnx-mac makes it elsewhere, with the person's umask (lock_list).
+my $user_umask = umask;
 # What this script writes is for this user alone: the master's log names the VM's files.
 umask 077;
 
@@ -260,6 +263,13 @@ sub take_lock {
 }
 
 sub lock_list {
+    # Made only here, once the command's arguments were accepted: a usage error writes nothing.
+    if ($no_dir) {
+        my $mask = umask $user_umask;
+        make_path($vm_dir, { error => \my $errors });
+        umask $mask;
+        $no_dir = !chdir $vm_dir;
+    }
     fail("can't use $vm_dir: $!") if $no_dir;
     my $lock = take_lock('forwards.lock', 30)
         or fail('another qnx-mac vm forward is still changing the forwards; try again');

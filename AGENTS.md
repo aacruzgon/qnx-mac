@@ -211,7 +211,11 @@ bug gets a case in the matching test script. Check that the case fails without t
   first words, so a new command or subcommand needs an entry there; a command whose arguments are
   all its own goes in the `command_help` list before the dispatch, and one that takes a program or
   passes arguments on handles `-h` in its own parser, before the program, so that one after it stays
-  the program's.
+  the program's. An option's value is its value, `-h` included (`command_help` skips the values of
+  the options the usage shows with `<value>` or a choice such as `mi2|dap`): `log --program -h` is a
+  name, as the MCP server may pass it. So a command checks each value before its first step (a
+  container, a build, a login, a directory or file written): `setup --package -h` and `mcp install
+  --client -h` are refused with nothing run, which `tests/cli.sh` checks.
 - `--json` output is an interface for scripts and agents: add fields rather than renaming or
   removing them. It must stay valid JSON for any program output, including invalid UTF-8 and
   control characters.

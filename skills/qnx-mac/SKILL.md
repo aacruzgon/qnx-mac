@@ -18,7 +18,8 @@ path of this skill's folder (`cd <skill folder> && pwd -P`). Otherwise ask the p
 qnx-mac is. The examples below write `qnx-mac`; use the full path if it isn't on `PATH`.
 `qnx-mac <command> --help` (or `-h`, also with `--json`; `qnx-mac vm forward add --help` for a
 subcommand) prints that command's options as text and exits 0 without running anything; one after
-the program of `run`, `trace` or `debug`, or after `--`, is the program's.
+the program of `run`, `trace` or `debug`, or after `--`, is the program's, and an option's value is
+its value, `-h` included (`qnx-mac log --program -h` filters by the name `-h`).
 
 If you have no shell on the Mac but tools named `qnx_run`, `qnx_build` and so on (Claude Desktop
 with qnx-mac's MCP server, where this skill was uploaded as a zip), use those tools, as

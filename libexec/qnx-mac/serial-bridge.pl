@@ -273,13 +273,12 @@ sub check_device {
 }
 
 # Where a recording goes: a bare name in $QNX_MAC_HOME/recordings (mode 700), any other path as given.
+# The folder is made only when the recording is (open_recording), so that a usage error writes nothing.
 sub recording_path {
     my ($path, $option) = @_;
     fail("$option needs a file name") unless length $path;
     fail("$option: the file name has a control character") if $path =~ /[\x00-\x1f\x7f]/;
     return absolute($path) if $path =~ m{/};
-    mkdir $home, 0700;
-    mkdir "$home/recordings", 0700;
     return "$home/recordings/$path";
 }
 
@@ -301,6 +300,10 @@ sub mac_description {
 # Creates a recording, with the command that made it as its comment. Fails with a message.
 sub open_recording {
     my ($path, $merge_us, $command, @args) = @_;
+    if (index($path, "$home/recordings/") == 0) {
+        mkdir $home, 0700;
+        mkdir "$home/recordings", 0700;
+    }
     my ($hardware, $os) = mac_description();
     my $line = join(' ', 'qnx-mac', $command, map { /^[A-Za-z0-9_.\/:=,+-]+$/ ? $_ : "'" . s/'/'\\''/gr . "'" } @args);
     my $writer = eval {
@@ -756,6 +759,7 @@ sub cmd_attach {
     unlink "$port.state", "$port.stats", "$port.last";
 
     # The device: one port at a time.
+    mkdir $home, 0700;
     mkdir "$home/serial", 0700;
     mkdir $devices_dir, 0700;
     my $device_lock = take_lock(device_lock_file($device))
@@ -1505,6 +1509,7 @@ sub cmd_record {
     @devices = map { check_device($_) } @devices;
     for (@devices) { fail("$_ is given twice") if $seen{$_}++ }
 
+    mkdir $home, 0700;
     mkdir "$home/serial", 0700;
     mkdir $devices_dir, 0700;
     my (@locks, @d);

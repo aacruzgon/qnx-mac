@@ -115,11 +115,15 @@ masks your password, your email and license keys. A copy of the output is saved 
 `qnx-mac help` prints every command's options. Every command takes `-h` or `--help`, also with
 `--json`: `qnx-mac <command> --help` prints that command's part of the usage on standard output and
 exits 0, and `qnx-mac <command> <subcommand> --help` (`qnx-mac vm serial attach --help`) that
-subcommand's; `qnx-mac help <command> [<subcommand>]` is the same. It never runs anything: no
-container, no VM, no setup step, nothing written. An `-h` or `--help` that belongs to something else
-is passed on: after the program of `run`, `trace` or `debug` (`qnx-mac run ./prog --help` gives
-`--help` to the program), after the cargo command (`qnx-mac cargo build --help` is cargo's), after
-`build`'s first compiler argument or `container`'s tool, and after `--`.
+subcommand's; `qnx-mac help <command> [<subcommand>]` is the same, with or without `--json`. It never
+runs anything: no container, no VM, no setup step, nothing written. An option's value is its value,
+`-h` included: `qnx-mac log --program -h` shows the entries of a program named `-h`, and a value the
+option can't take is refused before anything runs (`qnx-mac setup --package -h` starts no container
+and asks for no login; `qnx-mac mcp install --client -h` doesn't build the server). An `-h` or
+`--help` that belongs to something else is passed on: after the program of `run`, `trace` or `debug`
+(`qnx-mac run ./prog --help` gives `--help` to the program), after the cargo command (`qnx-mac cargo
+build --help` is cargo's, while `qnx-mac cargo +nightly --help`, before any cargo command, is
+qnx-mac's), after `build`'s first compiler argument or `container`'s tool, and after `--`.
 
 Settings come from the environment, each with a default that suits a standard install:
 `QNX_MAC_HOME` (`~/.qnx-mac`: the target files, the VM, the core store, logs), `QNX_MAC_SYSROOT`

@@ -97,6 +97,28 @@ rm -rf "$work/target"
 PATH="$work/bin:/usr/bin:/bin" "$qnx_mac" mcp install --client codex >"$work/out" 2>"$work/err"
 check "no binary: install builds first" yes "$([[ -e "$work/cargo-args" ]] && echo yes || echo no)"
 
+# install checks its arguments before it builds, as the server's parser does: every value the
+# server takes is accepted and passed on as given, and the first one out of mcp/src/limits.rs's range
+# is refused without a build. The limits are read from the source, so the two can't drift apart.
+sessions_limit="$(sed -n 's/^pub const SESSIONS_LIMIT: usize = \([0-9]*\);/\1/p' "$root/mcp/src/limits.rs")"
+runs_limit="$(sed -n 's/^pub const RUNS_LIMIT: usize = \([0-9]*\);/\1/p' "$root/mcp/src/limits.rs")"
+check "the limits are in limits.rs" yes "$([[ -n "$sessions_limit" && -n "$runs_limit" ]] && echo yes || echo no)"
+rm -rf "$work/target" "$work/cargo-args" "$work/server-args"
+accepted=(--client vscode --scope project --root "$work" --allow-vm-shell --allow-gdb-console --allow-serial
+  --max-sessions "$sessions_limit" --max-runs "$runs_limit" --session-idle-timeout 24h --print --force)
+PATH="$work/bin:/usr/bin:/bin" "$qnx_mac" mcp install "${accepted[@]}" >"$work/out" 2>"$work/err"
+check "install: every option the server takes is accepted" "$(printf '%s\n' install --qnx-mac "$root/bin/qnx-mac" "${accepted[@]}")" \
+  "$(cat "$work/server-args" 2>/dev/null)"
+for case in "--max-sessions $((sessions_limit + 1))" "--max-runs $((runs_limit + 1))" "--max-sessions 0" \
+  "--session-idle-timeout 86401s" "--session-idle-timeout 0m" "--session-idle-timeout 5"; do
+  rm -rf "$work/target" "$work/cargo-args"
+  # shellcheck disable=SC2086  # split on purpose
+  PATH="$work/bin:/usr/bin:/bin" "$qnx_mac" mcp install --client zed $case >"$work/out" 2>"$work/err"
+  check "install $case: exit 2" 2 "$?"
+  check "install $case: not built" no "$([[ -e "$work/cargo-args" ]] && echo yes || echo no)"
+  check "install $case: says why" 1 "$(grep -c "^qnx-mac: ${case%% *} " "$work/err")"
+done
+
 "$qnx_mac" mcp bogus >/dev/null 2>"$work/err"
 check "an unknown mcp command: exit 2" 2 "$?"
 check "an unknown mcp command: usage" 1 "$(grep -c '^  qnx-mac mcp install --client' "$work/err")"
