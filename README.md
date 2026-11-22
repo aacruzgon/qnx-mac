@@ -1233,7 +1233,8 @@ $ qnx-mac coverage report --format html    # qnx-coverage/html/index.html
   build's counts. A profile knows its build only by the build ID, which `qnx-clang` always links in:
   a program linked with `-Wl,--build-id=none` can't be told from its earlier builds, so their counts
   add up, and the run that replaces one says so (and that the earlier build's copy was replaced).
-  `qnx-mac coverage clean` removes the profiles to start over. Functions of one name and the same
+  `qnx-mac coverage clean` removes every profile and `coverage.profdata`, to start over; the copies
+  of each program's latest build stay. Functions of one name and the same
   structure in two programs (two tests' `main`, say) share one count in the report: LLVM's profiles
   know a function by its name and structure. A profile that Homebrew's `llvm-profdata` can't read (written by another
   LLVM's runtime, or damaged) is left out, and the run and the report say which and why; a run whose
