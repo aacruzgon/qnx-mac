@@ -444,6 +444,16 @@ check "master killed: list opens a new one and applies every forward" "0 active 
   "$? $(json "$result" forwards.0.state) $(json "$result" forwards.1.state) $(json "$result" forwards.2.state)"
 check "master killed: a new master" yes "$([[ -n "$(master_pid)" && "$(master_pid)" != "$old" ]] && echo yes || echo no)"
 check "and curl works again" yes "$([[ "$(get "$p1")" == "hello from QNX "* ]] && echo yes || echo no)"
+# A master whose connection is reset as it opens, as QEMU's backlog of one does to connections at the
+# same instant, with nothing printed (LogLevel=ERROR): it runs no command, so it is opened again.
+kill -9 "$(master_pid)"
+sleep 0.2
+echo 1 > "$FAKE_DIR/master-reset"
+masters_before="$(grep -c -x -- -N "$FAKE_DIR/ssh-master-args")"
+"$qnx_mac" vm forward list --json >"$result" 2>"$err"
+check "a master reset silently as it opens: opened again, every forward active" "0 active active active 2 0" \
+  "$? $(json "$result" forwards.0.state) $(json "$result" forwards.1.state) $(json "$result" forwards.2.state) $(($(grep -c -x -- -N "$FAKE_DIR/ssh-master-args") - masters_before)) $(cat "$FAKE_DIR/master-reset")"
+rm -f "$FAKE_DIR/master-reset"
 
 # vm status only reports: it never ends, starts or signals a master, nor removes its files.
 # A master starting (its socket there, fwd.master not written yet) is left alone.

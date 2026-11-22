@@ -43,7 +43,7 @@ runs QNX.
 | `libexec/qnx-mac/Memcheck.pm` | `run --memcheck` for both back ends: reading librcheck's events (QNX's heap checker), symbolising their stacks with `llvm-symbolizer`, the `memcheck` JSON and text, the filter the run's script applies to the events on QNX, the exact-line filter for librcheck's lines on stderr, and UBSan's report lines (`ubsan`) |
 | `share/qnx-mac/qnx/qnx-mac-slog.c` | qnx-mac's reader of QNX's system log, built with `qnx-clang` on first use (`slog_reader` in `bin/qnx-mac`) and run on QNX: each packet of the log on one line, with QNX's `libslog2parse`, the fields a program chooses in hexadecimal, so that no message can pass for another entry |
 | `libexec/qnx-mac/Slog.pm` | QNX's system log for `qnx-mac log` and `run --log`: parsing what `qnx-mac-slog` prints, the filters, the text with control characters escaped, the JSON, and the capture of a run's entries (the reader's listing of the buffer sets before it, then the packets of the sets that weren't there) that both `run` back ends put in the run's script |
-| `libexec/qnx-mac/VmKit.pm` | What the persistent VM keeps on its disk (UBSan's runtime, the log's reader), one directory per version: the QNX shell text that installs one, marks it used and removes the versions unused for 30 days, under a `mkdir` lock; shared by `vm-run.pl` and `log.pl` |
+| `libexec/qnx-mac/VmKit.pm` | What the persistent VM keeps on its disk (UBSan's runtime, the log's reader), one directory per version: the QNX shell text that installs one, marks it used and removes the versions unused for 30 days, under a `mkdir` lock; shared by `vm-run.pl` and `log.pl`. Also `ssh_retry`, the test of an ssh call that failed before anything came back (255, with a transient error or nothing said), shared with `vm-forward.pl` (`vm_ssh_retry` in `bin/qnx-mac` is the same) |
 | `libexec/qnx-mac/log.pl` | `qnx-mac log`: one SSH call to the persistent VM (`qnx-mac-slog`, installed there the first time), and for `--follow` and `--wait` `qnx-mac-slog -w`, which the remote shell kills when the connection's input ends; old entries that `-w` prints again are skipped |
 | `libexec/qnx-mac/coverage-runtime` | Builds compiler-rt's profile runtime for QNX with qnx-clang (no CMake) from the llvm-project sources at the tag of Homebrew's Clang, a sparse, shallow clone fetched once per version (or `QNX_MAC_COVERAGE_SOURCES`), with `share/qnx-mac/coverage/qnx-profile-runtime.patch` unless the tag has it, into `$QNX_MAC_HOME/coverage/runtime/<version>` with compiler-rt's license; `QNX_MAC_COVERAGE_RUNTIME` names an archive to use instead. qnx-clang runs it at a link with `-fprofile-instr-generate`; `qnx-mac coverage runtime` and `cargo --coverage` too |
 | `share/qnx-mac/coverage/qnx-profile-runtime.patch` | The C hunks, byte for byte, of the change to compiler-rt's profile runtime that the owner offers to LLVM (QNX as an ELF platform, its ELF headers and build-ID note, `posix_madvise()`); its CMake hunks are left out, and its header says why |
@@ -207,12 +207,45 @@ bug gets a case in the matching test script. Check that the case fails without t
   control characters.
 - `qnx-mac run` exits with the program's status, or 124 (timeout), 125 (QEMU stopped) or 126
   (qnx-mac couldn't run the program), in a one-shot boot and in a persistent VM alike. Keep those
-  three meanings. SIGINT, SIGTERM and SIGHUP give 130, 143 and 129, after the program has been
-  stopped (on QNX too), with exactly one JSON result. A standard output whose reader is gone gives
+  three meanings. A program that a stop signal stops (SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU) is ended
+  with its group as soon as it stops, even if something (a child of its own) would continue it later,
+  and reported as killed by that signal: 128 + QNX's number, `signal_source` `stop`, and a line on
+  standard error. QNX's ksh returns 0 from
+  `wait` for a stopped job and names the signal only in `jobs -l` (pdksh's messages), which
+  `stop_status_script` in `bin/qnx-mac` reads, in both kinds of run. SIGINT, SIGTERM and SIGHUP
+  give 130, 143 and 129, after the program has been stopped (on QNX too), with exactly one JSON
+  result. A standard output whose reader is gone gives
   141, as SIGPIPE would: at the first write that fails without `--json` (the program is stopped),
   or when the result can't be printed with it. The helpers run in the background so that
   the traps run at once (`run_wait`); don't put redirections on a function call whose command may
   outlive it, since bash 3.2 lets the command inherit the descriptors they replace.
+- An ssh call to the VM that failed before anything came back may be tried again only if running
+  it twice is safe: QEMU's user network resets connections opened at the same instant (a backlog of
+  one), and ssh at `LogLevel=ERROR` prints nothing for a reset, before or after its command started
+  (`Connection reset by` and `Connection closed by` are INFO). A run's own command never runs twice:
+  each attempt starts with `mkdir` of a claim beside the run's directory (`<remote dir>.claim.run.<n>`,
+  never in it: the program works there), and a failed one is tried again only when a new connection
+  can make that claim itself (`claim_attempt` in `vm-run.pl`); the copies back after the program
+  (core, librcheck's events, the log, the profiles) are claimed the same way
+  (`<remote dir>.claim.<step>.<n>`). No step removes its claim, since a check would then take a
+  finished step for one that never started: the run's last ssh call removes them. The run's own
+  command removes its claims as it ends, but after the run's directory: without it no attempt can
+  start the program (`cd` fails), and a check that finds neither takes the attempt for one that
+  started. The command can end between the check's tests, so a claim the check made counts only if
+  the run's directory is still there after it, and one that was there (`mkdir`: File exists) is
+  never "unclaimed". So a run that ends well, with no step after it, makes no connection after its own.
+  A claim that can't be made (a full or read-only `/tmp`) ends the attempt with `mkdir`'s reason
+  (`<token> unclaimed ...`), which the run reports.
+  A run is never started twice, unless the program itself removes qnx-mac's claim directories beside
+  its run directory (`<remote dir>.claim.run.*`).
+  `debug`'s start of `pdebug` is claimed with its mark (`/tmp/qnx-mac-<hex>.pdebug`, a directory), so
+  that a start that QNX's sshd took up late is never left running as root: the attempt writes its own
+  pid in the mark and only then starts `pdebug` (`exec`), unless the mark holds `stop`, which a kill
+  that finds the mark but no pid makes first (`debug_kill_marked`).
+  One case stays open, in README: an attempt that sshd starts only after every check and cleanup
+  connection failed (about ten seconds) runs once, after the run's 126, whose error then ends with
+  "it may still start in the VM: run qnx-mac vm stop before running it again".
+  An interactive `vm shell` and its `--` command are never tried again.
 - The persistent VM's state is `$QNX_MAC_HOME/vm/persistent/state`, one `key=value` per line (`state`:
   `starting`, `running` or `stopping`; `pid`, `started`, `owner` and `owner_started` while starting,
   `ssh_port`, `ssh_user`, `ssh_key`, `known_hosts`, `image`, `console`). A `starting` state whose

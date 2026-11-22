@@ -849,7 +849,8 @@ image's fingerprint: the first `vm start` after updating qnx-mac rebuilds the im
 
 **With `--json`**, `run`'s result has `signal_source`, `core` when a core file confirms the signal,
 `status` when it is only inferred from 128 + N, `memcheck` for a crash that librcheck caught under
-`--memcheck` ([A crash under --memcheck](#a-crash-under---memcheck)), null without a signal, and `core`:
+`--memcheck` ([A crash under --memcheck](#a-crash-under---memcheck)), `stop` for a program that a stop
+signal stopped and qnx-mac ended ([Exit statuses](#exit-statuses)), null without a signal, and `core`:
 
 ```json
 {"ok": false, "exit_code": 139, "signal": "SIGSEGV", "signal_source": "core", "vm": "persistent",
@@ -1565,9 +1566,12 @@ with it;
 their names can only use letters, digits and `. _ + -`. The program runs in a process group of its
 own, as in the persistent VM: once it exits, whatever it started that is still in that group is
 killed, so output from a background process it started is lost after that. A program that stops
-itself (`raise(SIGSTOP)`) ends the run as it does in the persistent VM: QNX's shell takes the stop
-for its end, the run reports exit status 0 at once, and the stopped program is killed with its
-group (before, a one-shot run waited for the timeout, 124). Its group isn't the console's
+(`raise(SIGSTOP)`, or a stop signal from another process) ends the run as it does in the persistent
+VM: qnx-mac ends it with its group as soon as it stops, and the run reports it as
+one killed by that signal: exit status 128 plus the signal's number (151 for SIGSTOP, 152 SIGTSTP, 154
+SIGTTIN, 155 SIGTTOU), `"signal":"SIGSTOP"` and `"signal_source":"stop"` with `--json`, and a line
+that says so on standard error ([below](#exit-statuses)). A stopped program writes no coverage
+profile (only `--coverage-continuous` keeps its counts) and librcheck doesn't look for its leaks. Its group isn't the console's
 foreground group, but the console isn't a controlling terminal either way, so terminal calls on it
 fail with `ENOTTY` and never stop the program with `SIGTTOU`. One virtual
 machine runs at a time, and Ctrl-C stops it, also while the image is being built. The image and
@@ -1590,6 +1594,32 @@ qnx-mac vm stop                        # clean shutdown; leaves no QEMU behind
 `vm stop` during runs or `qnx-mac debug` sessions says how many it ends (`active_sessions` with
 `--json`); a run it ends exits 125. `vm start` removes the directories that runs and sessions which
 ended with an earlier VM left in its `/tmp`.
+
+**When a connection is reset.** QEMU's user network takes one new connection at a time on the VM's
+SSH port, so connections opened at the same instant (several runs at once) are sometimes reset, and
+`ssh` says nothing about it: it says the same nothing for a connection lost after its command
+started. So qnx-mac tries a connection again only where that can't do anything twice. Each attempt
+of a run, and of each copy after the program (the core, librcheck's events, the log, the profiles),
+first makes a directory beside the run's (`/tmp/qnx-mac-<unique>.claim.<step>.<n>`), out of the
+program's way, and a failed attempt is tried again only when a new connection can make that
+directory itself: then the attempt never started, and now can't. A copy's directory stays until the
+run's end, and the run's own goes only after the run's, so a finished attempt is never taken for one
+that never started. A program is never started twice, unless it removes those directories beside its
+own (`/tmp/qnx-mac-<unique>.claim.run.*`) itself. A run that can't tell
+exits 126 with `lost the connection to the VM (ssh failed without a message, after the program had
+started)`, or `... couldn't tell whether the program had started`.
+One whose directory QNX won't let it make (a full or read-only `/tmp`) exits 126 with `mkdir`'s
+reason, and the program never ran.
+`qnx-mac debug` claims its start of `pdebug` the same way, so that a start QNX's `sshd` took up late
+never leaves a second `pdebug` (which gives root on QNX) running.
+One case is left open: if the VM accepts no connection at all for the ten seconds or so after a
+silent failure, and QNX's `sshd` starts that attempt only after them, the program runs once on its
+own, after the run has exited 126; it is ended when it exits, or at `qnx-mac vm stop`. The run then
+couldn't remove its directory in the VM either, and its error ends with `it may still start in the
+VM: run qnx-mac vm stop before running it again`. Do that before you run the program again: until
+the VM stops, nothing keeps that attempt from starting, and how late `sshd` starts it is up to QNX,
+so waiting doesn't make sure. Without that ending, the run removed its directory, and no attempt can
+start the program any more.
 
 **When SSH refuses connections.** The VM's `sshd` writes its own log to `/dev/null`, so that its
 connections don't push programs' entries out of [the system log](#the-system-log). qnx-mac prints
@@ -1812,6 +1842,8 @@ running VM keeps the image it booted; `vm status` says if a new one is due
 (`image_stale`); `vm stop` then `vm start` rebuilds it. `vm start --timeout <seconds>` (default 120)
 limits the image build and the boot together.
 
+#### Exit statuses
+
 qnx-mac exits with the program's exit status, or with one of its own:
 
 | Status | Meaning |
@@ -1827,6 +1859,22 @@ QNX's shell gives a program killed by a signal the status 128 plus the signal nu
 gives 139. For such a status qnx-mac names the signal it probably was, for example
 `exit status 139 (probably SIGSEGV)`, and `--json` gives `"signal":"SIGSEGV"`. It can only be
 probable, because a program that calls `exit(139)` gives the same status.
+
+A program that a stop signal stops (`raise(SIGSTOP)`, `kill(getpid(), SIGTSTP)`, or another process's
+`kill`) would usually never finish, since qnx-mac gives it no terminal and no job control to continue
+it. qnx-mac ends it with its process group as soon as it stops, even if something (a child of its
+own, say) would have continued it later, and reports it as a program killed by that signal, with
+QNX's numbers:
+
+```console
+$ qnx-mac run ./stops
+qnx-mac: exit status 151 (SIGSTOP) after 0.2s
+qnx-mac: the program was stopped by SIGSTOP (by itself or another process), so qnx-mac ended it as soon as it stopped
+```
+
+That is 151 for SIGSTOP, 152 for SIGTSTP, 154 for SIGTTIN and 155 for SIGTTOU, in both kinds of run,
+and with `--json` `"signal":"SIGSTOP"` and `"signal_source":"stop"`: the signal isn't a guess there,
+since QNX's shell said the program stopped. (Before, such a run exited 0.)
 
 ### CMake
 

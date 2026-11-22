@@ -109,6 +109,9 @@ $after_seconds = $ENV{QNX_MAC_TEST_AFTER_SECONDS} if ($ENV{QNX_MAC_TEST_AFTER_SE
 # Whether the remote command said the program ended, and then that it was done ("exit"); whether the
 # VM was going away when the program ended (vm stop's guest shutdown ends it with SIGTERM).
 my ($ended, $exited, $after_cut, $ended_by_stop);
+# The stop signal's number, when a stop signal stopped the program (its script says "<token> stopped
+# <number>"): its status is then 128 + that, and qnx-mac ended it.
+my $stopped;
 # A run whose log can't be captured (qnx-mac's reader couldn't be built) says why.
 $log = { entries => [], error => $ENV{QNX_MAC_RUN_LOG_ERROR} } if ($ENV{QNX_MAC_RUN_LOG} // '') eq '1' && ($ENV{QNX_MAC_RUN_LOG_ERROR} // '') ne '';
 
@@ -199,10 +202,108 @@ sub run_until {
     return ($? == 0 || ($? & 127) == 0) && !$select->count ? ($? >> 8) : undef;
 }
 
-# A connection that ended before the VM's SSH server took it up. Under load this happens, so such
-# steps are tried again; they are safe to repeat, since nothing has run yet.
-sub is_transient {
-    return $_[0] =~ /kex_exchange_identification|Connection reset|Connection closed|Connection timed out|lost connection|Broken pipe/i;
+# A connection that ended before the VM's SSH server took it up (VmKit.pm says how it shows). Under
+# load this happens, so such steps are tried again; they are safe to repeat, since nothing has run yet.
+sub is_transient { return VmKit::ssh_transient($_[0]) }
+
+# Whether an ssh call that ended with <status> and said <err> (and, with <stdout file>, wrote nothing
+# there) may be worth another connection: VmKit::ssh_retry. ssh says the same nothing for a
+# connection lost after the command started, so what is tried again must be safe to repeat, or
+# claimed (ssh_step).
+sub retry_ssh {
+    my ($code, $err, $stdout_file) = @_;
+    return 0 if defined $stdout_file && (-s $stdout_file // 0) > 0;
+    return VmKit::ssh_retry($code, $err);
+}
+
+# The shell text that starts attempt <n> of a claimed step: it makes the directory <claim>.<n> on
+# QNX, and ends (126) if it can't. mkdir is atomic, so an attempt and the check of it (claim_attempt)
+# can't both make it. A claim is beside the run's directory, where a program doesn't reach by
+# accident. A step's stays there until the run's end: a step that removed it as it ended would let a
+# check take it for one that never started, and run it again. The run's own command removes its
+# claims as it ends, but only after the run's directory, without which no attempt can start the
+# program again, and which the check looks for.
+# When the directory isn't there either (a full or read-only /tmp), the attempt says why on standard
+# error, as "<token> unclaimed <mkdir's message>" (claim_failure).
+sub claim_prefix {
+    my ($claim, $n) = @_;
+    return qq{if ! qm=\$(mkdir '$claim.$n' 2>&1); then [ -d '$claim.$n' ] || echo "$token unclaimed \$qm" >&2; exit 126; fi; };
+}
+
+# What a failed claim's line (claim_prefix) in <text> says went wrong, or undef if there is none.
+sub claim_failure {
+    my ($text) = @_;
+    return $text =~ /^\Q$token\E unclaimed ([^\n]*?)\r?$/m ? "qnx-mac couldn't mark its attempt as started ($1)" : undef;
+}
+
+# After attempt <n> of a claimed step failed with nothing to show: whether it never started, asked
+# over a new connection that makes the attempt's directory itself, so that the attempt can't start
+# later either. Returns "claimed" (it hadn't started: another attempt is safe), "started" (it had,
+# or, with <dir>, <dir> is gone: the run's command ended, or no attempt can start the program now),
+# "unclaimed <why>" (the directory can't be made: the attempt couldn't make it either), or "" (no
+# connection could tell). The check is itself safe to repeat: a directory it made says so inside.
+# The run's command can end between the check's tests: it removes <dir>, then its claims. So a claim
+# the check could make is "claimed" only while <dir> is still there afterwards (the claim was gone
+# because the command had removed it), and a claim that was there (mkdir: File exists) is never
+# "unclaimed", even when it is gone when the check looks again.
+sub claim_attempt {
+    my ($claim, $n, $limit, $dir) = @_;
+    my $check = join(' ', qq{c='$claim.$n';},
+        (defined $dir ? (qq{if [ ! -d "\$c" ] && [ ! -d '$dir' ]; then echo started;},
+                         qq{elif m=\$(mkdir "\$c" 2>&1); then if [ -d '$dir' ]; then : > "\$c/check"; echo claimed; else echo started; fi;},
+                         q{elif [ -f "$c/check" ]; then echo claimed;},
+                         qq{elif [ -d "\$c" ] || [ ! -d '$dir' ]; then echo started;})
+            : (q{if m=$(mkdir "$c" 2>&1); then : > "$c/check"; echo claimed;},
+               q{elif [ -f "$c/check" ]; then echo claimed; elif [ -d "$c" ]; then echo started;})),
+        q{else case "$m" in *'File exists'*) echo started ;; *) echo "unclaimed $m" ;; esac; fi});
+    my $said = "$run_dir/claim";
+    for my $try (1 .. 3) {
+        my $err = '';
+        my $code = do {
+            local $stdout_to = $said;
+            local $while_growing;
+            run_until($limit < time + 15 ? $limit : time + 15, \$err, 1, ssh_argv($check));
+        };
+        my $answer = '';
+        if (open(my $f, '<', $said)) { $answer = <$f> // ''; close $f }
+        unlink $said;
+        return $1 if defined $code && $code == 0 && $answer =~ /\A(claimed|started|unclaimed [^\n]*)\n?\z/;
+        last unless retry_ssh($code, $err) && !stopping() && time < $limit;
+        sleep 0.5 * $try;
+    }
+    return '';
+}
+
+# Runs <command> over SSH as run_until does, and again when ssh failed with nothing to show
+# (retry_ssh), up to 4 times within <limit>. Without <claim>, the command must be safe to run twice.
+# With a <claim> (a path on QNX beside the run's directory, <remote dir>.claim.<step>), it runs once at
+# most: each attempt starts with claim_prefix, and one that failed is tried again only if
+# claim_attempt finds it never started. The claims stay until the run's end, when the last cleanup
+# removes them all ($claims_made). <err> is a reference for standard error, which says why when ssh
+# said nothing or the claim couldn't be made; <interruptible> as run_until's.
+my $claims_made;
+sub ssh_step {
+    my (%a) = @_;
+    my ($code, $err, $claimed);
+    $claims_made = 1 if defined $a{claim};
+    for my $attempt (1 .. 4) {
+        $err = '';
+        my $command = $a{command};
+        $command = claim_prefix($a{claim}, $attempt) . $command if defined $a{claim};
+        $code = run_until($a{limit}, \$err, $a{interruptible} // 1, ssh_argv($command));
+        last unless retry_ssh($code, $err, $stdout_to) && $attempt < 4 && !stopping() && time < $a{limit};
+        $claimed = defined $a{claim} ? claim_attempt($a{claim}, $attempt, $a{limit}) : '';
+        last if defined $a{claim} && $claimed ne 'claimed';
+        sleep 0.5 * $attempt;
+    }
+    if (defined $a{claim} && defined(my $why = claim_failure($err))) {
+        $err = $why;
+    } elsif (defined $code && $code == 255 && $err !~ /\S/) {
+        $err = 'ssh failed without a message' . (($claimed // '') eq 'started' ? ', after the command had started'
+            : ($claimed // '') =~ /\Aunclaimed (.*)/s ? ", and qnx-mac couldn't mark another attempt as started ($1)" : '');
+    }
+    ${ $a{err} } = $err if $a{err};
+    return $code;
 }
 
 # Installs what the run needs on QNX and QNX's image hasn't, unless an earlier run did: the runtime
@@ -238,17 +339,23 @@ sub install_kit {
     }
     $rename //= '';
     my $err = '';
-    my $code = run_until($deadline, \$err, 1, ssh_argv(VmKit::use_script(dir => $dir, token => $token) . ' exit $qnx_mac_kit'));
+    # Each step is safe to repeat (ssh_step): the last one finds the kit in place if an earlier try
+    # of it put it there.
+    my $code = ssh_step(limit => $deadline, err => \$err, command => VmKit::use_script(dir => $dir, token => $token) . ' exit $qnx_mac_kit');
     return 1 if defined $code && $code == 0;
     if (defined $code && $code == 1) {
         my $names = join(' and ', map { /=([^=\/]+)\z/ ? $1 : s{.*/}{}r } @given);
         print STDERR "qnx-mac: installing $what ($names) in the VM, once\n" unless $json;
-        $code = run_until($deadline, \$err, 1, ssh_argv("mkdir -p '$tmp'"));
-        $code = run_until($deadline, \$err, 1, 'scp', '-O', '-q', '-P', $port, @ssh_options, @files, "$host:$tmp/")
-            if defined $code && $code == 0;
-        $code = run_until($deadline, \$err, 1, ssh_argv(join(' ',
-            qq{${rename}chmod 755 '$tmp'/* && touch '$tmp/.complete' || exit 1;},
-            VmKit::use_script(dir => $dir, token => $token, install => $tmp), 'exit $qnx_mac_kit')))
+        $code = ssh_step(limit => $deadline, err => \$err, command => "mkdir -p '$tmp'");
+        for my $attempt (1 .. 4) {
+            last unless defined $code && $code == 0 || $attempt > 1;
+            $code = run_until($deadline, \$err, 1, 'scp', '-O', '-q', '-P', $port, @ssh_options, @files, "$host:$tmp/");
+            last if defined $code && $code == 0 || !is_transient($err) || stopping() || time >= $deadline;
+            sleep 0.5 * $attempt;
+        }
+        $code = ssh_step(limit => $deadline, err => \$err, command => join(' ',
+            qq{[ -f '$dir/.complete' ] && [ ! -d '$tmp' ] || { ${rename}chmod 755 '$tmp'/* && touch '$tmp/.complete' || exit 1; };},
+            VmKit::use_script(dir => $dir, token => $token, install => $tmp), 'exit $qnx_mac_kit'))
             if defined $code && $code == 0;
         return 1 if defined $code && $code == 0;
         run_until(time + 10, undef, 0, ssh_argv("rm -rf '$tmp'"));
@@ -334,12 +441,14 @@ sub stop_remote_program {
         q{kill -KILL "$s" 2>/dev/null;},
         q{fi;},
         $after,
-        ($keep_events ? q{rm -rf "$d"} : q{rm -rf "$d" "$d.memcheck" "$d.memcheck.k" "$d.coverage"}));
+        ($keep_events ? q{rm -rf "$d" "$d".claim.*} : q{rm -rf "$d" "$d".claim.* "$d.memcheck" "$d.memcheck.k" "$d.coverage"}));
     my $said = '';
-    run_until(time + 30, \$said, 0, ssh_argv($command));
+    my $code = ssh_step(limit => time + 30, err => \$said, interruptible => 0, command => $command);
     # The program's process id, which only its exit line gives otherwise: after a timeout, the trace's
     # summary is about the program.
     $program_pid //= $1 if $said =~ /^qnx-mac-pid (\d+)$/m;
+    # Whether the command ran: then the run's directory is gone, and no attempt can start the program.
+    return defined $code && $code == 0;
 }
 
 # Whether qnx-mac vm stop is shutting the VM down: it marks the state "stopping", then removes it.
@@ -370,6 +479,8 @@ sub on_stdout {
 # until more comes, which shows it was the program's; at a lost connection it is dropped. (ssh -q
 # would also silence the messages that tell a connection refused under load, which is retried.)
 my $held = '';
+# Why the run's attempt couldn't claim itself (claim_prefix's line), when it couldn't.
+my $run_unclaimed;
 sub ssh_closed_notice { return $_[0] =~ /\AConnection to \S+ closed by remote host\.\r?\n?\z/ }
 
 # Standard error, one line at a time, so that the final status line can be found.
@@ -403,6 +514,17 @@ sub on_stderr_line {
             }
         }
         $line = substr($line, 0, $at_trace);
+        return if $line eq '';
+    }
+    if (!defined $status && !$stdout_seen && defined(my $why = claim_failure($line))) {
+        $run_unclaimed = $why;
+        return;
+    }
+    my $at_stop = index($line, "$token stopped ");
+    if ($at_stop >= 0 && !defined $status) {
+        ($stopped) = substr($line, $at_stop + length("$token stopped ")) =~ /\A(\d+)/;
+        $stopped = RunResult::stop_signal($stopped);
+        $line = substr($line, 0, $at_stop);
         return if $line eq '';
     }
     for my $what ('ended', 'exit') {
@@ -443,7 +565,14 @@ sub on_stderr {
     }
 }
 
+# The remote command's attempts are claimed (claim_prefix) beside the run's directory, not in it,
+# where the program works: a connection that failed with nothing to show is tried again only when a
+# new one finds that the attempt never started, so that the program never runs twice. The command
+# removes them as it ends, after the run's directory (run_in_vm in bin/qnx-mac).
+my $run_claim = "$remote_dir.claim.run";
+
 sub start_ssh {
+    my ($attempt) = @_;
     pipe(my $out_r, my $out_w) or die "qnx-mac: pipe: $!\n";
     pipe(my $err_r, my $err_w) or die "qnx-mac: pipe: $!\n";
     my $ssh = fork() // die "qnx-mac: fork: $!\n";
@@ -454,7 +583,7 @@ sub start_ssh {
         open(STDIN, '<', '/dev/null') or POSIX::_exit(126);
         open(STDOUT, '>&', $out_w) or POSIX::_exit(126);
         open(STDERR, '>&', $err_w) or POSIX::_exit(126);
-        exec(ssh_argv($remote_command)) or POSIX::_exit(127);
+        exec(ssh_argv(claim_prefix($run_claim, $attempt) . $remote_command)) or POSIX::_exit(127);
     }
     close $out_w;
     close $err_w;
@@ -462,7 +591,7 @@ sub start_ssh {
 }
 
 sub run_program {
-    my ($out_r, $err_r, $ssh) = start_ssh();
+    my ($out_r, $err_r, $ssh) = start_ssh(1);
     $program_started = time;
     return launch($out_r, $err_r, $ssh);
 }
@@ -510,30 +639,62 @@ sub launch {
             }
         }
     }
-    kill 'TERM', $ssh;
-    waitpid($ssh, 0);
+    # Once both pipes have closed, ssh is ending: its own status says whether it failed (255).
+    my ($ssh_status, $reaped);
+    my $until = time + 2;
+    while (!$select->count && time < $until) {
+        if (waitpid($ssh, POSIX::WNOHANG()) == $ssh) {
+            ($reaped, $ssh_status) = (1, $? & 127 ? undef : $? >> 8);
+            last;
+        }
+        sleep 0.02;
+    }
+    if (!$reaped) {
+        kill 'TERM', $ssh;
+        waitpid($ssh, 0);
+    }
+    my $silent;
     if (!defined $status) {
         # The connection ended without the program's status.
         if ($stderr_line ne '') { on_stderr_line($stderr_line); $stderr_line = '' }
-        # Refused before the program started: try again, if there's time left.
-        if (!$stdout_seen && is_transient($stderr_tail) && $attempt < 4 && !stopping() && time < $deadline) {
-            sleep 0.5 * $attempt;
-            ($stderr_tail, $stderr_line, $held) = ('', '', '');
-            $spool->clear if $spool;
-            return launch(start_ssh(), $attempt + 1);
+        # ssh failed with nothing to show: refused or reset, or lost after the program started, which
+        # it can't tell apart. Tried again, if there's time left, only when a new connection finds
+        # that this attempt never started (claim_attempt).
+        if (!$stdout_seen && retry_ssh($ssh_status, $stderr_tail) && !stopping()) {
+            $silent = $stderr_tail !~ /\S/;
+            my $claimed = $attempt < 4 && time < $deadline ? claim_attempt($run_claim, $attempt, $deadline, $remote_dir) : '';
+            $run_unclaimed = "qnx-mac couldn't mark its attempt as started ($1)" if $claimed =~ /\Aunclaimed (.*)/s;
+            if ($claimed eq 'claimed') {
+                sleep 0.5 * $attempt;
+                ($stderr_tail, $stderr_line, $held) = ('', '', '');
+                $spool->clear if $spool;
+                return launch(start_ssh($attempt + 1), $attempt + 1);
+            }
+            $silent &&= $claimed eq 'started' ? 'after the program had started'
+                : $attempt >= 4 || time >= $deadline ? 'and there was no attempt or time left to try again'
+                : "and a new connection couldn't tell whether the program had started";
         }
         if (stopping()) {
             stop_remote_program();
             interrupted_failure();
+        } elsif (defined $run_unclaimed) {
+            # The attempt ended before the program could start, and another would end the same way.
+            $failure = "couldn't start the program in the VM: $run_unclaimed";
+            $status = 126;
         } elsif (vm_going(3)) {
             # As when QEMU stops during a one-shot run.
             $failure = vm_stop_requested() ? "the persistent VM was stopped (qnx-mac vm stop) before the program finished"
                                            : "QEMU stopped before the program finished";
             $status = 125;
         } else {
-            stop_remote_program();
+            my $removed = stop_remote_program();
             my $last = $stderr_tail =~ /([^\n]+)\n*\z/ ? $1 : '';
-            $failure = 'lost the connection to the VM' . ($last ne '' ? ": $last" : '');
+            $failure = 'lost the connection to the VM' . ($last ne '' ? ": $last"
+                : $silent ? " (ssh failed without a message, $silent)" : '');
+            # Not known to have started, and its directory is still there: QNX's sshd can start the
+            # attempt later, which then runs the program once. vm stop ends it, or keeps it from starting.
+            $failure .= '; it may still start in the VM: run qnx-mac vm stop before running it again'
+                if !$removed && $silent && $silent ne 'after the program had started';
             $status = 126;
         }
     } elsif ($ended && !$exited && !$after_cut) {
@@ -569,7 +730,7 @@ sub fetch_core {
     my $qnx = "$CoreStore::qnx_dir/$name-$program_pid.core";
     my $wait = qq{f='$qnx'; i=0; while [ ! -f "\$f" ] && [ \$i -lt 20 ]; do sleep 0.1; i=\$((i + 1)); done; [ -f "\$f" ] || exit 3; };
     if ($store_dir eq '') {
-        my $code = run_until($deadline, undef, 1, ssh_argv($wait . 'rm -f "$f"'));
+        my $code = ssh_step(limit => $deadline, claim => "$remote_dir.claim.core", command => $wait . 'rm -f "$f"');
         $core = { pid => $program_pid, skipped => '--no-core' } if defined $code && $code == 0;
         return;
     }
@@ -579,7 +740,8 @@ sub fetch_core {
     my $give_back = sub { run_until(time + 10, undef, 0, ssh_argv("mv -f '$qnx.run' '$qnx'")) };
     my $code = do {
         local $stdout_to = $local;
-        run_until($deadline, \$err, 1, ssh_argv($wait . 'mv -f "$f" "$f.run" 2>/dev/null || exit 3; exec cat "$f.run"'));
+        ssh_step(limit => $deadline, err => \$err, claim => "$remote_dir.claim.core",
+            command => $wait . 'mv -f "$f" "$f.run" 2>/dev/null || exit 3; exec cat "$f.run"');
     };
     if (!defined $code) {
         unlink $local;
@@ -618,7 +780,8 @@ sub fetch_memcheck {
     my $err = '';
     my $code = do {
         local $stdout_to = $local;
-        run_until(time + 60, \$err, 1, ssh_argv(Memcheck::filter_command($memcheck_file, Memcheck::settings()->{max})));
+        ssh_step(limit => time + 60, err => \$err, claim => "$remote_dir.claim.memcheck",
+            command => Memcheck::filter_command($memcheck_file, Memcheck::settings()->{max}));
     };
     if (!defined $code || $code != 0) {
         unlink $local;
@@ -656,7 +819,8 @@ sub fetch_coverage {
         local $stdout_to = $local;
         local $while_growing = $idle;
         local $growing_cap = time + 3600;
-        run_until(time + $idle, \$err, 1, ssh_argv(Coverage::collect_script($token, $coverage_dir, $max)));
+        ssh_step(limit => time + $idle, err => \$err, claim => "$remote_dir.claim.coverage",
+            command => Coverage::collect_script($token, $coverage_dir, $max));
     };
     my $receiver = Coverage::Receiver->new($token, $max);
     if (open(my $f, '<:raw', $local)) {
@@ -691,8 +855,9 @@ sub fetch_log {
     my $limit = $log_seconds + 60;
     my $code = do {
         local $stdout_to = $local;
-        run_until(time + $limit, \$err, 1, ssh_argv(join(' ', "[ -f '$log_file' ] || { rm -f '$log_file.part'; $after };",
-            "head -c " . ($log_max + 1048576) . " '$log_file'; s=\$?; rm -f $log_files; exit \$s")));
+        ssh_step(limit => time + $limit, err => \$err, claim => "$remote_dir.claim.log", command => join(' ',
+            "[ -f '$log_file' ] || { rm -f '$log_file.part'; $after };",
+            "head -c " . ($log_max + 1048576) . " '$log_file'; s=\$?; rm -f $log_files; exit \$s"));
     };
     if (!defined $code || $code != 0) {
         unlink $local;
@@ -757,7 +922,7 @@ sub make_trace {
     my $err = '';
     my $code = do {
         local $stdout_to = $local;
-        run_until(time + 300, \$err, 1, ssh_argv("cat '$trace_kev'"));
+        ssh_step(limit => time + 300, err => \$err, command => "cat '$trace_kev'");
     };
     run_until(time + 10, undef, 0, ssh_argv("rm -f '$trace_kev'"));
     if (stopping()) { interrupted_failure(); return }
@@ -852,18 +1017,22 @@ if (deploy()) {
     $status = 126;
     $failure = "couldn't copy the program to the VM";
 }
-# The remote command removed the directory itself when the program finished. On a failure before the
-# program's status came back, remove whatever is left, if the VM is still there.
-run_until(time + 10, undef, 0, ssh_argv("rm -rf '$remote_dir'" . ($trace_kev ne '' ? "; rm -f '$trace_kev'" : '')
+# The claims of the steps after the program (ssh_step) go now that nothing will check them: a run
+# without such steps that ended well needs no connection more. The remote command removed the run's
+# directory and claims itself when the program finished; on a failure before the program's status
+# came back, whatever is left goes too, if the VM is still there.
+ssh_step(limit => time + 10, interruptible => 0, command => "rm -rf '$remote_dir'.claim.*" . (!defined $failure ? ''
+    : "; rm -rf '$remote_dir'" . ($trace_kev ne '' ? "; rm -f '$trace_kev'" : '')
     . ($memcheck_file ne '' ? "; rm -f '$memcheck_file' '$memcheck_file.k'" : '')
     . ($log_file ne '' ? "; rm -f $log_files" : '')
     . ($coverage_dir ne '' ? "; rm -rf '$coverage_dir'" : '')))
-    if defined $failure && $status != 125;
+    if defined $failure ? $status != 125 : $claims_made;
 # --coverage: the profiles that came back, written into the coverage directory and summarised.
 if ($coverage_on && !orphaned()) {
     $coverage = Coverage::finish(
         receiver => $coverage_in,
         signal => !defined $failure && $status > 128 ? signal_name($status) : undef,
+        stopped => !defined $failure && program_stopped(),
         failure => !defined $failure ? undef : $status == 124 ? 'timeout' : defined $interrupted ? 'interrupted' : 'lost',
         why => $coverage_why // (defined $interrupted ? 'the run was interrupted before the profiles came back'
             : defined $failure && $status != 124 ? "the run ended before the profiles came back: $failure" : undef),
@@ -908,6 +1077,9 @@ sub trace_text {
     return $text;
 }
 
+# Whether a stop signal stopped the program, which qnx-mac then ended: its status says that signal.
+sub program_stopped { return defined $stopped && defined $status && $status == 128 + $stopped ? 1 : 0 }
+
 # --log: a run that ended before the log was read says so.
 $log //= { entries => [], error => 'the run ended before the system log was read' } if $log_file ne '';
 # --memcheck: a run that found nothing to report, because it ended first, still says why.
@@ -917,7 +1089,8 @@ $memcheck //= Memcheck::result(text => undef, why => "the run ended before librc
 my $qnx_signal;
 ($status, $qnx_signal) = Memcheck::signal_status($memcheck, $status) unless defined $failure;
 $signal = !defined $failure ? signal_name($status) : undef;
-my $signal_source = !defined $signal ? undef : defined $qnx_signal ? 'memcheck' : $core ? 'core' : 'status';
+my $was_stopped = !defined $failure && program_stopped();
+my $signal_source = !defined $signal ? undef : $was_stopped ? 'stop' : defined $qnx_signal ? 'memcheck' : $core ? 'core' : 'status';
 my $program_status = $status;
 $status = Memcheck::apply_status($memcheck, $status) unless defined $failure;
 my $end = time;
@@ -959,7 +1132,8 @@ if ($json) {
 } else {
     if (!$trace_system) {
         printf STDERR "qnx-mac: exit status %d%s after %.1fs\n", $program_status,
-            Memcheck::signal_text($signal, $core, $qnx_signal), ($program_ended // $end) - $program_started;
+            $was_stopped ? " ($signal)" : Memcheck::signal_text($signal, $core, $qnx_signal), ($program_ended // $end) - $program_started;
+        print STDERR RunResult::stopped_text($signal) if $was_stopped;
     }
     print STDERR CoreStore::run_report_text($core);
     print STDERR Memcheck::report_text($memcheck, $core), $ubsan->report_text;

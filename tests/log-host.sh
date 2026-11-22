@@ -59,7 +59,7 @@ packet() {
 }
 
 # The fakes. ssh runs the remote command with bash, as QNX's shell would; FAKE_SSH=refuse fails as
-# ssh does when nothing answers. The reader, installed in $tmp/data/slog/KEY as bin/qnx-mac would
+# ssh does when nothing answers, FAKE_SSH=silent:<n> as a silent reset does (below). The reader, installed in $tmp/data/slog/KEY as bin/qnx-mac would
 # have it, prints the fixture: only the sets of -b, and with -N <listing> only the packets of files
 # in $FAKE_DIR/shmem/slogger2 that aren't in the listing (-P: nor of the processes in a file of
 # pids; -e: no packets of types 2 and 3), with FAKE_NAMES ("pid=name ...") as the
@@ -80,6 +80,16 @@ if (open(my $log, '>>', "$ENV{FAKE_DIR}/ssh-log")) { print $log "$remote\n"; clo
 if (($ENV{FAKE_SSH} // '') eq 'refuse') {
     print STDERR "ssh: connect to host 127.0.0.1 port 2222: Connection refused\n";
     exit 255;
+}
+# FAKE_SSH=silent:<n>: the first n connections end as a reset of QEMU's backlog of one does, which ssh
+# at LogLevel=ERROR doesn't report: status 255, nothing printed, before the remote command starts.
+if (($ENV{FAKE_SSH} // '') =~ /\Asilent:([0-9]+)\z/) {
+    my $n = 0;
+    if (open(my $f, '<', "$ENV{FAKE_DIR}/silent")) { $n = <$f> // 0; close $f }
+    if ($n < $1) {
+        if (open(my $f, '>', "$ENV{FAKE_DIR}/silent")) { print $f $n + 1; close $f }
+        exit 255;
+    }
 }
 $ENV{PATH} = "$ENV{FAKE_DIR}/qnx:/bin:/usr/bin";
 pipe(my $r, my $w) or die;
@@ -416,6 +426,19 @@ check "a VM that doesn't answer: what to do" "1 qnx-mac: the persistent VM isn't
 FAKE_SSH=refuse log --json
 check "SSH refused: exit 1, ssh's reason" "1 couldn't reach the VM over SSH: ssh: connect to host 127.0.0.1 port 2222: Connection refused; qnx-mac vm status says whether it is answering" \
   "$status $(query "$out" '$j->{error}')"
+# A silent reset (status 255, nothing printed) before anything came back: the reader only reads, so
+# it is tried again; three in a row too, and a fourth is given up on.
+rm -f "$FAKE_DIR/silent"
+FAKE_SSH=silent:1 log --json
+check "a silent reset: tried again, the entries" "0 true 1" "$status $(query "$out" 'b($j->{ok})') $(cat "$FAKE_DIR/silent")"
+rm -f "$FAKE_DIR/silent"
+FAKE_SSH=silent:3 log --json
+check "three silent resets: tried again" "0 true" "$status $(query "$out" 'b($j->{ok})')"
+rm -f "$FAKE_DIR/silent"
+FAKE_SSH=silent:4 log --json
+check "four silent resets: given up on, with ssh's status" "1 couldn't reach the VM over SSH; qnx-mac vm status says whether it is answering" \
+  "$status $(query "$out" '$j->{error}')"
+rm -f "$FAKE_DIR/silent"
 FAKE_READER=fail log --json
 check "the reader fails: its reason" "1 qnx-mac's reader of the system log failed: can't read the system log: No such file or directory" \
   "$status $(query "$out" '$j->{error}')"

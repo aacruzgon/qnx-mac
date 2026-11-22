@@ -201,6 +201,7 @@ fn the_types_read_every_golden_and_keep_every_field() {
         "log-wait",
         "log-refused",
         "run-persistent-log",
+        "run-persistent-stopped",
     ] {
         assert!(
             names.iter().any(|name| name.starts_with(prefix)),
@@ -215,6 +216,18 @@ fn the_types_read_every_golden_and_keep_every_field() {
         missing(&golden, &parsed, "", &mut found);
         assert!(found.is_empty(), "{name}: the types drop {found:?}");
     }
+}
+
+#[test]
+fn a_stopped_program_is_reported_as_killed_by_its_stop_signal() {
+    let golden = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/run-persistent-stopped.json"),
+    )
+    .unwrap();
+    let report = cli::parse::<RunReport>("run", &golden).unwrap();
+    assert_eq!(report.exit_code, 151);
+    assert_eq!(report.signal.as_deref(), Some("SIGSTOP"));
+    assert_eq!(report.signal_source.as_deref(), Some("stop"));
 }
 
 #[test]

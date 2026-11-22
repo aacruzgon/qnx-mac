@@ -14,6 +14,9 @@
 # lock is a directory, <parent>/.qnx-mac-lock, made with mkdir. It is held for a few file operations;
 # one older than LOCK_STALE_SECONDS was left by a call killed while holding it, or a VM stopped then,
 # and is removed. A kit to remove is renamed under the lock and deleted after it.
+#
+# Also the test, shared by vm-run.pl, log.pl and vm-forward.pl, of an ssh call to the VM that failed
+# before anything came back and may be tried again (ssh_retry).
 package VmKit;
 use strict;
 use warnings;
@@ -52,6 +55,28 @@ sub use_script {
         qq{qk_m="\$qk_o/.complete"; [ -e "\$qk_m" ] || qk_m="\$qk_o";},
         qq{[ -n "\$(find "\$qk_m" -maxdepth 0 -mtime +${old}s 2>/dev/null)" ] && mv "\$qk_o" "\$qk_o.$token.gone"; done;},
         qq{rmdir "\$qk_l" 2>/dev/null; rm -rf "\$qk_p"/*.$token.gone; fi;});
+}
+
+# Whether ssh's standard error <err> tells of a connection that ended before the VM's SSH server took
+# it up: refused, reset or closed under load. macOS's "setsockopt SO_KEEPALIVE: Invalid argument" is
+# a socket reset as it connected (seen 1 in 600 runs at once on QNX).
+sub ssh_transient {
+    my ($err) = @_;
+    return $err =~ /kex_exchange_identification|Connection reset|Connection closed|Connection timed out|lost connection|Broken pipe|setsockopt SO_KEEPALIVE: Invalid argument/i;
+}
+
+# Whether an ssh call to the VM that exited with <status> (undef if it was killed), with nothing on
+# its standard output, and said <err> on standard error, may be worth another connection: ssh itself
+# failed (255) and said either a transient error or nothing at all. QEMU's user network listens on the
+# VM's SSH port with a backlog of one, so connections opened at the same instant are reset now and
+# then (about 2 in 100 rounds of four runs at once); ssh's "Connection reset by" and "Connection
+# closed by" are INFO messages, which LogLevel=ERROR leaves out, so such a reset prints nothing. ssh
+# says the same nothing for a connection lost after the remote command started: the caller must
+# know that its command is safe to run again, or that it never started.
+sub ssh_retry {
+    my ($status, $err) = @_;
+    return 0 unless defined $status && $status == 255;
+    return $err !~ /\S/ || ssh_transient($err);
 }
 
 1;
