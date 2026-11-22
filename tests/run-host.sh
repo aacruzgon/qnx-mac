@@ -2651,6 +2651,27 @@ check "trace timeout: the whole .kev came back" "KEV header, then events" "$(cat
 check "trace timeout: the summary is about the program" "$(cat "$tmp/fake-prog-pid")" \
   "$(perl -MJSON::PP -e 'local $/; my $p = decode_json(<STDIN>)->{trace}{process}; print ref $p ? $p->{pid} : "null"' < "$tmp/out")"
 check "trace timeout: nothing left" "" "$(trace_left)"
+check "trace timeout: no claim that the trace was cut" "false null" "$(trace_field truncated) $(trace_field truncated_by)"
+# After a timeout the program's end is never in the trace, but a file that reached --max-mb, or with
+# --seconds a trace about as long as it and well short of the time the program had, was still cut.
+# The fixture lasts 0.002 s; the long one 3.5 s.
+FAKE_PROG="sleep" trace --json --timeout 3 --seconds 0.5 "$tmp/prog"
+check "trace timeout, tracelogger stopped first by --seconds: cut by seconds" "124 true seconds" \
+  "$status $(trace_field truncated) $(trace_field truncated_by)"
+FAKE_TRACE_BYTES=1000000 FAKE_TRACELOGGER=early FAKE_PROG="sleep" trace --json --timeout 3 --max-mb 1 "$tmp/prog"
+check "trace timeout, tracelogger stopped first at --max-mb: cut by max_mb" "124 true max_mb" \
+  "$status $(trace_field truncated) $(trace_field truncated_by)"
+{ cat "$FAKE_TRACE_FIXTURE"; echo 'E 3577E0 0 THREAD|THRUNNING| pid:1 tid:1 priority:0 policy:1'; } > "$tmp/long-trace.txt"
+FAKE_TRACE_FIXTURE="$tmp/long-trace.txt" FAKE_PROG="sleep" trace --json --timeout 4 --seconds 0.5 "$tmp/prog"
+check "trace timeout, a trace as long as the program had: no claim" "124 false null 3.5" \
+  "$status $(trace_field truncated) $(trace_field truncated_by) $(trace_field seconds)"
+FAKE_PROG="sleep" trace --json --timeout 4 --seconds 2 "$tmp/prog"
+check "trace timeout, a trace well short of --seconds: no claim" "124 false null" \
+  "$status $(trace_field truncated) $(trace_field truncated_by)"
+FAKE_TRACE_BYTES=1000000 FAKE_TRACELOGGER=early FAKE_PROG="sleep" trace --json --ring --timeout 3 --max-mb 1 --seconds 0.5 "$tmp/prog"
+check "trace --ring timeout, the program's start missing: cut by the ring, never max_mb" "124 true ring" \
+  "$status $(trace_field truncated) $(trace_field truncated_by)"
+check "trace timeout with --seconds and --max-mb: nothing left" "" "$(trace_left)"
 
 # Decoding fails: 126, the raw trace kept next to the output, the error naming it.
 FAKE_TRACEPRINTER=fail FAKE_PROG=exit:0 trace --json -o broken.json "$tmp/prog"

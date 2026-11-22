@@ -1331,13 +1331,20 @@ starts until it sets its own. `messages_sent` counts every message the process
 sent, the C library's to QNX's servers included. `user_events` keeps the first 200, each with its
 `text` when it holds one and its words as `values` (`trace_logi`'s two numbers; QNX's tools can't
 always tell a short string from numbers, so both are given). `text` is rebuilt from the words as
-UTF-8, so quotes, accents, tabs and newlines come through as the program logged them. `truncated` says the recording was cut,
-and `truncated_by` why. A recording that tracelogger stopped by itself is one whose trace lacks the
-program's end (its `PROCDESTROY`; qnx-mac stops tracelogger only after the program has ended, and
-QNX can still list a tracelogger that has stopped as running, for seconds): `max_mb`, `seconds` (the end is missing, in a ring too), `memory` (QNX's
-`/dev/shmem`, which is RAM, filled up first: `tracelogger` stops without an error then, so qnx-mac
-tells it from `--max-mb` by the file's size), `tracelogger` (it failed; `tracelogger_error` has its
-message), or `ring` (the ring lost the program's start). Without a program, `process` is
+UTF-8, so quotes, accents, tabs and newlines come through as the program logged them. `truncated`
+says the recording was cut, and `truncated_by` why. A recording that tracelogger stopped by itself
+is one whose trace lacks the program's end (its `PROCDESTROY`; qnx-mac stops tracelogger only after
+the program has ended, and QNX can still list a tracelogger that has stopped as running, for
+seconds): `max_mb`, `seconds` (the end is missing, in a ring too), `memory` (QNX's `/dev/shmem`,
+which is RAM, filled up first: `tracelogger` stops without an error then, so qnx-mac tells it from
+`--max-mb` by the file's size), `tracelogger` (it failed; `tracelogger_error` has its message), or
+`ring` (the ring lost the program's start). After a timeout, qnx-mac stops tracelogger before the
+program, so the program's end is never in the trace; it is still cut by `max_mb` when the file
+reached `--max-mb`, and by `seconds` when the trace lasted about `--seconds` (at most half a second
+less) and at least a second less than the program had (the timeout less `deploy_seconds`; a trace
+that tracelogger recorded to the timeout lasts that long or a little longer). Any other timeout's
+trace is `truncated: false`: it covers the program until the timeout, unless QNX's `/dev/shmem`
+filled up first, which a timeout leaves unsaid. Without a program, `process` is
 null and `processes` lists the ten busiest processes, each with `running_seconds`. `trace` is null
 when no trace was made (refused, interrupted); when the program ran but the trace failed,
 `trace.error` says why and `kev_path` names the raw file. `unparsed_lines` counts lines of

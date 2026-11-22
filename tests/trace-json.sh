@@ -228,6 +228,21 @@ input="$out/ring-ended.txt" convert ring-ended --pid 8200 --ring --cut-if-unende
 check "ring, the program's end there and its start missing: cut by the ring" "true ring" "$(query "$out/ring-ended.summary.json" 'b($j->{truncated}) . " " . b($j->{truncated_by})')"
 convert unended-bad --pid 8200 --cut-if-unended tracelogger
 check "--cut-if-unended takes only a reason tracelogger stops for by itself" 2 "$status"
+# After a timeout, which stops tracelogger before the program, the program's end is never in the
+# trace: it was cut by --seconds if it lasted between the two bounds vm-run.pl gives (about --seconds,
+# and well short of the time the program had). The fixture lasts 0.002 s (cycles are hexadecimal).
+span() {  # Usage: span <name> <options...>: the summary's truncated and truncated_by
+  convert "$@"
+  query "$out/$1.summary.json" 'b($j->{truncated}) . " " . b($j->{truncated_by})'
+}
+check "a timeout, the trace within --seconds-span: cut by seconds" "true seconds" "$(span within --pid 8200 --seconds-span 0:1)"
+check "a timeout, the trace shorter than --seconds-span: no claim" "false null" "$(span short --pid 8200 --seconds-span 0.5:4)"
+check "a timeout, the trace as long as --seconds-span's end: no claim" "false null" "$(span long --pid 8200 --seconds-span 0:0.002)"
+check "a timeout, a ring with the program's start: cut by seconds" "true seconds" "$(span ring-span --pid 8200 --ring --seconds-span 0:1)"
+check "a timeout, a ring without the program's start: cut by the ring" "true ring" "$(input="$out/ring-cut.txt" span ring-cut-span --pid 8200 --ring --seconds-span 0:1)"
+check "a timeout, without --pid: no claim" "false null" "$(span no-pid --seconds-span 0:1)"
+convert span-bad --pid 8200 --seconds-span 2
+check "--seconds-span takes <min>:<max>" 2 "$status"
 
 # A system-wide trace: the busiest processes, the kernel's idle threads not counted.
 convert system --kev-path /tmp/x.kev

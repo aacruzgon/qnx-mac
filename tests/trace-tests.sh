@@ -3,9 +3,10 @@
 # under build/tests, so that it doesn't touch yours): traces tests/trace-probe.c and checks the named
 # threads, a MUTEX slice in the high thread, the low thread running at the priority it inherited,
 # message flows, user events, the exit status, --max-mb, --ring, --seconds with and without a program,
-# fast events, threads that reuse a thread id, a busy tracelogger, a timeout, a trace of 15 seconds,
-# Ctrl-C (also with tracelogger stopped), and that nothing is left in the VM: no program, no
-# tracelogger, nothing in QNX's /dev/shmem. Takes about four minutes. Needs the installed SDP.
+# fast events, threads that reuse a thread id, a busy tracelogger, a timeout (also after --seconds or
+# --max-mb stopped tracelogger first), a trace of 15 seconds, Ctrl-C (also with tracelogger
+# stopped), and that nothing is left in the VM: no program, no tracelogger, nothing in QNX's
+# /dev/shmem. Takes about four minutes. Needs the installed SDP.
 # The queries are Perl, in single quotes.
 # shellcheck disable=SC2016
 set -uo pipefail
@@ -209,6 +210,17 @@ check "a timeout: the trace lasts until the timeout" yes \
 check "a timeout: the summary is about the program, main longest in MUTEX" "trace-probe MUTEX" \
   "$(query "$result" 'my $p = $t->{process}; ref $p ? "$p->{name} " . (thread("main-hang") // {})->{longest_blocked}{state} : "null"')"
 check "a timeout: nothing left in the VM" "" "$(vm_left)"
+check "a timeout: no claim that the trace was cut" "false null" "$(query "$result" 'b($t->{truncated}) . " " . b($t->{truncated_by})')"
+# After a timeout the program's end is never in the trace, but tracelogger that stopped by itself well
+# before it still cut the trace: at --seconds (a trace of 2.005 s, the program had 5.7), or at --max-mb
+# (busy writes about a megabyte a second).
+trace --timeout 6 --seconds 2 -o hang-seconds.json "$probe" hang
+check "a timeout after --seconds stopped tracelogger: cut by seconds" "124 true seconds" \
+  "$status $(query "$result" 'b($t->{truncated}) . " " . b($t->{truncated_by})')"
+trace --timeout 6 --max-mb 1 -o hang-max.json "$probe" busy 30
+check "a timeout after --max-mb stopped tracelogger: cut by max_mb" "124 true max_mb" \
+  "$status $(query "$result" 'b($t->{truncated}) . " " . b($t->{truncated_by})')"
+check "a timeout after tracelogger stopped: nothing left in the VM" "" "$(vm_left)"
 
 # A longer trace: 15 seconds of a program.
 trace -o long.json "$probe" spin 15

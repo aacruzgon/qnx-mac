@@ -438,7 +438,14 @@ kernel calls included, and the trace in the current directory (no store, no list
   `kill -0` finds, or keep threads that `pidin` lists, in states such as `MUTEX?` and `REPLY`, for
   seconds. With the trace deciding, 0 of 32 such runs failed, and 32 of 32 traces of a program that
   ended first (wide and `--fast`) had its `PROCDESTROY` and weren't called cut [tested]. Not after a
-  timeout, which tells tracelogger to stop before it kills the program.
+  timeout, which tells tracelogger to stop before it kills the program, so that the end is never
+  there. Then a file of at least 90% of `--max-mb` is `max_mb`, and with `--seconds` a trace that
+  lasted at least `--seconds` less half a second and less than the time the program had (the timeout
+  less the deploy) less a second is `seconds` (`trace-json.pl --seconds-span`); anything else makes no
+  claim. A hang traced to the timeout lasted 0.03 to 0.13 s longer than the timeout less the deploy,
+  idle (6 s: 5.72 to 5.86 s of trace), and 0.11 to 0.31 s longer with 11 busy CPUs on the Mac;
+  `--seconds 2` gave 2.005 s of trace, and 2.002 s without kernel calls or interrupts [tested]. The
+  second's margin is more than three times the largest difference seen.
 - **traceprinter's container** is named `<run token>-traceprinter`: killing docker's client (at an
   interrupt, or a timeout while it decodes) leaves the container running, so qnx-mac `docker kill`s
   it by name [tested: before, it ran 8 to 10 seconds after the run had exited 130].

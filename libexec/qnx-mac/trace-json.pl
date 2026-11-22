@@ -19,6 +19,11 @@
 #                        program's end (its PROCDESTROY) isn't in it: tracelogger stopped first. The
 #                        trace is what can say so: qnx-mac stops tracelogger only after the program
 #                        has ended
+#   --seconds-span <min>:<max>  After a timeout, when qnx-mac stopped tracelogger before the program,
+#                        so that the program's end is never in the trace: the trace is cut by
+#                        --seconds (reason: seconds) if it lasts at least <min> and less than <max>
+#                        seconds, unless it is a ring that lost the program's start (and so lasts
+#                        only as long as the ring held)
 #   --tracelogger-error <text>  tracelogger's own error, when it failed
 #   --ring               The trace was recorded in ring mode: it is cut if the program's start is
 #                        missing from it (reason: ring)
@@ -63,9 +68,10 @@ sub fail { print STDERR $_[0]; exit 1 }
 
 my %opt;
 Getopt::Long::GetOptions(\%opt, 'output=s', 'summary=s', 'pid=i', 'path=s', 'kev-path=s', 'bytes-kev=i',
-    'cut-by=s', 'cut-if-unended=s', 'tracelogger-error=s', 'ring') && @ARGV == 1 && defined $opt{output}
+    'cut-by=s', 'cut-if-unended=s', 'seconds-span=s', 'tracelogger-error=s', 'ring') && @ARGV == 1 && defined $opt{output}
     && (!defined $opt{'cut-by'} || $opt{'cut-by'} =~ /^(?:max_mb|seconds|memory|tracelogger)$/)
     && (!defined $opt{'cut-if-unended'} || $opt{'cut-if-unended'} =~ /^(?:max_mb|seconds|memory)$/)
+    && (!defined $opt{'seconds-span'} || $opt{'seconds-span'} =~ /^\d+(?:\.\d+)?:\d+(?:\.\d+)?$/)
     or do { print STDERR "usage: trace-json.pl --output <file> [--summary <file>] [--pid <n>] [options] <traceprinter output>\n"; exit 2 };
 my $input = $ARGV[0];
 
@@ -508,10 +514,14 @@ if (defined $opt{pid}) {
     emit(sprintf '{"ph":"M","pid":%d,"name":"process_sort_index","args":{"sort_index":-2}}', $opt{pid});
 }
 my $seconds = seconds_between($first, $last);
-# Why the trace is cut, if it is: tracelogger stopped first (it failed, or the program's end isn't in
-# the trace), or a ring lost the program's start.
+# Why the trace is cut, if it is: tracelogger stopped first (it failed, the program's end isn't in the
+# trace, or after a timeout it lasted as long as --seconds and not as long as the program ran), or a
+# ring lost the program's start.
+my ($span_min, $span_max) = split /:/, $opt{'seconds-span'} // '';
 my $truncated_by = $opt{'cut-by'}
     // (defined $opt{'cut-if-unended'} && defined $opt{pid} && !$destroyed{$opt{pid}} ? $opt{'cut-if-unended'} : undef)
+    // (defined $span_max && defined $opt{pid} && (!$opt{ring} || $created{$opt{pid}})
+        && $seconds >= $span_min && $seconds < $span_max ? 'seconds' : undef)
     // ($opt{ring} && defined $opt{pid} && !$created{$opt{pid}} ? 'ring' : undef);
 my $json = JSON::PP->new->canonical->utf8;
 # Who the trace is about, for a reader of the file (qnx_trace_query reads it too).
