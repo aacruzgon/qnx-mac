@@ -5288,11 +5288,17 @@ mcp_command() {
       die "building the MCP server failed; cargo's messages are above"
   }
   # Checks install's arguments as the server's parser does (mcp/src/options.rs, with the limits of
-  # mcp/src/limits.rs), and each --root of a user-scope entry as install.rs does, before a build that
-  # can take a minute: a bad value stops with the server's message and status (2, or 1 for a root),
-  # and builds nothing. An option's value is its value: --client -h is an unknown client.
+  # mcp/src/limits.rs), and what install.rs refuses before it writes anything (each --root of a
+  # user-scope entry, Claude Desktop with --scope project or without a root), before a build that
+  # can take a minute: a bad value stops with the server's message and status (2, or 1 for what
+  # install.rs refuses), and builds nothing. An option's value is its value: --client -h is an
+  # unknown client. A relative root is the server's current directory joined with it, so
+  # --root '' is that directory, as in the server. Arguments that aren't UTF-8 aren't checked here:
+  # the server refuses them with 2 after the build (unless one is a user-scope root that doesn't
+  # exist, which this refuses with 1 first); its message replaces their bytes, which isn't worth
+  # copying.
   mcp_install_check() {
-    local client=false scope=user roots=() root option value number scale
+    local client="" scope=user roots=() root option value number scale cwd home path
     mcp_install_usage_error() {
       printf 'qnx-mac: %s\n' "$1" >&2
       command_usage mcp install >&2
@@ -5312,7 +5318,7 @@ mcp_command() {
       case "$option" in
         --client)
           case "$value" in
-            claude-code | codex | claude-desktop | vscode | zed) client=true ;;
+            claude-code | codex | claude-desktop | vscode | zed) client="$value" ;;
             *) mcp_install_usage_error "unknown client $value: use claude-code, codex, claude-desktop, vscode or zed" ;;
           esac ;;
         --scope)
@@ -5336,11 +5342,32 @@ mcp_command() {
           fi ;;
       esac
     done
-    [[ "$client" == true ]] || mcp_install_usage_error "--client is required"
-    [[ "$scope" == user ]] || return 0
+    [[ -n "$client" ]] || mcp_install_usage_error "--client is required"
+    if [[ "$scope" == project ]]; then
+      [[ "$client" != claude-desktop ]] ||
+        die "Claude Desktop has no project configuration: install it with the user scope (the default) and --root"
+      return 0
+    fi
+    # The server's current directory is this one; its home is $HOME, which it compares with the
+    # current directory by their real paths (is_project in install.rs), and names as given.
+    cwd="$(pwd -P)"
+    if [[ ${#roots[@]} -eq 0 && "$client" == claude-desktop ]]; then
+      home="$(CDPATH='' cd -P -- "$HOME" 2>/dev/null && pwd -P)" || home="$HOME"
+      if [[ "$cwd" == / || "$cwd" == "$home" ]]; then
+        path="$HOME/my-qnx-project"
+        [[ "$HOME" != */ ]] || path="${HOME}my-qnx-project"
+        die "Claude Desktop has no project directory, so the server needs a root: add --root <your project directory>, for example: qnx-mac mcp install --client claude-desktop --root $path"
+      fi
+    fi
     for root in ${roots[@]+"${roots[@]}"}; do
+      if [[ "$root" != /* ]]; then
+        if [[ "$cwd" == / ]]; then root="/$root"; else root="$cwd/$root"; fi
+      fi
       [[ -e "$root" ]] || die "the root $root doesn't exist"
-      [[ -d "$root" ]] || die "the root $root isn't a directory"
+      if [[ ! -d "$root" ]]; then
+        path="$(perl -MCwd=realpath -e 'print realpath($ARGV[0])' -- "$root")"
+        die "the root ${path:-$root} isn't a directory"
+      fi
     done
   }
   # Succeeds if a source of the server is newer than its binary.

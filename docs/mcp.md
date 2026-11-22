@@ -492,10 +492,14 @@ qnx-mac is used from a git checkout, so the server is built from that checkout.
 - `qnx-mac mcp install --client <name> [options]`: builds the server if it is missing or stale, then
   writes the client's configuration (below). It is `qnx-mac-mcp install`, in Rust, so JSON is merged
   with a real parser. Before the build, `bin/qnx-mac` checks the options as the server's parser does
-  (`mcp/src/options.rs`, with `limits.rs`'s ranges), and each `--root` of a user-scope entry as
-  `install.rs` does: an unknown option, client or scope, a missing value or one out of range exits 2
-  with the server's message, a root that doesn't exist 1, and nothing is built
-  (`tests/mcp-cli.sh` reads the limits from `limits.rs`, so the two can't drift apart unnoticed).
+  (`mcp/src/options.rs`, with `limits.rs`'s ranges), and what `install.rs` refuses before it writes
+  anything: an unknown option, client or scope, a missing value or one out of range exits 2 with the
+  server's message; a `--root` of a user-scope entry that doesn't exist or isn't a directory (a
+  relative one, `''` included, is taken from the current directory), Claude Desktop with `--scope
+  project`, and Claude Desktop without `--root` from `/` or the home directory exit 1; and nothing is
+  built (`tests/mcp-cli.sh` reads the limits from `limits.rs`, so the two can't drift apart
+  unnoticed). An argument that isn't UTF-8 isn't checked: the server refuses it with 2, after the
+  build.
 - No release binaries or Homebrew formula: qnx-mac has neither today. A signed release binary and
   an `.mcpb` bundle for Claude Desktop are possible later; see [Decisions](#decisions-to-confirm).
 

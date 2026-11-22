@@ -119,6 +119,57 @@ for case in "--max-sessions $((sessions_limit + 1))" "--max-runs $((runs_limit +
   check "install $case: says why" 1 "$(grep -c "^qnx-mac: ${case%% *} " "$work/err")"
 done
 
+# What install.rs refuses before it writes anything is refused before the build too, with its
+# message and status 1: Claude Desktop with --scope project, or without --root where the server
+# finds no project (a current directory that is / or the home directory, by their real paths).
+# A relative root is the current directory joined with it, so --root '' is that directory.
+real_work="$(cd "$work" && pwd -P)"
+mkdir -p "$work/project" "$work/home-real"
+ln -s "$work/home-real" "$work/home-link"
+desktop_project="Claude Desktop has no project configuration: install it with the user scope (the default) and --root"
+needs_root="Claude Desktop has no project directory, so the server needs a root: add --root <your project directory>, for example: qnx-mac mcp install --client claude-desktop --root"
+refused() { # refused <name> <message> <directory> <home> <install arguments...>
+  local name="$1" message="$2" dir="$3" home="$4"
+  shift 4
+  rm -rf "$work/target" "$work/cargo-args"
+  (cd "$dir" && HOME="$home" PATH="$work/bin:/usr/bin:/bin" "$qnx_mac" mcp install "$@" >"$work/out" 2>"$work/err")
+  check "install, $name: exit 1" 1 "$?"
+  check "install, $name: not built" no "$([[ -e "$work/cargo-args" ]] && echo yes || echo no)"
+  check "install, $name: the server's message" "qnx-mac: $message" "$(cat "$work/err")"
+}
+accepted() { # accepted <name> <directory> <home> <install arguments...>
+  local name="$1" dir="$2" home="$3"
+  shift 3
+  rm -rf "$work/target" "$work/cargo-args" "$work/server-args"
+  (cd "$dir" && HOME="$home" PATH="$work/bin:/usr/bin:/bin" "$qnx_mac" mcp install "$@" >"$work/out" 2>"$work/err")
+  check "install, $name: exit 0" 0 "$?"
+  check "install, $name: passed to the server" "$(printf '%s\n' install --qnx-mac "$root/bin/qnx-mac" "$@")" \
+    "$(cat "$work/server-args" 2>/dev/null)"
+}
+refused "Claude Desktop with --scope project" "$desktop_project" "$work/project" "$work/home-real" \
+  --client claude-desktop --scope project
+refused "Claude Desktop with --scope project and a missing root" "$desktop_project" "$work/project" "$work/home-real" \
+  --client claude-desktop --scope project --root "$work/nosuch"
+refused "Claude Desktop from the home directory" "$needs_root $work/home-real/my-qnx-project" "$work/home-real" \
+  "$work/home-real" --client claude-desktop
+refused "Claude Desktop from / " "$needs_root $work/home-real/my-qnx-project" / "$work/home-real" --client claude-desktop
+refused "Claude Desktop from a home that is a link" "$needs_root $work/home-link/my-qnx-project" "$work/home-real" \
+  "$work/home-link" --client claude-desktop
+refused "Claude Desktop from a home given with a slash" "$needs_root $work/home-real/my-qnx-project" "$work/home-real" \
+  "$work/home-real/" --client claude-desktop --scope user
+refused "a relative root that doesn't exist" "the root $real_work/project/nosuch doesn't exist" "$work/project" \
+  "$work/home-real" --client zed --root nosuch
+: > "$work/project/file"
+ln -s "$work/project/file" "$work/file-link"
+refused "a root that is a link to a file" "the root $real_work/project/file isn't a directory" "$work" \
+  "$work/home-real" --client zed --root file-link
+accepted "Claude Desktop from a project" "$work/project" "$work/home-real" --client claude-desktop
+accepted "Claude Desktop from the home directory with --root ''" "$work/home-real" "$work/home-real" \
+  --client claude-desktop --root ''
+accepted "--root '' from a project" "$work/project" "$work/home-real" --client zed --root ''
+accepted "a relative root" "$work" "$work/home-real" --client zed --root project
+accepted "codex for a project from the home directory" "$work/home-real" "$work/home-real" --client codex --scope project
+
 "$qnx_mac" mcp bogus >/dev/null 2>"$work/err"
 check "an unknown mcp command: exit 2" 2 "$?"
 check "an unknown mcp command: usage" 1 "$(grep -c '^  qnx-mac mcp install --client' "$work/err")"
