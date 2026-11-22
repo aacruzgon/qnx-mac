@@ -9,13 +9,18 @@ must be inside the server's root directories (`qnx_status` lists them). The pers
 with `qnx-mac mcp install --client <client>`; see the README's "The MCP server" section. Don't
 install it yourself unless they ask. The `qnx_serial_` tools (list, attach, detach, reset, record,
 info, replay, step) are there only if the person started the server with `--allow-serial`, since
-they reach their hardware; `qnx_serial_record` is a job like a run. After `qnx_run` reports a `core`,
-`qnx_core_show` with its `id` gives every thread's frames in one call, and `qnx_debug_start` with
-`mode` core and `core_id` opens it for variables; `qnx_core_list` and `qnx_core_delete` manage them.
+they reach their hardware; `qnx_serial_record` is a job like a run. In the same way `qnx_vm_shell`
+(a command as root on QNX) needs `--allow-vm-shell`, and `qnx_debug_console` (any GDB command)
+`--allow-gdb-console`; without them, ask the person rather than look for another way. After `qnx_run`
+reports a `core`, `qnx_core_show` with its `id` gives every thread's frames in one call, and
+`qnx_debug_start` with `mode` core and `core_id` opens it for variables; `qnx_core_list` and
+`qnx_core_delete` manage them.
 `qnx_run` and `qnx_cargo_test` take `memcheck` (`report`, `leaks` or `abort`), `memcheck_stacks` and
 `memcheck_status`, as `--memcheck` does, and return `memcheck` (at most 16 errors and leaks, 8 frames
 each, with `server_omitted` saying what was left out; the counts are of all) and `ubsan`;
-`qnx_core_show`'s threads have `ubsan_check`.
+`qnx_core_show`'s threads have `ubsan_check`. `qnx_run` and `qnx_cargo_test` also take `coverage`
+(`qnx_run` `coverage_dir` and `coverage_continuous` too), and `qnx_coverage_report` gives a coverage
+directory's summary and the files with the most lines never run ([coverage.md](coverage.md)).
 `qnx_trace` is `qnx-mac trace` (a job like a run, persistent VM only), and `qnx_trace_query` reads the
 trace file it wrote: the slices of one thread (`pid`, `tid`), a time window or some `kinds` (`state`,
 `cpu`, `ipc`, `user`, `interrupt`, `kernel`), at most 500.
