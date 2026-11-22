@@ -2520,6 +2520,39 @@ check "run: an attempt started late, after the checks failed: 126" "126 lost the
 while read -r late; do while kill -0 "$late" 2>/dev/null; do sleep 0.2; done; done < "$tmp/late-pids"
 check "run: an attempt started late, after the checks failed: never ran" 0 "$(cat "$tmp/runs" 2>/dev/null | grep -c run)"
 rm -rf "${tmp:?}/remote"/qnx-mac-*.claim.*
+# The run's command ends (it removes its directory, then its claims) while the check of its attempt,
+# after a silent loss, is between its tests: a stand-in mkdir on QNX widens that moment, in the check's
+# mkdir of the attempt's claim (the second mkdir of <dir>.claim.run.1; the attempt's own is the first).
+# FAKE_MKDIR_SLOW=before:<s> waits before it, so that the claim is gone and the check's mkdir makes it;
+# after:<s> waits after a mkdir that failed (the claim was there), so that the claim is gone when the
+# check looks again. Either way the program ran once to its end: never taken for one that didn't start.
+cat > "$tmp/bin/mkdir" <<'MKDIR'
+#!/bin/bash
+last="${!#}"
+if [[ -n "${FAKE_MKDIR_SLOW:-}" && "$last" == *.claim.run.1 ]]; then
+  n="$(grep -cxF -- "$last" "$FAKE_DIR/mkdir-calls" 2>/dev/null)"
+  printf '%s\n' "$last" >> "$FAKE_DIR/mkdir-calls"
+  if [[ "${n:-0}" -ge 1 ]]; then
+    [[ "${FAKE_MKDIR_SLOW%%:*}" != before ]] || sleep "${FAKE_MKDIR_SLOW#*:}"
+    /bin/mkdir "$@" && exit 0
+    s=$?
+    [[ "${FAKE_MKDIR_SLOW%%:*}" != after ]] || sleep "${FAKE_MKDIR_SLOW#*:}"
+    exit "$s"
+  fi
+fi
+exec /bin/mkdir "$@"
+MKDIR
+chmod +x "$tmp/bin/mkdir"
+for slow in before after; do
+  claims_reset; rm -f "$tmp/mkdir-calls"
+  FAKE_MKDIR_SLOW="$slow:4" FAKE_SSH_LOSE=1 FAKE_COUNT_SLEEP=2 FAKE_PROG=count run --json "$tmp/prog"
+  check "run: the run's command ended during its attempt's check (mkdir slow $slow): 126, started" \
+    "126 lost the connection to the VM (ssh failed without a message, after the program had started)" "$status $(json_field error)"
+  check "run: the run's command ended during its attempt's check (mkdir slow $slow): ran once, the check's mkdir slowed" \
+    "1 2" "$(cat "$tmp/runs" 2>/dev/null | grep -c run) $(grep -c 'claim[.]run[.]1$' "$tmp/mkdir-calls")"
+  rm -rf "${tmp:?}/remote"/qnx-mac-*.claim.*
+done
+rm -f "$tmp/bin/mkdir" "$tmp/mkdir-calls"
 
 # What the program leaves running in its process group is killed when it exits.
 rm -f "$tmp/fake-orphan-pid"

@@ -231,7 +231,9 @@ bug gets a case in the matching test script. Check that the case fails without t
   finished step for one that never started: the run's last ssh call removes them. The run's own
   command removes its claims as it ends, but after the run's directory: without it no attempt can
   start the program (`cd` fails), and a check that finds neither takes the attempt for one that
-  started. So a run that ends well, with no step after it, makes no connection after its own.
+  started. The command can end between the check's tests, so a claim the check made counts only if
+  the run's directory is still there after it, and one that was there (`mkdir`: File exists) is
+  never "unclaimed". So a run that ends well, with no step after it, makes no connection after its own.
   A claim that can't be made (a full or read-only `/tmp`) ends the attempt with `mkdir`'s reason
   (`<token> unclaimed ...`), which the run reports.
   `debug`'s start of `pdebug` is claimed with its mark (`/tmp/qnx-mac-<hex>.pdebug`, a directory), so

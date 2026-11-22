@@ -239,16 +239,23 @@ sub claim_failure {
 # After attempt <n> of a claimed step failed with nothing to show: whether it never started, asked
 # over a new connection that makes the attempt's directory itself, so that the attempt can't start
 # later either. Returns "claimed" (it hadn't started: another attempt is safe), "started" (it had,
-# or, with <dir>, neither the claim nor <dir> is there: the run's command ended and removed both),
+# or, with <dir>, <dir> is gone: the run's command ended, or no attempt can start the program now),
 # "unclaimed <why>" (the directory can't be made: the attempt couldn't make it either), or "" (no
 # connection could tell). The check is itself safe to repeat: a directory it made says so inside.
+# The run's command can end between the check's tests: it removes <dir>, then its claims. So a claim
+# the check could make is "claimed" only while <dir> is still there afterwards (the claim was gone
+# because the command had removed it), and a claim that was there (mkdir: File exists) is never
+# "unclaimed", even when it is gone when the check looks again.
 sub claim_attempt {
     my ($claim, $n, $limit, $dir) = @_;
     my $check = join(' ', qq{c='$claim.$n';},
-        (defined $dir ? (qq{if [ ! -d "\$c" ] && [ ! -d '$dir' ]; then echo started;}, q{elif m=$(mkdir "$c" 2>&1); then : > "$c/check"; echo claimed;})
-            : q{if m=$(mkdir "$c" 2>&1); then : > "$c/check"; echo claimed;}),
-        q{elif [ -f "$c/check" ]; then echo claimed; elif [ -d "$c" ]; then echo started;},
-        q{else echo "unclaimed $m"; fi});
+        (defined $dir ? (qq{if [ ! -d "\$c" ] && [ ! -d '$dir' ]; then echo started;},
+                         qq{elif m=\$(mkdir "\$c" 2>&1); then if [ -d '$dir' ]; then : > "\$c/check"; echo claimed; else echo started; fi;},
+                         q{elif [ -f "$c/check" ]; then echo claimed;},
+                         qq{elif [ -d "\$c" ] || [ ! -d '$dir' ]; then echo started;})
+            : (q{if m=$(mkdir "$c" 2>&1); then : > "$c/check"; echo claimed;},
+               q{elif [ -f "$c/check" ]; then echo claimed; elif [ -d "$c" ]; then echo started;})),
+        q{else case "$m" in *'File exists'*) echo started ;; *) echo "unclaimed $m" ;; esac; fi});
     my $said = "$run_dir/claim";
     for my $try (1 .. 3) {
         my $err = '';
