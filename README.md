@@ -52,11 +52,11 @@ bin/qnx-mac setup
 # 3. Check everything is in place.
 bin/qnx-mac doctor
 
-# 4. Build a QNX program natively.
-bin/qnx-mac build -std=c++17 -O2 examples/hello/hello.cpp -o hello
+# 4. Build a QNX program natively, next to its source (.gitignore keeps the binary out of git).
+bin/qnx-mac build -std=c++17 -O2 examples/hello/hello.cpp -o examples/hello/hello
 
 # 5. Run it on QNX 8.0 in QEMU.
-bin/qnx-mac run hello
+bin/qnx-mac run examples/hello/hello
 ```
 
 ```text
@@ -1695,7 +1695,7 @@ SSH and runs it, in about 0.7 seconds instead of 8:
 
 ```sh
 qnx-mac vm start                       # boot it (seconds; rebuilds its image only when needed)
-qnx-mac run ./hello                    # deploys into the running VM, about 0.7s
+qnx-mac run examples/hello/hello       # deploys into the running VM, about 0.7s
 qnx-mac vm status [--json]             # exits 0 only if it's running and SSH answers
 qnx-mac vm shell                       # an interactive QNX shell
 qnx-mac vm shell -- ls -l /proc/boot   # one command; arguments are passed as given
