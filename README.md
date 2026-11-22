@@ -1795,6 +1795,32 @@ adds before each `\n` is removed, so a program's own `\r` stays in both. What st
 - Files the program writes outside its run directory stay on the VM's disk, also across `vm stop`
   and `vm start` (`/tmp` is on the persistent `/data` partition), until the image is rebuilt.
 
+Programs in the persistent VM can use `127.0.0.1` too; the network stays isolated (`restrict=on`).
+
+SSH is forwarded on a free port on `127.0.0.1` only, never on other interfaces, with a key pair that
+qnx-mac generates under `$QNX_MAC_HOME/vm/persistent` (mode 600) and a known-hosts file of its own, so
+your `~/.ssh` is neither read nor changed. The VM's `sshd` lets in only `root` with that key: password
+and keyboard-interactive logins are off, since anyone on the Mac can reach the port and the image's
+`qnxuser` account has a known password. Local port forwarding stays on, for `qnx-mac debug` and
+`qnx-mac vm forward`.
+`sshd-auth`, which the SDP's `sshd` needs and `mkqnximage` leaves out, is added from your SDP when the
+image is built.
+
+The VM and one-shot `run`s use one lock. `vm start` while a one-shot run holds the VM, or a
+one-shot `run` while `vm start` is booting, fails with a clear message. The lock is a kernel `flock`
+that the VM's QEMU holds, so a killed QEMU, a killed `vm start` or a rebooted Mac can't leave it
+stuck: `vm status` checks the QEMU process is really that QEMU and that SSH answers, and `vm start`
+recovers from stale state by itself. A `vm start` killed while booting leaves a VM nobody will hand
+over; `vm status`, `vm start` and `run` take it for stopped and stop its QEMU. Ctrl-C during `vm start` leaves no QEMU behind.
+
+`vm start` rebuilds the image when its inputs change: the settings (the options passed to
+`mkqnximage`, what is added to the image, `sshd`'s and `dumper`'s options among them, the SSH key, the tools image's
+name and ID, the volume name) or the target files (each file's name,
+size and modification time under `~/.qnx-mac/qnx800`, so a `qnx-mac setup` resync is noticed). A
+running VM keeps the image it booted; `vm status` says if a new one is due
+(`image_stale`); `vm stop` then `vm start` rebuilds it. `vm start --timeout <seconds>` (default 120)
+limits the image build and the boot together.
+
 ### Reaching a QNX program from the Mac
 
 A QNX program in the persistent VM that serves TCP (an HTTP server, a WebSocket, your own protocol)
@@ -1944,32 +1970,6 @@ qnx-mac run --env RUST_BACKTRACE=1 --env 'GREETING=hello, world' ./app
 - In `qnx-mac debug`, the variables are given to `pdebug`, which starts the program with them; GDB's
   own environment in the container never reaches it. They can't be given with `--attach` or
   `--core`, where qnx-mac starts no program.
-
-Programs in the persistent VM can use `127.0.0.1` too; the network stays isolated (`restrict=on`).
-
-SSH is forwarded on a free port on `127.0.0.1` only, never on other interfaces, with a key pair that
-qnx-mac generates under `$QNX_MAC_HOME/vm/persistent` (mode 600) and a known-hosts file of its own, so
-your `~/.ssh` is neither read nor changed. The VM's `sshd` lets in only `root` with that key: password
-and keyboard-interactive logins are off, since anyone on the Mac can reach the port and the image's
-`qnxuser` account has a known password. Local port forwarding stays on, for `qnx-mac debug` and
-`qnx-mac vm forward`.
-`sshd-auth`, which the SDP's `sshd` needs and `mkqnximage` leaves out, is added from your SDP when the
-image is built.
-
-The VM and one-shot `run`s use one lock. `vm start` while a one-shot run holds the VM, or a
-one-shot `run` while `vm start` is booting, fails with a clear message. The lock is a kernel `flock`
-that the VM's QEMU holds, so a killed QEMU, a killed `vm start` or a rebooted Mac can't leave it
-stuck: `vm status` checks the QEMU process is really that QEMU and that SSH answers, and `vm start`
-recovers from stale state by itself. A `vm start` killed while booting leaves a VM nobody will hand
-over; `vm status`, `vm start` and `run` take it for stopped and stop its QEMU. Ctrl-C during `vm start` leaves no QEMU behind.
-
-`vm start` rebuilds the image when its inputs change: the settings (the options passed to
-`mkqnximage`, what is added to the image, `sshd`'s and `dumper`'s options among them, the SSH key, the tools image's
-name and ID, the volume name) or the target files (each file's name,
-size and modification time under `~/.qnx-mac/qnx800`, so a `qnx-mac setup` resync is noticed). A
-running VM keeps the image it booted; `vm status` says if a new one is due
-(`image_stale`); `vm stop` then `vm start` rebuilds it. `vm start --timeout <seconds>` (default 120)
-limits the image build and the boot together.
 
 ### CMake
 
