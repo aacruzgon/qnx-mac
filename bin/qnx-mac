@@ -5081,6 +5081,12 @@ cargo_command() {
   if [[ "${1:-}" == +* ]]; then
     toolchain="${1#+}"
     shift
+    # Right after the toolchain, before any cargo command, it is still qnx-mac's: cargo +nightly
+    # --help prints this usage, without asking rustup about the toolchain.
+    if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then
+      cargo_usage
+      exit 0
+    fi
   fi
 
   if [[ "$print_config" == true ]]; then

@@ -36,5 +36,6 @@ every test binary's findings; [memcheck.md](memcheck.md) says what the heap chec
 build for it. `--coverage` builds the workspace's own crates with code coverage and brings back each
 test binary's profile: [coverage.md](coverage.md). `--print-config` prints the same settings as a
 `.cargo/config.toml`, for plain cargo.
-`qnx-mac cargo --help` prints the command's usage; cargo's own help comes after the cargo command
-(`qnx-mac cargo build --help`), and the program's after cargo's `--` (`qnx-mac cargo run -- --help`).
+`qnx-mac cargo --help` (also `qnx-mac cargo +nightly --help`, before any cargo command) prints the
+command's usage; cargo's own help comes after the cargo command (`qnx-mac cargo build --help`), and
+the program's after cargo's `--` (`qnx-mac cargo run -- --help`).

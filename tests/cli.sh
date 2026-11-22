@@ -532,6 +532,14 @@ verdict "log --program -h: -h is the program's name"
 help_run log --json --buffer-set --help
 [[ $status == 1 ]] && ! grep -q '^Usage:' "$out" && is_json
 verdict "log --json --buffer-set --help: --help is the buffer set's name"
+# cargo +<toolchain> --help, before any cargo command, is qnx-mac's: rustup isn't asked about the
+# toolchain. After the cargo command it stays cargo's.
+help_ok cargo cargo +nightly --help
+help_ok cargo cargo +nightly -h
+help_ok cargo cargo --json +nightly -h
+help_run cargo +nightly build --help
+[[ $status != 0 ]] && ! grep -q '^Usage:' "$out" && grep -q '^rustup ' "$helpwork/called"
+verdict "cargo +nightly build --help: cargo's, after the toolchain is checked"
 # Unknown options keep their statuses.
 for case in "126|run --bogus" "126|trace --bogus" "126|debug --bogus" "1|doctor --bogus" "1|setup --bogus" \
   "1|editor --bogus" "2|vm bogus" "2|serial bogus" "2|mcp bogus" "2|coverage bogus" "2|log --bogus" "2|bogus"; do
