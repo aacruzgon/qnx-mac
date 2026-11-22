@@ -25,8 +25,9 @@ When it leaves that file as it is, it says why on a `qnx-mac: warning:` line and
 project's `.clangd` still works), and `qnx-mac new --json` gives `editor.clangd_target: false` with
 the warning in `editor.clangd_target_warning`:
 - another qnx-mac checkout wrote it and still exists (the file names its `share/qnx-mac/include`):
-  left unless `--force`, which also replaces the project's `.clangd`. Don't use `--force` from a
-  worktree or other checkout that will be removed: the person's editors would lose the SDP's flags;
+  left unless `--force-target` (`--force` is for the project's `.clangd` only and leaves it). Never
+  pass `--force-target` from a worktree or a scratch checkout that will be removed: the person's
+  editors would lose the SDP's flags. Leave the warning to the person;
 - a symbolic link is on that path (a `qnx800` or `QNX_MAC_HOME` that is a link, or one before a `..`
   in `QNX_MAC_SYSROOT`), except the person's own `~/.qnx-mac/qnx800` when that folder alone is one;
 - it isn't qnx-mac's, or the target files aren't writable.

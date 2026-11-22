@@ -430,41 +430,67 @@ check "a .. without a link in QNX_MAC_SYSROOT: the .clangd is written" dotdot_pl
 
 # The target files' .clangd names the checkout whose qnx-mac wrote it (its share/qnx-mac/include).
 # One that another checkout wrote, which still exists, is that checkout's: a worktree's editor would
-# give it paths that break once the worktree is removed, so it is replaced only with --force. One
-# that names this checkout, or a checkout that is gone, is written as before. Each case has target
-# files of its own and a fake checkout, never the person's.
+# give it paths that break once the worktree is removed, so it is replaced only with --force-target.
+# --force is the project's .clangd's alone: the refusal of an existing one advises it, and on
+# 2026-11-21 it replaced the person's file from a worktree without a word. One that names this
+# checkout, or a checkout that is gone, is written as before. Each case has target files of its own
+# and a fake checkout, never the person's.
 # Usage: checkout_clangd <file> <checkout>: a .clangd as qnx-mac writes one, naming that checkout.
 checkout_clangd() {
   { printf '%s for clangd: the SDP headers below are read with qnx-clang++'"'"'s flags,\n' "# Written by qnx-mac editor"
     printf -- "---\nCompileFlags:\n  Add:\n    - '-isystem'\n    - '%s/share/qnx-mac/include'\n" "$(printf '%s' "$2" | sed "s/'/''/g")"; } > "$1"
 }
-# Usage: other_checkout <case>: a qnx-mac editor run, and what it did to the target files' .clangd.
+# Usage: other_checkout <case>: a qnx-mac editor run, and what it did to the target files' .clangd
+# and the project's. The cases: other, other-force (a project .clangd of the person's, then --force,
+# as the refusal says), force-target, force-target-current (a project .clangd that is up to date),
+# force-target-mine (one of the person's: refused, both left), both (--force --force-target), this
+# and gone.
 other_checkout() {
-  local case="$1" status=0 before options=() expect
-  rm -rf "$homes" && mkdir -p "$homes/project-other" "$homes/other's checkout/share/qnx-mac/include" &&
+  local case="$1" status=0 before options=() expect project="$homes/project-other" mine=$'CompileFlags: {Add: [-DMINE]}'
+  rm -rf "$homes" && mkdir -p "$project" "$homes/other's checkout/share/qnx-mac/include" &&
     fake_target_files "$homes/qnx800" || return 1
   case "$case" in
-    other | other-force) checkout_clangd "$homes/qnx800/.clangd" "$homes/other's checkout" ;;
     this) checkout_clangd "$homes/qnx800/.clangd" "$root" ;;
     gone) checkout_clangd "$homes/qnx800/.clangd" "$homes/removed worktree" ;;
+    *) checkout_clangd "$homes/qnx800/.clangd" "$homes/other's checkout" ;;
   esac
-  [[ "$case" != other-force ]] || options=(--force)
+  case "$case" in
+    other-force | force-target-mine | both) printf '%s\n' "$mine" > "$project/.clangd" ;;
+    force-target-current)
+      env "QNX_MAC_SYSROOT=$homes/qnx800" "$root/bin/qnx-mac" editor --print "$project" > "$project/.clangd" || return 1 ;;
+  esac
+  case "$case" in
+    other-force) options=(--force) ;;
+    force-target*) options=(--force-target) ;;
+    both) options=(--force --force-target) ;;
+  esac
   before="$(cat "$homes/qnx800/.clangd")"
-  env "QNX_MAC_SYSROOT=$homes/qnx800" "$root/bin/qnx-mac" editor ${options[@]+"${options[@]}"} "$homes/project-other" 2> other.log || status=$?
+  env "QNX_MAC_SYSROOT=$homes/qnx800" "$root/bin/qnx-mac" editor ${options[@]+"${options[@]}"} "$project" 2> other.log || status=$?
   cat other.log
-  [[ $status == 0 && -f "$homes/project-other/.clangd" ]] || { echo "status $status"; return 1; }
-  if [[ "$case" == other ]]; then
+  if [[ "$case" == force-target-mine ]]; then
+    [[ $status == 1 && "$(cat "$project/.clangd")" == "$mine" ]] || { echo "status $status, or the project's .clangd was replaced"; return 1; }
+    [[ "$(cat "$homes/qnx800/.clangd")" == "$before" ]] || { echo "the other checkout's .clangd was rewritten"; return 1; }
+    grep -q "already exists, so it was left as it is, and so was the target files' .clangd\. Run qnx-mac editor --force --force-target to replace both" other.log
+    return
+  fi
+  [[ $status == 0 && "$(head -1 "$project/.clangd")" == "# Written by qnx-mac editor"* ]] || { echo "status $status, or no project .clangd"; return 1; }
+  if [[ "$case" == other || "$case" == other-force ]]; then
     [[ "$(cat "$homes/qnx800/.clangd")" == "$before" ]] || { echo "the other checkout's .clangd was rewritten"; return 1; }
     expect="^qnx-mac: warning: left $homes/qnx800/.clangd as it is: another qnx-mac checkout, $homes/other's checkout, wrote it and still exists"
     grep -q "$expect" other.log && grep -qF "This checkout is $root. " other.log &&
-      grep -q "run qnx-mac editor --force from it" other.log
+      grep -q "run qnx-mac editor --force-target from it, but not from a worktree or a scratch checkout" other.log
   else
     grep -q "^qnx-mac: wrote $homes/qnx800/.clangd, so that" other.log &&
-      grep -qF -- "- '$root/share/qnx-mac/include'" "$homes/qnx800/.clangd"
+      grep -qF -- "- '$root/share/qnx-mac/include'" "$homes/qnx800/.clangd" || return 1
+    [[ "$case" != force-target-current ]] || grep -q "^qnx-mac: $project/.clangd is up to date$" other.log
   fi
 }
 check "a .clangd that another checkout wrote, which still exists, is left alone" other_checkout other
-check "... and replaced with --force" other_checkout other-force
+check "... also with --force, which a project's existing .clangd asks for" other_checkout other-force
+check "... and replaced with --force-target" other_checkout force-target
+check "... also when the project's .clangd is up to date" other_checkout force-target-current
+check "... but --force-target alone leaves both when the project's .clangd is the person's" other_checkout force-target-mine
+check "... and --force --force-target replaces both" other_checkout both
 check "a .clangd that names this checkout is written again" other_checkout this
 check "a .clangd that names a checkout that is gone is written again" other_checkout gone
 # qnx-mac new says in --json whether the target files' .clangd is this checkout's, and why not.

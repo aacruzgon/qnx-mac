@@ -365,10 +365,13 @@ Usage:
                                    target files, for the SDP's headers (never through a symbolic
                                    link on their path, unless it is your own ~/.qnx-mac/qnx800).
                                    One it leaves as it is gets a warning, with status 0
-      --force                      Replace the project's existing .clangd (with --vscode or --zed,
-                                   one that is already what would be written needs no --force),
-                                   and the target files' .clangd when another qnx-mac checkout,
-                                   which still exists, wrote it
+      --force                      Replace the project's existing .clangd (with --vscode, --zed or
+                                   --force-target, one that is already what would be written
+                                   needs no --force); never the target files' .clangd
+      --force-target               Replace the target files' .clangd when another qnx-mac
+                                   checkout, which still exists, wrote it, giving the SDP's headers
+                                   this checkout's paths. Not from a worktree or a scratch
+                                   checkout: once it is removed, they lose QNX's flags
       --headers c|c++              Read .h files as C or C++ (default: C++ if the project has
                                    C++ files, else C)
       --print                      Print the configuration, and write nothing
@@ -4201,9 +4204,11 @@ sysroot_clangd_left() {
 # that folder is the only link on it (target files kept on another disk, say). The path is checked
 # as it was given (EDITOR_SYSROOT_GIVEN) and as cd made it: a link before a .. leads elsewhere, and
 # cd, which takes .. from the text, falls back on the real path when that one doesn't exist.
-# Nor is a .clangd that another checkout wrote replaced without --force while that checkout's
-# headers still exist: its editors work, and a worktree's paths would break them once the worktree
-# is removed. Expects QNX_MAC_SYSROOT absolute, as qnx-mac editor makes it.
+# Nor is a .clangd that another checkout wrote replaced while that checkout's headers still exist,
+# unless --force-target (replace_target) asks: its editors work, and a worktree's paths would break
+# them once the worktree is removed. --force, which the refusal of an existing project .clangd
+# advises, is the project's alone: on 2026-11-21 it replaced the person's file from a worktree.
+# Expects QNX_MAC_SYSROOT absolute, as qnx-mac editor makes it.
 write_sysroot_clangd() {
   local file="$QNX_MAC_SYSROOT/.clangd" first="" content error link real own_real advice other here
   link="$(user_link_on_path "${EDITOR_SYSROOT_GIVEN:-$QNX_MAC_SYSROOT}")"
@@ -4240,10 +4245,10 @@ write_sysroot_clangd() {
     return 0
   fi
   other="$(clangd_checkout "$file")"
-  if [[ -n "$other" && -d "$other/share/qnx-mac/include" && "${replace:-false}" != true ]]; then
+  if [[ -n "$other" && -d "$other/share/qnx-mac/include" && "${replace_target:-false}" != true ]]; then
     other="$(cd "$other" && pwd -P)" here="$(cd "$root" && pwd -P)"
     if [[ "$other" != "$here" ]]; then
-      sysroot_clangd_left "left $file as it is: another qnx-mac checkout, $other, wrote it and still exists, so SDP headers that you open by going to a definition keep its paths, which work. This checkout is $here. To give them this checkout's paths instead, run qnx-mac editor --force from it (that replaces the project's .clangd too), but not from a checkout that you will remove, such as a worktree."
+      sysroot_clangd_left "left $file as it is: another qnx-mac checkout, $other, wrote it and still exists, so SDP headers that you open by going to a definition keep its paths, which work. This checkout is $here. To give them this checkout's paths instead, run qnx-mac editor --force-target from it, but not from a worktree or a scratch checkout: once that is removed, the SDP's headers lose QNX's flags in every editor."
       return 0
     fi
   fi
@@ -4482,10 +4487,11 @@ write_zed() {
 }
 
 editor() {
-  local dir="" replace=false print=false headers="" vscode=false zed=false up_to_date=false
+  local dir="" replace=false replace_target=false print=false headers="" vscode=false zed=false up_to_date=false
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --force) replace=true ;;
+      --force-target) replace_target=true ;;
       --print) print=true ;;
       --vscode) vscode=true ;;
       --zed) zed=true ;;
@@ -4573,10 +4579,16 @@ is. clangd's configuration must be a file: remove the directory and run qnx-mac 
   elif [[ -e "$file" && ! -f "$file" ]]; then
     die "$file isn't a regular file, so it was left as it is."
   elif [[ -e "$file" && "$replace" == false ]]; then
-    # Adding an editor's files to a project set up before needs no --force: a .clangd with exactly
-    # what would be written is up to date. Any other is still someone's to replace.
-    if [[ ("$vscode" == true || "$zed" == true) && "$(cat "$file" 2>/dev/null || true)" == "$project" ]]; then
+    # Adding an editor's files to a project set up before, or replacing the target files' .clangd
+    # as the warning about another checkout's says, needs no --force: a .clangd with exactly what
+    # would be written is up to date. Any other is still someone's to replace.
+    if [[ ("$vscode" == true || "$zed" == true || "$replace_target" == true) &&
+      "$(cat "$file" 2>/dev/null || true)" == "$project" ]]; then
       up_to_date=true
+    elif [[ "$replace_target" == true ]]; then
+      die "$file already exists, so it was left as it is, and so was the target files' .clangd. Run \
+qnx-mac editor --force --force-target to replace both, or qnx-mac editor --print to print the \
+configuration and merge it in yourself."
     else
       die "$file already exists, so it was left as it is. Run qnx-mac editor --force to replace it, \
 or qnx-mac editor --print to print the configuration and merge it in yourself."

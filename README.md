@@ -85,7 +85,7 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac log [options]` | Shows QNX's system log (slog2) from the persistent VM: what drivers, resource managers, system services and programs that call `slog2f()` or `syslog()` wrote, filtered by `--program`, `--buffer-set`, `--pid` and `--severity`, the last `--lines` (default 100), with control characters escaped. `--follow` prints new entries until Ctrl-C, `--wait <s>` waits a bounded time for them, and `--json` prints one result. See [The system log](#the-system-log). |
 | `qnx-mac coverage report\|clean\|runtime` | Reports on the profiles `run --coverage` brought back, with Homebrew's `llvm-cov` (text, per function, lcov, HTML, JSON, or the lines never run), removes them, or builds the profile runtime for QNX now. See [Code coverage](#code-coverage). |
 | `qnx-mac cargo [options] <cargo command> [args...]` | Runs cargo for Rust's `aarch64-unknown-qnx`: std built from the toolchain's `rust-src`, linked by `qnx-clang`, C code from the `cc` crate compiled by `qnx-clang`, and `cargo run`, `test` and `bench` running each program on QNX with `qnx-mac run`. `--json` prints one result, `--timeout`, `--env`, `--file` and the `--memcheck` options go to `qnx-mac run`, `--coverage` builds with code coverage and brings back each test binary's profile, `--print-config` prints the same settings for plain cargo, and `--help` prints this command's usage. See [Rust](#rust). |
-| `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces an existing `.clangd`, `--headers c\|c++` says how to read `.h` files, `--print` prints the configuration and writes nothing, `--vscode` also writes VS Code's settings for it (see [VS Code](#vs-code)), and `--zed` writes a Zed debug configuration (see [Debugging](#debugging)). |
+| `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces the project's existing `.clangd`, `--force-target` the target files' one that another qnx-mac checkout wrote, `--headers c\|c++` says how to read `.h` files, `--print` prints the configuration and writes nothing, `--vscode` also writes VS Code's settings for it (see [VS Code](#vs-code)), and `--zed` writes a Zed debug configuration (see [Debugging](#debugging)). |
 | `qnx-mac new [options] <template> <name> [<dir>]` | Writes a QNX project from a template into `<dir>` (default `./<name>`): CMake with a `qnx` preset, clangd's and VS Code's files, a README, and tests that `ctest` runs on QNX. `--list` lists the templates; `--json` prints one result. See [Starting a project](#starting-a-project). |
 | `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
 | `qnx-mac mcp build\|serve\|install` | Builds the [MCP server](#the-mcp-server) for coding agents, runs it on standard input and output as MCP clients do, or adds it to a client's configuration (`install --client claude-code\|codex\|claude-desktop\|vscode\|zed`, building it first if needed). |
@@ -293,9 +293,10 @@ in a line that starts with `qnx-mac: warning:` and carries on, with exit status 
 - **Another checkout's**: the file names the qnx-mac checkout that wrote it (its
   `share/qnx-mac/include`). While that checkout exists, its paths work, and replacing them with this
   checkout's would break the SDP's headers in every editor once this one is removed, as a worktree
-  is. So `editor` leaves it, naming both checkouts, unless `--force` (which replaces the project's
-  `.clangd` too). A file that names this checkout, or a checkout that no longer exists, is written
-  again.
+  is. So `editor` leaves it, naming both checkouts, unless `--force-target`, which gives it this
+  checkout's paths: run that only from the checkout you keep, never from a worktree or a scratch
+  checkout. `--force` doesn't touch it: that flag is for the project's own `.clangd`. A file that
+  names this checkout, or a checkout that no longer exists, is written again.
 - **A symbolic link on the path**: it doesn't write the file through a link on the target files'
   path (the `qnx800` folder itself, or a folder above it, such as a `QNX_MAC_HOME` that is a link,
   also before a `..` in `QNX_MAC_SYSROOT`): the file would land in the folder the link leads to,
@@ -327,11 +328,12 @@ in a line that starts with `qnx-mac: warning:` and carries on, with exit status 
 
 The `.clangd` contains absolute paths to your target files, so keep it out of version control, and
 run `qnx-mac editor --force` again after moving them or updating qnx-mac. qnx-mac never replaces an
-existing `.clangd` without `--force`. With `--vscode` or `--zed`, a `.clangd` that already holds
-exactly what it would write is up to date, so those files can be added to a project set up before
-without `--force`. It never writes through a `.clangd` that is a symbolic link,
-or over a directory, even with `--force`. `--print` prints the configuration for you to merge into
-your own, and writes nothing. It doesn't write a `compile_commands.json`, so it never touches yours.
+existing `.clangd` without `--force`. With `--vscode`, `--zed` or `--force-target`, a `.clangd` that
+already holds exactly what it would write is up to date, so those files can be added to a project
+set up before, or the target files' `.clangd` replaced, without `--force`. It never writes through a
+`.clangd` that is a symbolic link, or over a directory, even with `--force`. `--print` prints the
+configuration for you to merge into your own, and writes nothing. It doesn't write a
+`compile_commands.json`, so it never touches yours.
 
 ### Which clangd
 
@@ -2016,7 +2018,8 @@ so that `list` in a std frame shows its lines.
   every C++ extension, the SDP's headers and a CMake project have no errors, in paths with a `'`,
   and that clangd sees exactly the drivers' macros. It also checks `--print`, existing, linked and
   read-only files, the target files' `.clangd` left as it is (behind a link, also before a `..`, or
-  another checkout's that still exists) or written (this checkout's, a checkout that is gone),
+  another checkout's that still exists, also with `--force`) or written (this checkout's, a checkout
+  that is gone, another's with `--force-target`),
   `qnx-mac new --json`'s `clangd_target`, and the note on Apple's clangd. It uses target files of
   its own; so do `tests/new.sh` and `tests/vscode-core.sh`.
 - `tests/gonogo.cpp` and `tests/gonogo.c` exercise what a mismatched toolchain tends to break: static
