@@ -6,15 +6,16 @@ QNX doesn't support macOS as an SDP 8.0 host: the Software Center and the compil
 Linux and Windows only, so on a Mac the usual route is an x86 Linux VM or container, with every
 compile running under x86 emulation. qnx-mac compiles and links with stock LLVM (Clang and lld)
 running natively on the Mac's ARM cores, against the QNX headers and libraries from your own
-licensed SDP. Only the SDP's own host tools (Software Center, mkifs, mkqnximage) stay in a slim
-x86-64 container.
+licensed SDP. Only the SDP's own host tools stay in a slim x86-64 container: the Software Center,
+mkifs and mkqnximage, and GDB, `traceprinter` and `coreinfo` for debugging, traces and core files.
 
 | Step | Where it runs |
 | --- | --- |
 | Install the SDP and activate your license | x86-64 Linux container (Software Center's command-line mode) |
-| Compile and link C and C++ for QNX aarch64le | **Natively on macOS**, with Homebrew Clang and lld |
+| Compile and link C, C++ and Rust for QNX aarch64le | **Natively on macOS**, with Homebrew Clang and lld (and your Rust toolchain) |
 | Build bootable images (mkifs, mkqnximage) | x86-64 Linux container |
 | Run QNX and your program | QEMU on macOS (`virt` board, aarch64) |
+| Debug it (the SDP's GDB) and decode traces and core files | x86-64 Linux container, talking to QNX in QEMU over SSH |
 
 ## Requirements
 
@@ -25,6 +26,12 @@ x86-64 container.
 - A Docker-compatible container runtime that runs `linux/amd64` images, such as
   [OrbStack](https://orbstack.dev) or Docker Desktop.
 - QEMU to run programs in a QNX virtual machine: `brew install qemu`.
+- For [projects from `qnx-mac new`](#starting-a-project) and the [CMake toolchain file](#cmake):
+  CMake 3.24 or later (`brew install cmake`).
+- For [Rust programs](#rust): [rustup](https://rustup.rs) with the `rust-src` component
+  (`rustup component add rust-src`).
+- For [code coverage](#code-coverage): `git` (from the Command Line Tools), and the network the first
+  time, to fetch compiler-rt's sources from GitHub.
 - For the [MCP server](#the-mcp-server) only: Rust 1.92 or later (`brew install rust`, or
   [rustup](https://rustup.rs)), to build it from this checkout.
 
@@ -61,6 +68,19 @@ CPU clock: 62500000 cycles per second
 qnx-mac: exit status 0 after 0.0s
 ```
 
+The first run takes about 15 seconds, since the image build is slower the first time; later ones
+take about 8 ([Running programs](#running-programs)). The rest of this README writes `qnx-mac`,
+`qnx-clang` and `qnx-clang++` without `bin/`. To have them on `PATH` in your shell, with `CC` and
+`CXX` set for Makefiles:
+
+```sh
+eval "$(bin/qnx-mac env)"      # add it to your shell's profile, with the checkout's full path, to keep it
+```
+
+From there: [start a project](#starting-a-project), keep a [persistent VM](#the-persistent-vm)
+running so that each run takes under a second, [debug](#debugging) with GDB, or set up your
+[editor](#editors).
+
 `setup` reads your myQNX email and password at prompts (the password is hidden) and passes them to
 the container on standard input, so they never appear on a command line or in an environment
 variable. The Software Center gets them from an options file in the container's memory. The output
@@ -71,7 +91,7 @@ masks your password, your email and license keys. A copy of the output is saved 
 
 | Command | What it does |
 | --- | --- |
-| `qnx-mac doctor [--json]` | Checks the host, LLVM, the container runtime, the installed SDP, your license, the target files and QEMU, and says how to fix anything missing. |
+| `qnx-mac doctor [--json]` | Checks the host, LLVM, the container runtime, the tools image, the installed SDP, your license, the target files and QEMU, and whether the code coverage runtime is built (optional), and says how to fix anything missing. |
 | `qnx-mac setup` | Builds the tools image, installs SDP 8.0 into the `qnx-mac-sdp` volume, and copies the target files to `~/.qnx-mac/qnx800`. Run again to recopy. `--installer <file>` picks the installer, `--package <id>[,<id>...]` adds SDP packages, `--sync-only` only recopies. |
 | `qnx-mac build [--json] <args>` | Compiles and links with `qnx-clang`, or `qnx-clang++` when there is a C++ source file or `-x c++`, then reports the binary's architecture, size and libraries. `--json` gives a machine-readable result, with the compiler's output, for scripts and coding agents. To link C++ object files with no C++ source on the command line, run `qnx-clang++` directly. |
 | `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--env <NAME>=<value>` sets an environment variable for the program (see [The program's environment](#the-programs-environment)), `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, `--no-core` keeps no core file of a crash (see [Crashes and core files](#crashes-and-core-files)), `--memcheck[=report\|leaks\|abort]` runs it with QNX's heap checker and reports overruns, bad frees and leaks with their source lines, with `--memcheck-stacks` and `--memcheck-status <n>` (see [Finding memory errors](#finding-memory-errors)), `--log` adds what the program and its children wrote to QNX's system log (see [The system log](#the-system-log)), `--coverage[=<dir>]` brings back the code coverage profiles of a program built with `-fprofile-instr-generate -fcoverage-mapping`, with `--coverage-continuous` for one that crashes or never returns (see [Code coverage](#code-coverage)), and `--json` prints one result object for scripts and coding agents. With `--json`, `--max-output <bytes>` (at least 256) keeps at most that many bytes of each of `output`, `stdout` and `stderr`: the first quarter and the last three quarters, with a line where the rest was left out, and `output_omitted_bytes`, `stdout_omitted_bytes` and `stderr_omitted_bytes` say how much. |
@@ -91,6 +111,18 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac mcp build\|serve\|install` | Builds the [MCP server](#the-mcp-server) for coding agents, runs it on standard input and output as MCP clients do, or adds it to a client's configuration (`install --client claude-code\|codex\|claude-desktop\|vscode\|zed`, building it first if needed). |
 | `qnx-mac skill install\|uninstall\|status` | Installs qnx-mac's [Agent Skill](#coding-agents) for coding agents: links in `~/.claude/skills` (Claude Code) and `~/.agents/skills` (Codex), or with `--zip <file>` a zip to upload in Claude Desktop or claude.ai; removes the links that lead to this checkout, and shows what is installed. `--json` prints one result. |
 | `qnx-mac env` | Prints exports for `PATH`, `CC`, `CXX`, `AR`, `RANLIB`, `STRIP`, `NM` and `QNX_MAC_CMAKE_TOOLCHAIN` (the [CMake toolchain file](#cmake)): `eval "$(bin/qnx-mac env)"`. |
+
+`qnx-mac help` prints every command's options. `trace`, `log`, `coverage`, `cargo`, `new` and `skill`
+also print their own part with `--help`; for the others, read `qnx-mac help` (`qnx-mac run --help`
+is refused as an unknown option, status 126).
+
+Settings come from the environment, each with a default that suits a standard install:
+`QNX_MAC_HOME` (`~/.qnx-mac`: the target files, the VM, the core store, logs), `QNX_MAC_SYSROOT`
+(`$QNX_MAC_HOME/qnx800`, the target files), `QNX_MAC_LLVM` and `QNX_MAC_LLD` (Homebrew's,
+`/opt/homebrew/opt/llvm` and `/opt/homebrew/opt/lld`), `QNX_MAC_IMAGE` and `QNX_MAC_VOLUME` (the
+tools image and the SDP's volume, `qnx-mac-tools:8.0` and `qnx-mac-sdp`), and `QNX_MAC_VERBOSE=1`
+to see the commands the drivers run. The others belong to one feature each, and its section names
+them; `qnx-mac help` lists them all.
 
 ### Compiler drivers
 
@@ -189,6 +221,7 @@ ctest --preset qnx                  # the tests run on QNX, through qnx-mac run
 qnx-mac: wrote temp-logger/ from the resmgr template (version 1): 10 files
 qnx-mac: configured temp-logger/build with cmake --preset qnx
 qnx-mac: wrote .clangd and .vscode/ for clangd and VS Code
+qnx-mac: wrote /Users/you/.qnx-mac/qnx800/.clangd, so that the SDP's headers open with QNX's flags
 qnx-mac: next: cd temp-logger && cmake --build --preset qnx && qnx-mac vm start && ctest --preset qnx
 ```
 
@@ -377,7 +410,7 @@ project, run:
 qnx-mac editor --vscode
 ```
 
-Besides the `.clangd`, it writes two files in `.vscode`:
+Besides the `.clangd`, it writes three files in `.vscode`:
 
 - `settings.json` sets `clangd.path` to Homebrew's clangd, and turns off the Microsoft C/C++
   extension's IntelliSense with `"C_Cpp.intelliSenseEngine": "disabled"`, for this project only.
@@ -1154,8 +1187,7 @@ $ qnx-mac coverage report --format html    # qnx-coverage/html/index.html
   than its source `<file>`: build it and run it again"). A program whose file is gone keeps its last
   build's counts. A profile knows its build only by the build ID, which `qnx-clang` always links in:
   a program linked with `-Wl,--build-id=none` can't be told from its earlier builds, so their counts
-  add up, and the run that replaces one says so (and that the earlier build's copy was replaced);
-  `qnx-mac coverage clean` starts over.
+  add up, and the run that replaces one says so (and that the earlier build's copy was replaced).
   `qnx-mac coverage clean` removes the profiles to start over. Functions of one name and the same
   structure in two programs (two tests' `main`, say) share one count in the report: LLVM's profiles
   know a function by its name and structure. A profile that Homebrew's `llvm-profdata` can't read (written by another
@@ -1248,6 +1280,8 @@ $ qnx-mac vm start
 $ qnx-mac trace ./app
 qnx-mac: recording a trace of app
 ...the program's output...
+qnx-mac: decoding the trace (926 KB)
+qnx-mac: converting the trace
 qnx-mac: exit status 0 after 0.7s
 qnx-mac: trace of 8578 events (0.5s, 2 CPUs) in app-trace.json: open it in https://ui.perfetto.dev
 qnx-mac: QEMU emulates the CPU: the trace shows order and priorities, not real-time durations
@@ -1448,14 +1482,15 @@ used to leave four buffer sets), so its logins aren't in the system log. The des
 
 ## Coding agents
 
-`doctor`, `build` and `run` take `--json` and print one result object, so a coding agent can build
-a program, run it on QNX, read the result and fix its code in a loop.
+`doctor`, `build` and `run` take `--json` and print one result object, as do `trace`, `log`, `vm`,
+`core`, `coverage`, `cargo`, `new` and `skill`, so a coding agent can build a program, run it on QNX,
+read the result and fix its code in a loop.
 [skills/qnx-mac](skills/qnx-mac) is an [Agent Skill](https://agentskills.io) that teaches an agent
 that loop: [SKILL.md](skills/qnx-mac/SKILL.md) has the JSON fields, the exit statuses, what the QNX
 virtual machine provides, and what it must leave to you, such as `qnx-mac setup` and your myQNX
 login; the agent reads the reference in [references/](skills/qnx-mac/references) for a feature (Rust,
-debugging and core files, the heap checker and UBSan, traces, the system log, port forwards, serial
-devices, CMake and templates, editors, MCP) only when a task needs it.
+debugging and core files, the heap checker and UBSan, code coverage, traces, the system log, port
+forwards, serial devices, CMake and templates, editors, MCP) only when a task needs it.
 
 Agents working in this repository find the skill by themselves: Claude Code through
 `.claude/skills/` and Codex through `.agents/skills/`, which both link to `skills/qnx-mac`. To use
@@ -1522,8 +1557,10 @@ at most 16 of `memcheck`'s errors and leaks, 8 frames each, and says what it lef
 take `coverage` (`qnx_run` with `coverage_dir` and `coverage_continuous` too) and return `coverage`,
 and `qnx_coverage_report` lists a coverage directory's summary and the 16 files with the most lines
 never run, with their uncovered ranges and the functions that never ran (see
-[Code coverage](#code-coverage)). Two more are
-listed only if you turn them on: `qnx_vm_shell` (`--allow-vm-shell`) runs commands as root on QNX,
+[Code coverage](#code-coverage)), and new projects with `qnx_project_templates` and
+`qnx_project_new`, as `qnx-mac new` writes them (see [Starting a project](#starting-a-project)).
+Those are the 33 tools listed by default. Ten more are listed only if you turn them on:
+`qnx_vm_shell` (`--allow-vm-shell`) runs commands as root on QNX,
 `qnx_debug_console` (`--allow-gdb-console`) runs any GDB command, and the eight serial tools
 (`--allow-serial`), which reach the boards plugged into your Mac: `qnx_serial_list`,
 `qnx_serial_attach`, `qnx_serial_detach`, `qnx_serial_reset`, `qnx_serial_record`,
@@ -1910,6 +1947,7 @@ qnx-mac exits with the program's exit status, or with one of its own:
 | 124 (persistent VM) | The timeout passed; it counts from the start of the deploy. The program is killed on QNX and the VM stays up. |
 | 126 | qnx-mac couldn't run the program: a bad option, a busy virtual machine, Docker not running, a failed image build, an image that booted another run's script ([Running programs](#running-programs)), and so on. With `--json`, it prints `{"ok":false,"exit_code":126,"error":"..."}`. |
 | 141 | qnx-mac's standard output was closed: whatever read it is gone (`qnx-mac run prog \| head -1`). Without `--json` the run stops at the first line that can't be written, and the program is stopped, on QNX too; with `--json` the program runs to its end and the result can't be printed. |
+| 151, 152, 154, 155 | A stop signal (SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU) stopped the program, and qnx-mac ended it as if that signal had killed it (below). |
 | 130, 143, 129 | qnx-mac was interrupted by SIGINT (Ctrl-C), SIGTERM or SIGHUP. The program and everything in its process group are stopped, on QNX too, and its directory in a persistent VM is removed. With `--json`, the one result says `"error":"interrupted"` (or `"interrupted by SIGTERM"`, `"interrupted by SIGHUP"`) and has the output so far. |
 
 QNX's shell gives a program killed by a signal the status 128 plus the signal number, so a segfault
@@ -1976,7 +2014,7 @@ The checks then see the program's exit status and its standard output (`RUN_OUTP
 exactly. Its standard error ends with qnx-mac's own `qnx-mac: exit status ...` line, and so does
 `RUN_OUTPUT_VARIABLE`, which holds both. A run that qnx-mac itself couldn't do (status 126, for
 example Docker not running) counts as a failing program, so check CMake's log when a check fails
-unexpectedly. Without a persistent VM, each run boots QNX, about 15 seconds. The setting also makes
+unexpectedly. Without a persistent VM, each run boots QNX, about 8 seconds. The setting also makes
 `ctest` run tests on QNX; for `ctest -j`, start the persistent VM, because one-shot runs can't share
 the VM and a second one at the same time fails as busy. It is off unless you set it.
 
@@ -2074,12 +2112,27 @@ so that `list` in a std frame shows its lines.
   from `tests/memerr.c`, symbolised against a program it builds; with `--target` (from
   `tests/target-tests.sh`) it runs `tests/memerr.c` and `tests/ubcheck.c` on QNX with `--memcheck` and
   UBSan, in both modes.
+- `tests/coverage.sh` builds the profile runtime from the llvm-project checkout that
+  `QNX_MAC_COVERAGE_SOURCES` names (those checks are skipped without it), checks the driver's link of
+  it, the receiver of the profiles, `coverage report` and `clean`; with `--target` (from
+  `tests/target-tests.sh`) it runs `tests/coverage/covspike.c` on QNX with `run --coverage` and checks
+  every line's count against the `count:` comments in its source: a shared library, threads,
+  `fork()`, 16 processes merging at once, a crash and a timeout with and without continuous mode.
+  `tests/cargo.sh` runs `cargo --coverage` on `tests/coverage/rust`.
+- `tests/log-host.sh` checks `qnx-mac log` and `run --log`'s choice of entries on the Mac, with a fake
+  ssh and a fake reader serving what the real one printed in the VM, forged entries included: the
+  parser, every filter, the escaping, the JSON, `--follow` and `--wait`. `tests/vm-tests.sh` and
+  `tests/target-tests.sh` run `tests/log-probe.c` on QNX and compare the entries with `slog2info`'s.
+- `tests/skill.sh` checks the skill's frontmatter against the Agent Skills specification and its
+  links, and `qnx-mac skill install`, `uninstall`, `status` and `--zip` in scratch home directories.
+  `tests/doc-links.sh` checks that every relative link and `#anchor` in the README, `AGENTS.md`,
+  `docs/` and the skill leads somewhere.
 - `tests/driver-args.sh` and `tests/cli.sh` check argument handling, `setup`, `build` and
   `container` on the Mac, without QNX; `tests/cli.sh` uses a fake `docker`, and checks `core list`,
   `show` (its reading of GDB/MI, from a stand-in), `rm` and `export` on a core store made by hand.
 - `tests/cmake.sh` builds a project with an executable, a static library, a shared library and
   `find_library(socket)` with Makefiles and Ninja, and checks what it found and linked, including
-  that `pkg-config` finds a target package and none of the Mac's With `--target` (from
+  that `pkg-config` finds a target package and none of the Mac's. With `--target` (from
   `tests/target-tests.sh`), it also runs the program on QNX, and `try_run` and
   `check_c_source_runs` with `qnx-mac run` as the emulator.
 - `tests/editor.sh` runs `qnx-mac editor` in temporary projects and checks with `clangd --check`
@@ -2178,20 +2231,27 @@ so that `list` in a std frame shows its lines.
 
 Working: setup, doctor, native compiling and linking of C and C++ executables and shared libraries
 for QNX 8.0 aarch64le, running them on QNX in QEMU (one-shot or in a persistent VM with fast deploys
-over SSH), source-level debugging with GDB, from a terminal and from VS Code or Zed, CMake projects
-with the toolchain file, Rust programs with `qnx-mac cargo`, editor support through clangd, serial
-devices on the Mac bridged into the VM, recorded and replayed, project templates (`qnx-mac new`),
-kernel event traces viewable in Perfetto (`qnx-mac trace`), heap checking with QNX's librcheck
-(`qnx-mac run --memcheck`) and UBSan, and an MCP server for coding agents.
+over SSH), source-level debugging with GDB, from a terminal and from VS Code or Zed, crashes' core
+files kept with the binary that crashed (`qnx-mac core`), CMake projects with the toolchain file,
+Rust programs with `qnx-mac cargo`, editor support through clangd, serial devices on the Mac bridged
+into the VM, recorded and replayed, port forwards from the Mac to QNX programs (`qnx-mac vm
+forward`), project templates (`qnx-mac new`), kernel event traces viewable in Perfetto (`qnx-mac
+trace`), QNX's system log (`qnx-mac log`, `run --log`), heap checking with QNX's librcheck (`qnx-mac
+run --memcheck`) and UBSan, code coverage for C, C++ and Rust (`run --coverage`, `qnx-mac
+coverage`), an Agent Skill (`qnx-mac skill`) and an MCP server for coding agents.
 
 Not yet:
 
-- Static linking (`-static`) and LTO.
+- Static linking (`-static`), non-PIE executables (`-no-pie`) and LTO.
 - AddressSanitizer, ThreadSanitizer and MemorySanitizer (see
   [Why there is no AddressSanitizer](#why-there-is-no-addresssanitizer)); `--memcheck` and UBSan work.
 - Symbols in Rust's own backtraces on QNX 8.0 (see [Rust](#rust)); `qnx-mac debug` has them.
 - x86-64 QNX targets.
 - Traces of one-shot runs: `qnx-mac trace` needs the persistent VM.
+- Continuous coverage for Rust (`cargo --coverage-continuous` is refused: rustc has no option for
+  `-fprofile-continuous`).
+- UDP port forwards, and connections from QNX programs to the Mac: `vm forward` is TCP from the Mac
+  to QNX only.
 - Debugging with LLDB, which can't talk to QNX's `pdebug`; debugging uses the SDP's GDB.
 - Seeing a program's output, and pausing it, when debugging from Zed (see
   [Debugging from an editor](#debugging-from-an-editor)).
