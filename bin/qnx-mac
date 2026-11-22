@@ -915,7 +915,7 @@ build() {
 # snippet only when its copy in output/option_files is older, kept its copy; one in a directory made
 # anew showed its earlier bytes. So the build is given the SHA-256 of every file qnx-mac wrote for it
 # (image_manifest), in its arguments rather than in a file, and waits up to <seconds> until it sees
-# them all as written, or fails saying which it doesn't. Then it copies the snippets into
+# them all as written, or fails saying which it doesn't (image_build_error). Then it copies the snippets into
 # local/snippets itself, after removing mkqnximage's copies, so that the copy is made whatever the
 # files' times say.
 # Usage: in_container ... -- bash -c "$VM_BUILD_SCRIPT" _ <vm dir> <snippets dir> <manifest> <seconds>
@@ -958,6 +958,26 @@ image_input_dir() {
 # it, for VM_BUILD_SCRIPT. Usage: image_manifest <dir> <path relative to dir>...
 image_manifest() {
   (cd "$1" && shift && find "$@" -type f -print0 | xargs -0 shasum -a 256)
+}
+
+# Prints what a failed image build's log says went wrong before mkqnximage ran, on one line, or
+# nothing: the files the container still saw as they were (VM_BUILD_SCRIPT), the first few named.
+# Usage: image_build_error <log>
+image_build_error() {
+  perl -e '
+    my ($header, @stale);
+    while (<>) {
+      chomp;
+      if (/^qnx-mac: (after \d+s, the container still sees these files of the image as they were before qnx-mac wrote them):$/) {
+        $header = $1;
+      } elsif (defined $header && /^(.*): FAILED(?: open or read)?$/) {
+        push @stale, $1;
+      }
+    }
+    exit unless defined $header;
+    my @shown = splice @stale, 0, 5;
+    print "$header: ", join(", ", @shown), (@stale ? " and " . @stale . " more" : ""), "\n";
+  ' "$1" 2>/dev/null
 }
 
 # Where QNX's dumper writes the core file of a crashed program run as root, in both images.
@@ -1869,7 +1889,9 @@ EOF
   [[ $build_status != 130 ]] || exit 130
   if [[ $build_status != 0 ]]; then
     [[ "$json" == 1 ]] || tail -20 "$vm/image-build.log" >&2
-    run_fail "building the image failed; the log is $vm/image-build.log"
+    local why
+    why="$(image_build_error "$vm/image-build.log")"
+    run_fail "building the image failed${why:+: $why}; the log is $vm/image-build.log"
   fi
 
   # The machine and CPU that QNX's own QEMU scripts use. QEMU emulates the CPU (TCG): QNX 8.0 doesn't
@@ -2615,7 +2637,9 @@ vm_build_image() {
     vm_interrupted 130
   elif [[ $build_status != 0 ]]; then
     [[ "${VM_JSON:-0}" == 1 ]] || tail -20 "$VM_P/image-build.log" >&2
-    vm_fail "building the persistent VM's image failed; the log is $VM_P/image-build.log"
+    local why
+    why="$(image_build_error "$VM_P/image-build.log")"
+    vm_fail "building the persistent VM's image failed${why:+: $why}; the log is $VM_P/image-build.log"
   fi
   [[ -f "$VM_P/image/output/ifs.bin" && -f "$VM_P/image/output/disk-qemu.vmdk" ]] ||
     vm_fail "the image build finished but left no bootable image; the log is $VM_P/image-build.log"

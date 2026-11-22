@@ -1759,8 +1759,8 @@ check "the build sees the files as written at once: no wait" 0 \
   "$(FAKE_QEMU=exit:0 run --json "$tmp/prog"; grep -c '^qnx-mac: the container saw' "$home/vm/image-build.log")"
 FAKE_VIEW_LAG=always FAKE_SYNC_SECONDS=1 FAKE_QEMU=exit:0 run --json --timeout 60 "$tmp/prog"
 check "the build never sees this run's post_start: 126" 126 "$status"
-check "the build never sees this run's post_start: the build failed" 1 \
-  "$(json_field error | grep -c "^building the image failed; the log is $home/vm/image-build.log$")"
+check "the build never sees this run's post_start: the error names the file" 1 \
+  "$(json_field error | grep -c "^building the image failed: after 1s, the container still sees these files of the image as they were before qnx-mac wrote them: image-files/snippets/post_start.custom; the log is $home/vm/image-build.log$")"
 check "the build never sees this run's post_start: the log says which file" "1 1" \
   "$(grep -c "^qnx-mac: after 1s, the container still sees these files of the image as they were before qnx-mac wrote them:$" "$home/vm/image-build.log") $(grep -c '^image-files/snippets/post_start.custom: FAILED$' "$home/vm/image-build.log")"
 check "the build never sees this run's post_start: QNX not booted" "not started" "$(qemu_left)"
@@ -2957,6 +2957,18 @@ FAKE_VIEW_LAG=always FAKE_SYNC_SECONDS=1 FAKE_QEMU=hang vm_cmd start --json
 check "a rebuild that never sees this build's post_start: refused" "1 false 1" \
   "$status $(json_field ok) $(grep -c '^persistent/image-files/snippets/post_start.custom: FAILED$' "$vm/image-build.log")"
 check "a rebuild that never sees this build's post_start: QNX not started" "not started" "$(qemu_left)"
+check "a rebuild that never sees this build's post_start: the error names the file" 1 \
+  "$(json_field error | grep -c "^building the persistent VM's image failed: after 1s, the container still sees these files of the image as they were before qnx-mac wrote them: persistent/image-files/snippets/post_start.custom; the log is $vm/image-build.log$")"
+# The error names the first five files the build still saw as they were, and counts the rest.
+{ echo "qnx-mac: after 30s, the container still sees these files of the image as they were before qnx-mac wrote them:"
+  for i in 1 2 3 4 5 6 7; do echo "payload/f$i: FAILED"; done
+  echo "sha256sum: payload/f8: No such file or directory"
+  echo "payload/f8: FAILED open or read"
+  echo "sha256sum: WARNING: 8 computed checksums did NOT match"; } > "$tmp/build.log"
+check "a failed wait's error: five files and a count" \
+  "after 30s, the container still sees these files of the image as they were before qnx-mac wrote them: payload/f1, payload/f2, payload/f3, payload/f4, payload/f5 and 3 more" \
+  "$(helper image_build_error "$tmp/build.log")"
+check "another build failure's error: nothing added" "" "$(echo "mkqnximage: error" > "$tmp/build.log"; helper image_build_error "$tmp/build.log")"
 rm -f "$tmp/sysroot/new.so"
 vm_cmd stop
 # A rebuilt tools image is noticed by its ID; with docker down, the image it was built with counts.

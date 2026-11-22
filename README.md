@@ -1577,9 +1577,10 @@ What qnx-mac adds to the image (the program, its files, the script that runs it,
 gives `mkqnximage`) is written in directories made anew for each build, `payload` and `image-files`.
 The container runtime can show a container a file the Mac wrote a moment ago as it was before, so
 the build is given each of those files' SHA-256 and waits until it sees them all as written, for up
-to 30 seconds; after that the build fails (`run` exits 126, `vm start` 1) and its log names the files
-it still saw as they were: `~/.qnx-mac/vm/image-build.log` for `run`,
-`~/.qnx-mac/vm/persistent/image-build.log` for `vm start`. Before, `mkqnximage` sometimes built the last run's snippets
+to 30 seconds. After that the build fails (`run` exits 126, `vm start` 1): its error (`error` with
+`--json`) names the first five files it still saw as they were, and its log names them all. The log
+is `~/.qnx-mac/vm/image-build.log` for `run`, `~/.qnx-mac/vm/persistent/image-build.log` for `vm
+start`. Before, `mkqnximage` sometimes built the last run's snippets
 into the image, so that QNX ran the last run's script and the run waited for its timeout (124).
 Should an image hold another run's script all the same, the run stops as soon as QNX prints that
 script's start, with status 126 and the error `QNX booted an image that holds another run's
