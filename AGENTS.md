@@ -236,6 +236,8 @@ bug gets a case in the matching test script. Check that the case fails without t
   never "unclaimed". So a run that ends well, with no step after it, makes no connection after its own.
   A claim that can't be made (a full or read-only `/tmp`) ends the attempt with `mkdir`'s reason
   (`<token> unclaimed ...`), which the run reports.
+  A run is never started twice, unless the program itself removes qnx-mac's claim directories beside
+  its run directory (`<remote dir>.claim.run.*`).
   `debug`'s start of `pdebug` is claimed with its mark (`/tmp/qnx-mac-<hex>.pdebug`, a directory), so
   that a start that QNX's sshd took up late is never left running as root.
   One case stays open, in README: an attempt that sshd starts only after every check and cleanup

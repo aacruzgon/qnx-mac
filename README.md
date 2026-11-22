@@ -1604,7 +1604,8 @@ first makes a directory beside the run's (`/tmp/qnx-mac-<unique>.claim.<step>.<n
 program's way, and a failed attempt is tried again only when a new connection can make that
 directory itself: then the attempt never started, and now can't. A copy's directory stays until the
 run's end, and the run's own goes only after the run's, so a finished attempt is never taken for one
-that never started. A run that can't tell
+that never started. A program is never started twice, unless it removes those directories beside its
+own (`/tmp/qnx-mac-<unique>.claim.run.*`) itself. A run that can't tell
 exits 126 with `lost the connection to the VM (ssh failed without a message, after the program had
 started)`, or `... couldn't tell whether the program had started`.
 One whose directory QNX won't let it make (a full or read-only `/tmp`) exits 126 with `mkdir`'s
