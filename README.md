@@ -1544,7 +1544,7 @@ it in your own projects, install it for your user:
 
 ```sh
 qnx-mac skill install                 # Claude Code and Codex: links in ~/.claude/skills and ~/.agents/skills
-qnx-mac skill install --claude        # only Claude Code (--codex: only Codex and other Agent Skills tools)
+qnx-mac skill install --claude        # only Claude Code (--codex, or --agents: only Codex and other Agent Skills tools)
 qnx-mac skill install --zip ~/Downloads   # ~/Downloads/qnx-mac.zip, to upload in Claude Desktop or claude.ai
 qnx-mac skill status                  # what is installed where
 qnx-mac skill uninstall               # removes the links that lead to this checkout
@@ -1624,6 +1624,17 @@ directory, if it is a project); paths outside them, and in your home directory's
 and `~/Library`, are refused. `--scope project` writes the project's configuration instead,
 `--print` shows what would be written, and `--force` replaces an entry named `qnx-mac` that
 something else wrote. Its design, every tool and what was tested are in [docs/mcp.md](docs/mcp.md).
+
+`serve` and `install` take the server's limits too, which `install` writes into the entry:
+`--max-sessions <n>` (debug sessions at once, default 2, at most 4), `--max-runs <n>` (runs in the
+persistent VM at once, default 4, at most 8) and `--session-idle-timeout <t>` (a debug session unused
+this long is stopped, such as `90s`, `30m` or `2h`; default `30m`). `install` checks every option
+before it builds, so a mistake costs no build. Two settings belong to the server alone:
+`QNX_MAC_MCP_TARGET` is cargo's target directory for it (default `mcp/target` in this checkout), and
+`QNX_MAC_MCP_LOG` (`error`, `warn`, `info`, `debug` or `trace`; default `info`) how much it logs to
+standard error, which clients keep in their MCP logs. `install` copies your `QNX_MAC_*` settings into
+the entry, so the server finds the same binary and files. More in
+[docs/mcp.md](docs/mcp.md#server-command-line).
 
 No tool call lasts more than 45 seconds, since Codex and Zed end a call after 60: a boot, a run or a
 VM start that takes longer becomes a job that the agent waits on with `qnx_job_wait`, and a debug
@@ -1907,7 +1918,9 @@ drops bytes (a program that doesn't read holds it back, and the result says how 
 recorded timing to within a few milliseconds, and can take a part (`--from`, `--to`), repeat it
 (`--loop`: each pass ends at `--to`, or one average packet interval after its last packet, so a
 part of one packet needs `--to` or `--max`), play several devices into several ports on one clock (`--map 0=3 --map 1=4`), and record
-what the program writes back (`--capture`). `detach` stops a replay as it stops a bridge.
+what the program writes back (`--capture`). `--label <name>` names the device in a recording
+(`serial record` takes one per device, in order), and a replay of a recording with several devices
+picks one with `--interface`, by its index, name or label. `detach` stops a replay as it stops a bridge.
 `serial info` says when a file was cut off (`truncated`: read up to its last whole block) and how
 many blocks were too short for what they say they hold (`corrupt_blocks`), which it skips.
 
