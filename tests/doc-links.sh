@@ -3,7 +3,7 @@
 # that exists, and every #anchor, in the same document or another one, names a heading there, as
 # GitHub makes heading anchors. A few seconds; needs nothing but Perl.
 #
-#   tests/doc-links.sh              # README.md, AGENTS.md, CLAUDE.md, docs/, skills/, the templates' README
+#   tests/doc-links.sh              # README.md, AGENTS.md, CLAUDE.md, docs/, skills/, share/, mcp/
 #   tests/doc-links.sh <file>...    # only these
 #
 # Exits 1 and names each broken link. It first checks itself on a document with a broken anchor.
@@ -120,8 +120,10 @@ cd "$root"
 if [[ $# -gt 0 ]]; then
   files=("$@")
 else
-  files=(README.md AGENTS.md CLAUDE.md share/qnx-mac/templates/README.md)
-  while IFS= read -r file; do files+=("$file"); done < <(find docs skills -name '*.md' | sort)
+  files=(README.md AGENTS.md CLAUDE.md)
+  # Every Markdown file of docs/, the skill, share/ (the templates' READMEs, which each new project
+  # gets: a new template is found without a change here) and mcp/, but cargo's target directory.
+  while IFS= read -r file; do files+=("$file"); done < <(find docs skills share mcp -name target -prune -o -name '*.md' -print | sort)
 fi
 broken="$(check "${files[@]}")"
 if [[ -n "$broken" ]]; then
