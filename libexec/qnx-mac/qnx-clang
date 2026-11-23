@@ -386,10 +386,26 @@ if [[ "$pic_level" == 1 && "$code_model" == small ]]; then
   compile_flags+=(-U__AARCH64_CMODEL_SMALL__)
 fi
 
+# QNX_MAC_COMPILER_LAUNCHER (config.sh) goes in front of every compile below, never the link: a cache
+# such as ccache, sccache or kache sees Clang's real path and every flag, the SDP's include directories
+# among them, so the headers it hashes are the QNX ones this driver compiles with. Its first word must
+# be a command; a launcher that isn't installed is an error rather than an uncached build.
+launcher=()
+if [[ -n "${QNX_MAC_COMPILER_LAUNCHER//[[:space:]]/}" ]]; then
+  read -r -a launcher <<< "$QNX_MAC_COMPILER_LAUNCHER"
+  command -v "${launcher[0]}" > /dev/null 2>&1 ||
+    die "QNX_MAC_COMPILER_LAUNCHER names ${launcher[0]}, which isn't a command: install it, or unset QNX_MAC_COMPILER_LAUNCHER to compile without it"
+fi
+
 # Without a link step, every argument goes to Clang unchanged.
 if [[ "$compile_only" == true ]]; then
   [[ "$verbose" != 0 ]] && set -- -v "$@"
-  exec "$driver" "${compile_flags[@]}" "$@" ${sanitize_after[@]+"${sanitize_after[@]}"}
+  if [[ "$verbose" != 0 && ${#launcher[@]} -gt 0 ]]; then
+    printf '+ launcher:' >&2
+    printf ' %q' "${launcher[@]}" >&2
+    printf '\n' >&2
+  fi
+  exec ${launcher[@]+"${launcher[@]}"} "$driver" "${compile_flags[@]}" "$@" ${sanitize_after[@]+"${sanitize_after[@]}"}
 fi
 
 [[ -x "$lld" ]] || die "ld.lld not found at $lld. Install it with: brew install llvm lld"
@@ -494,7 +510,7 @@ for item in "${link_items[@]}"; do
       [[ "$dep_target_given" == true ]] || dep_args+=(-MQ "$output")
       dep_parts+=("$workdir/$index.d")
     fi
-    run "$driver" "${compile_flags[@]}" ${compile_args[@]+"${compile_args[@]}"} ${sanitize_after[@]+"${sanitize_after[@]}"} -c \
+    run ${launcher[@]+"${launcher[@]}"} "$driver" "${compile_flags[@]}" ${compile_args[@]+"${compile_args[@]}"} ${sanitize_after[@]+"${sanitize_after[@]}"} -c \
       ${dumpdir[@]+"${dumpdir[@]}"} ${dep_args[@]+"${dep_args[@]}"} ${lang_args[@]+"${lang_args[@]}"} "$source" -o "$object"
     link_inputs+=("$object")
   else

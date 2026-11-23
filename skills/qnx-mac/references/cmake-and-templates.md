@@ -14,7 +14,9 @@ With the toolchain file, `find_library`, `find_path`, `find_package` and `pkg-co
 target files and never the Mac, `-lsocket` is linked only where used, and
 `$<LINK_LIBRARY:WHOLE_ARCHIVE,lib>` works. `try_run` and `check_c_source_runs` stop configuration
 unless you add `-DCMAKE_CROSSCOMPILING_EMULATOR="$(command -v qnx-mac);run"`, which runs them, and
-`ctest`, on QNX (start `qnx-mac vm start` first to make that fast).
+`ctest`, on QNX (start `qnx-mac vm start` first to make that fast). For a compiler cache, export
+`QNX_MAC_COMPILER_LAUNCHER=ccache` before configuring rather than setting
+`CMAKE_<LANG>_COMPILER_LAUNCHER`, which would wrap the driver script instead of Clang.
 
 ## Starting a project
 

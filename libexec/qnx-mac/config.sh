@@ -24,6 +24,12 @@ QNX_MAC_CORE_STORE="${QNX_MAC_CORE_STORE:-$QNX_MAC_HOME/cores}"
 QNX_MAC_LLVM="${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}"
 QNX_MAC_LLD="${QNX_MAC_LLD:-/opt/homebrew/opt/lld}"
 
+# A compiler cache, or any other launcher, that qnx-clang and qnx-clang++ run each compile through:
+# a command and its arguments separated by spaces (`ccache`, `sccache`, `kache`), given Clang's path
+# and the whole command line, flags and SDP include directories included. Links and the drivers'
+# questions (--version, --print-compile-flags) run without it. Empty: compile with Clang directly.
+QNX_MAC_COMPILER_LAUNCHER="${QNX_MAC_COMPILER_LAUNCHER:-}"
+
 # The SDP host tools (Software Center, mkifs, mkqnximage, qcc) exist only for x86-64 Linux and
 # Windows, so they run in a slim container. The installed SDP and its license live in a volume.
 QNX_MAC_IMAGE="${QNX_MAC_IMAGE:-qnx-mac-tools:8.0}"

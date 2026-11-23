@@ -469,7 +469,8 @@ the program (run, trace, debug), the cargo command (cargo; one right after +<too
 qnx-mac's), the first compiler argument (build) or the tool (container), and after --.
 The compiler drivers bin/qnx-clang and bin/qnx-clang++ work like gcc and g++.
 Settings (environment): QNX_MAC_HOME, QNX_MAC_SYSROOT, QNX_MAC_LLVM, QNX_MAC_LLD,
-QNX_MAC_IMAGE, QNX_MAC_VOLUME, QNX_MAC_VERBOSE, QNX_MAC_DEBUG_HOST, QNX_MAC_MCP_TARGET,
+QNX_MAC_IMAGE, QNX_MAC_VOLUME, QNX_MAC_VERBOSE, QNX_MAC_COMPILER_LAUNCHER (a compiler cache,
+such as ccache, that the drivers run each compile through), QNX_MAC_DEBUG_HOST, QNX_MAC_MCP_TARGET,
 QNX_MAC_MCP_LOG, QNX_MAC_RUST_TOOLCHAIN, QNX_MAC_CORE_STORE (where cores are kept, default
 $QNX_MAC_HOME/cores), QNX_MAC_CORE_KEEP (cores kept, default 20),
 QNX_MAC_CORE_MAX_MB (their megabytes in all, default 1024), QNX_MAC_CORE_CONSOLE_MAX (the largest
