@@ -775,6 +775,81 @@ print_flags_plain() {
 }
 check "--print-compile-flags is unchanged and takes no -fsanitize" print_flags_plain
 
+# QNX_MAC_COMPILER_LAUNCHER: a stand-in for ccache, sccache or kache that writes each command it is
+# given on a line of its log, then runs it.
+llvm="${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}"
+cat > "$work/fake-cache" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "${FAKE_CACHE_LOG:?}"
+[[ "${1:-}" != --tag=* ]] || shift
+exec "$@"
+EOF
+chmod +x "$work/fake-cache"
+export FAKE_CACHE_LOG="$work/fake-cache.log"
+# Runs <driver args...> with the fake cache as the launcher (<launcher> may add its arguments), then
+# prints its log. Usage: launched <launcher> <driver> <args...>
+launched() {
+  local launcher="$1" driver="$2"
+  shift 2
+  : > "$FAKE_CACHE_LOG"
+  QNX_MAC_COMPILER_LAUNCHER="$launcher" "$bin/$driver" "$@" || return 1
+  cat "$FAKE_CACHE_LOG"
+}
+launcher_compile() {
+  local log
+  log="$(launched "$work/fake-cache" qnx-clang -c b.c -o launched-b.o)" || return 1
+  [[ "$(wc -l <<< "$log")" -eq 1 ]] || { echo "compiles launched: $log"; return 1; }
+  [[ "$log" == "$llvm/bin/clang --target=aarch64-unknown-none-elf "* ]] || { echo "launched: $log"; return 1; }
+  [[ "$log" == *" -isystem $sysroot/target/qnx/usr/include "* ]] || { echo "no SDP headers: $log"; return 1; }
+  file -b launched-b.o | grep -q 'ELF 64-bit LSB relocatable, ARM aarch64'
+}
+check "QNX_MAC_COMPILER_LAUNCHER: -c runs the launcher with Clang's path and the SDP's headers" launcher_compile
+launcher_cxx() {
+  local log
+  log="$(launched "$work/fake-cache" qnx-clang++ -c -x c++ b.c -o launched-b-cxx.o)" || return 1
+  [[ "$log" == "$llvm/bin/clang++ "* && "$log" == *" -isystem $sysroot/target/qnx/usr/include/c++/v1 "* ]] ||
+    { echo "launched: $log"; return 1; }
+}
+check "QNX_MAC_COMPILER_LAUNCHER: qnx-clang++ gives it clang++ and libc++'s headers" launcher_cxx
+launcher_one_step() {
+  local log
+  log="$(launched "$work/fake-cache" qnx-clang a.c b.c -o launched-prog)" || return 1
+  [[ "$(wc -l <<< "$log")" -eq 2 ]] || { echo "two compiles wanted: $log"; return 1; }
+  [[ "$log" != *ld.lld* ]] || { echo "the link went through the launcher: $log"; return 1; }
+  is_qnx_program launched-prog
+}
+check "QNX_MAC_COMPILER_LAUNCHER: a one-step build launches each compile, not the link" launcher_one_step
+launcher_arguments() {
+  local log
+  log="$(launched "$work/fake-cache --tag=qnx" qnx-clang -c b.c -o launched-tag.o)" || return 1
+  [[ "$log" == "--tag=qnx $llvm/bin/clang "* ]] || { echo "launched: $log"; return 1; }
+}
+check "QNX_MAC_COMPILER_LAUNCHER: a command with arguments" launcher_arguments
+launcher_questions() {
+  local log
+  log="$(launched "$work/fake-cache" qnx-clang --version)" || return 1
+  log+="$(launched "$work/fake-cache" qnx-clang --print-compile-flags)" || return 1
+  [[ "$log" != *"$llvm/bin/clang"* ]] || { echo "launched: $log"; return 1; }
+}
+check "QNX_MAC_COMPILER_LAUNCHER: --version and --print-compile-flags run without it" launcher_questions
+launcher_blank() {
+  : > "$FAKE_CACHE_LOG"
+  QNX_MAC_COMPILER_LAUNCHER="  " "$bin/qnx-clang" -c b.c -o launched-blank.o && [[ ! -s "$FAKE_CACHE_LOG" ]]
+}
+check "QNX_MAC_COMPILER_LAUNCHER of spaces: no launcher" launcher_blank
+launcher_missing() {
+  local out
+  rm -f launched-missing.o
+  if out="$(QNX_MAC_COMPILER_LAUNCHER=qnx-mac-no-such-cache "$bin/qnx-clang" -c b.c -o launched-missing.o 2>&1)"; then
+    echo "a missing launcher compiled"
+    return 1
+  fi
+  [[ "$out" == *"QNX_MAC_COMPILER_LAUNCHER names qnx-mac-no-such-cache, which isn't a command"* && ! -e launched-missing.o ]] ||
+    { echo "$out"; return 1; }
+}
+check "QNX_MAC_COMPILER_LAUNCHER that isn't installed: an error, nothing compiled" launcher_missing
+unset FAKE_CACHE_LOG
+
 if [[ ${#failed[@]} -gt 0 ]]; then
   echo "driver-args: FAILED ${#failed[@]} of $((passed + ${#failed[@]}))"
   exit 1

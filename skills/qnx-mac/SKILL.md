@@ -121,6 +121,9 @@ What the toolchain file does (`find_package`, `try_run`, `ctest` on QNX) is in
   header itself rather than guessing: they're in `~/.qnx-mac/qnx800/target/qnx/usr/include`, or
   in `$QNX_MAC_SYSROOT/target/qnx/usr/include` when `QNX_MAC_SYSROOT` is set.
 - `QNX_MAC_VERBOSE=1` prints the clang and ld.lld commands the drivers run.
+- `QNX_MAC_COMPILER_LAUNCHER=ccache` runs each compile (never the link) through a compiler cache,
+  for Make, CMake and Cargo alike; use it instead of CMake's `CMAKE_<LANG>_COMPILER_LAUNCHER`.
+  README's "Compiler caches" has the settings that let checkouts share the cache.
 - Editor or LSP diagnostics such as `'sys/neutrino.h' file not found`, `call to undeclared
   function 'ChannelCreate'` or `incomplete type 'struct _pulse'` mean clangd is reading the code
   with the Mac's target. They aren't build errors; the build's `diagnostics` are what count. To fix

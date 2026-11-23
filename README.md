@@ -129,8 +129,9 @@ Settings come from the environment, each with a default that suits a standard in
 `QNX_MAC_HOME` (`~/.qnx-mac`: the target files, the VM, the core store, logs), `QNX_MAC_SYSROOT`
 (`$QNX_MAC_HOME/qnx800`, the target files), `QNX_MAC_LLVM` and `QNX_MAC_LLD` (Homebrew's,
 `/opt/homebrew/opt/llvm` and `/opt/homebrew/opt/lld`), `QNX_MAC_IMAGE` and `QNX_MAC_VOLUME` (the
-tools image and the SDP's volume, `qnx-mac-tools:8.0` and `qnx-mac-sdp`), and `QNX_MAC_VERBOSE=1`
-to see the commands the drivers run. The others belong to one feature each, and its section names
+tools image and the SDP's volume, `qnx-mac-tools:8.0` and `qnx-mac-sdp`), `QNX_MAC_VERBOSE=1`
+to see the commands the drivers run, and `QNX_MAC_COMPILER_LAUNCHER` (none), a compiler cache for
+the drivers to compile through ([Compiler caches](#compiler-caches)). The others belong to one feature each, and its section names
 them; `qnx-mac help` lists them all.
 
 ### Exit statuses
@@ -238,6 +239,39 @@ Include directories are searched in qcc's order, wherever they are on the comman
 `-isystem` in the order given, then libc++'s headers (C++), qnx-mac's two headers and the SDP's, then
 Clang's own, then `-idirafter`. So a header in your `-isystem` directory, such as a vendored `zlib.h`
 in a CMake `SYSTEM` include directory, replaces the SDP's of the same name, as it would with qcc.
+
+#### Compiler caches
+
+Set `QNX_MAC_COMPILER_LAUNCHER` to a compiler cache, such as `ccache`, and the drivers run each
+compile through it: `ccache /opt/homebrew/opt/llvm/bin/clang++ <every flag> -c ...`, with Clang's
+own path and the SDP's include directories, so the cache hashes the QNX headers the compile reads.
+The value is a command and its arguments separated by spaces. Links, `--version` and
+`--print-compile-flags` run without it, and a launcher that isn't installed is an error, not an
+uncached build. It works the same from Make, CMake and Cargo's `cc` crate:
+
+```sh
+brew install ccache
+export QNX_MAC_COMPILER_LAUNCHER=ccache
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$QNX_MAC_CMAKE_TOOLCHAIN" && cmake --build build
+```
+
+Set it rather than CMake's `CMAKE_<LANG>_COMPILER_LAUNCHER`, which puts the cache in front of
+`qnx-clang`: the cache would then see a shell script as the compiler, and ccache, which by default
+knows a compiler by its file's size and time, would not notice a `brew upgrade llvm`.
+
+A cache reuses compiles across checkouts of a project, such as git worktrees, only when the command
+lines match. With ccache, set `base_dir` to the folder that holds the checkouts and turn `hash_dir`
+off (`CCACHE_BASEDIR=<folder> CCACHE_NOHASHDIR=1`), and keep each build directory inside its
+checkout, so that the paths it rewrites relative to the build directory are the same in each. With
+`hash_dir` off, a `-g` object from the cache names the directory of the checkout that compiled it
+first, which `qnx-mac debug` may then show sources from; leave it on for a build you debug.
+
+fmt 11.0.2 with its 21 test programs (CMake, Ninja, `Release`, 54 compiles) built in 19 s without a
+cache and 18 s on ccache's first build; the same build took 0.6 s again after `ninja clean`, and
+0.5 s in a second checkout with the settings above (20 s without them). The cached programs' code
+and data sections were byte for byte those of an uncached build. sccache 0.19 reused compiles only within one build directory there, with
+`SCCACHE_BASEDIRS` set, and kache 2.3.0 passes every compile through uncached, because it doesn't
+take `-fPIE` and `-fgnuc-version`, which the drivers always pass.
 
 `-lpthread`, `-lrt` and `-ldl` are accepted and dropped, because QNX's libc provides those
 functions and the libraries don't exist. Set `QNX_MAC_VERBOSE=1` to see the commands that run.
