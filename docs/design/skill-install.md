@@ -180,7 +180,11 @@ Not read: managed settings and policies, plugins and claude.ai connectors (which
 endpoint, not name), `--mcp-config` and `--strict-mcp-config`. The project is the current directory:
 Claude Code keys local servers and trust by the directory it was started in (trust by the repository
 root), so `status` run from a subfolder of a project may not see its local servers. It only reads
-those files: `claude mcp get` would start every server.
+those files: `claude mcp get` would start every server. `~/.claude.json` holds every project Claude
+Code has opened and can be tens of MB, which `JSON::PP` took 16 s to read whole at 62 MB; `status`
+scans it for the two members it needs (`mcpServers` and the current directory's project), skipping
+the others' values without decoding them, and decodes only those (1.7 s at 62 MB, which
+`tests/skill.sh` bounds at 5 s).
 
 With a server that Claude Code uses, the target's `note` says that the link isn't needed (no link),
 or that Claude Code lists the skill twice and `uninstall --claude` keeps the server's (a link),
@@ -221,7 +225,7 @@ kept, `status` creating nothing and reporting `unknown`, `status`'s `mcp_server`
 `CLAUDE_CONFIG_DIR`, and none for another program, an entry that runs `mcp install`, a checkout whose
 server predates the skill or a file that isn't JSON; each reason a server goes unused (a local entry
 of the same name, `disabledMcpServers`, a `.mcp.json` server not approved, approved only by an
-untrusted project, or rejected),
+untrusted project, or rejected), a 62 MB `~/.claude.json` read in under 5 seconds,
 the skill's size within Claude Code's limits for a server's skill, a skills folder that can't be
 made, one that is a link, the zip's layout and contents (unzipped and compared with the skill and with what git
 tracks), its short description (at most 200 characters, valid YAML) while the links keep the full

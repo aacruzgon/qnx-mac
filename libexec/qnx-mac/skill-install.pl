@@ -234,16 +234,72 @@ sub serves_skill {
 # policies, plugins and connectors aren't read. It only reads the files: claude mcp get would start
 # every server.
 
+# The members named in %$want of the JSON object at pos($$text), as [offset, length] of their values'
+# text, or undef if it isn't an object. Usage: scan_object(\$text, {name => 1, ...}).
+# ~/.claude.json grows with every project Claude Code has opened (tens of MB); status needs only two
+# of its members, so it skips the others' values without decoding them.
+sub scan_object {
+    my ($text, $want) = @_;
+    my %found;
+    return undef unless $$text =~ /\G\s*\{\s*/gc;
+    return \%found if $$text =~ /\G\}/gc;
+    while (1) {
+        return undef unless $$text =~ /\G("(?:[^"\\]++|\\.)*+")\s*:\s*/gcs;
+        my $key = eval { JSON::PP->new->utf8->allow_nonref->decode($1) };
+        return undef unless defined $key;
+        my $start = pos($$text);
+        return undef unless skip_value($text);
+        $found{$key} = [$start, pos($$text) - $start] if $want->{$key};
+        next if $$text =~ /\G\s*,\s*/gc;
+        return \%found if $$text =~ /\G\s*\}/gc;
+        return undef;
+    }
+}
+
+# Moves pos($$text) past the JSON value there. Returns false if there is none.
+sub skip_value {
+    my $text = shift;
+    return 1 if $$text =~ /\G"(?:[^"\\]++|\\.)*+"/gcs;
+    return 1 if $$text =~ /\G(?:true|false|null|-?[0-9][0-9.eE+-]*)/gc;
+    return 0 unless $$text =~ /\G[\[{]/gc;
+    my $depth = 1;
+    while ($depth) {
+        # Everything up to the next bracket that isn't in a string.
+        $$text =~ /\G(?:[^"\[\]{}]++|"(?:[^"\\]++|\\.)*+")*+/gcs;
+        if ($$text =~ /\G[\[{]/gc) {
+            $depth++;
+        } elsif ($$text =~ /\G[\]}]/gc) {
+            $depth--;
+        } else {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 # What status needs of ~/.claude.json: {servers => mcpServers, project => projects.<project>}, each
 # undef when missing, or undef if the file can't be read or isn't a JSON object.
 # Usage: claude_json(<path>, <project>)
 sub claude_json {
     my ($path, $project) = @_;
-    my $config = read_json($path) or return undef;
-    my $projects = $config->{projects};
-    my $entry = defined $project && ref $projects eq 'HASH' ? $projects->{$project} : undef;
-    return { servers => ref $config->{mcpServers} eq 'HASH' ? $config->{mcpServers} : undef,
-             project => ref $entry eq 'HASH' ? $entry : undef };
+    open(my $fh, '<:raw', $path) or return undef;
+    my $text = do { local $/; <$fh> };
+    close $fh;
+    return undef unless defined $text;
+    pos($text) = 0;
+    my $top = scan_object(\$text, { mcpServers => 1, projects => 1 }) or return undef;
+    my $decode = sub {
+        my $at = shift or return undef;
+        my $value = eval { JSON::PP->new->utf8->decode(substr($text, $at->[0], $at->[1])) };
+        return ref $value eq 'HASH' ? $value : undef;
+    };
+    my $entry;
+    if (defined $project && $top->{projects}) {
+        pos($text) = $top->{projects}[0];
+        my $projects = scan_object(\$text, { $project => 1 });
+        $entry = $decode->($projects->{$project}) if $projects;
+    }
+    return { servers => $decode->($top->{mcpServers}), project => $entry };
 }
 
 # The names in a list of server names, or none if it isn't one.

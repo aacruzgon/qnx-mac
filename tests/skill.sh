@@ -461,6 +461,24 @@ chmod 755 "$case/home/.claude/skills"
   [[ "$(target claude note)" == "Claude Code gets this skill as qnx-mac:qnx-mac from the MCP server qnx-mac in Claude Code's user configuration (~/.claude.json); whether it lists another as qnx-mac here couldn't be checked" ]]
 verdict "status: a path it can't look at still says what the MCP server gives"
 
+# ~/.claude.json holds every project Claude Code has opened: about 50 MB of other projects, whose
+# strings hold brackets and escaped quotes, before the server. status reads only what it needs.
+case="$work/mcp-large"
+mkdir -p "$case/home"
+S="{\"command\": \"$root/bin/qnx-mac\", \"args\": [\"mcp\", \"serve\"]}" perl -e '
+  my $item = "{\"display\":\"" . ("x" x 120) . " \\\"q\\\" {[]} ]\",\"pastedContents\":{},\"n\":[1,2.5,-3e2,true,null]}";
+  my $project = "{\"history\":[" . join(",", ($item) x 40) . "],\"allowedTools\":[],\"lastCost\":1.5}";
+  print "{\"numStartups\": 3, \"projects\": {";
+  print join(",", map { "\"/Users/someone/p$_\":$project" } 1 .. 8000);
+  print "}, \"mcpServers\": {\"qnx-mac\": $ENV{S}}}\n"' >"$case/home/.claude.json"
+size=$(stat -f %z "$case/home/.claude.json")
+started=$(perl -MTime::HiRes=time -e 'printf "%.2f", time')
+skill_cmd mcp-large status --json
+took=$(perl -MTime::HiRes=time -e 'printf "%.2f", time - $ARGV[0]' "$started")
+[[ $status == 0 && $size -gt 40000000 && "$(target claude mcp_server)" == *"'scope': 'user'"* ]] &&
+  perl -e 'exit($ARGV[0] < 5 ? 0 : 1)' "$took"
+verdict "status: a ~/.claude.json of $((size / 1000000)) MB is read in under 5 seconds ($took s)"
+
 skill_cmd mcp-twice install --json
 [[ $status == 0 ]] && is_json && [[ "$(json "'mcp_server' in d['targets'][0]")" == False ]]
 verdict "install: its JSON is as before, without mcp_server"
