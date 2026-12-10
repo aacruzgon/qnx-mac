@@ -109,7 +109,7 @@ masks your password, your email and license keys. A copy of the output is saved 
 | `qnx-mac new [options] <template> <name> [<dir>]` | Writes a QNX project from a template into `<dir>` (default `./<name>`): CMake with a `qnx` preset, clangd's and VS Code's files, a README, and tests that `ctest` runs on QNX. `--list` lists the templates; `--json` prints one result. See [Starting a project](#starting-a-project). |
 | `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
 | `qnx-mac mcp build\|serve\|install` | Builds the [MCP server](#the-mcp-server) for coding agents, runs it on standard input and output as MCP clients do, or adds it to a client's configuration (`install --client claude-code\|codex\|claude-desktop\|vscode\|zed`, building it first if needed). |
-| `qnx-mac skill install\|uninstall\|status` | Installs qnx-mac's [Agent Skill](#coding-agents) for coding agents: links in `~/.claude/skills` (Claude Code) and `~/.agents/skills` (Codex), or with `--zip <file>` a zip to upload in Claude Desktop or claude.ai; removes the links that lead to this checkout, and shows what is installed. `--json` prints one result. |
+| `qnx-mac skill install\|uninstall\|status` | Installs qnx-mac's [Agent Skill](#coding-agents) for coding agents: links in `~/.claude/skills` (Claude Code) and `~/.agents/skills` (Codex), or with `--zip <file>` a zip to upload in Claude Desktop or claude.ai; removes the links that lead to this checkout, and shows what is installed and whether Claude Code also gets the skill from [the MCP server](#the-mcp-server). `--json` prints one result. |
 | `qnx-mac env` | Prints exports for `PATH`, `CC`, `CXX`, `AR`, `RANLIB`, `STRIP`, `NM` and `QNX_MAC_CMAKE_TOOLCHAIN` (the [CMake toolchain file](#cmake)): `eval "$(bin/qnx-mac env)"`. |
 
 `qnx-mac help` prints every command's options. Every command takes `-h` or `--help`, also with
@@ -1574,13 +1574,24 @@ forwards, serial devices, CMake and templates, editors, MCP) only when a task ne
 
 Agents working in this repository find the skill by themselves: Claude Code through
 `.claude/skills/` and Codex through `.agents/skills/`, which both link to `skills/qnx-mac`. To use
-it in your own projects, install it for your user:
+it in your own projects, give each agent the skill in the one way it reads it:
+
+| Agent | How it gets the skill |
+| --- | --- |
+| Claude Code with [the MCP server](#the-mcp-server) (2.1.332 or later) | From the server, listed as `qnx-mac:qnx-mac`: nothing more to install. Claude Code doesn't load a server's skills in `claude -p` or cloud sessions; for those, `qnx-mac skill install --claude` too |
+| Claude Code without the server | `qnx-mac skill install --claude` |
+| Codex | `qnx-mac skill install --codex`: Codex 0.174.0 doesn't load skills from MCP servers |
+| Claude Desktop, claude.ai | The zip: `qnx-mac skill install --zip <file>`, uploaded (below) |
+
+With both the server and the link, Claude Code lists the skill twice, `qnx-mac` and
+`qnx-mac:qnx-mac` (it may not hide either), and `qnx-mac skill status` says so:
+`qnx-mac skill uninstall --claude` keeps the server's.
 
 ```sh
 qnx-mac skill install                 # Claude Code and Codex: links in ~/.claude/skills and ~/.agents/skills
 qnx-mac skill install --claude        # only Claude Code (--codex, or --agents: only Codex and other Agent Skills tools)
 qnx-mac skill install --zip ~/Downloads   # ~/Downloads/qnx-mac.zip, to upload in Claude Desktop or claude.ai
-qnx-mac skill status                  # what is installed where
+qnx-mac skill status                  # what is installed where, and whether Claude Code gets it from the MCP server
 qnx-mac skill uninstall               # removes the links that lead to this checkout
 ```
 
@@ -1594,6 +1605,9 @@ target, then exits 1. `uninstall` removes only links that lead to this checkout'
 prints one result: `ok`, and per target its `path`, `state` (`linked`, `absent`, `other`, `broken`,
 `not_a_link`, or `unknown` for a path it can't look at, such as a skills folder it may not read; that
 target's `ok` is false and the command exits 1), `changed`, `link_target`, `previous` and `error`.
+`status` adds `mcp_server` to the Claude Code target: null, or the qnx-mac MCP server entry in
+Claude Code's configuration that serves the skill (`scope` `user`, `local` or `project`, `config`,
+the file, and `command`), with a `note` when the link is installed too.
 
 Claude Desktop and claude.ai don't read a skills folder: upload the zip in **Customize → Skills**
 (**+**, **Create skill**, **Upload a skill**; skills need code execution turned on). It holds the
@@ -1649,6 +1663,13 @@ Those are the 33 tools listed by default. Ten more are listed only if you turn t
 ```sh
 bin/qnx-mac mcp install --client claude-code     # or codex, claude-desktop, vscode, zed
 ```
+
+The server also serves [the skill](#coding-agents) from this checkout's `skills/qnx-mac`, as MCP
+resources (`skill://qnx-mac/SKILL.md` and its references) through MCP's skills extension, and its
+instructions point to it. Claude Code 2.1.332 and later (a public beta) lists it as
+`qnx-mac:qnx-mac` in interactive sessions; other clients don't load skills from servers yet, so
+[Coding agents](#coding-agents) says how each one gets it. Without the folder, the server serves its
+tools alone and its log says why.
 
 `install` builds the server the first time (`qnx-mac mcp build`, about a minute), then writes the
 client's configuration: an entry named `qnx-mac` that runs this checkout's `bin/qnx-mac mcp serve`

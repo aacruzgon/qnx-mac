@@ -451,7 +451,10 @@ Usage:
   qnx-mac skill status [--json]    Show what is at each link's path: linked (this checkout), absent,
                                    other (a link elsewhere), broken, not_a_link, or unknown (a path
                                    it can't look at, such as a folder it may not read: that target's
-                                   ok is false, and status exits 1)
+                                   ok is false, and status exits 1); and, for Claude Code, a qnx-mac
+                                   MCP server in its configuration that serves the skill too
+                                   (mcp_server: name, scope, config, command), with a note when the
+                                   link is there as well, since Claude Code then lists it twice
   qnx-mac container <command> [args...]
                                    Run an SDP host tool (qcc, mkifs, mkqnximage) in the container,
                                    in the current directory

@@ -128,6 +128,14 @@ verdict "SKILL.md: under 500 lines"
 [[ ! -s "$out" ]]
 verdict "the skill's links resolve, SKILL.md names every reference, one level deep"
 
+# Claude Code loads a skill from an MCP server only within 100 KB per text file and 400 KB per skill
+# (as reported for its public beta), and the MCP server serves this one.
+sizes="$(find "$skill" -type f -exec stat -f '%z %N' {} +)"
+echo "$sizes" >"$out"
+[[ -n "$sizes" ]] && perl -e 'my $total = 0; while (<STDIN>) { my ($size) = /^(\d+)/; exit 1 if $size > 100 * 1024; $total += $size }
+  exit($total > 400 * 1024 ? 1 : 0)' <<<"$sizes"
+verdict "the skill stays within Claude Code's limits for a server's skill: 100 KB a file, 400 KB in all"
+
 [[ "$(cd "$root/.claude/skills/qnx-mac" && pwd -P)" == "$skill" &&
   "$(cd "$root/.agents/skills/qnx-mac" && pwd -P)" == "$skill" ]]
 verdict "the repository's .claude/skills and .agents/skills links lead to the skill"
@@ -304,6 +312,78 @@ verdict "status: reports a broken link and a file, and changes nothing"
 skill_cmd fresh status
 [[ $status == 0 ]] && grep -q 'not installed: ~/.claude/skills/qnx-mac' "$out"
 verdict "status: says what isn't installed"
+
+# An MCP server in Claude Code's configuration that serves the skill: status says so on the Claude
+# Code target, whichever scope holds it, and nothing for another program or a broken file.
+# claude_config <file> <command> [scope key]: writes a Claude Code configuration whose entry
+# qnx-mac runs <command> mcp serve, at the top (user scope) or under projects.<key> (local scope).
+claude_config() {
+  python3 - "$@" <<'PY'
+import json, sys
+path, command = sys.argv[1], sys.argv[2]
+servers = {"qnx-mac": {"type": "stdio", "command": command, "args": ["mcp", "serve"], "env": {}}}
+config = {"numStartups": 3}
+if len(sys.argv) > 3:
+    config["projects"] = {sys.argv[3]: {"mcpServers": servers}}
+else:
+    config["mcpServers"] = servers
+json.dump(config, open(path, "w"))
+PY
+}
+mkdir -p "$work/mcp-twice/home/.claude/skills"
+ln -s "$skill" "$work/mcp-twice/home/.claude/skills/qnx-mac"
+claude_config "$work/mcp-twice/home/.claude.json" "$root/bin/qnx-mac"
+skill_cmd mcp-twice status --json
+[[ $status == 0 && "$(target claude state)" == linked ]] &&
+  [[ "$(target claude mcp_server)" == "{'name': 'qnx-mac', 'scope': 'user', 'config': '$case/home/.claude.json', 'command': '$root/bin/qnx-mac'}" ]] &&
+  [[ "$(target claude note)" == *"lists this skill twice, as qnx-mac and as qnx-mac:qnx-mac"*"qnx-mac skill uninstall --claude"* ]] &&
+  [[ "$(target agents mcp_server)" == None && "$(target agents note)" == None ]]
+verdict "status: with the link and a user-scope MCP server, says Claude Code lists the skill twice"
+skill_cmd mcp-twice status
+[[ $status == 0 ]] && grep -q "^Claude Code: installed: ~/.claude/skills/qnx-mac -> .*; Claude Code lists this skill twice" "$out" &&
+  grep -q "^Codex and Agent Skills tools: not installed: ~/.agents/skills/qnx-mac\$" "$out"
+verdict "status: says so in its text too, on Claude Code's line only"
+mkdir -p "$work/mcp-only/home"
+claude_config "$work/mcp-only/home/.claude.json" "$root/bin/qnx-mac"
+skill_cmd mcp-only status --json
+[[ $status == 0 && "$(target claude state)" == absent ]] &&
+  [[ "$(target claude note)" == "not needed: Claude Code gets this skill as qnx-mac:qnx-mac from the MCP server qnx-mac in Claude Code's user configuration (~/.claude.json), except in claude -p and cloud sessions" ]]
+verdict "status: without the link, says the MCP server gives Claude Code the skill"
+mkdir -p "$work/mcp-local/home"
+claude_config "$work/mcp-local/home/.claude.json" "$root/bin/qnx-mac" "$work/mcp-local"
+skill_cmd mcp-local status --json
+[[ $status == 0 && "$(target claude mcp_server)" == *"'scope': 'local'"* ]]
+verdict "status: finds a local-scope server, for the current directory"
+mkdir -p "$work/mcp-project/home"
+claude_config "$work/mcp-project/.mcp.json" "$root/bin/qnx-mac"
+skill_cmd mcp-project status --json
+[[ $status == 0 && "$(target claude mcp_server)" == *"'scope': 'project', 'config': '$work/mcp-project/.mcp.json'"* ]]
+verdict "status: finds a project-scope server in .mcp.json"
+mkdir -p "$work/mcp-dir/home" "$work/mcp-dir/config"
+claude_config "$work/mcp-dir/config/.claude.json" "$root/bin/qnx-mac"
+(cd "$work/mcp-dir" && env -i PATH=/usr/bin:/bin HOME="$work/mcp-dir/home" CLAUDE_CONFIG_DIR="$work/mcp-dir/config" \
+  /bin/bash "$qnx_mac" skill status --json) >"$out" 2>&1
+[[ $? == 0 && "$(target claude mcp_server)" == *"'config': '$work/mcp-dir/config/.claude.json'"* ]]
+verdict "status: reads Claude Code's configuration under CLAUDE_CONFIG_DIR"
+# Another qnx-mac checkout whose server predates the skill, another program, a file that isn't JSON.
+mkdir -p "$work/old-checkout/bin" "$work/old-checkout/skills/qnx-mac" "$work/mcp-other/home"
+printf '#!/bin/sh\n' >"$work/old-checkout/bin/qnx-mac"
+: >"$work/old-checkout/skills/qnx-mac/SKILL.md"
+claude_config "$work/mcp-other/home/.claude.json" "$work/old-checkout/bin/qnx-mac"
+skill_cmd mcp-other status --json
+[[ $status == 0 && "$(target claude mcp_server)" == None && "$(target claude note)" == None ]]
+verdict "status: a checkout whose server doesn't serve the skill counts for nothing"
+claude_config "$work/mcp-other/home/.claude.json" /usr/bin/true
+skill_cmd mcp-other status --json
+[[ $status == 0 && "$(target claude mcp_server)" == None ]]
+verdict "status: another program as the server counts for nothing"
+echo '{"mcpServers": ' >"$work/mcp-other/home/.claude.json"
+skill_cmd mcp-other status --json
+[[ $status == 0 && "$(target claude mcp_server)" == None ]]
+verdict "status: a configuration that isn't JSON is ignored"
+skill_cmd mcp-twice install --json
+[[ $status == 0 ]] && is_json && [[ "$(json "'mcp_server' in d['targets'][0]")" == False ]]
+verdict "install: its JSON is as before, without mcp_server"
 
 # A path it can't look at (a skills folder it may not read): unknown, ok false, exit 1.
 mkdir -p "$work/unreadable/home/.claude/skills"

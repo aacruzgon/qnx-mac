@@ -148,6 +148,20 @@ exit status 1.
 `replaced`, `bytes` and `files`. The exit status is 0, 1 when a target was refused or failed, 2 for a usage
 error, like `vm forward` and `log`.
 
+**The MCP server's copy.** The MCP server serves the same skill to clients that load skills from
+servers (Claude Code 2.1.332 and later, [mcp.md](../mcp.md#the-skill-over-mcp)), and Claude Code
+then lists the skill twice if the link is there too, `qnx-mac` and `<server>:qnx-mac`, since
+SEP-2640 forbids a host to hide either. `status` gives the Claude Code target `mcp_server`: the first
+entry in Claude Code's configuration, at the user scope (`mcpServers` in `~/.claude.json`, or in
+`$CLAUDE_CONFIG_DIR/.claude.json`), then the local scope (that file's `projects` entry for the
+current directory), then the project scope (`.mcp.json` in the current directory), that runs a
+`<checkout>/bin/qnx-mac` as `mcp serve` of this checkout, or of another whose server serves skills
+(it has `mcp/src/skills.rs` and the skill); otherwise null. It only reads those files: `claude mcp
+get` would start every server. With a server, the target's `note` says that the link isn't needed
+(no link), or that Claude Code lists the skill twice and `uninstall --claude` keeps the server's
+(a link), except for `claude -p` and cloud sessions, which don't load a server's skills. `install`
+writes what it wrote before: a person who uses those keeps the link.
+
 ## Decisions
 
 - **The default target**, with no flag: both links. They cost nothing where the tool isn't installed,
@@ -160,6 +174,8 @@ error, like `vm forward` and `log`.
   person's edited copy; deleting it is the person's call.
 - **`uninstall`** rather than `install --remove`, with `status` beside it, as `vm forward` has
   `add`, `list` and `rm`. It never takes `--zip` (an uploaded zip is removed in Claude) or `--force`.
+- **`status` reports the MCP server's copy, `install` doesn't refuse for it.** Two copies are
+  harmless and `claude -p` needs the link; the person chooses, with what `status` tells them.
 - **No `--print`** (unlike `mcp install`): `status` shows what is there, and `install` says what it
   did.
 - **Installed layout.** The Homebrew design ([install.md](install.md)) moves the skill to
@@ -175,7 +191,9 @@ specification (name, 1024 characters, no angle brackets, the allowed keys, valid
 PyYAML, else Ruby's, else a check of its own), the triggers the description must name, that
 `SKILL.md` stays under 500 lines, names every reference, and that every link in the skill resolves;
 then each row of the table above, `uninstall` of one target keeping the other, a link above the skill
-kept, `status` creating nothing and reporting `unknown`, a skills folder that can't be made, one that
+kept, `status` creating nothing and reporting `unknown`, `status`'s `mcp_server` at each scope, under
+`CLAUDE_CONFIG_DIR`, and none for another program, a checkout whose server predates the skill or a
+file that isn't JSON, the skill's size within Claude Code's limits for a server's skill, a skills folder that can't be made, one that
 is a link, the zip's layout and contents (unzipped and compared with the skill and with what git
 tracks), its short description (at most 200 characters, valid YAML) while the links keep the full
 one, its idempotence and refusals (an unrelated zip, another `qnx-mac` zip with other files or

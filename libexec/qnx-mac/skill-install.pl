@@ -184,6 +184,77 @@ sub replace_link {
     return undef;
 }
 
+# A JSON file's contents, or undef if it can't be read or isn't JSON. Usage: read_json(<path>)
+sub read_json {
+    my $path = shift;
+    open(my $fh, '<', $path) or return undef;
+    my $text = do { local $/; <$fh> };
+    close $fh;
+    my $value = eval { JSON::PP->new->utf8->relaxed->decode($text // '') };
+    return ref $value eq 'HASH' ? $value : undef;
+}
+
+# Whether an MCP server entry runs a qnx-mac MCP server that serves this skill: a
+# <checkout>/bin/qnx-mac run as `mcp serve` (what qnx-mac mcp install writes), of this checkout or of
+# another whose server serves skills too (it has mcp/src/skills.rs and the skill). Usage:
+# serves_skill(<entry>) -> the command, or undef
+sub serves_skill {
+    my $entry = shift;
+    return undef unless ref $entry eq 'HASH' && defined $entry->{command} && !ref $entry->{command};
+    my $command = $entry->{command};
+    my $args = $entry->{args};
+    return undef unless $command =~ m{/bin/qnx-mac\z} && ref $args eq 'ARRAY' && @$args >= 2
+        && ($args->[0] // '') eq 'mcp' && ($args->[1] // '') eq 'serve';
+    my $real = abs_path($command);
+    return undef unless defined $real;
+    my $checkout = dirname(dirname($real));
+    return $command if $checkout eq dirname(dirname($skill));
+    return -f "$checkout/skills/qnx-mac/SKILL.md" && -f "$checkout/mcp/src/skills.rs" ? $command : undef;
+}
+
+# The first entry in Claude Code's configuration that runs a qnx-mac MCP server serving this skill,
+# which Claude Code 2.1.332 and later lists as <name>:qnx-mac: the user scope (mcpServers in
+# ~/.claude.json, or in $CLAUDE_CONFIG_DIR/.claude.json), then the local scope (that file's entry for
+# the current directory), then the project scope (.mcp.json in the current directory). It only reads
+# the files: claude mcp get would start every server. Returns {name, scope, config, command} or undef.
+sub claude_mcp_server {
+    my $dir = length($ENV{CLAUDE_CONFIG_DIR} // '') ? $ENV{CLAUDE_CONFIG_DIR} : $home;
+    my $user = "$dir/.claude.json";
+    my $cwd = getcwd();
+    my @places;
+    if (my $config = read_json($user)) {
+        push @places, ['user', $user, $config->{mcpServers}];
+        my $project = defined $cwd && ref $config->{projects} eq 'HASH' ? $config->{projects}{$cwd} : undef;
+        push @places, ['local', $user, $project->{mcpServers}] if ref $project eq 'HASH';
+    }
+    if (defined $cwd && (my $config = read_json("$cwd/.mcp.json"))) {
+        push @places, ['project', "$cwd/.mcp.json", $config->{mcpServers}];
+    }
+    for my $place (@places) {
+        my ($scope, $config, $servers) = @$place;
+        next unless ref $servers eq 'HASH';
+        for my $name (sort keys %$servers) {
+            my $command = serves_skill($servers->{$name});
+            return { name => $name, scope => $scope, config => $config, command => $command } if defined $command;
+        }
+    }
+    return undef;
+}
+
+# The note status adds to Claude Code's link when an MCP server serves the skill too.
+# Usage: mcp_note(<server>, <state>)
+sub mcp_note {
+    my ($server, $state) = @_;
+    my $listed = "$server->{name}:qnx-mac";
+    my $from = "the MCP server $server->{name} in Claude Code's $server->{scope} configuration (" . tilde($server->{config}) . ')';
+    return "not needed: Claude Code gets this skill as $listed from $from, except in claude -p and cloud sessions"
+        if $state eq 'absent' || $state eq 'broken';
+    return "Claude Code lists this skill twice, as qnx-mac and as $listed from $from: "
+        . 'qnx-mac skill uninstall --claude keeps the server\'s (keep the link if you use claude -p or cloud sessions, '
+        . 'which don\'t load a server\'s skills)' if $state eq 'linked';
+    return "Claude Code lists this one and $listed from $from";
+}
+
 # install, uninstall or status for one link. Returns the target's result.
 sub do_link {
     my $key = shift;
@@ -200,6 +271,11 @@ sub do_link {
     if ($command eq 'status') {
         $r{note} //= 'a link to another skill named qnx-mac or another checkout' if $info->{state} eq 'other';
         $r{note} //= 'a link to a path that doesn\'t exist any more' if $info->{state} eq 'broken';
+        $r{mcp_server} = $key eq 'claude' ? claude_mcp_server() : undef;
+        if ($r{mcp_server}) {
+            my $note = mcp_note($r{mcp_server}, $info->{state});
+            $r{note} = defined $r{note} ? "$r{note}; $note" : $note;
+        }
         return \%r;
     }
 
@@ -510,8 +586,10 @@ if ($json) {
         my $t = $_;
         my @keys = $t->{target} eq 'zip'
             ? qw(target path ok state changed replaced bytes files error note)
-            : qw(target path ok state changed link_target previous error note);
-        obj(map { ($_ => $t->{$_}) } @keys);
+            : (qw(target path ok state changed link_target previous error note), $command eq 'status' ? ('mcp_server') : ());
+        my $server = $t->{mcp_server};
+        obj(map { ($_ => $_ eq 'mcp_server' && $server
+            ? \obj(map { ($_ => $server->{$_}) } qw(name scope config command)) : $t->{$_}) } @keys);
     } @results;
     print obj(ok => $ok ? JSON::PP::true : JSON::PP::false, command => $command, skill => $skill,
               targets => \('[' . join(', ', @targets) . ']')), "\n";
