@@ -30,8 +30,8 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use rmcp::ErrorData;
 use rmcp::handler::server::skill_catalog::SkillCatalog;
 use rmcp::model::{
-    GetSkillResult, ListResourcesResult, ListSkillsResult, ReadResourceDirectoryResult,
-    ReadResourceResult, Skill, SkillResources,
+    GetSkillResult, ListResourcesResult, ListSkillsResult, PaginatedRequestParams,
+    ReadResourceDirectoryResult, ReadResourceResult, Skill, SkillResources,
 };
 
 /// The skill's name, its folder's name under `skills/`.
@@ -122,8 +122,9 @@ impl Skills {
 
     /// `skills/list`: the qnx-mac skill, as it is on disk now if it can be served as it is, or else
     /// as the last load that could served it.
-    pub async fn list(&self) -> Result<ListSkillsResult, ErrorData> {
+    pub async fn list(&self, cursor: Option<&str>) -> Result<ListSkillsResult, ErrorData> {
         let served = self.serving()?;
+        no_cursor(cursor)?;
         let catalog = Served::refresh(served).await;
         Ok(ListSkillsResult::with_all_items(vec![own_skill(&catalog)?]))
     }
@@ -143,8 +144,9 @@ impl Skills {
     }
 
     /// `resources/list`: the skill's `SKILL.md`.
-    pub fn resources(&self) -> Result<ListResourcesResult, ErrorData> {
+    pub fn resources(&self, cursor: Option<&str>) -> Result<ListResourcesResult, ErrorData> {
         let catalog = self.serving()?.current();
+        no_cursor(cursor)?;
         Ok(ListResourcesResult::with_all_items(
             catalog
                 .resources()
@@ -166,8 +168,13 @@ impl Skills {
 
     /// `resources/directory/read`: the skill's folder (`SKILL.md` and `references`) or its
     /// `references` folder (the references); `-32602` for anything else.
-    pub fn directory(&self, uri: &str) -> Result<ReadResourceDirectoryResult, ErrorData> {
+    pub fn directory(
+        &self,
+        uri: &str,
+        cursor: Option<&str>,
+    ) -> Result<ReadResourceDirectoryResult, ErrorData> {
         let catalog = self.serving()?.current();
+        no_cursor(cursor)?;
         if uri != SKILL_DIR_URI && uri != REFERENCES_URI {
             return Err(ErrorData::invalid_params(
                 format!("not a directory: {uri}"),
@@ -268,6 +275,14 @@ fn load(dir: &Path) -> Result<SkillCatalog, String> {
     } else {
         format!("the skills extension can't serve {}", skill.display())
     })
+}
+
+/// `-32602` for a cursor, with the words `tools/list` refuses one with: no list of this server is
+/// paginated, so it never issues a cursor.
+fn no_cursor(cursor: Option<&str>) -> Result<(), ErrorData> {
+    rmcp::handler::server::common::reject_cursor(Some(
+        &PaginatedRequestParams::default().with_cursor(cursor.map(str::to_owned)),
+    ))
 }
 
 /// The qnx-mac skill's entry in `catalog`, its manifest cut to the skill's own files.

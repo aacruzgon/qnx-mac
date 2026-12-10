@@ -4103,6 +4103,14 @@ async fn a_skill_edited_while_the_server_runs_is_listed_and_read_as_it_is_now() 
     server.close().await;
 }
 
+/// A failed request's JSON-RPC error code and message.
+fn error_of(error: rmcp::service::ServiceError) -> (i32, String) {
+    match error {
+        rmcp::service::ServiceError::McpError(error) => (error.code.0, error.message.into_owned()),
+        other => panic!("not an MCP error: {other}"),
+    }
+}
+
 /// The skill's listing, as JSON.
 async fn skills_listed(server: &Server) -> Value {
     serde_json::to_value(server.client.list_skills(None).await.unwrap()).unwrap()
@@ -4407,6 +4415,43 @@ async fn only_the_skill_s_own_files_are_served() {
     }
     let (status, _, log) = server.close().await;
     assert!(status.success(), "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_list_refuses_a_cursor_the_server_never_issued() {
+    use rmcp::model::{PaginatedRequestParams, ReadResourceDirectoryRequestParams};
+    let fixture = fixture();
+    add_skill(&fixture);
+    for era in [Era::Initialize, Era::Discover] {
+        let mut launch = fixture.launch(&[], &[]);
+        launch.era = era;
+        let server = Server::start(launch).await;
+        let cursor = || Some(PaginatedRequestParams::default().with_cursor(Some("x".to_owned())));
+        let tools = error_of(server.client.list_tools(cursor()).await.unwrap_err());
+        assert_eq!(tools.0, -32602, "{era:?}");
+        let skills = error_of(server.client.list_skills(cursor()).await.unwrap_err());
+        let resources = error_of(server.client.list_resources(cursor()).await.unwrap_err());
+        let mut request = ReadResourceDirectoryRequestParams::new("skill://qnx-mac");
+        request.cursor = Some("x".to_owned());
+        let directory = error_of(
+            server
+                .client
+                .read_resource_directory(request)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(
+            [skills, resources, directory],
+            [tools.clone(), tools.clone(), tools],
+            "{era:?}"
+        );
+        // Without a cursor, the first and only page.
+        assert_eq!(
+            server.client.list_skills(None).await.unwrap().skills.len(),
+            1
+        );
+        server.close().await;
+    }
 }
 
 /// A file's text.

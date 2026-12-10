@@ -203,10 +203,10 @@ impl ServerHandler for Server {
 
     async fn list_skills(
         &self,
-        _request: Option<PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListSkillsResult, ErrorData> {
-        self.context.skills.list().await
+        self.context.skills.list(cursor(request.as_ref())).await
     }
 
     async fn get_skill(
@@ -219,10 +219,10 @@ impl ServerHandler for Server {
 
     async fn list_resources(
         &self,
-        _request: Option<PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
-        self.context.skills.resources()
+        self.context.skills.resources(cursor(request.as_ref()))
     }
 
     async fn read_resource(
@@ -238,7 +238,9 @@ impl ServerHandler for Server {
         request: ReadResourceDirectoryRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceDirectoryResult, ErrorData> {
-        self.context.skills.directory(&request.uri)
+        self.context
+            .skills
+            .directory(&request.uri, request.cursor.as_deref())
     }
 
     async fn initialize(
@@ -269,6 +271,11 @@ impl ServerHandler for Server {
             self.get_info(),
         ))
     }
+}
+
+/// A list request's cursor.
+fn cursor(request: Option<&PaginatedRequestParams>) -> Option<&str> {
+    request.and_then(|request| request.cursor.as_deref())
 }
 
 // ------------------------------------------------------------------------------------- results

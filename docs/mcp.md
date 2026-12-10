@@ -139,7 +139,7 @@ stdio process holds anyway, and identifies sessions and jobs by ids it hands out
 | Progress notifications | Yes, when the request has a `progressToken` | While a tool waits on a job or a debug session. Claude Code's idle timeout is reset by them **[docs]**; Codex's and Zed's 60-second limits are not, so they are a courtesy, not a way past timeouts. |
 | Cancellation (`notifications/cancelled`) | Yes | Per tool, see [Cancellation](#cancellation). |
 | Ping | Through rmcp | Answered automatically in the legacy era. |
-| Pagination | Through rmcp | The server lists every tool in one page, with no cursor: 33 by default, 43 with the opt-in ones. |
+| Pagination | Through rmcp | The server lists every tool in one page, with no cursor: 33 by default, 43 with the opt-in ones. Every list (`tools/list`, `skills/list`, `resources/list`, `resources/directory/read`) is one page, so a request with a cursor gets −32602, "this list is not paginated, so the server issued no cursor" **[tested]**. |
 | Resources | **The skill only** | `resources/list` and `resources/read` serve the skill's files ([The skill over MCP](#the-skill-over-mcp)). Session state isn't a resource: VS Code's Copilot doesn't show a native server's resources to the model, Zed doesn't support them **[docs]**, so `qnx_status` and `qnx_debug_wait` return it. No subscriptions and no `listChanged`. |
 | Skills extension (SEP-2640) | **Yes**, with `directoryRead` | `skills/list`, `skills/get` and `resources/directory/read`, through rmcp's `SkillCatalog`. Claude Code 2.1.332 and later loads skills from MCP servers (public beta) **[docs: third-party reports]**; the others in [The clients](#the-clients) don't, and keep the skill install or the zip. |
 | Prompts | No | Zed and Claude Code would show them; VS Code's Copilot doesn't **[docs]**. The skill in `skills/qnx-mac` already teaches the workflow. A later version may add one or two. |
@@ -265,8 +265,8 @@ folder of skills (SEP-2640), and 3.11.0 hardened it
 (percent-encoded URIs, symbolic links swapped in during a load, NUL bytes). What else a client can
 see: a method whose capability the server didn't declare is answered with −32601 (3.11.0); a
 non-object tool output and list-cache hints are left out for legacy-era peers (3.11.0, 3.12.0);
-a list cursor the server never issued is refused (3.13.0); `logging/setLevel` is refused outside the
-legacy lifecycle (3.13.0); rmcp logs a request's parameters at `trace` only (3.13.0); and a
+a list cursor the server never issued is refused (3.13.0; the server refuses one for its own lists
+too); `logging/setLevel` is refused outside the legacy lifecycle (3.13.0); rmcp logs a request's parameters at `trace` only (3.13.0); and a
 notification sent before anything else no longer ends the server (3.12.1, [Known
 limits](#known-limits)). None changes a tool or its output: `tests/mcp-golden.sh` wrote the same 78
 golden files, and every test in `mcp/` passed unchanged.
@@ -1778,8 +1778,8 @@ qnx-mac and checks, in both lifecycles (`serve` for `initialize`, `serve_with_li
   arrived, and the same call without cancellation completing;
 - the skill: the capability, `skills/list` and `skills/get` against the files on disk (digests
   from `shasum`, sizes, the frontmatter read by the test itself), `resources/read`,
-  `resources/directory/read`, −32602 for unknown URIs, only the skill's own files served (another
-  skill, editors' leftovers), the last good copy kept when the skill breaks while the server runs
+  `resources/directory/read`, −32602 for unknown URIs, a cursor refused by every list, only the
+  skill's own files served (another skill, editors' leftovers), the last good copy kept when the skill breaks while the server runs
   (five ways) and a fix picked up, the relative links, a skill edited while the
   server runs, and a server without the skill's folder or with a link inside it, which serves the
   tools alone and says why;
