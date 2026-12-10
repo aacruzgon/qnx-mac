@@ -30,9 +30,11 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use rmcp::ErrorData;
 use rmcp::handler::server::skill_catalog::SkillCatalog;
 use rmcp::model::{
-    GetSkillResult, ListResourcesResult, ListSkillsResult, PaginatedRequestParams,
-    ReadResourceDirectoryResult, ReadResourceResult, Skill, SkillResources,
+    GetSkillRequestParams, GetSkillResult, ListResourcesResult, ListSkillsResult,
+    PaginatedRequestParams, ReadResourceDirectoryRequestParams, ReadResourceDirectoryResult,
+    ReadResourceRequestParams, ReadResourceResult, Skill, SkillResources,
 };
+use serde_json::Value;
 
 /// The skill's name, its folder's name under `skills/`.
 pub const SKILL_NAME: &str = "qnx-mac";
@@ -193,6 +195,29 @@ impl Skills {
         ))
     }
 
+    /// The `-32602` for a request of the skill's methods whose parameters rmcp couldn't read (so
+    /// that it passed the request on as one it doesn't know): none at all for `skills/get`, a `uri`
+    /// that isn't a string. `None` for any other method, and for every method when the skill isn't
+    /// served, whose methods are then ones the server doesn't have (`-32601`).
+    pub fn unreadable_params(&self, method: &str, params: Option<&Value>) -> Option<ErrorData> {
+        self.served.as_ref()?;
+        let why = match (method, params) {
+            ("skills/get" | "resources/read" | "resources/directory/read", None) => {
+                "the params object is missing".to_owned()
+            }
+            ("skills/get", Some(params)) => why_unreadable::<GetSkillRequestParams>(params),
+            ("resources/read", Some(params)) => why_unreadable::<ReadResourceRequestParams>(params),
+            ("resources/directory/read", Some(params)) => {
+                why_unreadable::<ReadResourceDirectoryRequestParams>(params)
+            }
+            _ => return None,
+        };
+        Some(ErrorData::invalid_params(
+            format!("invalid parameters for {method}: {why}"),
+            None,
+        ))
+    }
+
     /// What is served, or `-32601` (method not found): without the skill the server declares
     /// neither resources nor the skills extension, so their methods are ones it doesn't have.
     fn serving(&self) -> Result<&Arc<Served>, ErrorData> {
@@ -275,6 +300,14 @@ fn load(dir: &Path) -> Result<SkillCatalog, String> {
     } else {
         format!("the skills extension can't serve {}", skill.display())
     })
+}
+
+/// Why `params` can't be read as a `T`.
+fn why_unreadable<T: serde::de::DeserializeOwned>(params: &Value) -> String {
+    T::deserialize(params).err().map_or_else(
+        || "they couldn't be read".to_owned(),
+        |error| error.to_string(),
+    )
 }
 
 /// `-32602` for a cursor, with the words `tools/list` refuses one with: no list of this server is

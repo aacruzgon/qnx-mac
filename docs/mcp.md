@@ -176,7 +176,9 @@ What a client sees **[tested]** (`mcp/tests/client.rs`, in both eras):
   of `SKILL.md`'s frontmatter as written (`name`, `description`, `license`, `compatibility`), and
   `resources`, every file of the skill (`SKILL.md` and `references/*.md`, 12 files, about 60 KB)
   with `digest` (`sha256:` and the file's SHA-256) and `size`. `skills/get` with that URI returns
-  the same entry; any other URI gets −32602.
+  the same entry; any other URI gets −32602, and so does a `skills/get`, `resources/read` or
+  `resources/directory/read` without its parameters or with a `uri` that isn't a string (rmcp
+  would answer −32601, as for a method it doesn't know).
 - `resources/read` of `skill://qnx-mac/SKILL.md` or `skill://qnx-mac/references/<topic>.md` returns
   the file as `text/markdown` text; an unknown URI gets −32602. `resources/list` lists the
   `SKILL.md`, named and described from its frontmatter.
@@ -266,10 +268,17 @@ folder of skills (SEP-2640), and 3.11.0 hardened it
 see: a method whose capability the server didn't declare is answered with −32601 (3.11.0); a
 non-object tool output and list-cache hints are left out for legacy-era peers (3.11.0, 3.12.0);
 a list cursor the server never issued is refused (3.13.0; the server refuses one for its own lists
-too); `logging/setLevel` is refused outside the legacy lifecycle (3.13.0); rmcp logs a request's parameters at `trace` only (3.13.0); and a
-notification sent before anything else no longer ends the server (3.12.1, [Known
-limits](#known-limits)). None changes a tool or its output: `tests/mcp-golden.sh` wrote the same 78
-golden files, and every test in `mcp/` passed unchanged.
+too); `tools/call` with `"arguments": null` is refused with −32602, "invalid parameters for
+tools/call", where 3.9.0 ran the tool with no arguments (3.13.0, rmcp's #1532). The specification's
+schema makes `arguments` an object when present, not nullable (`"type": "object"` in both
+2025-11-25's and 2026-07-28's `schema.json`), so `null` is invalid, and the server can't accept it
+without taking over rmcp's transport: it keeps the refusal, which `mcp/tests/client.rs` pins, and no
+client this design covers sends `null` (rmcp's omits the field) **[unverified for clients outside
+[The clients](#the-clients)]**; `logging/setLevel` is refused outside the legacy lifecycle
+(3.13.0); rmcp logs a request's parameters at `trace` only (3.13.0); and a notification sent before
+anything else no longer ends the server (3.12.1, [Known limits](#known-limits)). Apart from `null`
+arguments, none changes a tool or its output: `tests/mcp-golden.sh` wrote the same 78 golden files,
+and every test in `mcp/` passed unchanged.
 
 Features used: `server`, `macros`, `transport-io`, `schemars` (pulled in by `server`), and
 `skills-fs` (`SkillCatalog`, which brings `cap-std`, `cap-fs-ext` and `yaml_serde` to read the
@@ -1778,9 +1787,10 @@ qnx-mac and checks, in both lifecycles (`serve` for `initialize`, `serve_with_li
   arrived, and the same call without cancellation completing;
 - the skill: the capability, `skills/list` and `skills/get` against the files on disk (digests
   from `shasum`, sizes, the frontmatter read by the test itself), `resources/read`,
-  `resources/directory/read`, −32602 for unknown URIs, a cursor refused by every list, only the
-  skill's own files served (another skill, editors' leftovers), the last good copy kept when the skill breaks while the server runs
-  (five ways) and a fix picked up, the relative links, a skill edited while the
+  `resources/directory/read`, −32602 for unknown URIs and for missing or unreadable parameters,
+  a cursor refused by every list, only the skill's own files served (another skill, editors'
+  leftovers), the last good copy kept when the skill breaks while the server runs (five ways) and
+  a fix picked up, `"arguments": null` refused, the relative links, a skill edited while the
   server runs, and a server without the skill's folder or with a link inside it, which serves the
   tools alone and says why;
 - shutdown: closing standard input stops the server within the budget and the fake debug and run

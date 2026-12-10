@@ -4111,6 +4111,20 @@ fn error_of(error: rmcp::service::ServiceError) -> (i32, String) {
     }
 }
 
+/// Sends a request as written, for parameters rmcp's own client wouldn't send.
+async fn raw_request(
+    server: &Server,
+    method: &str,
+    params: Option<Value>,
+) -> Result<rmcp::model::ServerResult, rmcp::service::ServiceError> {
+    server
+        .client
+        .send_request(rmcp::model::ClientRequest::CustomRequest(
+            rmcp::model::CustomRequest::new(method, params),
+        ))
+        .await
+}
+
 /// The skill's listing, as JSON.
 async fn skills_listed(server: &Server) -> Value {
     serde_json::to_value(server.client.list_skills(None).await.unwrap()).unwrap()
@@ -4452,6 +4466,56 @@ async fn every_list_refuses_a_cursor_the_server_never_issued() {
         );
         server.close().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_with_unreadable_parameters_get_invalid_params() {
+    let fixture = fixture();
+    add_skill(&fixture);
+    for era in [Era::Initialize, Era::Discover] {
+        let mut launch = fixture.launch(&[], &[]);
+        launch.era = era;
+        let server = Server::start(launch).await;
+        // `arguments` is an object when present (the schema's type, not nullable): rmcp 3.13.0
+        // refuses null, where 3.9.0 ran the tool with none.
+        let error = raw_request(
+            &server,
+            "tools/call",
+            Some(json!({"name": "qnx_status", "arguments": null})),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error_code(error), -32602, "{era:?}");
+        let ran = raw_request(&server, "tools/call", Some(json!({"name": "qnx_status"}))).await;
+        assert!(ran.is_ok(), "{era:?}: {ran:?}");
+        // The skill's methods without their parameters, or with ones of the wrong type.
+        for (method, params) in [
+            ("skills/get", None),
+            ("skills/get", Some(json!({}))),
+            ("skills/get", Some(json!({"uri": 5}))),
+            ("resources/read", None),
+            ("resources/read", Some(json!({"uri": null}))),
+            ("resources/directory/read", None),
+        ] {
+            let (code, message) = error_of(
+                raw_request(&server, method, params.clone())
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(code, -32602, "{era:?}: {method} {params:?}: {message}");
+            assert!(message.contains(method), "{message}");
+        }
+        // A method the server doesn't have is still -32601.
+        let error = raw_request(&server, "skills/nope", None).await.unwrap_err();
+        assert_eq!(error_code(error), -32601, "{era:?}");
+        server.close().await;
+    }
+    // Without the skill, its methods are ones the server doesn't have.
+    let fixture = self::fixture();
+    let server = fixture.start(&[], &[]).await;
+    let error = raw_request(&server, "skills/get", None).await.unwrap_err();
+    assert_eq!(error_code(error), -32601);
+    server.close().await;
 }
 
 /// A file's text.
