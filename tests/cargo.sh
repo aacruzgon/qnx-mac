@@ -67,9 +67,59 @@ json() {
 valid_json() {
   perl -MJSON::PP -e 'local $/; JSON::PP->new->utf8->decode(<STDIN>); print "valid"' < "$1" 2>/dev/null
 }
+# The file that holds what a package's build script printed, found from the out_dir of cargo's
+# build-script-executed message (--message-format=json): <dir>/output beside it until cargo 1.99,
+# <dir>/run/stdout from 1.100, where each unit's directory is build/<package>/<hash>/. Prints the
+# path, or an error on standard error and exits 1 when there is no message or no file, rather than
+# leaving an empty file to search. Usage: build_script_output <cargo's JSON messages> <package>
+build_script_output() {
+  perl -MJSON::PP -e '
+    sub fail { print STDERR "build_script_output: @_\n"; exit 1 }
+    my ($file, $package) = @ARGV;
+    open(my $f, "<", $file) or fail("$file: $!");
+    my @dirs;
+    while (my $line = <$f>) {
+      next unless $line =~ /^\{/;
+      my $m = eval { JSON::PP->new->utf8->decode($line) } or next;
+      next unless ($m->{reason} // "") eq "build-script-executed";
+      # A package id is a URL ending in #<name>@<version>, or <name> <version> (<source>) before 1.77.
+      my $id = $m->{package_id} // "";
+      push @dirs, $m->{out_dir} if $id =~ /[#\/]\Q$package\E[@#]/ || $id =~ /^\Q$package\E /;
+    }
+    @dirs or fail("no build-script-executed message for $package in $file");
+    @dirs == 1 or fail(scalar(@dirs) . " build scripts of $package ran: @dirs");
+    (my $unit = $dirs[0]) =~ s{/out/?$}{} or fail("out_dir $dirs[0] does not end in /out");
+    my @found = grep { -f } ("$unit/run/stdout", "$unit/output");
+    @found or fail("neither $unit/run/stdout (cargo 1.100 and later) nor $unit/output (earlier) exists");
+    print "$found[0]\n";
+  ' "$1" "$2"
+}
 
-# ---------------------------------------------------------------------------------------- with fakes
-# A QNX program for the fake cargo to report as its artifact, built before PATH changes.
+# build_script_output in both of cargo's layouts, and its refusals.
+layout() {  # Usage: layout <unit directory> <file in it> <package id>: cargo's message for it.
+  mkdir -p "$tmp/layout/$1/out" "$(dirname "$tmp/layout/$1/$2")"
+  echo "printed by $1" > "$tmp/layout/$1/$2"
+  printf '{"reason":"compiler-artifact","package_id":"%s"}\n{"reason":"build-script-executed","package_id":"%s","out_dir":"%s"}\n' \
+    "$3" "$3" "$tmp/layout/$1/out" > "$tmp/layout/$1.json"
+}
+layout old/build/crate-0123456789abcdef output "path+file:///p#crate@0.1.0"
+layout new/build/crate/0123456789abcdef run/stdout "path+file:///p#crate@0.1.0"
+layout older/build/crate-fedcba9876543210 output "crate 0.1.0 (path+file:///p)"
+check "build_script_output: <unit>/output, before cargo 1.100" "$tmp/layout/old/build/crate-0123456789abcdef/output" \
+  "$(build_script_output "$tmp/layout/old/build/crate-0123456789abcdef.json" crate 2>&1)"
+check "build_script_output: <unit>/run/stdout, from cargo 1.100" "$tmp/layout/new/build/crate/0123456789abcdef/run/stdout" \
+  "$(build_script_output "$tmp/layout/new/build/crate/0123456789abcdef.json" crate 2>&1)"
+check "build_script_output: an id before cargo 1.77" "$tmp/layout/older/build/crate-fedcba9876543210/output" \
+  "$(build_script_output "$tmp/layout/older/build/crate-fedcba9876543210.json" crate 2>&1)"
+rm "$tmp/layout/new/build/crate/0123456789abcdef/run/stdout"
+unit="$tmp/layout/new/build/crate/0123456789abcdef"
+found="$(build_script_output "$unit.json" crate 2>&1)"
+check "build_script_output: no file is an error, not an empty file" \
+  "1 build_script_output: neither $unit/run/stdout (cargo 1.100 and later) nor $unit/output (earlier) exists" "$? $found"
+found="$(build_script_output "$unit.json" other-crate 2>&1)"
+check "build_script_output: another package's message isn't the one" \
+  "1 build_script_output: no build-script-executed message for other-crate in $unit.json" "$? $found"
+
 printf 'int main(void) { return 0; }\n' > "$tmp/prog.c"
 "$root/bin/qnx-clang" "$tmp/prog.c" -o "$tmp/prog" || exit 1
 
@@ -456,8 +506,17 @@ else
   symbols="$("$readelf" -s "$program" 2>&1)"
   check "build: the cc crate's C code is linked in" 1 "$(grep -c ' qnx_mac_channel_works$' <<< "$symbols")"
   check "build: the C code calls QNX's ChannelCreate" 1 "$(grep -c ' ChannelCreate' <<< "$symbols" | sed 's/^[1-9][0-9]*$/1/')"
-  # The build script's output: what the cc crate found and ran.
-  cat "$out"/target/aarch64-unknown-qnx/debug/build/qnx-mac-rust-check-*/output > "$out/cc-output" 2>/dev/null
+  # The build script's output: what the cc crate found and ran, in the file cargo's messages lead to
+  # (the build is fresh by now, and cargo repeats the message).
+  rcargo build --locked --message-format=json
+  check "build --message-format=json: cargo's status" 0 "$status"
+  : > "$out/cc-output"
+  if cc_output="$(build_script_output "$out/out" qnx-mac-rust-check 2> "$out/cc-output-error")"; then
+    cp "$cc_output" "$out/cc-output"
+    check "build: the build script's output was found" found found
+  else
+    check "build: the build script's output was found" found "$(cat "$out/cc-output-error")"
+  fi
   contains "build: the cc crate compiled with qnx-clang" "CC_aarch64_unknown_qnx = Some($root/bin/qnx-clang)" "$out/cc-output"
   lacks "build: the cc crate didn't need CRATE_CC_NO_DEFAULTS" "CRATE_CC_NO_DEFAULTS = Some" "$out/cc-output"
 
