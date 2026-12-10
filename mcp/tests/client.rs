@@ -2,12 +2,6 @@
 //! qnx-mac in `tests/fake-qnx-mac` (docs/mcp.md, "Testing"). Nothing here needs QNX, docker or
 //! QEMU.
 
-#![expect(
-    clippy::unwrap_used,
-    clippy::panic,
-    reason = "test code: a failure is the test failing"
-)]
-
 pub mod support;
 
 use std::path::{Path, PathBuf};
@@ -3450,6 +3444,8 @@ fn launchd_env(fixture: &Fixture) -> Vec<(String, String)> {
 #[tokio::test(flavor = "multi_thread")]
 async fn claude_desktop_starts_what_install_writes() {
     let fixture = fixture();
+    // The checkout's skill, which the server finds from the qnx-mac it runs, not its directory (/).
+    add_skill(&fixture);
     #[expect(
         clippy::disallowed_methods,
         reason = "the test runs install as qnx-mac mcp install does"
@@ -3522,6 +3518,15 @@ async fn claude_desktop_starts_what_install_writes() {
             "start-up is fast"
         );
         assert_eq!(server.client.list_all_tools().await.unwrap().len(), 33);
+        let skills = server.client.list_skills(None).await.unwrap();
+        assert_eq!(
+            skills
+                .skills
+                .iter()
+                .map(|skill| skill.uri.as_str())
+                .collect::<Vec<_>>(),
+            [SKILL_URI]
+        );
         let doctor = server.call("qnx_doctor", json!({})).await;
         let checks = content(&doctor)["checks"].clone();
         let roots = checks
@@ -3655,4 +3660,893 @@ async fn projects_start_from_a_template_in_a_new_directory_inside_a_root() {
         .collect();
     assert_eq!(ran.len(), 2, "{ran:?}");
     server.close().await;
+}
+
+// ------------------------------------------------------------------------------------- the skill
+
+/// The URI of the skill's `SKILL.md`.
+const SKILL_URI: &str = "skill://qnx-mac/SKILL.md";
+
+/// Copies the repository's skill into the fixture's checkout, beside its `bin/qnx-mac`, where the
+/// server looks for it. Returns the copy's folder.
+fn add_skill(fixture: &Fixture) -> PathBuf {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skills/qnx-mac");
+    let checkout = fixture.qnx_mac.parent().unwrap().parent().unwrap();
+    let skill = checkout.join("skills/qnx-mac");
+    copy_tree(&source, &skill);
+    skill
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &to.join(entry.file_name()));
+        } else {
+            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+    }
+}
+
+/// Every file below `dir`, as `/`-separated paths relative to it, sorted.
+fn files_below(dir: &Path) -> Vec<String> {
+    fn walk(dir: &Path, prefix: &str, files: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let name = format!("{prefix}{}", entry.file_name().to_str().unwrap());
+            if entry.file_type().unwrap().is_dir() {
+                walk(&entry.path(), &format!("{name}/"), files);
+            } else {
+                files.push(name);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(dir, "", &mut files);
+    files.sort();
+    files
+}
+
+/// A file's SHA-256 in hexadecimal, from macOS's `shasum`: the server's digests are checked
+/// against a tool that isn't the code that made them.
+fn sha256(path: &Path) -> String {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test checks the server's digests with a tool of the system's"
+    )]
+    let output = std::process::Command::new("/usr/bin/shasum")
+        .args(["-a", "256"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+/// `SKILL.md`'s frontmatter as JSON, read by the test itself: one `key: value` line per field, the
+/// only form the skill uses (a field in any other YAML form fails here, to be read some other way).
+fn frontmatter(skill_md: &str) -> Value {
+    let mut lines = skill_md.lines();
+    assert_eq!(lines.next(), Some("---"));
+    let mut fields = serde_json::Map::new();
+    for line in lines {
+        if line == "---" {
+            return Value::Object(fields);
+        }
+        let (key, value) = line
+            .split_once(": ")
+            .unwrap_or_else(|| panic!("not a key: value line: {line}"));
+        assert!(
+            key.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+                && !value.starts_with(['"', '\'', '|', '>', '[', '{', '&', '*', '!'])
+                && !value.contains(" #"),
+            "a YAML form this test doesn't read: {line}"
+        );
+        fields.insert(key.to_owned(), Value::String(value.to_owned()));
+    }
+    panic!("SKILL.md's frontmatter has no closing ---");
+}
+
+/// The JSON-RPC error code of a failed request.
+fn error_code(error: rmcp::service::ServiceError) -> i32 {
+    match error {
+        rmcp::service::ServiceError::McpError(error) => error.code.0,
+        other => panic!("not an MCP error: {other}"),
+    }
+}
+
+/// Where each relative Markdown link in `text` leads, resolved against `base` (a `skill://` URI of
+/// a folder) as a client resolves it.
+fn relative_links(text: &str, base: &str) -> Vec<String> {
+    text.split("](")
+        .skip(1)
+        .filter_map(|rest| rest.split(')').next())
+        .filter(|link| !link.contains("://") && !link.starts_with('#'))
+        .map(|link| {
+            let path = link.split('#').next().unwrap();
+            let mut parts: Vec<&str> = base.split('/').collect();
+            for part in path.split('/') {
+                match part {
+                    ".." => {
+                        parts.pop();
+                    }
+                    "." => {}
+                    part => parts.push(part),
+                }
+            }
+            parts.join("/")
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_skill_is_served_whole_with_digests_sizes_and_its_frontmatter() {
+    use rmcp::model::{
+        GetSkillRequestParams, ReadResourceDirectoryRequestParams, ReadResourceRequestParams,
+    };
+    let fixture = fixture();
+    let skill = add_skill(&fixture);
+    let files = files_below(&skill);
+    assert!(
+        files.len() > 10 && files.contains(&"references/mcp.md".to_owned()),
+        "{files:?}"
+    );
+    let skill_md = read_file(&skill.join("SKILL.md"));
+    let mut expected: Vec<Value> = files
+        .iter()
+        .map(|file| {
+            let path = skill.join(file);
+            json!({
+                "uri": format!("skill://qnx-mac/{file}"),
+                "digest": format!("sha256:{}", sha256(&path)),
+                "size": std::fs::metadata(&path).unwrap().len(),
+            })
+        })
+        .collect();
+    expected.sort_by_key(|resource| resource["uri"].as_str().unwrap().to_owned());
+
+    for era in [Era::Initialize, Era::Discover] {
+        let mut launch = fixture.launch(&[], &[]);
+        launch.era = era;
+        let server = Server::start(launch).await;
+        let info = server.client.peer_info().unwrap();
+        let capabilities = serde_json::to_value(&info.capabilities).unwrap();
+        assert!(
+            capabilities["resources"].is_object(),
+            "{era:?}: {capabilities}"
+        );
+        assert_eq!(
+            capabilities["extensions"]["io.modelcontextprotocol/skills"],
+            json!({"directoryRead": true}),
+            "{era:?}: {capabilities}"
+        );
+        assert!(
+            info.instructions.as_deref().unwrap().contains(SKILL_URI),
+            "{era:?}: {:?}",
+            info.instructions
+        );
+        // The tools are those of a server without the skill.
+        assert_eq!(
+            server.client.list_all_tools().await.unwrap().len(),
+            33,
+            "{era:?}"
+        );
+
+        // skills/list: the one skill, its frontmatter as written, every file with its digest and size.
+        let listed = serde_json::to_value(server.client.list_skills(None).await.unwrap()).unwrap();
+        let skills = listed["skills"].as_array().unwrap();
+        assert_eq!(skills.len(), 1, "{era:?}: {listed}");
+        let entry = &skills[0];
+        assert_eq!(entry["uri"], SKILL_URI);
+        assert_eq!(entry["frontmatter"], frontmatter(&skill_md), "{era:?}");
+        assert_eq!(entry["frontmatter"]["name"], "qnx-mac");
+        let mut resources = entry["resources"].as_array().unwrap().clone();
+        resources.sort_by_key(|resource| resource["uri"].as_str().unwrap().to_owned());
+        assert_eq!(resources, expected, "{era:?}");
+
+        // skills/get: the same entry; -32602 for a URI that isn't a skill's SKILL.md.
+        let got = server
+            .client
+            .get_skill(GetSkillRequestParams::new(SKILL_URI))
+            .await
+            .unwrap();
+        assert_eq!(serde_json::to_value(got).unwrap()["skill"], *entry);
+        for uri in [
+            "skill://nope/SKILL.md",
+            "skill://qnx-mac/references/mcp.md",
+            "skill://qnx-mac",
+        ] {
+            let error = server
+                .client
+                .get_skill(GetSkillRequestParams::new(uri))
+                .await
+                .unwrap_err();
+            assert_eq!(error_code(error), -32602, "{uri}");
+        }
+
+        // resources/read: the bytes the digests describe, as Markdown text.
+        for file in ["SKILL.md", "references/mcp.md"] {
+            let uri = format!("skill://qnx-mac/{file}");
+            let read = server
+                .client
+                .read_resource(ReadResourceRequestParams::new(&uri))
+                .await
+                .unwrap();
+            let read = serde_json::to_value(read).unwrap();
+            assert_eq!(read["contents"].as_array().unwrap().len(), 1, "{read}");
+            assert_eq!(read["contents"][0]["uri"], uri);
+            assert_eq!(read["contents"][0]["mimeType"], "text/markdown");
+            assert_eq!(
+                read["contents"][0]["text"].as_str().unwrap(),
+                read_file(&skill.join(file))
+            );
+        }
+        for uri in [
+            "skill://qnx-mac/nope.md",
+            "skill://qnx-mac/../qnx-mac/SKILL.md",
+            "file:///etc/passwd",
+        ] {
+            let error = server
+                .client
+                .read_resource(ReadResourceRequestParams::new(uri))
+                .await
+                .unwrap_err();
+            assert_eq!(error_code(error), -32602, "{uri}");
+        }
+
+        // resources/list: the skill's SKILL.md, named and described from its frontmatter.
+        let listed =
+            serde_json::to_value(server.client.list_resources(None).await.unwrap()).unwrap();
+        let listed = listed["resources"].as_array().unwrap();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0]["uri"], SKILL_URI);
+        assert_eq!(listed[0]["name"], "qnx-mac");
+        assert_eq!(listed[0]["mimeType"], "text/markdown");
+        assert_eq!(
+            listed[0]["description"],
+            frontmatter(&skill_md)["description"]
+        );
+
+        // resources/directory/read: the skill's folder and its references, one level at a time.
+        let root = server
+            .client
+            .read_resource_directory(ReadResourceDirectoryRequestParams::new("skill://qnx-mac"))
+            .await
+            .unwrap();
+        let root = serde_json::to_value(root).unwrap();
+        let children: Vec<(String, String)> = root["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|child| {
+                (
+                    child["uri"].as_str().unwrap().to_owned(),
+                    child["mimeType"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            children,
+            [
+                (SKILL_URI.to_owned(), "text/markdown".to_owned()),
+                (
+                    "skill://qnx-mac/references".to_owned(),
+                    "inode/directory".to_owned()
+                ),
+            ],
+            "{root}"
+        );
+        let references = server
+            .client
+            .read_resource_directory(ReadResourceDirectoryRequestParams::new(
+                "skill://qnx-mac/references",
+            ))
+            .await
+            .unwrap();
+        let mut references: Vec<String> = serde_json::to_value(references).unwrap()["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|child| child["uri"].as_str().unwrap().to_owned())
+            .collect();
+        references.sort();
+        let on_disk: Vec<String> = files
+            .iter()
+            .filter(|file| file.starts_with("references/"))
+            .map(|file| format!("skill://qnx-mac/{file}"))
+            .collect();
+        assert_eq!(references, on_disk);
+        for uri in [
+            "skill://qnx-mac/SKILL.md",
+            "skill://nope",
+            "skill://qnx-mac/",
+        ] {
+            let error = server
+                .client
+                .read_resource_directory(ReadResourceDirectoryRequestParams::new(uri))
+                .await
+                .unwrap_err();
+            assert_eq!(error_code(error), -32602, "{uri}");
+        }
+
+        let (status, _, log) = server.close().await;
+        assert!(status.success(), "{log}");
+        assert!(
+            log.contains("serving the qnx-mac skill") && log.contains(SKILL_URI),
+            "{log}"
+        );
+    }
+
+    // Each relative link in the skill leads to a file it serves, resolved against the folder of
+    // the file that holds it, as a client resolves it against skill://qnx-mac.
+    let uris: Vec<&str> = expected
+        .iter()
+        .map(|resource| resource["uri"].as_str().unwrap())
+        .collect();
+    let mut links = 0;
+    for file in &files {
+        let uri = format!("skill://qnx-mac/{file}");
+        let folder = uri.rsplit_once('/').unwrap().0;
+        for link in relative_links(&read_file(&skill.join(file)), folder) {
+            assert!(uris.contains(&link.as_str()), "{file}: {link}");
+            links += 1;
+        }
+    }
+    assert!(links > 10, "{links}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_skill_folder_the_tools_are_served_alone() {
+    let fixture = fixture();
+    // The fixture's checkout has bin/qnx-mac and no skills/ folder.
+    let server = fixture.start(&[], &[]).await;
+    let info = server.client.peer_info().unwrap();
+    let capabilities = serde_json::to_value(&info.capabilities).unwrap();
+    assert!(capabilities.get("resources").is_none(), "{capabilities}");
+    assert!(capabilities.get("extensions").is_none(), "{capabilities}");
+    assert!(
+        !info.instructions.as_deref().unwrap().contains("skill://"),
+        "{:?}",
+        info.instructions
+    );
+    assert_eq!(server.client.list_all_tools().await.unwrap().len(), 33);
+    let status = server.call("qnx_status", json!({})).await;
+    assert!(!is_error(&status), "{}", text(&status));
+    // The client sends no skills/list to a server that didn't declare the extension, and the
+    // server answers a resources/list it didn't declare with -32601.
+    let error = server.client.list_resources(None).await.unwrap_err();
+    assert_eq!(error_code(error), -32601);
+    let (status, _, log) = server.close().await;
+    assert!(status.success(), "{log}");
+    assert!(
+        log.contains("the qnx-mac skill isn't served") && log.contains("the tools work without it"),
+        "{log}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_the_extension_cannot_serve_leaves_the_tools_alone() {
+    let fixture = fixture();
+    let skill = add_skill(&fixture);
+    // A symbolic link inside the skill: the catalog refuses the whole skill, and says why.
+    std::os::unix::fs::symlink("/etc/hosts", skill.join("references/hosts.md")).unwrap();
+    let server = fixture.start(&[], &[]).await;
+    let capabilities =
+        serde_json::to_value(&server.client.peer_info().unwrap().capabilities).unwrap();
+    assert!(capabilities.get("extensions").is_none(), "{capabilities}");
+    assert_eq!(server.client.list_all_tools().await.unwrap().len(), 33);
+    let (status, _, log) = server.close().await;
+    assert!(status.success(), "{log}");
+    assert!(
+        log.contains("references/hosts.md") && log.contains("the qnx-mac skill isn't served"),
+        "{log}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_edited_while_the_server_runs_is_listed_and_read_as_it_is_now() {
+    use rmcp::model::{GetSkillRequestParams, ReadResourceRequestParams};
+    let fixture = fixture();
+    let skill = add_skill(&fixture);
+    let server = fixture.start(&[], &[]).await;
+    let digest_of = |entry: &Value, uri: &str| {
+        entry["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|resource| resource["uri"] == uri)
+            .map(|resource| resource["digest"].as_str().unwrap().to_owned())
+    };
+    let uri = "skill://qnx-mac/references/mcp.md";
+    let before = serde_json::to_value(server.client.list_skills(None).await.unwrap()).unwrap();
+    let path = skill.join("references/mcp.md");
+    let edited = format!("{}\nOne more line.\n", read_file(&path));
+    std::fs::write(&path, &edited).unwrap();
+    std::fs::write(skill.join("references/new.md"), "# New\n").unwrap();
+    // Until the next listing, a read gets the bytes the last one described.
+    let read = server
+        .client
+        .read_resource(ReadResourceRequestParams::new(uri))
+        .await
+        .unwrap();
+    assert_ne!(
+        serde_json::to_value(read).unwrap()["contents"][0]["text"],
+        edited.as_str()
+    );
+    let got = server
+        .client
+        .get_skill(GetSkillRequestParams::new(SKILL_URI))
+        .await
+        .unwrap();
+    let after = serde_json::to_value(got).unwrap()["skill"].clone();
+    assert_ne!(digest_of(&before["skills"][0], uri), digest_of(&after, uri));
+    assert_eq!(
+        digest_of(&after, uri),
+        Some(format!("sha256:{}", sha256(&path)))
+    );
+    assert!(digest_of(&after, "skill://qnx-mac/references/new.md").is_some());
+    let read = server
+        .client
+        .read_resource(ReadResourceRequestParams::new(uri))
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(read).unwrap()["contents"][0]["text"],
+        edited.as_str()
+    );
+    server.close().await;
+}
+
+/// A failed request's JSON-RPC error code and message.
+fn error_of(error: rmcp::service::ServiceError) -> (i32, String) {
+    match error {
+        rmcp::service::ServiceError::McpError(error) => (error.code.0, error.message.into_owned()),
+        other => panic!("not an MCP error: {other}"),
+    }
+}
+
+/// Sends a request as written, for parameters rmcp's own client wouldn't send.
+async fn raw_request(
+    server: &Server,
+    method: &str,
+    params: Option<Value>,
+) -> Result<rmcp::model::ServerResult, rmcp::service::ServiceError> {
+    server
+        .client
+        .send_request(rmcp::model::ClientRequest::CustomRequest(
+            rmcp::model::CustomRequest::new(method, params),
+        ))
+        .await
+}
+
+/// The skill's listing, as JSON.
+async fn skills_listed(server: &Server) -> Value {
+    serde_json::to_value(server.client.list_skills(None).await.unwrap()).unwrap()
+}
+
+/// The text `resources/read` gives for `uri`.
+async fn resource_text(server: &Server, uri: &str) -> String {
+    let read = server
+        .client
+        .read_resource(rmcp::model::ReadResourceRequestParams::new(uri))
+        .await
+        .unwrap_or_else(|error| panic!("{uri}: {error}"));
+    serde_json::to_value(read).unwrap()["contents"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// How many times `text` is in the server's log so far.
+fn logged(server: &Server, text: &str) -> usize {
+    server.stderr.lock().unwrap().matches(text).count()
+}
+
+/// A step of a test: what breaks a skill, or what fixes it.
+type Step<'a> = Box<dyn Fn() + 'a>;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_broken_while_the_server_runs_keeps_its_last_good_copy() {
+    use rmcp::model::{GetSkillRequestParams, ReadResourceDirectoryRequestParams};
+    use std::os::unix::fs::PermissionsExt as _;
+    let fixture = fixture();
+    let skill = add_skill(&fixture);
+    let skills = skill.parent().unwrap().to_path_buf();
+    let checkout = skills.parent().unwrap().to_path_buf();
+    let skill_md = read_file(&skill.join("SKILL.md"));
+    let mcp_md = skill.join("references/mcp.md");
+    let set_mode = |path: &Path, mode: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    // Each way a skill can break while the server runs: what breaks it, what fixes it, and what the
+    // log names as the reason.
+    let cases: Vec<(&str, Step<'_>, Step<'_>, &str)> = vec![
+        (
+            "frontmatter broken",
+            Box::new(|| {
+                let broken = skill_md.replacen("license: ", "license: [unclosed ", 1);
+                assert_ne!(broken, skill_md);
+                std::fs::write(skill.join("SKILL.md"), broken).unwrap();
+            }),
+            Box::new(|| std::fs::write(skill.join("SKILL.md"), &skill_md).unwrap()),
+            "SKILL.md",
+        ),
+        (
+            "a link planted",
+            Box::new(|| {
+                std::os::unix::fs::symlink("/etc/hosts", skill.join("references/hosts.md"))
+                    .unwrap();
+            }),
+            Box::new(|| std::fs::remove_file(skill.join("references/hosts.md")).unwrap()),
+            "qnx-mac/references/hosts.md",
+        ),
+        (
+            "a file made unreadable",
+            Box::new(|| set_mode(&mcp_md, 0o000)),
+            Box::new(|| set_mode(&mcp_md, 0o644)),
+            "qnx-mac/references/mcp.md",
+        ),
+        (
+            "the skill's folder removed",
+            Box::new(|| std::fs::rename(&skill, checkout.join("skill.away")).unwrap()),
+            Box::new(|| std::fs::rename(checkout.join("skill.away"), &skill).unwrap()),
+            "qnx-mac is missing",
+        ),
+        (
+            "skills/ removed",
+            Box::new(|| std::fs::rename(&skills, checkout.join("skills.away")).unwrap()),
+            Box::new(|| std::fs::rename(checkout.join("skills.away"), &skills).unwrap()),
+            "cannot read",
+        ),
+    ];
+    let server = fixture.start(&[], &[]).await;
+    let refused = "the qnx-mac skill on disk can't be served now";
+    let again = "the qnx-mac skill can be served again";
+    for (round, (case, break_it, fix_it, why)) in cases.iter().enumerate() {
+        let good = skills_listed(&server).await;
+        let entry = good["skills"][0].clone();
+        let files: Vec<String> = entry["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["uri"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(files.len() > 10, "{case}: {good}");
+        let mut texts = Vec::new();
+        for uri in &files {
+            texts.push(resource_text(&server, uri).await);
+        }
+
+        break_it();
+        // Listed twice: the same listing, from the last load that served the skill, and its bytes.
+        for _ in 0..2 {
+            assert_eq!(skills_listed(&server).await, good, "{case}");
+        }
+        let got = server
+            .client
+            .get_skill(GetSkillRequestParams::new(SKILL_URI))
+            .await
+            .unwrap_or_else(|error| panic!("{case}: {error}"));
+        assert_eq!(serde_json::to_value(got).unwrap()["skill"], entry, "{case}");
+        for (uri, text) in files.iter().zip(&texts) {
+            assert_eq!(&resource_text(&server, uri).await, text, "{case}: {uri}");
+        }
+        let root = server
+            .client
+            .read_resource_directory(ReadResourceDirectoryRequestParams::new("skill://qnx-mac"))
+            .await
+            .unwrap_or_else(|error| panic!("{case}: {error}"));
+        assert_eq!(
+            serde_json::to_value(root).unwrap()["resources"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2,
+            "{case}"
+        );
+        // The reason is logged once, though three loads were dropped.
+        assert!(
+            eventually(Duration::from_secs(5), || logged(&server, refused)
+                == round + 1)
+            .await,
+            "{case}: {}",
+            server.stderr.lock().unwrap()
+        );
+        let log = server.stderr.lock().unwrap().clone();
+        let line = log.lines().rfind(|line| line.contains(refused)).unwrap();
+        assert!(line.contains(why), "{case}: {line}");
+
+        // Fixed, and changed: the next listing serves the skill as it is now.
+        fix_it();
+        let edited = format!("{}\n{case}\n", read_file(&mcp_md));
+        std::fs::write(&mcp_md, &edited).unwrap();
+        let fixed = skills_listed(&server).await;
+        let digest = fixed["skills"][0]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|file| file["uri"] == "skill://qnx-mac/references/mcp.md")
+            .map(|file| file["digest"].clone());
+        assert_eq!(
+            digest,
+            Some(json!(format!("sha256:{}", sha256(&mcp_md)))),
+            "{case}"
+        );
+        assert_eq!(
+            resource_text(&server, "skill://qnx-mac/references/mcp.md").await,
+            edited,
+            "{case}"
+        );
+        assert!(
+            eventually(Duration::from_secs(5), || logged(&server, again)
+                == round + 1)
+            .await,
+            "{case}: {}",
+            server.stderr.lock().unwrap()
+        );
+    }
+    let (status, _, log) = server.close().await;
+    assert!(status.success(), "{log}");
+    assert_eq!(log.matches(refused).count(), cases.len(), "{log}");
+    // rmcp's own warnings went into the reasons, not the log.
+    assert!(!log.contains("skipping skill"), "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_on_disk_is_logged_once_not_at_every_reload() {
+    let fixture = fixture();
+    let skill = add_skill(&fixture);
+    let mcp_md = skill.join("references/mcp.md");
+    let server = fixture.start(&[], &[]).await;
+    let changed = "the qnx-mac skill changed on disk";
+    // Every listing loads the folder again; unchanged, none of them is a change.
+    for _ in 0..3 {
+        skills_listed(&server).await;
+    }
+    // Two changes, each listed three times: two lines.
+    for edit in ["first", "second"] {
+        let edited = format!("{}\n{edit}\n", read_file(&mcp_md));
+        std::fs::write(&mcp_md, &edited).unwrap();
+        for _ in 0..3 {
+            skills_listed(&server).await;
+        }
+        assert_eq!(
+            resource_text(&server, "skill://qnx-mac/references/mcp.md").await,
+            edited
+        );
+    }
+    let (status, _, log) = server.close().await;
+    assert!(status.success(), "{log}");
+    assert_eq!(log.matches(changed).count(), 2, "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_skill_s_own_files_are_served() {
+    use rmcp::model::{
+        GetSkillRequestParams, ReadResourceDirectoryRequestParams, ReadResourceRequestParams,
+    };
+    let fixture = fixture();
+    let skill = add_skill(&fixture);
+    let own: Vec<String> = files_below(&skill)
+        .iter()
+        .map(|file| format!("skill://qnx-mac/{file}"))
+        .collect();
+    let skill_md = read_file(&skill.join("SKILL.md"));
+    // Another skill beside it, and what editors and people leave in a skill's folder.
+    let other = skill.parent().unwrap().join("other");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(
+        other.join("SKILL.md"),
+        "---\nname: other\ndescription: Another skill.\n---\n# Other\n",
+    )
+    .unwrap();
+    let strays = [
+        "SKILL.md~",
+        "#SKILL.md#",
+        ".SKILL.md.swp",
+        "4913",
+        "notes.md",
+        "notes.txt",
+        "references/run.md~",
+        "references/#run.md#",
+        "references/run.md.swp",
+        "references/.run.md.swp",
+        "references/.hidden.md",
+        "references/notes.txt",
+        "references/sub/x.md",
+        "extra/x.md",
+    ];
+    for stray in strays {
+        let path = skill.join(stray);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &skill_md).unwrap();
+    }
+
+    let server = fixture.start(&[], &[]).await;
+    let listed = skills_listed(&server).await;
+    let skills = listed["skills"].as_array().unwrap();
+    assert_eq!(skills.len(), 1, "{listed}");
+    let mut files: Vec<String> = skills[0]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["uri"].as_str().unwrap().to_owned())
+        .collect();
+    files.sort();
+    assert_eq!(files, own);
+    let got = server
+        .client
+        .get_skill(GetSkillRequestParams::new(SKILL_URI))
+        .await
+        .unwrap();
+    assert_eq!(serde_json::to_value(got).unwrap()["skill"], skills[0]);
+    let error = server
+        .client
+        .get_skill(GetSkillRequestParams::new("skill://other/SKILL.md"))
+        .await
+        .unwrap_err();
+    assert_eq!(error_code(error), -32602);
+
+    for stray in strays {
+        for uri in [
+            format!("skill://qnx-mac/{stray}"),
+            format!("skill://qnx-mac/{}", stray.replace('#', "%23")),
+        ] {
+            let error = server
+                .client
+                .read_resource(ReadResourceRequestParams::new(&uri))
+                .await
+                .unwrap_err();
+            assert_eq!(error_code(error), -32602, "{uri}");
+        }
+    }
+    let error = server
+        .client
+        .read_resource(ReadResourceRequestParams::new("skill://other/SKILL.md"))
+        .await
+        .unwrap_err();
+    assert_eq!(error_code(error), -32602);
+
+    let resources =
+        serde_json::to_value(server.client.list_resources(None).await.unwrap()).unwrap();
+    assert_eq!(
+        resources["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|resource| resource["uri"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [SKILL_URI]
+    );
+    let mut shown = Vec::new();
+    for folder in ["skill://qnx-mac", "skill://qnx-mac/references"] {
+        let listed = server
+            .client
+            .read_resource_directory(ReadResourceDirectoryRequestParams::new(folder))
+            .await
+            .unwrap();
+        for child in serde_json::to_value(listed).unwrap()["resources"]
+            .as_array()
+            .unwrap()
+        {
+            shown.push(child["uri"].as_str().unwrap().to_owned());
+        }
+    }
+    shown.sort();
+    let mut expected = own.clone();
+    expected.push("skill://qnx-mac/references".to_owned());
+    expected.sort();
+    assert_eq!(shown, expected);
+    for folder in [
+        "skill://qnx-mac/references/sub",
+        "skill://qnx-mac/extra",
+        "skill://other",
+    ] {
+        let error = server
+            .client
+            .read_resource_directory(ReadResourceDirectoryRequestParams::new(folder))
+            .await
+            .unwrap_err();
+        assert_eq!(error_code(error), -32602, "{folder}");
+    }
+    let (status, _, log) = server.close().await;
+    assert!(status.success(), "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_list_refuses_a_cursor_the_server_never_issued() {
+    use rmcp::model::{PaginatedRequestParams, ReadResourceDirectoryRequestParams};
+    let fixture = fixture();
+    add_skill(&fixture);
+    for era in [Era::Initialize, Era::Discover] {
+        let mut launch = fixture.launch(&[], &[]);
+        launch.era = era;
+        let server = Server::start(launch).await;
+        let cursor = || Some(PaginatedRequestParams::default().with_cursor(Some("x".to_owned())));
+        let tools = error_of(server.client.list_tools(cursor()).await.unwrap_err());
+        assert_eq!(tools.0, -32602, "{era:?}");
+        let skills = error_of(server.client.list_skills(cursor()).await.unwrap_err());
+        let resources = error_of(server.client.list_resources(cursor()).await.unwrap_err());
+        let mut request = ReadResourceDirectoryRequestParams::new("skill://qnx-mac");
+        request.cursor = Some("x".to_owned());
+        let directory = error_of(
+            server
+                .client
+                .read_resource_directory(request)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(
+            [skills, resources, directory],
+            [tools.clone(), tools.clone(), tools],
+            "{era:?}"
+        );
+        // Without a cursor, the first and only page.
+        assert_eq!(
+            server.client.list_skills(None).await.unwrap().skills.len(),
+            1
+        );
+        server.close().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_with_unreadable_parameters_get_invalid_params() {
+    let fixture = fixture();
+    add_skill(&fixture);
+    for era in [Era::Initialize, Era::Discover] {
+        let mut launch = fixture.launch(&[], &[]);
+        launch.era = era;
+        let server = Server::start(launch).await;
+        // `arguments` is an object when present (the schema's type, not nullable): rmcp 3.13.0
+        // refuses null, where 3.9.0 ran the tool with none.
+        let error = raw_request(
+            &server,
+            "tools/call",
+            Some(json!({"name": "qnx_status", "arguments": null})),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error_code(error), -32602, "{era:?}");
+        let ran = raw_request(&server, "tools/call", Some(json!({"name": "qnx_status"}))).await;
+        assert!(ran.is_ok(), "{era:?}: {ran:?}");
+        // The skill's methods without their parameters, or with ones of the wrong type.
+        for (method, params) in [
+            ("skills/get", None),
+            ("skills/get", Some(json!({}))),
+            ("skills/get", Some(json!({"uri": 5}))),
+            ("resources/read", None),
+            ("resources/read", Some(json!({"uri": null}))),
+            ("resources/directory/read", None),
+        ] {
+            let (code, message) = error_of(
+                raw_request(&server, method, params.clone())
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(code, -32602, "{era:?}: {method} {params:?}: {message}");
+            assert!(message.contains(method), "{message}");
+        }
+        // A method the server doesn't have is still -32601.
+        let error = raw_request(&server, "skills/nope", None).await.unwrap_err();
+        assert_eq!(error_code(error), -32601, "{era:?}");
+        server.close().await;
+    }
+    // Without the skill, its methods are ones the server doesn't have.
+    let fixture = self::fixture();
+    let server = fixture.start(&[], &[]).await;
+    let error = raw_request(&server, "skills/get", None).await.unwrap_err();
+    assert_eq!(error_code(error), -32601);
+    server.close().await;
+}
+
+/// A file's text.
+fn read_file(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap()
 }

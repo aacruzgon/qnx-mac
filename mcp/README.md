@@ -1,8 +1,11 @@
 # qnx-mac-mcp
 
 qnx-mac's MCP server: the tools a coding agent uses to check the setup, start the persistent QNX
-VM, build programs, run them on QNX, and debug them with GDB across tool calls. Users build and
-install it with `qnx-mac mcp` (see the README's "The MCP server"); clients run `qnx-mac mcp serve`.
+VM, build programs, run them on QNX, and debug them with GDB across tool calls. It also serves
+qnx-mac's Agent Skill, the checkout's `skills/qnx-mac`, as `skill://qnx-mac/...` resources through
+MCP's skills extension (SEP-2640; `src/skills.rs`), so that a client that loads skills from servers,
+such as Claude Code, gets the guide with the tools. Users build and install it with `qnx-mac mcp`
+(see the README's "The MCP server"); clients run `qnx-mac mcp serve`.
 
 - [docs/mcp.md](../docs/mcp.md) is the design: the protocol, the clients, every tool, debug
   sessions, limits, cancellation, shutdown and tests.

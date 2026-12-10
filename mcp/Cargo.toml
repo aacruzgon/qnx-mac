@@ -10,7 +10,7 @@ publish = false
 
 [dependencies]
 # Pinned exactly: rmcp changes its API in minor releases (docs/rust-style.md, rule 4).
-rmcp = { version = "=3.9.0", default-features = false, features = ["server", "macros", "transport-io"] }
+rmcp = { version = "=3.13.0", default-features = false, features = ["server", "macros", "transport-io", "skills-fs"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "process", "io-util", "io-std", "time", "signal", "sync", "fs"] }
 tokio-util = { version = "0.7.20", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -23,7 +23,7 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 rustix = { version = "1.1.6", features = ["process"] }
 
 [dev-dependencies]
-rmcp = { version = "=3.9.0", default-features = false, features = ["server", "macros", "transport-io", "client", "transport-child-process"] }
+rmcp = { version = "=3.13.0", default-features = false, features = ["server", "macros", "transport-io", "skills-fs", "client", "transport-child-process"] }
 tempfile = "3.27.0"
 proptest = "1.12.0"
 

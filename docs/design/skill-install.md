@@ -148,6 +148,74 @@ exit status 1.
 `replaced`, `bytes` and `files`. The exit status is 0, 1 when a target was refused or failed, 2 for a usage
 error, like `vm forward` and `log`.
 
+**The MCP server's copy.** The MCP server serves the same skill to clients that load skills from
+servers (Claude Code 2.1.331 and later, [mcp.md](../mcp.md#the-skill-over-mcp)), and Claude Code
+then lists the skill twice if the link is there too, `qnx-mac` and `<server>:qnx-mac`, since
+SEP-2640 forbids a host to hide either. A server counts when its entry runs a
+`<checkout>/bin/qnx-mac` as `mcp serve`, of this checkout or of another whose server serves skills
+(it has `mcp/src/skills.rs` and the skill). `status` gives the Claude Code target `mcp_server`, the
+first such entry that Claude Code uses when started in the current directory, or null, and
+`mcp_servers_unused`, the others with the reason Claude Code won't use them. What Claude Code uses
+follows its documentation (code.claude.com/docs/en/mcp, "Scope hierarchy and precedence", "Disable
+a server without removing it", "Project server approvals and workspace trust", and the settings
+reference's `disabledMcpjsonServers`, `enabledMcpjsonServers` and `enableAllProjectMcpServers`, read
+2026-12-10):
+
+- Three scopes, by name, the whole entry from the first: local
+  (`projects.<root>.mcpServers` in `~/.claude.json`, or in `$CLAUDE_CONFIG_DIR/.claude.json`), then
+  project (`.mcp.json`), then user (`mcpServers` in that file). A serving entry below one of the
+  same name that doesn't serve is unused; below one that serves too, it is the same server, not
+  listed. A `.mcp.json` entry hides the user scope's only once approved: a pending or rejected one
+  hides nothing, so the user entry of that name is the one used.
+- `projects.<root>.disabledMcpServers`, which `/mcp`'s toggle writes, turns a server off. Its
+  documentation names user-configured servers; `status` applies it to every scope, so that it
+  never says a server is used when it may not be. A local entry turned off still hides the user
+  scope's.
+- A `.mcp.json` server named in `disabledMcpjsonServers` in any settings file (the user's
+  `settings.json` in `~/.claude` or `$CLAUDE_CONFIG_DIR`, or one of the project's below) is
+  rejected. Otherwise it is used only once approved, by `enabledMcpjsonServers` or
+  `enableAllProjectMcpServers`: in the user's settings, or in the project's once it is trusted,
+  since an untrusted folder can't approve its own servers.
+
+Where Claude Code looks for those, for the folder it is started in, isn't in its documentation, and
+was checked with `claude mcp get` (Claude Code 2.1.345, 2026-12-10) in scratch homes, with git
+repositories, a linked worktree, nested `.mcp.json` files and every placement of trust and approval
+in 39 cases, all of which `status` now answers as Claude Code does:
+
+- `<root>`, which keys the local servers and `disabledMcpServers`, is the top of the main checkout
+  in a git working tree, a linked worktree's too (its `.git` file's `gitdir`, then that directory's
+  `commondir`), and the folder itself outside one. So a local entry keyed by a subfolder or by a
+  linked worktree's own top is never used there.
+- The `.mcp.json` files are the folder's and every parent's, up to `/`, the nearest first for each
+  name; one that isn't JSON is skipped.
+- The project is trusted when `projects.<directory>.hasTrustDialogAccepted` is true for `<root>`,
+  for the folder, or for a parent of it up to the top of its git working tree (outside one, only the
+  folder itself).
+- The project's settings are the folder's `.claude/settings.json`, and the
+  `.claude/settings.local.json` of the folder and of `<root>`; a `<root>`'s `.claude/settings.json`
+  doesn't count from a subfolder.
+
+`status` looks in the same places, so it can be run from any folder of a project: what it reports is
+what Claude Code started there would use. Not read: managed settings and policies, plugins and
+claude.ai connectors (which match servers by endpoint, not name), `--mcp-config` and
+`--strict-mcp-config`. It only reads those files: `claude mcp get` would start every server.
+
+`~/.claude.json` holds every project Claude Code has opened and can be tens of MB, which `JSON::PP`
+took 16 s to read whole at 62 MB; `status` scans it for the members it needs (`mcpServers` and the
+projects of `<root>`, the folder and its parents in the working tree), skipping the others' values
+without decoding them, and decodes only those (1.7 s at 62 MB, which `tests/skill.sh` bounds at
+5 s). Perl ends a repeated group such as `(?:[^"\\]++|\\.)*+` after 65,534 repeats without failing
+the match, so each pattern of the scan is repeated until it reaches the end JSON gives (a closing
+quote or bracket) or stops moving, and a string one pass couldn't finish is read by a loop of its
+own: a string of 100,000 escapes or a list of 40,000 items no longer stops the scan short. Should
+the scan still fail, the whole file is decoded, so that a scan that gave up never reports no server.
+
+With a server that Claude Code uses, the target's `note` says that the link isn't needed (no link),
+or that Claude Code lists the skill twice and `uninstall --claude` keeps the server's (a link),
+except for `claude -p` and cloud sessions, which don't load a server's skills; with only unused
+ones, it names each and why. `install` writes what it wrote before: a person who uses `claude -p`
+keeps the link.
+
 ## Decisions
 
 - **The default target**, with no flag: both links. They cost nothing where the tool isn't installed,
@@ -160,6 +228,8 @@ error, like `vm forward` and `log`.
   person's edited copy; deleting it is the person's call.
 - **`uninstall`** rather than `install --remove`, with `status` beside it, as `vm forward` has
   `add`, `list` and `rm`. It never takes `--zip` (an uploaded zip is removed in Claude) or `--force`.
+- **`status` reports the MCP server's copy, `install` doesn't refuse for it.** Two copies are
+  harmless and `claude -p` needs the link; the person chooses, with what `status` tells them.
 - **No `--print`** (unlike `mcp install`): `status` shows what is there, and `install` says what it
   did.
 - **Installed layout.** The Homebrew design ([install.md](install.md)) moves the skill to
@@ -175,8 +245,19 @@ specification (name, 1024 characters, no angle brackets, the allowed keys, valid
 PyYAML, else Ruby's, else a check of its own), the triggers the description must name, that
 `SKILL.md` stays under 500 lines, names every reference, and that every link in the skill resolves;
 then each row of the table above, `uninstall` of one target keeping the other, a link above the skill
-kept, `status` creating nothing and reporting `unknown`, a skills folder that can't be made, one that
-is a link, the zip's layout and contents (unzipped and compared with the skill and with what git
+kept, `status` creating nothing and reporting `unknown`, `status`'s `mcp_server` at each scope, under
+`CLAUDE_CONFIG_DIR`, and none for another program, an entry that runs `mcp install`, a checkout whose
+server predates the skill or a file that isn't JSON; each reason a server goes unused (a local entry
+of the same name, `disabledMcpServers`, a `.mcp.json` server not approved, approved only by an
+untrusted project, or rejected), a user entry used under a pending or rejected `.mcp.json` one and
+hidden by an approved one or a local one turned off, a subfolder of a git working tree (its top's
+local servers, a parent's `.mcp.json` and a nearer one's entry first, trust from a parent, which
+settings files count) and of a linked worktree (the main checkout's local servers), a 62 MB
+`~/.claude.json` read in under 5 seconds, valid JSON that one pass of a repeated Perl pattern can't
+get through before the server (a string of 100,000 escapes, lists and objects of 40,000 members,
+40,000 other projects), in a 62 MB file in under 5 seconds too,
+the skill's size within Claude Code's limits for a server's skill, a skills folder that can't be
+made, one that is a link, the zip's layout and contents (unzipped and compared with the skill and with what git
 tracks), its short description (at most 200 characters, valid YAML) while the links keep the full
 one, its idempotence and refusals (an unrelated zip, another `qnx-mac` zip with other files or
 another name, a symbolic link, a path inside the skill), a copy of the skill with `.DS_Store`,

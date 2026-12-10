@@ -13,8 +13,11 @@ use std::time::Duration;
 
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::model::{
-    CallToolResult, ContentBlock, DiscoverResult, Implementation, InitializeRequestParams,
-    InitializeResult, ServerCapabilities, ServerConfig,
+    CallToolResult, ContentBlock, CustomRequest, CustomResult, DiscoverResult, ErrorCode,
+    GetSkillRequestParams, GetSkillResult, Implementation, InitializeRequestParams,
+    InitializeResult, ListResourcesResult, ListSkillsResult, PaginatedRequestParams,
+    ReadResourceDirectoryRequestParams, ReadResourceDirectoryResult, ReadResourceRequestParams,
+    ReadResourceResponse, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt as _, tool_handler};
@@ -27,6 +30,7 @@ use crate::limits;
 use crate::options::{OptIn, ServeOptions};
 use crate::paths::Roots;
 use crate::process::Environment;
+use crate::skills::Skills;
 
 /// The server's version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -49,6 +53,21 @@ C++) with qnx_project_templates and qnx_project_new, then build and test it with
 - Paths must be inside the server's root directories (qnx_status lists them).
 - qnx-mac setup installs the QNX SDP with the user's myQNX login: only the user runs it, never you.";
 
+/// The line added to [`INSTRUCTIONS`] when the server serves the skill (SEP-2640, "Pointer from
+/// Server Instructions"), for clients that read instructions but not the skills extension.
+pub const SKILL_POINTER: &str = "
+- The qnx-mac skill, skill://qnx-mac/SKILL.md (a resource of this server), says how to use each \
+feature; read it, and the references it links to, when a task needs more than these lines.";
+
+/// The server's instructions: [`INSTRUCTIONS`], with [`SKILL_POINTER`] when the skill is served.
+pub fn instructions(skill_served: bool) -> String {
+    if skill_served {
+        format!("{INSTRUCTIONS}{SKILL_POINTER}")
+    } else {
+        INSTRUCTIONS.to_owned()
+    }
+}
+
 /// Everything the tools share.
 #[derive(Debug)]
 pub struct Context {
@@ -68,6 +87,8 @@ pub struct Context {
     pub serial: OptIn,
     /// `$QNX_MAC_HOME`.
     pub qnx_mac_home: Option<PathBuf>,
+    /// The Agent Skill served as resources, if its folder was found.
+    pub skills: Skills,
 }
 
 /// The rmcp handler.
@@ -163,9 +184,79 @@ impl ServerHandler for Server {
     }
 
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        let served = self.context.skills.served();
+        // Resources and the skills extension only when the skill is there to serve (SEP-2640:
+        // the extension needs the resources capability).
+        let capabilities = if served {
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .enable_skills_with_directory_read()
+                .build()
+        } else {
+            ServerCapabilities::builder().enable_tools().build()
+        };
+        ServerConfig::new(capabilities)
             .with_server_info(Implementation::new("qnx-mac", VERSION))
-            .with_instructions(INSTRUCTIONS)
+            .with_instructions(instructions(served))
+    }
+
+    async fn list_skills(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListSkillsResult, ErrorData> {
+        self.context.skills.list(cursor(request.as_ref())).await
+    }
+
+    async fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetSkillResult, ErrorData> {
+        self.context.skills.get(&request.uri).await
+    }
+
+    async fn list_resources(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        self.context.skills.resources(cursor(request.as_ref()))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        self.context.skills.read(&request.uri).map(Into::into)
+    }
+
+    async fn read_resource_directory(
+        &self,
+        request: ReadResourceDirectoryRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceDirectoryResult, ErrorData> {
+        self.context
+            .skills
+            .directory(&request.uri, request.cursor.as_deref())
+    }
+
+    /// A request rmcp couldn't read as a method it knows: a skills or resources method whose
+    /// parameters are wrong gets `-32602` (rmcp would say `-32601`, method not found); anything
+    /// else `-32601`, as rmcp answers it.
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CustomResult, ErrorData> {
+        let CustomRequest { method, params, .. } = request;
+        Err(self
+            .context
+            .skills
+            .unreadable_params(&method, params.as_ref())
+            .unwrap_or_else(|| ErrorData::new(ErrorCode::METHOD_NOT_FOUND, method, None)))
     }
 
     async fn initialize(
@@ -196,6 +287,11 @@ impl ServerHandler for Server {
             self.get_info(),
         ))
     }
+}
+
+/// A list request's cursor.
+fn cursor(request: Option<&PaginatedRequestParams>) -> Option<&str> {
+    request.and_then(|request| request.cursor.as_deref())
 }
 
 // ------------------------------------------------------------------------------------- results
@@ -312,6 +408,8 @@ pub fn context(options: &ServeOptions) -> Result<Context, ServeError> {
         tracing::info!(added = %added.join(":"), "added to PATH for children, which lacked docker or QEMU");
     }
     tracing::info!("protocol: logged when the client connects");
+    // Before the client is served: the only blocking read of the skill's files outside a request.
+    let skills = Skills::load(&options.qnx_mac);
 
     Ok(Context {
         jobs: Jobs::new(qnx_mac.clone(), options.max_runs),
@@ -327,6 +425,7 @@ pub fn context(options: &ServeOptions) -> Result<Context, ServeError> {
         gdb_console: options.gdb_console,
         serial: options.serial,
         qnx_mac_home,
+        skills,
     })
 }
 
@@ -459,6 +558,7 @@ mod tests {
             gdb_console,
             serial,
             qnx_mac_home: None,
+            skills: Skills::none(),
         })
     }
 

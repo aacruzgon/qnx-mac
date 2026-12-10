@@ -4,12 +4,6 @@
 //! that nothing of a session is left behind however it ends (docs/mcp.md, "End-to-end tests on real
 //! QNX"). Without `QNX_MAC_MCP_E2E=1` it does nothing.
 
-#![expect(
-    clippy::unwrap_used,
-    clippy::panic,
-    reason = "test code: a failure is the test failing"
-)]
-
 pub mod support;
 
 use std::path::{Path, PathBuf};
@@ -29,10 +23,6 @@ struct Scratch {
 
 /// Stops the VM of a scratch `QNX_MAC_HOME`, if one runs: removing the directory under a running VM
 /// would leave its QEMU behind with nothing to stop it.
-#[expect(
-    clippy::print_stderr,
-    reason = "test code: a drop can't fail the test, so it says what went wrong"
-)]
 fn stop_vm(home: &Path) {
     #[expect(
         clippy::disallowed_methods,

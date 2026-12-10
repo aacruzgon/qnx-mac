@@ -59,12 +59,12 @@ runs QNX.
 | `tests/cmake/` | The project `tests/cmake.sh` builds with the toolchain file |
 | `share/qnx-mac/templates/` | The `qnx-mac new` templates (0BSD, so generated projects take any license), and `common/`, the files every project gets; their `README.md` explains placeholders and manifests |
 | `libexec/qnx-mac/new-project.pl` | `qnx-mac new`: checks the name, writes a template's files with its placeholders replaced, configures with CMake, runs `qnx-mac editor`, prints the result |
-| `libexec/qnx-mac/skill-install.pl` | `qnx-mac skill install\|uninstall\|status`: links `skills/qnx-mac` into `~/.claude/skills` and `~/.agents/skills`, or zips it for Claude Desktop and claude.ai, with the zip's short description from `share/qnx-mac/skill-zip-description.txt` |
+| `libexec/qnx-mac/skill-install.pl` | `qnx-mac skill install\|uninstall\|status`: links `skills/qnx-mac` into `~/.claude/skills` and `~/.agents/skills`, or zips it for Claude Desktop and claude.ai, with the zip's short description from `share/qnx-mac/skill-zip-description.txt`; `status` reads Claude Code's configuration (never runs `claude`) for a qnx-mac MCP server that serves the skill too |
 | `examples/hello/` | A small program and Makefile |
 | `skills/qnx-mac/` | The Agent Skill for using qnx-mac: `SKILL.md` (finding the CLI, the setup check, build, run and the JSON, exit statuses, a map of the references) and `references/<topic>.md`, one per feature; `.claude/skills/` and `.agents/skills/` link to it, and `qnx-mac skill install` links it into the user's skills folders or zips it |
 | `tests/skill.sh` | The skill's frontmatter against the Agent Skills specification, and its links; `qnx-mac skill` in scratch home directories |
 | `tests/doc-links.sh` | Every relative link and `#anchor` in README.md, AGENTS.md, CLAUDE.md, `docs/`, the skill and the templates' README leads to a file and a heading that exist |
-| `mcp/` | The MCP server (`qnx-mac-mcp`), a Rust crate that `qnx-mac mcp` builds and runs; `mcp/tests/fake-qnx-mac` is the stand-in its tests drive it with, `mcp/tests/golden/` the JSON of the real `bin/qnx-mac` |
+| `mcp/` | The MCP server (`qnx-mac-mcp`), a Rust crate that `qnx-mac mcp` builds and runs, which also serves `skills/qnx-mac` over MCP's skills extension (`src/skills.rs`); `mcp/tests/fake-qnx-mac` is the stand-in its tests drive it with, `mcp/tests/golden/` the JSON of the real `bin/qnx-mac` |
 | `docs/mcp.md` | The MCP server's design: protocol, clients, tools, debug sessions, tests |
 | `docs/rust-style.md` | The house style for Rust code, with the crate's lint table and checks |
 
@@ -318,6 +318,14 @@ bug gets a case in the matching test script. Check that the case fails without t
   rather than rename or remove, and update [docs/mcp.md](docs/mcp.md) in the same change. The server
   reads `bin/qnx-mac`'s `--json` output, so a change to that output updates the golden files in
   `mcp/tests/golden/` too.
+- The MCP server serves `skills/qnx-mac` as `skill://qnx-mac/SKILL.md` and its references (SEP-2640,
+  `mcp/src/skills.rs`), so the skill's text reaches agents through the server too: keep its links
+  relative and inside the skill, no symbolic link in its folder (the server then serves none of
+  it), and each file under 100 KB and the whole under 400 KB, which `tests/skill.sh` checks: Claude
+  Code's documented limits for the skills Anthropic scans (some connectors'), which a server added
+  with `claude mcp add` isn't held to but which the skill keeps within anyway. The server serves
+  only `SKILL.md` and `references/*.md`, as the zip holds; anything else in the folder is ignored,
+  but a link or unreadable file anywhere in it still stops the skill from being served.
 - `qnx-mac vm serial`'s ports are fixed: port N is `/dev/serN` on QNX, its QEMU socket
   `serial/N.sock` relative to `$QNX_MAC_HOME/vm/persistent` (macOS limits socket paths to 104 bytes),
   and the virtio devices come after the disk, network and RNG, whose slots the image's driver lines

@@ -2,12 +2,6 @@
 //! in the repository, parsed with the server's types (docs/rust-style.md, rule 30): a field that
 //! qnx-mac renames or retypes fails here, and so does one the types would drop.
 
-#![expect(
-    clippy::unwrap_used,
-    clippy::panic,
-    reason = "test code: a failure is the test failing"
-)]
-
 use std::path::Path;
 
 use qnx_mac_mcp::cli::{

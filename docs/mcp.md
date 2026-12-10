@@ -19,6 +19,7 @@ bundled code (Claude Desktop 5.1231.2's, on 2026-11-11), and **[unverified]** me
 - [At a glance](#at-a-glance)
 - [Sources](#sources)
 - [The protocol](#the-protocol)
+- [The skill over MCP](#the-skill-over-mcp)
 - [rmcp](#rmcp)
 - [The clients](#the-clients)
 - [Client support](#client-support)
@@ -40,13 +41,16 @@ bundled code (Claude Desktop 5.1231.2's, on 2026-11-11), and **[unverified]** me
 
 ## At a glance
 
-- A Rust crate in `mcp/`, binary `qnx-mac-mcp`, on **rmcp 3.9.0**. It speaks MCP over stdio only.
+- A Rust crate in `mcp/`, binary `qnx-mac-mcp`, on **rmcp 3.13.0**. It speaks MCP over stdio only.
 - It serves both protocol eras: the `initialize` handshake (2024-11-05 to 2025-11-25) that Codex,
   Zed and most clients use, and the stateless **2026-07-28** revision that Claude Code uses. rmcp
   does both on one stdio connection **[tested]**.
-- Only **tools**. Resources, prompts, completion, sampling, elicitation, roots, logging and the
-  tasks extension are not used: the clients this must work in either don't support them or don't
-  show them to the model (see [The protocol](#the-protocol)).
+- **Tools**, and qnx-mac's Agent Skill as **resources** through the skills extension (SEP-2640,
+  `io.modelcontextprotocol/skills`): `skill://qnx-mac/SKILL.md` and its references, from the
+  checkout's `skills/qnx-mac` ([The skill over MCP](#the-skill-over-mcp)). Prompts, completion,
+  sampling, elicitation, roots, logging and the tasks extension are not used: the clients this must
+  work in either don't support them or don't show them to the model (see [The
+  protocol](#the-protocol)).
 - **No tool call lasts more than 45 seconds.** Codex and Zed end a tool call after 60 seconds by
   default **[source]**, and so does Claude Desktop **[read from the app, not tested]**. A run, a VM
   start, a build or a debug session that takes longer becomes a job or a session the model waits on
@@ -77,9 +81,9 @@ bundled code (Claude Desktop 5.1231.2's, on 2026-11-11), and **[unverified]** me
 | --- | --- | --- |
 | [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28), repository [modelcontextprotocol/modelcontextprotocol](https://github.com/modelcontextprotocol/modelcontextprotocol) | 2026-07-28 (latest, tag `2026-07-28`); draft at commit `0b22bfe`, 2026-11-11 | the protocol |
 | Earlier revisions in the same repository | 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25 | what legacy clients negotiate |
-| [rmcp](https://crates.io/crates/rmcp), [modelcontextprotocol/rust-sdk](https://github.com/modelcontextprotocol/rust-sdk) | 3.9.0, 2026-11-05 (tag `rmcp-v3.9.0`); open issues as of 2026-11-11 | the SDK |
+| [rmcp](https://crates.io/crates/rmcp), [modelcontextprotocol/rust-sdk](https://github.com/modelcontextprotocol/rust-sdk) | 3.13.0, 2026-12-09 (tag `rmcp-v3.13.0`), and its changelog from 3.9.0, read 2026-12-10; open issues as of 2026-11-11 | the SDK |
 | [Codex MCP docs](https://developers.openai.com/codex/mcp), [config reference](https://developers.openai.com/codex/config-reference); [openai/codex](https://github.com/openai/codex) `codex-rs/rmcp-client`, `codex-rs/codex-mcp` | fetched 2026-11-11; source at commit `392ced7`; CLI 0.166.0 installed | Codex |
-| [Claude Code MCP docs](https://code.claude.com/docs/en/mcp) | fetched 2026-11-11; CLI 2.1.322 installed | Claude Code |
+| [Claude Code MCP docs](https://code.claude.com/docs/en/mcp) | fetched 2026-11-11; CLI 2.1.322 installed; its "Use skills from MCP servers" and "Scope hierarchy and precedence" sections read again 2026-12-10 | Claude Code |
 | [Connect local servers](https://modelcontextprotocol.io/docs/develop/connect-local-servers), [MCPB](https://claude.com/docs/connectors/building/mcpb), [MCPB manifest spec](https://github.com/modelcontextprotocol/mcpb/blob/main/MANIFEST.md) | fetched 2026-11-11; manifest 0.3 | Claude Desktop |
 | [Cursor MCP](https://cursor.com/docs/mcp), [install links](https://cursor.com/docs/mcp/install-links); Cursor forum on the 40-tool limit | fetched 2026-11-11 | Cursor |
 | [VS Code MCP configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration), [MCP support in Copilot](https://code.visualstudio.com/api/extension-guides/ai/mcp) | fetched 2026-11-11; VS Code 1.145.3 installed | VS Code |
@@ -109,7 +113,7 @@ The latest released revision is **2026-07-28**. Its changelog against 2025-11-25
 
 The draft after it has only small schema fixes so far. A server for today's clients must also speak
 the legacy revisions: Codex 0.166 negotiates **2025-06-18** **[tested]**, Zed offers
-**2025-11-25** **[source]**, and only Claude Code connects with 2026-07-28 **[tested]**. rmcp 3.9.0
+**2025-11-25** **[source]**, and only Claude Code connects with 2026-07-28 **[tested]**. rmcp 3.13.0
 is dual-era on stdio: it answers `initialize` with the client's version if it supports it, and
 serves a request with modern `_meta` statelessly; `server/discover` is a probe that leaves either
 era open **[source]** (`crates/rmcp/src/service/server.rs`). The server keeps rmcp's default list of
@@ -131,12 +135,13 @@ stdio process holds anyway, and identifies sessions and jobs by ids it hands out
 | Tools, `inputSchema`, `outputSchema`, `structuredContent` | **Yes** | The one feature every client supports and shows to the model. Each tool has an output schema and returns structured content plus the same JSON as text, for clients that read only text (rmcp does both **[tested]**). |
 | Tool annotations | Yes | `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint` (always false). Codex's `writes` approval mode and Claude Code's parallel read-only calls use them **[docs]**; they are hints, not permissions. |
 | Tool errors (`isError`) vs protocol errors | Yes | See [Errors](#errors). |
-| Server `instructions` | Yes | A short guide to the tool workflow (VM first, `-g`, waiting on jobs). Claude Code reads them **[docs]**; others ignore them harmlessly. |
+| Server `instructions` | Yes | A short guide to the tool workflow (VM first, `-g`, waiting on jobs), and, when the skill is served, a line that points to `skill://qnx-mac/SKILL.md` (SEP-2640's pointer from server instructions), for clients that read instructions and resources but not the skills extension. Claude Code reads them **[docs]**; others ignore them harmlessly. |
 | Progress notifications | Yes, when the request has a `progressToken` | While a tool waits on a job or a debug session. Claude Code's idle timeout is reset by them **[docs]**; Codex's and Zed's 60-second limits are not, so they are a courtesy, not a way past timeouts. |
 | Cancellation (`notifications/cancelled`) | Yes | Per tool, see [Cancellation](#cancellation). |
 | Ping | Through rmcp | Answered automatically in the legacy era. |
-| Pagination | Through rmcp | The server lists every tool in one page, with no cursor: 33 by default, 43 with the opt-in ones. |
-| Resources and subscriptions | No | VS Code's Copilot doesn't show a native server's resources to the model, Zed doesn't support them **[docs]**; the session state they would hold is returned by `qnx_status` and `qnx_debug_wait` instead. |
+| Pagination | Through rmcp | The server lists every tool in one page, with no cursor: 33 by default, 43 with the opt-in ones. Every list (`tools/list`, `skills/list`, `resources/list`, `resources/directory/read`) is one page, so a request with a cursor gets −32602, "this list is not paginated, so the server issued no cursor" **[tested]**. |
+| Resources | **The skill only** | `resources/list` and `resources/read` serve the skill's files ([The skill over MCP](#the-skill-over-mcp)). Session state isn't a resource: VS Code's Copilot doesn't show a native server's resources to the model, Zed doesn't support them **[docs]**, so `qnx_status` and `qnx_debug_wait` return it. No subscriptions and no `listChanged`. |
+| Skills extension (SEP-2640) | **Yes**, with `directoryRead` | `skills/list`, `skills/get` and `resources/directory/read`, through rmcp's `SkillCatalog`. Claude Code 2.1.331 and later loads skills from MCP servers (public beta) **[docs]**; the others in [The clients](#the-clients) don't, and keep the skill install or the zip. |
 | Prompts | No | Zed and Claude Code would show them; VS Code's Copilot doesn't **[docs]**. The skill in `skills/qnx-mac` already teaches the workflow. A later version may add one or two. |
 | Completion | No | Only for prompts and resource templates. |
 | Logging (`notifications/message`) | No | Deprecated in 2026-07-28, which says to log to stderr. The server logs with `tracing` to stderr, which every client keeps in its MCP log. |
@@ -155,14 +160,133 @@ that ignores progress notifications sees nothing different; one that ignores can
 wait run to its own end (at most 45 seconds); one that ignores annotations still works. Nothing
 relies on server-to-client requests, which 2026-07-28 removed.
 
+## The skill over MCP
+
+The server serves qnx-mac's [Agent Skill](https://agentskills.io), the folder `skills/qnx-mac`, over
+the skills extension (SEP-2640, `io.modelcontextprotocol/skills`, final), so that a client that adds
+only the server gets the guide with the tools. `mcp/src/skills.rs` hands the checkout's `skills/`
+folder to rmcp's `SkillCatalog` (`skills-fs` feature).
+
+What a client sees **[tested]** (`mcp/tests/client.rs`, in both eras):
+
+- `initialize` and `server/discover` declare `resources` and
+  `"extensions": {"io.modelcontextprotocol/skills": {"directoryRead": true}}`, and the instructions
+  end with a line naming `skill://qnx-mac/SKILL.md`.
+- `skills/list` returns one entry: `uri` `skill://qnx-mac/SKILL.md`, `frontmatter` with every field
+  of `SKILL.md`'s frontmatter as written (`name`, `description`, `license`, `compatibility`), and
+  `resources`, every file of the skill (`SKILL.md` and `references/*.md`, 12 files, about 60 KB)
+  with `digest` (`sha256:` and the file's SHA-256) and `size`. `skills/get` with that URI returns
+  the same entry; any other URI gets −32602, and so does a `skills/get`, `resources/read` or
+  `resources/directory/read` without its parameters or with a `uri` that isn't a string (rmcp
+  would answer −32601, as for a method it doesn't know).
+- `resources/read` of `skill://qnx-mac/SKILL.md` or `skill://qnx-mac/references/<topic>.md` returns
+  the file as `text/markdown` text; an unknown URI gets −32602. `resources/list` lists the
+  `SKILL.md`, named and described from its frontmatter.
+- `resources/directory/read` of `skill://qnx-mac` lists `SKILL.md` and `skill://qnx-mac/references`
+  (`inode/directory`), and of the latter each reference; anything else gets −32602.
+- The skill's relative links (`references/rust.md`, `memcheck.md`) resolve against
+  `skill://qnx-mac` to files it serves, as they do in the folder.
+
+**Where the folder comes from.** The server is always started with `--qnx-mac <checkout>/bin/qnx-mac`:
+`qnx-mac mcp serve` passes its own path, and every entry `install` writes, for each client, runs
+`<checkout>/bin/qnx-mac mcp serve`; the binary itself stays in `mcp/target`. So the folder is
+`<checkout>/skills/qnx-mac`, found from the real path of `--qnx-mac`, whatever the client's working
+directory (the Claude Desktop launch test starts it from `/`). It is the checkout whose CLI the
+tools run, so the guide and the tools always match.
+
+**Only the skill's own files.** The server serves what `qnx-mac skill install --zip` copies:
+`SKILL.md` and `references/<name>.md` for a name that doesn't start with a dot. Whatever else lies
+in `skills/` is neither listed, read nor shown in a directory, and gets −32602 like any unknown URI
+**[tested]**: another skill's folder (`skills/other/SKILL.md`), an editor's leftovers (`SKILL.md~`,
+`#SKILL.md#`, vim's `4913` and `.swp` files), other files (`notes.txt`, `notes.md` beside
+`SKILL.md`) and folders (`references/sub/`). Hidden files were never served (rmcp skips them). The
+catalog still reads the whole of `skills/` to find the skill, so a symbolic link or an unreadable
+file anywhere in `skills/qnx-mac`, a leftover included, stops the skill from being served, as it
+stops the zip.
+
+**When it can't be served at start-up.** A missing `skills/` folder, a `SKILL.md` without valid
+frontmatter, or a symbolic link, special file or unreadable file inside the skill (the catalog
+refuses the whole skill rather than follow one) leaves the server serving tools only: it declares
+neither `resources` nor the extension, the instructions don't name the skill, and the log says
+`the qnx-mac skill isn't served: <why>; the tools work without it`, where `<why>` is rmcp's reason
+(`invalid SKILL.md frontmatter: ...`, `qnx-mac/references/hosts.md is unavailable, is a symlink or
+special file, ...`) or what is missing. A served skill is logged as `serving the qnx-mac skill ...
+files=12`.
+
+**Changes on disk.** The catalog holds the files' bytes, so `resources/read` serves exactly what the
+last listing's digests describe. Each `skills/list` and `skills/get` loads the folder again into a
+new catalog (a few milliseconds, off the async workers), so an edit or a `git pull` while the
+client runs shows up as a new entry with new digests at the client's next listing, which is how
+SEP-2640 says a host refreshes a skill. The new catalog replaces the old one only if it serves the
+skill. A load that doesn't (a `SKILL.md` an editor is halfway through saving, with broken
+frontmatter; a symbolic link planted in the skill; a file made unreadable; `skills/qnx-mac` or
+`skills/` itself gone during a `git checkout`) is dropped: the server keeps serving the last catalog
+that did, its listing, its directories and its bytes together, so every read still matches the
+digests the client was given, and the declared capabilities and the instructions' pointer stay
+true. The log says why once, `the qnx-mac skill on disk can't be served now: <why>; serving the
+last copy that could be, until it can`, and again only if the reason changes; the next load that
+serves the skill replaces the old copy and logs `the qnx-mac skill can be served again`
+**[tested]**, for each of those five cases.
+
+**Clients** (as of 2026-12-10):
+
+| Client | Skills from MCP servers | How its users get the skill |
+| --- | --- | --- |
+| Claude Code 2.1.331 and later, interactive | Yes, public beta, where Claude Code's docs say MCP skills are available (on by default with a Pro, Max or Ultra login; off for Team and Enterprise until the organization turns them on, and for an API key while they roll out; recent models only): a server's skill is listed as `<server>:<skill>`, so `qnx-mac:qnx-mac` for the entry `install` writes **[docs]**. Claude Code 2.1.341 holds the extension's identifier and `resources/directory/read` **[read from the app]**, and its health check sees `hasResources: true` on a 2026-07-28 connection to this server **[tested]** | The server alone: no `qnx-mac skill install` |
+| Claude Code, `claude -p`, cloud sessions, the Agent SDK | No **[docs]**; `claude -p` with this server configured listed no skill named `qnx` **[tested]** | `qnx-mac skill install --claude`, if those matter to you |
+| Codex | No: Codex 0.174.0 has no trace of the extension's identifier; its `skill://` handling is for its own cloud skills **[read from the binary's strings]**. It can read MCP resources with its `read_mcp_resource` tool, so the instructions' pointer may reach the model **[unverified]** | `qnx-mac skill install --codex` |
+| Claude Desktop, claude.ai | No source says so | The zip: `qnx-mac skill install --zip` |
+| VS Code (Copilot), Zed | No source says so | The skill isn't installed for them; the server's instructions are what they get |
+
+Claude Code's limits of 100 KB per text file and 400 KB per skill apply to the skills Anthropic
+scans, which are some connectors' and not those of a server added with `claude mcp add` or
+`qnx-mac mcp install` **[docs]**; `tests/skill.sh` keeps the skill under both anyway (its largest
+file, `SKILL.md`, is about 21 KB). SEP-2640's own limits are 512 files and 16 MiB per skill, and the
+catalog skips a larger skill.
+
+**Two copies.** Claude Code with both the server and `qnx-mac skill install --claude` lists the
+skill twice, `qnx-mac` (the folder) and `qnx-mac:qnx-mac` (the server); SEP-2640 forbids a host to
+hide either. Nothing in the server can prevent that, so `qnx-mac skill status` says so when Claude
+Code's configuration runs a qnx-mac server that serves the skill and the link is installed too,
+and advises `qnx-mac skill uninstall --claude` unless `claude -p` or cloud sessions need it.
+
+**How to see it in Claude Code.** After `qnx-mac mcp install --client claude-code`, start a new
+interactive session: `/mcp` shows the `qnx-mac` server connected, the skills Claude Code lists
+include `qnx-mac:qnx-mac`, and asking it to build a QNX program loads that skill **[unverified: the
+owner checks it by hand]**. `claude mcp get qnx-mac` shows the connection but not the skills.
+In auto mode Claude Code's classifier decides whether a server's skill loads; in manual or
+`acceptEdits` mode it asks, and **Allow this version** skips the prompt until the skill's files
+change; a permission rule `Skill(mcp__qnx-mac__*)` covers all of a server's skills (`allow` in user
+settings for a server at user or local scope) **[docs]**.
+
 ## rmcp
 
-**Version: 3.9.0**, released 2026-11-05, pinned exactly (`=3.9.0`); its minor releases change APIs
-(3.4 to 3.9 in two months). It implements 2026-07-28 and every earlier revision
+**Version: 3.13.0**, released 2026-12-09, pinned exactly (`=3.13.0`); its minor releases change APIs
+(3.4 to 3.13 in three months). It implements 2026-07-28 and every earlier revision
 (`ProtocolVersion::LATEST` is 2026-07-28, `LATEST_WITH_INITIALIZE` 2025-11-25) **[source]**.
 
-Features used: `server`, `macros`, `transport-io`, `schemars` (pulled in by `server`); for tests,
-`client` and `transport-child-process`. Default features are turned off (`base64` isn't needed).
+From 3.9.0 to 3.13.0 (the changelog, read 2026-12-10): 3.10.0 added `SkillCatalog`, which serves a
+folder of skills (SEP-2640), and 3.11.0 hardened it
+(percent-encoded URIs, symbolic links swapped in during a load, NUL bytes). What else a client can
+see: a method whose capability the server didn't declare is answered with −32601 (3.11.0); a
+non-object tool output and list-cache hints are left out for legacy-era peers (3.11.0, 3.12.0);
+a list cursor the server never issued is refused (3.13.0; the server refuses one for its own lists
+too); `tools/call` with `"arguments": null` is refused with −32602, "invalid parameters for
+tools/call", where 3.9.0 ran the tool with no arguments (3.13.0, rmcp's #1532). The specification's
+schema makes `arguments` an object when present, not nullable (`"type": "object"` in both
+2025-11-25's and 2026-07-28's `schema.json`), so `null` is invalid, and the server can't accept it
+without taking over rmcp's transport: it keeps the refusal, which `mcp/tests/client.rs` pins, and no
+client this design covers sends `null` (rmcp's omits the field) **[unverified for clients outside
+[The clients](#the-clients)]**; `logging/setLevel` is refused outside the legacy lifecycle
+(3.13.0); rmcp logs a request's parameters at `trace` only (3.13.0); and a notification sent before
+anything else no longer ends the server (3.12.1, [Known limits](#known-limits)). Apart from `null`
+arguments, none changes a tool or its output: `tests/mcp-golden.sh` wrote the same 78 golden files,
+and every test in `mcp/` passed unchanged.
+
+Features used: `server`, `macros`, `transport-io`, `schemars` (pulled in by `server`), and
+`skills-fs` (`SkillCatalog`, which brings `cap-std`, `cap-fs-ext` and `yaml_serde` to read the
+skill's folder without following links, and its YAML frontmatter); for tests, `client` and
+`transport-child-process`. Default features are turned off (`base64` isn't needed).
 
 What the spike established **[tested]** (a server and an rmcp client, both lifecycles):
 
@@ -421,6 +545,8 @@ mcp/
     options.rs       the command line (serve, install), parsed by hand
     server.rs        the rmcp ServerHandler: tool router, instructions, start-up report, signals,
                      the one shutdown path; how results become tool results
+    skills.rs        the skill served as resources (SEP-2640): finding skills/qnx-mac, rmcp's
+                     SkillCatalog, the skills and resources methods
     schema.rs        the tools' JSON schemas, with every nested type written in place
     tools/           one module per tool family: setup.rs (doctor, status), vm.rs (with the shell),
                      build.rs, run.rs, trace.rs, jobs.rs, debug.rs, serial.rs (opt-in), project.rs (templates);
@@ -1662,6 +1788,14 @@ qnx-mac and checks, in both lifecycles (`serve` for `initialize`, `serve_with_li
   progress notifications arrive during a wait;
 - cancellation, each row of [the table](#cancellation), with the fake's marker proving the signal
   arrived, and the same call without cancellation completing;
+- the skill: the capability, `skills/list` and `skills/get` against the files on disk (digests
+  from `shasum`, sizes, the frontmatter read by the test itself), `resources/read`,
+  `resources/directory/read`, −32602 for unknown URIs and for missing or unreadable parameters,
+  a cursor refused by every list, only the skill's own files served (another skill, editors'
+  leftovers), the last good copy kept when the skill breaks while the server runs (five ways) and
+  a fix picked up, `"arguments": null` refused, the relative links, a skill edited while the
+  server runs, and a server without the skill's folder or with a link inside it, which serves the
+  tools alone and says why;
 - shutdown: closing standard input stops the server within the budget and the fake debug and run
   record `SIGTERM` or end of input; `SIGTERM` to the server does the same; `SIGKILL` to the server
   leaves the fake debug seeing end of input; the server's own process group can be killed without
@@ -1767,7 +1901,7 @@ so far, which this design relies on for cancellation, and `active_sessions` to `
 
 | Crate | Version | Features | Why |
 | --- | --- | --- | --- |
-| `rmcp` | `=3.9.0` | `server`, `macros`, `transport-io` (no defaults) | the official SDK |
+| `rmcp` | `=3.13.0` | `server`, `macros`, `transport-io`, `skills-fs` (no defaults) | the official SDK; `skills-fs` serves the skill |
 | `tokio` | `1.54.1` | `rt-multi-thread`, `macros`, `process`, `io-util`, `io-std`, `time`, `signal`, `sync`, `fs` | children, pipes, timers, signals |
 | `tokio-util` | `0.7.20` | none | `CancellationToken` (rmcp's own) |
 | `serde` | `1.0.229` | `derive` | parameters, outputs, qnx-mac's JSON |
@@ -1823,7 +1957,8 @@ in place above.
 12. **`install --client claude-code`** reads Claude Code's user configuration (`~/.claude.json`, or
     under `CLAUDE_CONFIG_DIR`) to tell its own entry from another, since `claude mcp add-json` refuses
     a name that exists: it removes its own entry and adds it again.
-13. **rmcp's own log lines** (every request it receives) are shown only at `QNX_MAC_MCP_LOG=debug`;
+13. **rmcp's own log lines** (each request it receives, by method and id; its parameters only at
+    `trace`, since rmcp 3.13.0) are shown only at `QNX_MAC_MCP_LOG=debug`;
     the start-up report and the server's events are at `info`. The protocol is logged when the
     client connects, since it isn't known at start.
 14. **`_meta["anthropic/maxResultSizeChars"]` is 500,000** on `qnx_run`, `qnx_job_wait`,
@@ -1875,25 +2010,17 @@ The design picks these; the owner may want them otherwise.
 
 ## Known limits
 
-Gaps in rmcp 3.9.0's handling of JSON-RPC, seen with the server binary on standard input (each
+Gaps in rmcp 3.13.0's handling of JSON-RPC, seen with the server binary on standard input (each
 `printf` is followed by a 2-second pause before the input closes, so that the server can answer;
 `$Q` is `bin/qnx-mac` or `mcp/tests/fake-qnx-mac`). The server can't work around them without
 taking over rmcp's transport, which it doesn't. Nothing is filed upstream from here. None matters to
 the clients in [The clients](#the-clients), which send valid JSON-RPC and start with `initialize`
 or a request.
 
-1. **A notification as the first message ends the server** in the 2026-07-28 era, where a client
-   may send requests without `initialize`. rmcp expects `initialize` or a request first, logs "the
-   client didn't complete the handshake", and the server exits 0 without answering what follows:
+rmcp 3.9.0 also ended the server when a notification came before anything else (a
+`notifications/cancelled` before `server/discover`); 3.13.0 answers what follows **[tested]**.
 
-   ```sh
-   printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}' \
-     '{"jsonrpc":"2.0","id":2,"method":"server/discover","params":{}}' | qnx-mac-mcp serve --qnx-mac "$Q"
-   # no output; stderr: "the client didn't complete the handshake error=expect initialized request,
-   # but received: Some(Notification(...Cancelled...))"
-   ```
-
-2. **Malformed JSON gets no reply.** JSON-RPC 2.0 asks for a −32700 parse error with `"id": null`;
+1. **Malformed JSON gets no reply.** JSON-RPC 2.0 asks for a −32700 parse error with `"id": null`;
    rmcp drops the line and goes on:
 
    ```sh
@@ -1902,7 +2029,7 @@ or a request.
    # only the initialize result, for id 1
    ```
 
-3. **An "invalid request" reply has no `id`**, though the request had one that could be read:
+2. **An "invalid request" reply has no `id`**, though the request had one that could be read:
 
    ```sh
    printf '%s\n' '{"jsonrpc":"2.0","id":7,"method":42}' | qnx-mac-mcp serve --qnx-mac "$Q"

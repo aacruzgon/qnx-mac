@@ -53,7 +53,8 @@ fn report(text: &str) {
 }
 
 /// Logs to standard error, which clients keep in their MCP logs, at `QNX_MAC_MCP_LOG`'s level.
-/// rmcp's own messages (every request it receives) are shown only from `debug` on.
+/// rmcp's own messages (each request it receives, by method; its parameters at `trace`) are shown
+/// only from `debug` on.
 fn logging() {
     use tracing_subscriber::layer::SubscriberExt as _;
     use tracing_subscriber::util::SubscriberInitExt as _;

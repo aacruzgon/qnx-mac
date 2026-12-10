@@ -28,6 +28,10 @@ trace file it wrote: the slices of one thread (`pid`, `tid`), a time window or s
 `qnx_log` is `qnx-mac log` (read-only, `wait_seconds` instead of a follow); `qnx_run`'s `log` is `--log`.
 `qnx_vm_forward_add`, `qnx_vm_forward_list` and `qnx_vm_forward_remove` are `qnx-mac vm forward`,
 always on the Mac's `127.0.0.1`; they are listed by default.
+The server also serves this skill over MCP's skills extension: `skill://qnx-mac/SKILL.md` and
+`skill://qnx-mac/references/<topic>.md`, which you read through the server like any resource (in
+Claude Code the skill is listed as `qnx-mac:qnx-mac`). A link in the skill, such as
+[coverage.md](coverage.md), is relative to the file that holds it, under `skill://qnx-mac`.
 `qnx_project_templates` and `qnx_project_new` are `qnx-mac new --list` and `qnx-mac new` (into a
 directory that doesn't exist or is empty, never with `--force`); build and test the project with the
 CMake commands in `next`.

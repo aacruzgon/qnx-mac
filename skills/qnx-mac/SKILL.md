@@ -21,12 +21,21 @@ subcommand) prints that command's options as text and exits 0 without running an
 the program of `run`, `trace` or `debug`, or after `--`, is the program's, and an option's value is
 its value, `-h` included (`qnx-mac log --program -h` filters by the name `-h`).
 
-If you have no shell on the Mac but tools named `qnx_run`, `qnx_build` and so on (Claude Desktop
-with qnx-mac's MCP server, where this skill was uploaded as a zip), use those tools, as
-[references/mcp.md](references/mcp.md) says. Only Claude Desktop reaches the MCP server, which runs
-on the Mac: claude.ai in a browser runs an uploaded skill in Claude's own environment, with no way to
-the Mac, so there you can explain and write code but not build or run it. The person installs this skill with
-`qnx-mac skill install` (links for Claude Code and Codex) or `qnx-mac skill install --zip <file>`.
+How you reach qnx-mac depends on how this skill reached you:
+
+- **From a skills folder** (`qnx-mac skill install`, or `.claude/skills` and `.agents/skills` in a
+  qnx-mac checkout): you have a shell on the Mac; use the CLI as above.
+- **From qnx-mac's MCP server** (Claude Code lists it as `<server>:qnx-mac`, such as
+  `qnx-mac:qnx-mac`, and its files are the server's `skill://qnx-mac/...` resources; read a
+  reference through the same server): the server runs on the Mac, and its tools (`qnx_status`,
+  `qnx_build`, `qnx_run` and so on) do what the CLI does, as [references/mcp.md](references/mcp.md)
+  says. With a shell on the Mac too, the CLI also works.
+- **Uploaded as a zip** (Claude Desktop, claude.ai): you run in Claude's own environment, with no
+  shell on the Mac. In Claude Desktop with qnx-mac's MCP server, use its tools. claude.ai in a
+  browser can't reach the Mac, so there you can explain and write code but not build or run it.
+
+The person installs the skill for Claude Code (when it doesn't get it from the MCP server) and Codex
+with `qnx-mac skill install`, and for Claude Desktop with `qnx-mac skill install --zip <file>`.
 
 ## 2. Check the setup
 
