@@ -247,7 +247,11 @@ compile through it: `ccache /opt/homebrew/opt/llvm/bin/clang++ <every flag> -c .
 own path and the SDP's include directories, so the cache hashes the QNX headers the compile reads.
 The value is a command and its arguments separated by spaces. Links, `--version` and
 `--print-compile-flags` run without it, and a launcher that isn't installed is an error, not an
-uncached build. It works the same from Make, CMake and Cargo's `cc` crate:
+uncached build. So do compiles whose extra files a cache wouldn't give back on a hit: `-gsplit-dwarf`
+with `-dumpdir`, which every one-step build (`qnx-clang a.c b.c -o prog`) has, since ccache looks for
+the `.dwo` only at the object's name and the cached object would name one that isn't there, and
+`-fsave-optimization-record`, whose `.opt.yaml` ccache doesn't keep (`QNX_MAC_VERBOSE=1` says so for
+each). It works the same from Make, CMake and Cargo's `cc` crate:
 
 ```sh
 brew install ccache
