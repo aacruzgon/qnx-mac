@@ -437,6 +437,102 @@ skill_cmd mcp-pending status --json
 [[ $status == 0 && "$(target claude mcp_server)" == None ]] &&
   [[ "$(unused reason)" == "['rejected by disabledMcpjsonServers in $case/.claude/settings.json']" ]]
 verdict "status: a .mcp.json server that disabledMcpjsonServers rejects isn't used, approved or not"
+# Only an approved .mcp.json entry hides the user scope's (Claude Code 2.1.345, claude mcp get): a
+# pending or rejected one doesn't, a local one turned off in /mcp does.
+case="$work/mcp-unapproved"
+mcp_json "$case/home/.claude.json" '{"mcpServers": {"qnx-mac": @S@}, "projects": {"@P@": {"hasTrustDialogAccepted": true}}}'
+mcp_json "$case/.mcp.json" '{"mcpServers": {"qnx-mac": @S@}}'
+skill_cmd mcp-unapproved status --json
+[[ $status == 0 && "$(target claude mcp_server)" == *"'scope': 'user'"* && "$(unused scope)" == "['project']" ]] &&
+  [[ "$(unused reason)" == "['not approved yet: claude asks to approve it when it starts here']" ]]
+verdict "status: a user-scope server under a pending .mcp.json entry of the same name is used"
+mcp_json "$case/.mcp.json" '{"mcpServers": {"qnx-mac": {"command": "/usr/bin/true", "args": []}}}'
+skill_cmd mcp-unapproved status --json
+[[ $status == 0 && "$(target claude mcp_server)" == *"'scope': 'user'"* && "$(unused scope)" == "[]" ]]
+verdict "status: a pending .mcp.json entry that doesn't serve the skill hides nothing"
+mcp_json "$case/home/.claude/settings.json" '{"disabledMcpjsonServers": ["qnx-mac"]}'
+skill_cmd mcp-unapproved status --json
+[[ $status == 0 && "$(target claude mcp_server)" == *"'scope': 'user'"* && "$(unused scope)" == "[]" ]]
+verdict "status: nor does a rejected one"
+mcp_json "$case/home/.claude/settings.json" '{"enabledMcpjsonServers": ["qnx-mac"]}'
+skill_cmd mcp-unapproved status --json
+[[ $status == 0 && "$(target claude mcp_server)" == None && "$(unused scope)" == "['user']" ]] &&
+  [[ "$(unused reason)" == "[\"Claude Code uses the project scope's qnx-mac instead, which doesn't serve the skill\"]" ]]
+verdict "status: an approved one does"
+rm -f "$case/.mcp.json" "$case/home/.claude/settings.json"
+mcp_json "$case/home/.claude.json" '{"mcpServers": {"qnx-mac": @S@}, "projects": {"@P@": {"mcpServers": {"qnx-mac": {"command": "/usr/bin/true"}}, "disabledMcpServers": ["qnx-mac"]}}}'
+skill_cmd mcp-unapproved status --json
+[[ $status == 0 && "$(target claude mcp_server)" == None && "$(unused scope)" == "['user']" ]]
+verdict "status: a local entry turned off in /mcp still hides the user scope's"
+
+# From a subfolder, Claude Code 2.1.345 (claude mcp get) keys local servers by the main checkout's top
+# in a git working tree (a linked worktree's too), else by the folder itself; reads the .mcp.json of
+# the folder and of every parent, the nearest first; trusts the project when the folder, a parent up
+# to the working tree's top, or that key is trusted; and reads the folder's .claude/settings.json and
+# the .claude/settings.local.json of the folder and of that key. The tests make .git by hand.
+# status_in <case> <folder>: skill status --json from $work/<case>/<folder>, HOME $work/<case>/home.
+status_in() {
+  case="$work/$1"
+  (cd "$case/$2" && env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$case/home" /bin/bash "$qnx_mac" skill status --json) >"$out" 2>&1
+  status=$?
+}
+case="$work/mcp-sub"
+mkdir -p "$case/.git" "$case/src/deep"
+mcp_json "$case/home/.claude.json" '{"projects": {"@P@": {"mcpServers": {"qnx-mac": @S@}}, "@P@/src": {"mcpServers": {"qnx-mac": {"command": "/usr/bin/true"}}}}}'
+status_in mcp-sub src/deep
+[[ $status == 0 && "$(target claude mcp_server)" == *"'scope': 'local'"* && "$(unused scope)" == "[]" ]]
+verdict "status: in a git working tree's subfolder, the local servers of its top"
+mv "$case/.git" "$case/not-git"
+status_in mcp-sub src
+[[ $status == 0 && "$(target claude mcp_server)" == None ]]
+verdict "status: outside one, the subfolder's own"
+case="$work/mcp-sub-json"
+mkdir -p "$case/.git" "$case/src/deep"
+mcp_json "$case/home/.claude/settings.json" '{"enabledMcpjsonServers": ["qnx-mac"]}'
+mcp_json "$case/.mcp.json" '{"mcpServers": {"qnx-mac": @S@}}'
+status_in mcp-sub-json src/deep
+[[ $status == 0 && "$(target claude mcp_server)" == *"'scope': 'project', 'config': '$case/.mcp.json'"* ]]
+verdict "status: a parent's .mcp.json"
+mcp_json "$case/src/.mcp.json" '{"mcpServers": {"qnx-mac": {"command": "/usr/bin/true"}}}'
+status_in mcp-sub-json src/deep
+[[ $status == 0 && "$(target claude mcp_server)" == None && "$(unused scope)" == "['project']" ]] &&
+  [[ "$(unused config)" == "['$case/.mcp.json']" ]]
+verdict "status: a nearer .mcp.json's entry of the same name first"
+echo '{"mcpServers": ' >"$case/src/.mcp.json"
+status_in mcp-sub-json src/deep
+[[ $status == 0 && "$(target claude mcp_server)" == *"'config': '$case/.mcp.json'"* ]]
+verdict "status: a .mcp.json that isn't JSON is skipped"
+case="$work/mcp-sub-trust"
+mkdir -p "$case/.git" "$case/src/deep"
+mcp_json "$case/.mcp.json" '{"mcpServers": {"qnx-mac": @S@}}'
+mcp_json "$case/home/.claude.json" '{"projects": {"@P@/src": {"hasTrustDialogAccepted": true}}}'
+mcp_json "$case/.claude/settings.local.json" '{"enabledMcpjsonServers": ["qnx-mac"]}'
+status_in mcp-sub-trust src/deep
+[[ $status == 0 && "$(target claude mcp_server)" == *"'scope': 'project'"* ]]
+verdict "status: trusted from a parent in the working tree, approved in its top's settings.local.json"
+mv "$case/.claude/settings.local.json" "$case/.claude/settings.json"
+status_in mcp-sub-trust src/deep
+[[ $status == 0 && "$(target claude mcp_server)" == None ]] &&
+  [[ "$(unused reason)" == "['not approved yet: claude asks to approve it when it starts here']" ]]
+verdict "status: not approved by the top's settings.json, from a subfolder"
+mv "$case/.claude/settings.json" "$case/src/deep/.claude-settings.json"
+mkdir -p "$case/src/deep/.claude"
+mv "$case/src/deep/.claude-settings.json" "$case/src/deep/.claude/settings.json"
+status_in mcp-sub-trust src/deep
+[[ $status == 0 && "$(target claude mcp_server)" == *"'scope': 'project'"* ]]
+verdict "status: approved by the folder's own settings.json"
+mv "$case/.git" "$case/not-git"
+status_in mcp-sub-trust src/deep
+[[ $status == 0 && "$(target claude mcp_server)" == None ]]
+verdict "status: outside a git working tree, only the folder's own trust counts"
+case="$work/mcp-worktree"
+mkdir -p "$case/main/.git/worktrees/wt" "$case/wt/src"
+echo "gitdir: $case/main/.git/worktrees/wt" >"$case/wt/.git"
+echo "../.." >"$case/main/.git/worktrees/wt/commondir"
+mcp_json "$case/home/.claude.json" '{"projects": {"@P@/main": {"mcpServers": {"qnx-mac": @S@}}, "@P@/wt": {"mcpServers": {"qnx-mac": {"command": "/usr/bin/true"}}}}}'
+status_in mcp-worktree wt/src
+[[ $status == 0 && "$(target claude mcp_server)" == *"'scope': 'local'"* && "$(unused scope)" == "[]" ]]
+verdict "status: in a linked worktree, the local servers of the main checkout"
 case="$work/mcp-install-args"
 mcp_json "$case/home/.claude.json" '{"mcpServers": {"qnx-mac": {"command": "'"$root"'/bin/qnx-mac", "args": ["mcp", "install"]}}}'
 skill_cmd mcp-install-args status --json

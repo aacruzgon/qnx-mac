@@ -217,22 +217,33 @@ sub serves_skill {
 # server approvals and workspace trust"; settings-reference: disabledMcpjsonServers,
 # enabledMcpjsonServers, enableAllProjectMcpServers; permissions: workspace trust):
 #
-# - Servers have three scopes: local (projects.<project>.mcpServers in ~/.claude.json), project
-#   (.mcp.json in the project) and user (mcpServers in ~/.claude.json); ~/.claude.json is
+# - Servers have three scopes: local (projects.<root>.mcpServers in ~/.claude.json), project
+#   (.mcp.json) and user (mcpServers in ~/.claude.json); ~/.claude.json is
 #   $CLAUDE_CONFIG_DIR/.claude.json when that is set. A name defined in more than one is taken whole
 #   from the first of local, project, user; the others' entries of that name aren't used.
-# - projects.<project>.disabledMcpServers in ~/.claude.json names the servers turned off for the
+# - projects.<root>.disabledMcpServers in ~/.claude.json names the servers turned off for the
 #   project in /mcp. Its documentation names user-configured servers; it is applied to every scope
 #   here, so that a server is never said to be used when it may not be.
 # - A .mcp.json server is rejected by disabledMcpjsonServers in any settings file, and is used only
 #   once approved, by enabledMcpjsonServers or enableAllProjectMcpServers: from the user's
 #   settings.json (~/.claude, or $CLAUDE_CONFIG_DIR), and from the project's .claude/settings.json
-#   and settings.local.json only once the project is trusted
-#   (projects.<project>.hasTrustDialogAccepted).
+#   and .claude/settings.local.json only once the project is trusted (hasTrustDialogAccepted).
 #
-# The project is the current directory, where claude would be started. Managed settings and
-# policies, plugins and connectors aren't read. It only reads the files: claude mcp get would start
-# every server.
+# Where those are, and what the documentation leaves out, is as Claude Code 2.1.345 does it, checked
+# with claude mcp get in scratch homes on 2026-12-10, for claude started in the current directory:
+# - <root> is the main checkout's top in a git working tree (a linked worktree's too), else the
+#   current directory (project_dirs);
+# - the .mcp.json files are the current directory's and every parent's, the nearest's entry first for
+#   each name, and one that isn't JSON is skipped;
+# - the project is trusted when projects.<directory>.hasTrustDialogAccepted is true for <root>, the
+#   current directory or a parent of it up to the top of its git working tree;
+# - the project's settings are the current directory's .claude/settings.json, and the
+#   .claude/settings.local.json of the current directory and of <root>;
+# - only an approved .mcp.json entry hides the user scope's of the same name: a pending or rejected
+#   one hides nothing, whereas a local entry turned off with disabledMcpServers still does.
+#
+# Managed settings and policies, plugins and connectors aren't read. It only reads the files: claude
+# mcp get would start every server.
 
 # The members named in %$want of the JSON object at pos($$text), as [offset, length] of their values'
 # text, or undef if it isn't an object. Usage: scan_object(\$text, {name => 1, ...}).
@@ -301,11 +312,11 @@ sub skip_value {
     return 1;
 }
 
-# What status needs of ~/.claude.json: {servers => mcpServers, project => projects.<project>}, each
-# undef when missing, or undef if the file can't be read or isn't a JSON object.
-# Usage: claude_json(<path>, <project>)
+# What status needs of ~/.claude.json: {servers => mcpServers or undef, projects => {<directory> =>
+# projects.<directory>}} for the directories that have an object there, or undef if the file can't be
+# read or isn't a JSON object. Usage: claude_json(<path>, <directory>...)
 sub claude_json {
-    my ($path, $project) = @_;
+    my ($path, @dirs) = @_;
     open(my $fh, '<:raw', $path) or return undef;
     my $text = do { local $/; <$fh> };
     close $fh;
@@ -313,25 +324,65 @@ sub claude_json {
     pos($text) = 0;
     my $top = scan_object(\$text, { mcpServers => 1, projects => 1 });
     my $projects;
-    if ($top && defined $project && $top->{projects}) {
+    if ($top && $top->{projects}) {
         pos($text) = $top->{projects}[0];
-        $projects = scan_object(\$text, { $project => 1 });
+        $projects = scan_object(\$text, { map { ($_ => 1) } @dirs });
     }
     # A scan that didn't get to the end: the whole file decoded, never "no server" from a scan that
     # gave up. Slow for a large file (16 s at 62 MB), but only for one the scan can't read.
-    if (!$top || ($top->{projects} && defined $project && !$projects)) {
+    if (!$top || ($top->{projects} && !$projects)) {
         my $all = eval { JSON::PP->new->utf8->decode($text) };
         return undef unless ref $all eq 'HASH';
-        my $entry = defined $project && ref $all->{projects} eq 'HASH' ? $all->{projects}{$project} : undef;
+        my $in = ref $all->{projects} eq 'HASH' ? $all->{projects} : {};
         return { servers => ref $all->{mcpServers} eq 'HASH' ? $all->{mcpServers} : undef,
-                 project => ref $entry eq 'HASH' ? $entry : undef };
+                 projects => { map { ref $in->{$_} eq 'HASH' ? ($_ => $in->{$_}) : () } @dirs } };
     }
     my $decode = sub {
         my $at = shift or return undef;
         my $value = eval { JSON::PP->new->utf8->decode(substr($text, $at->[0], $at->[1])) };
         return ref $value eq 'HASH' ? $value : undef;
     };
-    return { servers => $decode->($top->{mcpServers}), project => $projects ? $decode->($projects->{$project}) : undef };
+    my %entries;
+    for my $dir ($projects ? @dirs : ()) {
+        my $entry = $decode->($projects->{$dir});
+        $entries{$dir} = $entry if $entry;
+    }
+    return { servers => $decode->($top->{mcpServers}), projects => \%entries };
+}
+
+# Where Claude Code started in <directory> looks for a project's configuration, as Claude Code
+# 2.1.345 does (checked with claude mcp get): {root => the directory that keys its local servers and
+# whose .claude/settings.local.json counts, top => the top of its git working tree}. In a git working tree the
+# root is the main checkout's top (a linked worktree's too, found through its .git file's gitdir and
+# that directory's commondir), outside one the directory itself. Usage: project_dirs(<directory>)
+sub project_dirs {
+    my $cwd = shift;
+    my $top;
+    for (my $dir = $cwd; ; $dir = dirname($dir)) {
+        if (-e "$dir/.git") {
+            $top = $dir;
+            last;
+        }
+        last if $dir eq dirname($dir);
+    }
+    return { root => $cwd, top => $cwd } unless defined $top;
+    my $root = $top;
+    if (-f "$top/.git" && open(my $fh, '<', "$top/.git")) {
+        my $line = <$fh> // '';
+        close $fh;
+        if ($line =~ /\Agitdir:\s*(.*?)\s*\z/) {
+            my $gitdir = $1;
+            $gitdir = "$top/$gitdir" unless $gitdir =~ m{\A/};
+            if (open(my $common, '<', "$gitdir/commondir")) {
+                my $dir = <$common> // '';
+                close $common;
+                chomp $dir;
+                my $real = length $dir ? abs_path($dir =~ m{\A/} ? $dir : "$gitdir/$dir") : undef;
+                $root = dirname($real) if defined $real && basename($real) eq '.git';
+            }
+        }
+    }
+    return { root => $root, top => $top };
 }
 
 # The names in a list of server names, or none if it isn't one.
@@ -355,18 +406,34 @@ sub claude_mcp_servers {
     my $user = ($config_dir // $home) . '/.claude.json';
     my $settings_dir = $config_dir // "$home/.claude";
     my $cwd = getcwd();
-    my $claude = claude_json($user, $cwd);
-    my $project = $claude ? $claude->{project} : undef;
-    my $mcp_json = defined $cwd ? "$cwd/.mcp.json" : undef;
-    my $mcp = defined $mcp_json ? read_json($mcp_json) : undef;
+    my $where = defined $cwd ? project_dirs($cwd) : undef;
+    # The current directory and its parents, nearest first, and those up to the git top.
+    my (@up, @in_tree);
+    for (my $dir = $cwd; defined $dir; $dir = $dir eq dirname($dir) ? undef : dirname($dir)) {
+        push @up, $dir;
+    }
+    for my $dir (@up) {
+        push @in_tree, $dir;
+        last if $dir eq $where->{top};
+    }
+    my $root = $where ? $where->{root} : undef;
+    my $claude = claude_json($user, @in_tree, defined $root ? $root : ());
+    my $projects = $claude ? $claude->{projects} : {};
+    my $project = defined $root ? $projects->{$root} : undef;
     my @scopes;
     push @scopes, ['local', $user, $project->{mcpServers}] if $project;
-    push @scopes, ['project', $mcp_json, $mcp->{mcpServers}] if $mcp;
+    for my $dir (@up) {
+        my $mcp = read_json("$dir/.mcp.json") or next;
+        push @scopes, ['project', "$dir/.mcp.json", $mcp->{mcpServers}];
+    }
     push @scopes, ['user', $user, $claude->{servers}] if $claude;
 
-    my $trusted = $project && is_true($project->{hasTrustDialogAccepted});
+    my $trusted = grep { $projects->{$_} && is_true($projects->{$_}{hasTrustDialogAccepted}) } @in_tree, defined $root ? $root : ();
     my @settings = (["$settings_dir/settings.json", 1]);
-    push @settings, ["$cwd/.claude/settings.json", $trusted], ["$cwd/.claude/settings.local.json", $trusted] if defined $cwd;
+    if (defined $cwd) {
+        push @settings, ["$cwd/.claude/settings.json", $trusted];
+        push @settings, ["$_/.claude/settings.local.json", $trusted] for $cwd, $root eq $cwd ? () : $root;
+    }
     my (%rejected, %approved, $approve_all);
     for my $file (@settings) {
         my $settings = read_json($file->[0]) or next;
@@ -384,7 +451,12 @@ sub claude_mcp_servers {
         for my $name (sort keys %$servers) {
             my $command = serves_skill($servers->{$name});
             my $above = $defined{$name};
-            $defined{$name} //= { scope => $scope, serves => defined $command };
+            my $unapproved = $scope ne 'project' ? undef
+                : defined $rejected{$name} ? 'rejected by disabledMcpjsonServers in ' . tilde($rejected{$name})
+                : !$approve_all && !$approved{$name} ? 'not approved yet: claude asks to approve it when it starts here'
+                : undef;
+            # A .mcp.json entry that isn't approved hides no entry below it.
+            $defined{$name} //= { scope => $scope, serves => defined $command } unless defined $unapproved;
             next unless defined $command;
             # A copy of an entry above that serves the skill too: that one is the server.
             next if $above && $above->{serves};
@@ -392,10 +464,7 @@ sub claude_mcp_servers {
             my $reason = $above
                 ? "Claude Code uses the $above->{scope} scope's $name instead, which doesn't serve the skill"
                 : $disabled{$name} ? 'turned off for this project in /mcp (disabledMcpServers in ' . tilde($user) . ')'
-                : $scope ne 'project' ? undef
-                : defined $rejected{$name} ? 'rejected by disabledMcpjsonServers in ' . tilde($rejected{$name})
-                : !$approve_all && !$approved{$name} ? 'not approved yet: claude asks to approve it when it starts here'
-                : undef;
+                : $unapproved;
             if (defined $reason) {
                 push @unused, { %server, reason => $reason };
             } else {

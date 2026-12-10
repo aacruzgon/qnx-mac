@@ -1610,11 +1610,13 @@ Claude Code's configuration that serves the skill and that Claude Code uses when
 current directory (`scope` `user`, `local` or `project`, `config`, the file, and `command`), with a
 `note` when the link is installed too; and `mcp_servers_unused`, the entries that serve the skill
 but that Claude Code won't use there, each with its `reason`: an entry of the same name in a higher
-scope (local, then project, then user), the server turned off for the project in `/mcp`, or a
-`.mcp.json` server rejected by `disabledMcpjsonServers` or not approved yet. Run it in the folder
-where you start `claude`. It reads `~/.claude.json` (only its `mcpServers` and the current folder's
-entry, quickly even when the file is tens of MB), `.mcp.json` and the settings files, never managed
-settings, and never runs `claude`.
+scope (local, then project, then user; a `.mcp.json` entry only once approved), the server turned
+off for the project in `/mcp`, or a `.mcp.json` server rejected by `disabledMcpjsonServers` or not
+approved yet. Run it in the folder where you start `claude`, a subfolder of a project included: it
+looks where Claude Code 2.1.345 does, for local servers under the main checkout's top in a git
+repository and for `.mcp.json` in the folder and every parent. It reads `~/.claude.json` (only its
+`mcpServers` and the entries of the projects it needs, quickly even when the file is tens of MB),
+`.mcp.json` and the settings files, never managed settings, and never runs `claude`.
 
 Claude Desktop and claude.ai don't read a skills folder: upload the zip in **Customize → Skills**
 (**+**, **Create skill**, **Upload a skill**; skills need code execution turned on). It holds the
