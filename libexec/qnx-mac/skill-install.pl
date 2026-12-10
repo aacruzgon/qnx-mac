@@ -212,33 +212,110 @@ sub serves_skill {
     return -f "$checkout/skills/qnx-mac/SKILL.md" && -f "$checkout/mcp/src/skills.rs" ? $command : undef;
 }
 
-# The first entry in Claude Code's configuration that runs a qnx-mac MCP server serving this skill,
-# which Claude Code 2.1.332 and later lists as <name>:qnx-mac: the user scope (mcpServers in
-# ~/.claude.json, or in $CLAUDE_CONFIG_DIR/.claude.json), then the local scope (that file's entry for
-# the current directory), then the project scope (.mcp.json in the current directory). It only reads
-# the files: claude mcp get would start every server. Returns {name, scope, config, command} or undef.
-sub claude_mcp_server {
-    my $dir = length($ENV{CLAUDE_CONFIG_DIR} // '') ? $ENV{CLAUDE_CONFIG_DIR} : $home;
-    my $user = "$dir/.claude.json";
+# Claude Code's configuration, as its documentation describes it (code.claude.com/docs/en/mcp, read
+# 2026-12-10: "Scope hierarchy and precedence", "Disable a server without removing it", "Project
+# server approvals and workspace trust"; settings-reference: disabledMcpjsonServers,
+# enabledMcpjsonServers, enableAllProjectMcpServers; permissions: workspace trust):
+#
+# - Servers have three scopes: local (projects.<project>.mcpServers in ~/.claude.json), project
+#   (.mcp.json in the project) and user (mcpServers in ~/.claude.json); ~/.claude.json is
+#   $CLAUDE_CONFIG_DIR/.claude.json when that is set. A name defined in more than one is taken whole
+#   from the first of local, project, user; the others' entries of that name aren't used.
+# - projects.<project>.disabledMcpServers in ~/.claude.json names the servers turned off for the
+#   project in /mcp. Its documentation names user-configured servers; it is applied to every scope
+#   here, so that a server is never said to be used when it may not be.
+# - A .mcp.json server is rejected by disabledMcpjsonServers in any settings file, and is used only
+#   once approved, by enabledMcpjsonServers or enableAllProjectMcpServers: from the user's
+#   settings.json (~/.claude, or $CLAUDE_CONFIG_DIR), and from the project's .claude/settings.json
+#   and settings.local.json only once the project is trusted
+#   (projects.<project>.hasTrustDialogAccepted).
+#
+# The project is the current directory, where claude would be started. Managed settings and
+# policies, plugins and connectors aren't read. It only reads the files: claude mcp get would start
+# every server.
+
+# What status needs of ~/.claude.json: {servers => mcpServers, project => projects.<project>}, each
+# undef when missing, or undef if the file can't be read or isn't a JSON object.
+# Usage: claude_json(<path>, <project>)
+sub claude_json {
+    my ($path, $project) = @_;
+    my $config = read_json($path) or return undef;
+    my $projects = $config->{projects};
+    my $entry = defined $project && ref $projects eq 'HASH' ? $projects->{$project} : undef;
+    return { servers => ref $config->{mcpServers} eq 'HASH' ? $config->{mcpServers} : undef,
+             project => ref $entry eq 'HASH' ? $entry : undef };
+}
+
+# The names in a list of server names, or none if it isn't one.
+sub names {
+    my $list = shift;
+    return ref $list eq 'ARRAY' ? grep { defined && !ref } @$list : ();
+}
+
+# Whether a JSON value is true.
+sub is_true {
+    my $value = shift;
+    return JSON::PP::is_bool($value) && $value;
+}
+
+# The entries in Claude Code's configuration that run a qnx-mac MCP server serving this skill, which
+# Claude Code 2.1.332 and later lists as <name>:qnx-mac: (used, unused), each a list of
+# {name, scope, config, command}, the unused with the reason Claude Code doesn't use them, both in
+# precedence order (local, project, user).
+sub claude_mcp_servers {
+    my $config_dir = length($ENV{CLAUDE_CONFIG_DIR} // '') ? $ENV{CLAUDE_CONFIG_DIR} : undef;
+    my $user = ($config_dir // $home) . '/.claude.json';
+    my $settings_dir = $config_dir // "$home/.claude";
     my $cwd = getcwd();
-    my @places;
-    if (my $config = read_json($user)) {
-        push @places, ['user', $user, $config->{mcpServers}];
-        my $project = defined $cwd && ref $config->{projects} eq 'HASH' ? $config->{projects}{$cwd} : undef;
-        push @places, ['local', $user, $project->{mcpServers}] if ref $project eq 'HASH';
+    my $claude = claude_json($user, $cwd);
+    my $project = $claude ? $claude->{project} : undef;
+    my $mcp_json = defined $cwd ? "$cwd/.mcp.json" : undef;
+    my $mcp = defined $mcp_json ? read_json($mcp_json) : undef;
+    my @scopes;
+    push @scopes, ['local', $user, $project->{mcpServers}] if $project;
+    push @scopes, ['project', $mcp_json, $mcp->{mcpServers}] if $mcp;
+    push @scopes, ['user', $user, $claude->{servers}] if $claude;
+
+    my $trusted = $project && is_true($project->{hasTrustDialogAccepted});
+    my @settings = (["$settings_dir/settings.json", 1]);
+    push @settings, ["$cwd/.claude/settings.json", $trusted], ["$cwd/.claude/settings.local.json", $trusted] if defined $cwd;
+    my (%rejected, %approved, $approve_all);
+    for my $file (@settings) {
+        my $settings = read_json($file->[0]) or next;
+        $rejected{$_} //= $file->[0] for names($settings->{disabledMcpjsonServers});
+        next unless $file->[1];
+        $approved{$_} = 1 for names($settings->{enabledMcpjsonServers});
+        $approve_all = 1 if is_true($settings->{enableAllProjectMcpServers});
     }
-    if (defined $cwd && (my $config = read_json("$cwd/.mcp.json"))) {
-        push @places, ['project', "$cwd/.mcp.json", $config->{mcpServers}];
-    }
-    for my $place (@places) {
+    my %disabled = map { ($_ => 1) } names($project ? $project->{disabledMcpServers} : undef);
+
+    my (%defined, @used, @unused);
+    for my $place (@scopes) {
         my ($scope, $config, $servers) = @$place;
         next unless ref $servers eq 'HASH';
         for my $name (sort keys %$servers) {
             my $command = serves_skill($servers->{$name});
-            return { name => $name, scope => $scope, config => $config, command => $command } if defined $command;
+            my $above = $defined{$name};
+            $defined{$name} //= { scope => $scope, serves => defined $command };
+            next unless defined $command;
+            # A copy of an entry above that serves the skill too: that one is the server.
+            next if $above && $above->{serves};
+            my %server = (name => $name, scope => $scope, config => $config, command => $command);
+            my $reason = $above
+                ? "Claude Code uses the $above->{scope} scope's $name instead, which doesn't serve the skill"
+                : $disabled{$name} ? 'turned off for this project in /mcp (disabledMcpServers in ' . tilde($user) . ')'
+                : $scope ne 'project' ? undef
+                : defined $rejected{$name} ? 'rejected by disabledMcpjsonServers in ' . tilde($rejected{$name})
+                : !$approve_all && !$approved{$name} ? 'not approved yet: claude asks to approve it when it starts here'
+                : undef;
+            if (defined $reason) {
+                push @unused, { %server, reason => $reason };
+            } else {
+                push @used, \%server;
+            }
         }
     }
-    return undef;
+    return (\@used, \@unused);
 }
 
 # The note status adds to Claude Code's link when an MCP server serves the skill too.
@@ -252,7 +329,31 @@ sub mcp_note {
     return "Claude Code lists this skill twice, as qnx-mac and as $listed from $from: "
         . 'qnx-mac skill uninstall --claude keeps the server\'s (keep the link if you use claude -p or cloud sessions, '
         . 'which don\'t load a server\'s skills)' if $state eq 'linked';
-    return "Claude Code lists this one and $listed from $from";
+    return "Claude Code lists the skill this link leads to as qnx-mac, and this checkout's as $listed from $from"
+        if $state eq 'other';
+    return "Claude Code lists what is here as qnx-mac if it is a skill, and this checkout's as $listed from $from"
+        if $state eq 'not_a_link';
+    return "Claude Code gets this skill as $listed from $from; whether it lists another as qnx-mac here couldn't be checked";
+}
+
+# The note status adds when a qnx-mac MCP server that serves the skill is configured but Claude Code
+# won't use it. Usage: unused_note(<server>)
+sub unused_note {
+    my $server = shift;
+    return "the MCP server $server->{name} in Claude Code's $server->{scope} configuration ("
+        . tilde($server->{config}) . ") serves this skill, but Claude Code won't use it here: $server->{reason}";
+}
+
+# status: adds to a target's result the qnx-mac MCP servers in Claude Code's configuration that serve
+# the skill, for the Claude Code target, and the note that says what that means for the link.
+# Usage: add_mcp_servers(<result>, <target>)
+sub add_mcp_servers {
+    my ($r, $key) = @_;
+    my ($used, $unused) = $key eq 'claude' ? claude_mcp_servers() : ([], []);
+    $r->{mcp_server} = $used->[0];
+    $r->{mcp_servers_unused} = $unused;
+    my @notes = $r->{mcp_server} ? mcp_note($r->{mcp_server}, $r->{state}) : map { unused_note($_) } @$unused;
+    $r->{note} = join('; ', grep { defined } $r->{note}, @notes) if @notes;
 }
 
 # install, uninstall or status for one link. Returns the target's result.
@@ -264,6 +365,7 @@ sub do_link {
              state => $info->{state}, link_target => $info->{link_target}, previous => undef, error => undef, note => undef);
     if ($info->{state} eq 'error') {
         @r{qw(ok state error)} = (JSON::PP::false, 'unknown', $info->{error});
+        add_mcp_servers(\%r, $key) if $command eq 'status';
         return \%r;
     }
     $r{note} = 'this checkout\'s skill folder itself, reached through a link above it' if $info->{via_parent};
@@ -271,11 +373,7 @@ sub do_link {
     if ($command eq 'status') {
         $r{note} //= 'a link to another skill named qnx-mac or another checkout' if $info->{state} eq 'other';
         $r{note} //= 'a link to a path that doesn\'t exist any more' if $info->{state} eq 'broken';
-        $r{mcp_server} = $key eq 'claude' ? claude_mcp_server() : undef;
-        if ($r{mcp_server}) {
-            my $note = mcp_note($r{mcp_server}, $info->{state});
-            $r{note} = defined $r{note} ? "$r{note}; $note" : $note;
-        }
+        add_mcp_servers(\%r, $key);
         return \%r;
     }
 
@@ -586,10 +684,13 @@ if ($json) {
         my $t = $_;
         my @keys = $t->{target} eq 'zip'
             ? qw(target path ok state changed replaced bytes files error note)
-            : (qw(target path ok state changed link_target previous error note), $command eq 'status' ? ('mcp_server') : ());
+            : (qw(target path ok state changed link_target previous error note),
+               $command eq 'status' ? qw(mcp_server mcp_servers_unused) : ());
         my $server = $t->{mcp_server};
-        obj(map { ($_ => $_ eq 'mcp_server' && $server
-            ? \obj(map { ($_ => $server->{$_}) } qw(name scope config command)) : $t->{$_}) } @keys);
+        my $unused = '[' . join(', ', map { my $u = $_; obj(map { ($_ => $u->{$_}) } qw(name scope config command reason)) }
+            @{ $t->{mcp_servers_unused} // [] }) . ']';
+        obj(map { ($_ => $_ eq 'mcp_server' && $server ? \obj(map { ($_ => $server->{$_}) } qw(name scope config command))
+                       : $_ eq 'mcp_servers_unused' ? \$unused : $t->{$_}) } @keys);
     } @results;
     print obj(ok => $ok ? JSON::PP::true : JSON::PP::false, command => $command, skill => $skill,
               targets => \('[' . join(', ', @targets) . ']')), "\n";

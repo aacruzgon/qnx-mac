@@ -1606,8 +1606,14 @@ prints one result: `ok`, and per target its `path`, `state` (`linked`, `absent`,
 `not_a_link`, or `unknown` for a path it can't look at, such as a skills folder it may not read; that
 target's `ok` is false and the command exits 1), `changed`, `link_target`, `previous` and `error`.
 `status` adds `mcp_server` to the Claude Code target: null, or the qnx-mac MCP server entry in
-Claude Code's configuration that serves the skill (`scope` `user`, `local` or `project`, `config`,
-the file, and `command`), with a `note` when the link is installed too.
+Claude Code's configuration that serves the skill and that Claude Code uses when started in the
+current directory (`scope` `user`, `local` or `project`, `config`, the file, and `command`), with a
+`note` when the link is installed too; and `mcp_servers_unused`, the entries that serve the skill
+but that Claude Code won't use there, each with its `reason`: an entry of the same name in a higher
+scope (local, then project, then user), the server turned off for the project in `/mcp`, or a
+`.mcp.json` server rejected by `disabledMcpjsonServers` or not approved yet. Run it in the folder
+where you start `claude`. It reads `~/.claude.json`, `.mcp.json` and the settings files, never
+managed settings, and never runs `claude`.
 
 Claude Desktop and claude.ai don't read a skills folder: upload the zip in **Customize → Skills**
 (**+**, **Create skill**, **Upload a skill**; skills need code execution turned on). It holds the

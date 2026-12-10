@@ -354,11 +354,12 @@ claude_config "$work/mcp-local/home/.claude.json" "$root/bin/qnx-mac" "$work/mcp
 skill_cmd mcp-local status --json
 [[ $status == 0 && "$(target claude mcp_server)" == *"'scope': 'local'"* ]]
 verdict "status: finds a local-scope server, for the current directory"
-mkdir -p "$work/mcp-project/home"
+mkdir -p "$work/mcp-project/home/.claude"
 claude_config "$work/mcp-project/.mcp.json" "$root/bin/qnx-mac"
+echo '{"enabledMcpjsonServers": ["qnx-mac"]}' >"$work/mcp-project/home/.claude/settings.json"
 skill_cmd mcp-project status --json
 [[ $status == 0 && "$(target claude mcp_server)" == *"'scope': 'project', 'config': '$work/mcp-project/.mcp.json'"* ]]
-verdict "status: finds a project-scope server in .mcp.json"
+verdict "status: finds a project-scope server in .mcp.json, approved in the user's settings"
 mkdir -p "$work/mcp-dir/home" "$work/mcp-dir/config"
 claude_config "$work/mcp-dir/config/.claude.json" "$root/bin/qnx-mac"
 (cd "$work/mcp-dir" && env -i PATH=/usr/bin:/bin HOME="$work/mcp-dir/home" CLAUDE_CONFIG_DIR="$work/mcp-dir/config" \
@@ -381,6 +382,85 @@ echo '{"mcpServers": ' >"$work/mcp-other/home/.claude.json"
 skill_cmd mcp-other status --json
 [[ $status == 0 && "$(target claude mcp_server)" == None ]]
 verdict "status: a configuration that isn't JSON is ignored"
+
+# Whether Claude Code uses the server (code.claude.com/docs/en/mcp): local, then project, then user
+# scope by name; projects.<project>.disabledMcpServers; disabledMcpjsonServers in any settings file;
+# a .mcp.json server only once approved, from a project's settings only once the project is trusted.
+# mcp_json <file> <JSON>: writes <JSON> to <file>, with @S@ for an entry that runs this checkout's
+# server and @P@ for the case's directory.
+mcp_json() {
+  mkdir -p "$(dirname "$1")"
+  S="{\"type\": \"stdio\", \"command\": \"$root/bin/qnx-mac\", \"args\": [\"mcp\", \"serve\"], \"env\": {}}" P="$case" \
+    perl -e 'my $t = shift; $t =~ s/\@S\@/$ENV{S}/g; $t =~ s/\@P\@/$ENV{P}/g; print "$t\n"' "$2" >"$1"
+}
+unused() { json "[u['$1'] for u in [t for t in d['targets'] if t['target'] == 'claude'][0]['mcp_servers_unused']]"; }
+case="$work/mcp-shadow"
+mcp_json "$case/home/.claude.json" '{"mcpServers": {"qnx-mac": @S@}, "projects": {"@P@": {"mcpServers": {"qnx-mac": {"command": "/usr/bin/true", "args": []}}}}}'
+skill_cmd mcp-shadow status --json
+[[ $status == 0 && "$(target claude mcp_server)" == None && "$(unused scope)" == "['user']" ]] &&
+  [[ "$(unused reason)" == "[\"Claude Code uses the local scope's qnx-mac instead, which doesn't serve the skill\"]" ]] &&
+  [[ "$(target claude note)" == "the MCP server qnx-mac in Claude Code's user configuration (~/.claude.json) serves this skill, but Claude Code won't use it here: "* ]]
+verdict "status: a user-scope server that a local entry of the same name overrides isn't used"
+case="$work/mcp-both"
+mcp_json "$case/home/.claude.json" '{"mcpServers": {"qnx-mac": @S@}, "projects": {"@P@": {"mcpServers": {"qnx-mac": @S@}}}}'
+skill_cmd mcp-both status --json
+[[ $status == 0 && "$(target claude mcp_server)" == *"'scope': 'local'"* && "$(unused scope)" == "[]" ]]
+verdict "status: the same server in two scopes is the higher one's, used once"
+case="$work/mcp-disabled"
+mcp_json "$case/home/.claude.json" '{"mcpServers": {"qnx-mac": @S@}, "projects": {"@P@": {"disabledMcpServers": ["qnx-mac"]}}}'
+skill_cmd mcp-disabled status --json
+[[ $status == 0 && "$(target claude mcp_server)" == None ]] &&
+  [[ "$(unused reason)" == "['turned off for this project in /mcp (disabledMcpServers in ~/.claude.json)']" ]]
+verdict "status: a server turned off for the project (disabledMcpServers) isn't used"
+mcp_json "$case/home/.claude.json" '{"mcpServers": {"qnx-mac": @S@}, "projects": {"@P@": {"disabledMcpServers": ["other"]}, "/elsewhere": {"disabledMcpServers": ["qnx-mac"]}}}'
+skill_cmd mcp-disabled status --json
+[[ $status == 0 && "$(target claude mcp_server)" == *"'scope': 'user'"* ]]
+verdict "status: another server turned off, or this one in another project, doesn't count"
+case="$work/mcp-pending"
+mcp_json "$case/.mcp.json" '{"mcpServers": {"qnx-mac": @S@}}'
+skill_cmd mcp-pending status --json
+[[ $status == 0 && "$(target claude mcp_server)" == None ]] &&
+  [[ "$(unused reason)" == "['not approved yet: claude asks to approve it when it starts here']" ]]
+verdict "status: a .mcp.json server not approved yet isn't used"
+# Approvals in the project's own settings count only once the project is trusted.
+mcp_json "$case/.claude/settings.local.json" '{"enableAllProjectMcpServers": true}'
+mcp_json "$case/.claude/settings.json" '{"enabledMcpjsonServers": ["qnx-mac"]}'
+skill_cmd mcp-pending status --json
+[[ $status == 0 && "$(target claude mcp_server)" == None ]]
+verdict "status: approvals in an untrusted project's settings don't count"
+mcp_json "$case/home/.claude.json" '{"projects": {"@P@": {"hasTrustDialogAccepted": true}}}'
+skill_cmd mcp-pending status --json
+[[ $status == 0 && "$(target claude mcp_server)" == *"'scope': 'project'"* ]]
+verdict "status: approvals in a trusted project's settings count"
+mcp_json "$case/.claude/settings.json" '{"enabledMcpjsonServers": ["qnx-mac"], "disabledMcpjsonServers": ["qnx-mac"]}'
+skill_cmd mcp-pending status --json
+[[ $status == 0 && "$(target claude mcp_server)" == None ]] &&
+  [[ "$(unused reason)" == "['rejected by disabledMcpjsonServers in $case/.claude/settings.json']" ]]
+verdict "status: a .mcp.json server that disabledMcpjsonServers rejects isn't used, approved or not"
+case="$work/mcp-install-args"
+mcp_json "$case/home/.claude.json" '{"mcpServers": {"qnx-mac": {"command": "'"$root"'/bin/qnx-mac", "args": ["mcp", "install"]}}}'
+skill_cmd mcp-install-args status --json
+[[ $status == 0 && "$(target claude mcp_server)" == None && "$(unused name)" == "[]" ]]
+verdict "status: a qnx-mac entry that runs mcp install, not mcp serve, counts for nothing"
+# The notes for a link that isn't this checkout's, and for a path status can't look at.
+case="$work/mcp-other-link"
+mkdir -p "$case/home/.claude/skills" "$case/elsewhere"
+ln -s "$case/elsewhere" "$case/home/.claude/skills/qnx-mac"
+mcp_json "$case/home/.claude.json" '{"mcpServers": {"qnx-mac": @S@}}'
+skill_cmd mcp-other-link status --json
+[[ $status == 0 && "$(target claude state)" == other ]] &&
+  [[ "$(target claude note)" == *"; Claude Code lists the skill this link leads to as qnx-mac, and this checkout's as qnx-mac:qnx-mac from the MCP server"* ]]
+verdict "status: with another skill's link, says which skill each name is"
+case="$work/mcp-unknown"
+mkdir -p "$case/home/.claude/skills"
+mcp_json "$case/home/.claude.json" '{"mcpServers": {"qnx-mac": @S@}}'
+chmod 000 "$case/home/.claude/skills"
+skill_cmd mcp-unknown status --json
+chmod 755 "$case/home/.claude/skills"
+[[ $status == 1 && "$(target claude state)" == unknown && "$(target claude mcp_server)" == *"'scope': 'user'"* ]] &&
+  [[ "$(target claude note)" == "Claude Code gets this skill as qnx-mac:qnx-mac from the MCP server qnx-mac in Claude Code's user configuration (~/.claude.json); whether it lists another as qnx-mac here couldn't be checked" ]]
+verdict "status: a path it can't look at still says what the MCP server gives"
+
 skill_cmd mcp-twice install --json
 [[ $status == 0 ]] && is_json && [[ "$(json "'mcp_server' in d['targets'][0]")" == False ]]
 verdict "install: its JSON is as before, without mcp_server"

@@ -151,16 +151,42 @@ error, like `vm forward` and `log`.
 **The MCP server's copy.** The MCP server serves the same skill to clients that load skills from
 servers (Claude Code 2.1.332 and later, [mcp.md](../mcp.md#the-skill-over-mcp)), and Claude Code
 then lists the skill twice if the link is there too, `qnx-mac` and `<server>:qnx-mac`, since
-SEP-2640 forbids a host to hide either. `status` gives the Claude Code target `mcp_server`: the first
-entry in Claude Code's configuration, at the user scope (`mcpServers` in `~/.claude.json`, or in
-`$CLAUDE_CONFIG_DIR/.claude.json`), then the local scope (that file's `projects` entry for the
-current directory), then the project scope (`.mcp.json` in the current directory), that runs a
-`<checkout>/bin/qnx-mac` as `mcp serve` of this checkout, or of another whose server serves skills
-(it has `mcp/src/skills.rs` and the skill); otherwise null. It only reads those files: `claude mcp
-get` would start every server. With a server, the target's `note` says that the link isn't needed
-(no link), or that Claude Code lists the skill twice and `uninstall --claude` keeps the server's
-(a link), except for `claude -p` and cloud sessions, which don't load a server's skills. `install`
-writes what it wrote before: a person who uses those keeps the link.
+SEP-2640 forbids a host to hide either. A server counts when its entry runs a
+`<checkout>/bin/qnx-mac` as `mcp serve`, of this checkout or of another whose server serves skills
+(it has `mcp/src/skills.rs` and the skill). `status` gives the Claude Code target `mcp_server`, the
+first such entry that Claude Code uses when started in the current directory, or null, and
+`mcp_servers_unused`, the others with the reason Claude Code won't use them. What Claude Code uses
+follows its documentation (code.claude.com/docs/en/mcp, "Scope hierarchy and precedence", "Disable
+a server without removing it", "Project server approvals and workspace trust", and the settings
+reference's `disabledMcpjsonServers`, `enabledMcpjsonServers` and `enableAllProjectMcpServers`, read
+2026-12-10):
+
+- Three scopes, by name, the whole entry from the first: local
+  (`projects.<current directory>.mcpServers` in `~/.claude.json`, or in
+  `$CLAUDE_CONFIG_DIR/.claude.json`), then project (`.mcp.json` in the current directory), then user
+  (`mcpServers` in that file). A serving entry below one of the same name that doesn't serve is
+  unused; below one that serves too, it is the same server, not listed.
+- `projects.<current directory>.disabledMcpServers`, which `/mcp`'s toggle writes, turns a server
+  off. Its documentation names user-configured servers; `status` applies it to every scope, so
+  that it never says a server is used when it may not be.
+- A `.mcp.json` server named in `disabledMcpjsonServers` in any settings file (the user's
+  `settings.json` in `~/.claude` or `$CLAUDE_CONFIG_DIR`, the project's `.claude/settings.json` or
+  `.claude/settings.local.json`) is rejected. Otherwise it is used only once approved, by
+  `enabledMcpjsonServers` or `enableAllProjectMcpServers`: in the user's settings, or in the
+  project's once it is trusted (`projects.<current directory>.hasTrustDialogAccepted`), since an
+  untrusted folder can't approve its own servers.
+
+Not read: managed settings and policies, plugins and claude.ai connectors (which match servers by
+endpoint, not name), `--mcp-config` and `--strict-mcp-config`. The project is the current directory:
+Claude Code keys local servers and trust by the directory it was started in (trust by the repository
+root), so `status` run from a subfolder of a project may not see its local servers. It only reads
+those files: `claude mcp get` would start every server.
+
+With a server that Claude Code uses, the target's `note` says that the link isn't needed (no link),
+or that Claude Code lists the skill twice and `uninstall --claude` keeps the server's (a link),
+except for `claude -p` and cloud sessions, which don't load a server's skills; with only unused
+ones, it names each and why. `install` writes what it wrote before: a person who uses `claude -p`
+keeps the link.
 
 ## Decisions
 
@@ -192,9 +218,12 @@ PyYAML, else Ruby's, else a check of its own), the triggers the description must
 `SKILL.md` stays under 500 lines, names every reference, and that every link in the skill resolves;
 then each row of the table above, `uninstall` of one target keeping the other, a link above the skill
 kept, `status` creating nothing and reporting `unknown`, `status`'s `mcp_server` at each scope, under
-`CLAUDE_CONFIG_DIR`, and none for another program, a checkout whose server predates the skill or a
-file that isn't JSON, the skill's size within Claude Code's limits for a server's skill, a skills folder that can't be made, one that
-is a link, the zip's layout and contents (unzipped and compared with the skill and with what git
+`CLAUDE_CONFIG_DIR`, and none for another program, an entry that runs `mcp install`, a checkout whose
+server predates the skill or a file that isn't JSON; each reason a server goes unused (a local entry
+of the same name, `disabledMcpServers`, a `.mcp.json` server not approved, approved only by an
+untrusted project, or rejected),
+the skill's size within Claude Code's limits for a server's skill, a skills folder that can't be
+made, one that is a link, the zip's layout and contents (unzipped and compared with the skill and with what git
 tracks), its short description (at most 200 characters, valid YAML) while the links keep the full
 one, its idempotence and refusals (an unrelated zip, another `qnx-mac` zip with other files or
 another name, a symbolic link, a path inside the skill), a copy of the skill with `.DS_Store`,
