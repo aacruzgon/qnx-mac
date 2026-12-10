@@ -1578,7 +1578,7 @@ it in your own projects, give each agent the skill in the one way it reads it:
 
 | Agent | How it gets the skill |
 | --- | --- |
-| Claude Code with [the MCP server](#the-mcp-server) (2.1.332 or later) | From the server, listed as `qnx-mac:qnx-mac`: nothing more to install. Claude Code doesn't load a server's skills in `claude -p` or cloud sessions; for those, `qnx-mac skill install --claude` too |
+| Claude Code with [the MCP server](#the-mcp-server) (2.1.331 or later) | From the server, listed as `qnx-mac:qnx-mac`: nothing more to install. Claude Code doesn't load a server's skills in `claude -p` or cloud sessions; for those, `qnx-mac skill install --claude` too |
 | Claude Code without the server | `qnx-mac skill install --claude` |
 | Codex | `qnx-mac skill install --codex`: Codex 0.174.0 doesn't load skills from MCP servers |
 | Claude Desktop, claude.ai | The zip: `qnx-mac skill install --zip <file>`, uploaded (below) |
@@ -1673,7 +1673,7 @@ bin/qnx-mac mcp install --client claude-code     # or codex, claude-desktop, vsc
 
 The server also serves [the skill](#coding-agents) from this checkout's `skills/qnx-mac`, as MCP
 resources (`skill://qnx-mac/SKILL.md` and its references) through MCP's skills extension, and its
-instructions point to it. Claude Code 2.1.332 and later (a public beta) lists it as
+instructions point to it. Claude Code 2.1.331 and later (a public beta) lists it as
 `qnx-mac:qnx-mac` in interactive sessions; other clients don't load skills from servers yet, so
 [Coding agents](#coding-agents) says how each one gets it. Without the folder, the server serves its
 tools alone and its log says why.

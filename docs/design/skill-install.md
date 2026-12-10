@@ -149,7 +149,7 @@ exit status 1.
 error, like `vm forward` and `log`.
 
 **The MCP server's copy.** The MCP server serves the same skill to clients that load skills from
-servers (Claude Code 2.1.332 and later, [mcp.md](../mcp.md#the-skill-over-mcp)), and Claude Code
+servers (Claude Code 2.1.331 and later, [mcp.md](../mcp.md#the-skill-over-mcp)), and Claude Code
 then lists the skill twice if the link is there too, `qnx-mac` and `<server>:qnx-mac`, since
 SEP-2640 forbids a host to hide either. A server counts when its entry runs a
 `<checkout>/bin/qnx-mac` as `mcp serve`, of this checkout or of another whose server serves skills

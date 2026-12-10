@@ -321,10 +321,11 @@ bug gets a case in the matching test script. Check that the case fails without t
 - The MCP server serves `skills/qnx-mac` as `skill://qnx-mac/SKILL.md` and its references (SEP-2640,
   `mcp/src/skills.rs`), so the skill's text reaches agents through the server too: keep its links
   relative and inside the skill, no symbolic link in its folder (the server then serves none of
-  it), and each file under 100 KB and the whole under 400 KB, Claude Code's limits for a server's
-  skill, which `tests/skill.sh` checks. The server serves only `SKILL.md` and `references/*.md`, as
-  the zip holds; anything else in the folder is ignored, but a link or unreadable file anywhere in
-  it still stops the skill from being served.
+  it), and each file under 100 KB and the whole under 400 KB, which `tests/skill.sh` checks: Claude
+  Code's documented limits for the skills Anthropic scans (some connectors'), which a server added
+  with `claude mcp add` isn't held to but which the skill keeps within anyway. The server serves
+  only `SKILL.md` and `references/*.md`, as the zip holds; anything else in the folder is ignored,
+  but a link or unreadable file anywhere in it still stops the skill from being served.
 - `qnx-mac vm serial`'s ports are fixed: port N is `/dev/serN` on QNX, its QEMU socket
   `serial/N.sock` relative to `$QNX_MAC_HOME/vm/persistent` (macOS limits socket paths to 104 bytes),
   and the virtio devices come after the disk, network and RNG, whose slots the image's driver lines

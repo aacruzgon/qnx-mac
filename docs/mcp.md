@@ -83,7 +83,7 @@ bundled code (Claude Desktop 5.1231.2's, on 2026-11-11), and **[unverified]** me
 | Earlier revisions in the same repository | 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25 | what legacy clients negotiate |
 | [rmcp](https://crates.io/crates/rmcp), [modelcontextprotocol/rust-sdk](https://github.com/modelcontextprotocol/rust-sdk) | 3.13.0, 2026-12-09 (tag `rmcp-v3.13.0`), and its changelog from 3.9.0, read 2026-12-10; open issues as of 2026-11-11 | the SDK |
 | [Codex MCP docs](https://developers.openai.com/codex/mcp), [config reference](https://developers.openai.com/codex/config-reference); [openai/codex](https://github.com/openai/codex) `codex-rs/rmcp-client`, `codex-rs/codex-mcp` | fetched 2026-11-11; source at commit `392ced7`; CLI 0.166.0 installed | Codex |
-| [Claude Code MCP docs](https://code.claude.com/docs/en/mcp) | fetched 2026-11-11; CLI 2.1.322 installed | Claude Code |
+| [Claude Code MCP docs](https://code.claude.com/docs/en/mcp) | fetched 2026-11-11; CLI 2.1.322 installed; its "Use skills from MCP servers" and "Scope hierarchy and precedence" sections read again 2026-12-10 | Claude Code |
 | [Connect local servers](https://modelcontextprotocol.io/docs/develop/connect-local-servers), [MCPB](https://claude.com/docs/connectors/building/mcpb), [MCPB manifest spec](https://github.com/modelcontextprotocol/mcpb/blob/main/MANIFEST.md) | fetched 2026-11-11; manifest 0.3 | Claude Desktop |
 | [Cursor MCP](https://cursor.com/docs/mcp), [install links](https://cursor.com/docs/mcp/install-links); Cursor forum on the 40-tool limit | fetched 2026-11-11 | Cursor |
 | [VS Code MCP configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration), [MCP support in Copilot](https://code.visualstudio.com/api/extension-guides/ai/mcp) | fetched 2026-11-11; VS Code 1.145.3 installed | VS Code |
@@ -141,7 +141,7 @@ stdio process holds anyway, and identifies sessions and jobs by ids it hands out
 | Ping | Through rmcp | Answered automatically in the legacy era. |
 | Pagination | Through rmcp | The server lists every tool in one page, with no cursor: 33 by default, 43 with the opt-in ones. Every list (`tools/list`, `skills/list`, `resources/list`, `resources/directory/read`) is one page, so a request with a cursor gets −32602, "this list is not paginated, so the server issued no cursor" **[tested]**. |
 | Resources | **The skill only** | `resources/list` and `resources/read` serve the skill's files ([The skill over MCP](#the-skill-over-mcp)). Session state isn't a resource: VS Code's Copilot doesn't show a native server's resources to the model, Zed doesn't support them **[docs]**, so `qnx_status` and `qnx_debug_wait` return it. No subscriptions and no `listChanged`. |
-| Skills extension (SEP-2640) | **Yes**, with `directoryRead` | `skills/list`, `skills/get` and `resources/directory/read`, through rmcp's `SkillCatalog`. Claude Code 2.1.332 and later loads skills from MCP servers (public beta) **[docs: third-party reports]**; the others in [The clients](#the-clients) don't, and keep the skill install or the zip. |
+| Skills extension (SEP-2640) | **Yes**, with `directoryRead` | `skills/list`, `skills/get` and `resources/directory/read`, through rmcp's `SkillCatalog`. Claude Code 2.1.331 and later loads skills from MCP servers (public beta) **[docs]**; the others in [The clients](#the-clients) don't, and keep the skill install or the zip. |
 | Prompts | No | Zed and Claude Code would show them; VS Code's Copilot doesn't **[docs]**. The skill in `skills/qnx-mac` already teaches the workflow. A later version may add one or two. |
 | Completion | No | Only for prompts and resource templates. |
 | Logging (`notifications/message`) | No | Deprecated in 2026-07-28, which says to log to stderr. The server logs with `tracing` to stderr, which every client keeps in its MCP log. |
@@ -232,15 +232,16 @@ serves the skill replaces the old copy and logs `the qnx-mac skill can be served
 
 | Client | Skills from MCP servers | How its users get the skill |
 | --- | --- | --- |
-| Claude Code 2.1.332 and later, interactive | Yes, public beta: a server's skill is listed as `<server>:<skill>`, so `qnx-mac:qnx-mac` for the entry `install` writes **[docs: third-party reports of Claude Code's docs]**. Claude Code 2.1.341 holds the extension's identifier and `resources/directory/read` **[read from the app]**, and its health check sees `hasResources: true` on a 2026-07-28 connection to this server **[tested]** | The server alone: no `qnx-mac skill install` |
-| Claude Code, `claude -p`, cloud sessions, the Agent SDK | No **[docs: third-party reports]**; `claude -p` with this server configured listed no skill named `qnx` **[tested]** | `qnx-mac skill install --claude`, if those matter to you |
+| Claude Code 2.1.331 and later, interactive | Yes, public beta, where Claude Code's docs say MCP skills are available (on by default with a Pro, Max or Ultra login; off for Team and Enterprise until the organization turns them on, and for an API key while they roll out; recent models only): a server's skill is listed as `<server>:<skill>`, so `qnx-mac:qnx-mac` for the entry `install` writes **[docs]**. Claude Code 2.1.341 holds the extension's identifier and `resources/directory/read` **[read from the app]**, and its health check sees `hasResources: true` on a 2026-07-28 connection to this server **[tested]** | The server alone: no `qnx-mac skill install` |
+| Claude Code, `claude -p`, cloud sessions, the Agent SDK | No **[docs]**; `claude -p` with this server configured listed no skill named `qnx` **[tested]** | `qnx-mac skill install --claude`, if those matter to you |
 | Codex | No: Codex 0.174.0 has no trace of the extension's identifier; its `skill://` handling is for its own cloud skills **[read from the binary's strings]**. It can read MCP resources with its `read_mcp_resource` tool, so the instructions' pointer may reach the model **[unverified]** | `qnx-mac skill install --codex` |
 | Claude Desktop, claude.ai | No source says so | The zip: `qnx-mac skill install --zip` |
 | VS Code (Copilot), Zed | No source says so | The skill isn't installed for them; the server's instructions are what they get |
 
-Reported limits in Claude Code: 100 KB per text file and 400 KB per skill
-**[docs: third-party reports]**; `tests/skill.sh` keeps the skill under both (its largest file,
-`SKILL.md`, is about 21 KB). SEP-2640's own limits are 512 files and 16 MiB per skill, and the
+Claude Code's limits of 100 KB per text file and 400 KB per skill apply to the skills Anthropic
+scans, which are some connectors' and not those of a server added with `claude mcp add` or
+`qnx-mac mcp install` **[docs]**; `tests/skill.sh` keeps the skill under both anyway (its largest
+file, `SKILL.md`, is about 21 KB). SEP-2640's own limits are 512 files and 16 MiB per skill, and the
 catalog skips a larger skill.
 
 **Two copies.** Claude Code with both the server and `qnx-mac skill install --claude` lists the
@@ -253,8 +254,10 @@ and advises `qnx-mac skill uninstall --claude` unless `claude -p` or cloud sessi
 interactive session: `/mcp` shows the `qnx-mac` server connected, the skills Claude Code lists
 include `qnx-mac:qnx-mac`, and asking it to build a QNX program loads that skill **[unverified: the
 owner checks it by hand]**. `claude mcp get qnx-mac` shows the connection but not the skills.
-Claude Code asks before it loads a skill from a server, and a permission rule
-`Skill(mcp__qnx-mac__*)` covers all of a server's skills **[docs: third-party reports]**.
+In auto mode Claude Code's classifier decides whether a server's skill loads; in manual or
+`acceptEdits` mode it asks, and **Allow this version** skips the prompt until the skill's files
+change; a permission rule `Skill(mcp__qnx-mac__*)` covers all of a server's skills (`allow` in user
+settings for a server at user or local scope) **[docs]**.
 
 ## rmcp
 

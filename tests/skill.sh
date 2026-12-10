@@ -128,8 +128,8 @@ verdict "SKILL.md: under 500 lines"
 [[ ! -s "$out" ]]
 verdict "the skill's links resolve, SKILL.md names every reference, one level deep"
 
-# Claude Code loads a skill from an MCP server only within 100 KB per text file and 400 KB per skill
-# (as reported for its public beta), and the MCP server serves this one.
+# Claude Code's documented limits for a server's skill that Anthropic scans (some connectors'): 100 KB
+# per text file and 400 KB per skill. qnx-mac's server isn't scanned, but the skill keeps within them.
 sizes="$(find "$skill" -type f -exec stat -f '%z %N' {} +)"
 echo "$sizes" >"$out"
 [[ -n "$sizes" ]] && perl -e 'my $total = 0; while (<STDIN>) { my ($size) = /^(\d+)/; exit 1 if $size > 100 * 1024; $total += $size }

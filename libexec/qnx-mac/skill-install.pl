@@ -315,7 +315,7 @@ sub is_true {
 }
 
 # The entries in Claude Code's configuration that run a qnx-mac MCP server serving this skill, which
-# Claude Code 2.1.332 and later lists as <name>:qnx-mac: (used, unused), each a list of
+# Claude Code 2.1.331 and later lists as <name>:qnx-mac: (used, unused), each a list of
 # {name, scope, config, command}, the unused with the reason Claude Code doesn't use them, both in
 # precedence order (local, project, user).
 sub claude_mcp_servers {
