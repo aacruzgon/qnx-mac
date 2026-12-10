@@ -478,6 +478,49 @@ took=$(perl -MTime::HiRes=time -e 'printf "%.2f", time - $ARGV[0]' "$started")
 [[ $status == 0 && $size -gt 40000000 && "$(target claude mcp_server)" == *"'scope': 'user'"* ]] &&
   perl -e 'exit($ARGV[0] < 5 ? 0 : 1)' "$took"
 verdict "status: a ~/.claude.json of $((size / 1000000)) MB is read in under 5 seconds ($took s)"
+# Valid JSON that a single pass of a repeated pattern can't get through (Perl stops one after 65,534
+# repeats): before the server, a string of 100,000 escapes, one of 40,000 escaped quotes, a list of
+# 40,000 items, 40,000 other projects. Each read right, and the large file with all of them still
+# within the bound: scanned, not decoded whole.
+# long_json <file> <members>: writes a ~/.claude.json with the Perl expression <members> (a list of
+# "name":value texts, with $S for this checkout's server entry) before mcpServers and the local
+# project's entry.
+long_json() {
+  mkdir -p "$(dirname "$1")"
+  S="{\"command\": \"$root/bin/qnx-mac\", \"args\": [\"mcp\", \"serve\"]}" P="$case" perl -e '
+    my $S = $ENV{S};
+    my @members = eval $ARGV[0];
+    die $@ if $@;
+    print "{", join(",", @members), ", \"mcpServers\": {\"qnx-mac\": $S}}\n"' "$2" >"$1"
+}
+case="$work/mcp-long"
+# shellcheck disable=SC2016 # Perl expressions, expanded by Perl
+for members in \
+  "a string of 100,000 escapes@@"'"\"cachedChangelog\": \"" . ("line\\n" x 100000) . "\""' \
+  "a string of 40,000 escaped quotes@@"'"\"tips\": \"" . ("a\\\"" x 40000) . "\""' \
+  "a list of 40,000 strings@@"'"\"history\": [" . join(",", ("\"x\"") x 40000) . "]"' \
+  "an object of 40,000 numbers@@"'"\"counts\": {" . join(",", map { "\"k$_\": $_" } 1 .. 40000) . "}"'; do
+  long_json "$case/home/.claude.json" "${members#*@@}"
+  skill_cmd mcp-long status --json
+  [[ $status == 0 && "$(target claude mcp_server)" == *"'scope': 'user'"* ]]
+  verdict "status: finds the server after ${members%%@@*}"
+done
+# shellcheck disable=SC2016
+long_json "$case/home/.claude.json" '"\"projects\": {" . join(",", map { "\"/p$_\": $_" } 1 .. 40000)
+  . ", \"$ENV{P}\": {\"mcpServers\": {\"qnx-mac\": $S}}}"'
+skill_cmd mcp-long status --json
+[[ $status == 0 && "$(target claude mcp_server)" == *"'scope': 'local'"* ]]
+verdict "status: finds the local server after 40,000 other projects"
+# shellcheck disable=SC2016
+LARGE="$work/mcp-large/home/.claude.json" long_json "$case/home/.claude.json" '
+  "\"other\": " . do { local (@ARGV, $/) = $ENV{LARGE}; <> },
+  "\"a\": \"" . ("line\\n" x 100000) . "\"", "\"b\": [" . join(",", ("\"x\"") x 40000) . "]"'
+size=$(stat -f %z "$case/home/.claude.json")
+started=$(perl -MTime::HiRes=time -e 'printf "%.2f", time')
+skill_cmd mcp-long status --json
+took=$(perl -MTime::HiRes=time -e 'printf "%.2f", time - $ARGV[0]' "$started")
+[[ $status == 0 && $size -gt 40000000 && "$(target claude mcp_server)" == *"'scope': 'user'"* ]] && perl -e 'exit($ARGV[0] < 5 ? 0 : 1)' "$took"
+verdict "status: a large ~/.claude.json with those in it is still scanned in under 5 seconds ($took s)"
 
 skill_cmd mcp-twice install --json
 [[ $status == 0 ]] && is_json && [[ "$(json "'mcp_server' in d['targets'][0]")" == False ]]

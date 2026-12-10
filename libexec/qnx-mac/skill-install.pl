@@ -244,9 +244,10 @@ sub scan_object {
     return undef unless $$text =~ /\G\s*\{\s*/gc;
     return \%found if $$text =~ /\G\}/gc;
     while (1) {
-        return undef unless $$text =~ /\G("(?:[^"\\]++|\\.)*+")\s*:\s*/gcs;
-        my $key = eval { JSON::PP->new->utf8->allow_nonref->decode($1) };
-        return undef unless defined $key;
+        my $at = pos($$text);
+        return undef unless skip_string($text);
+        my $key = eval { JSON::PP->new->utf8->allow_nonref->decode(substr($$text, $at, pos($$text) - $at)) };
+        return undef unless defined $key && $$text =~ /\G\s*:\s*/gc;
         my $start = pos($$text);
         return undef unless skip_value($text);
         $found{$key} = [$start, pos($$text) - $start] if $want->{$key};
@@ -256,21 +257,44 @@ sub scan_object {
     }
 }
 
+# Perl stops a repeated group such as (?:a|b)*+ after 65,534 repeats without failing the match, so
+# that one pass of the patterns below may end early on valid JSON: in a string with more than about
+# 32,000 escapes, or in a list of more than about 32,000 items, with a warning. Each scan repeats
+# its pattern until it ends where JSON says, or makes no progress, and silences that warning.
+
+# Moves pos($$text) past the JSON string there. Returns false if there is none.
+sub skip_string {
+    my $text = shift;
+    no warnings "regexp";
+    return 0 unless $$text =~ /\G"/gc;
+    while (1) {
+        my $at = pos($$text);
+        $$text =~ /\G(?:[^"\\]++|\\.)*+/gcs;
+        return 1 if $$text =~ /\G"/gc;
+        return 0 if pos($$text) == $at;
+    }
+}
+
 # Moves pos($$text) past the JSON value there. Returns false if there is none.
 sub skip_value {
     my $text = shift;
-    return 1 if $$text =~ /\G"(?:[^"\\]++|\\.)*+"/gcs;
+    no warnings "regexp";
+    return skip_string($text) if substr($$text, pos($$text) // 0, 1) eq '"';
     return 1 if $$text =~ /\G(?:true|false|null|-?[0-9][0-9.eE+-]*)/gc;
     return 0 unless $$text =~ /\G[\[{]/gc;
     my $depth = 1;
     while ($depth) {
         # Everything up to the next bracket that isn't in a string.
+        my $at = pos($$text);
         $$text =~ /\G(?:[^"\[\]{}]++|"(?:[^"\\]++|\\.)*+")*+/gcs;
         if ($$text =~ /\G[\[{]/gc) {
             $depth++;
         } elsif ($$text =~ /\G[\]}]/gc) {
             $depth--;
-        } else {
+        } elsif (substr($$text, pos($$text), 1) eq '"') {
+            # A string too long for the pattern's repeats.
+            return 0 unless skip_string($text);
+        } elsif (pos($$text) == $at) {
             return 0;
         }
     }
@@ -287,19 +311,27 @@ sub claude_json {
     close $fh;
     return undef unless defined $text;
     pos($text) = 0;
-    my $top = scan_object(\$text, { mcpServers => 1, projects => 1 }) or return undef;
+    my $top = scan_object(\$text, { mcpServers => 1, projects => 1 });
+    my $projects;
+    if ($top && defined $project && $top->{projects}) {
+        pos($text) = $top->{projects}[0];
+        $projects = scan_object(\$text, { $project => 1 });
+    }
+    # A scan that didn't get to the end: the whole file decoded, never "no server" from a scan that
+    # gave up. Slow for a large file (16 s at 62 MB), but only for one the scan can't read.
+    if (!$top || ($top->{projects} && defined $project && !$projects)) {
+        my $all = eval { JSON::PP->new->utf8->decode($text) };
+        return undef unless ref $all eq 'HASH';
+        my $entry = defined $project && ref $all->{projects} eq 'HASH' ? $all->{projects}{$project} : undef;
+        return { servers => ref $all->{mcpServers} eq 'HASH' ? $all->{mcpServers} : undef,
+                 project => ref $entry eq 'HASH' ? $entry : undef };
+    }
     my $decode = sub {
         my $at = shift or return undef;
         my $value = eval { JSON::PP->new->utf8->decode(substr($text, $at->[0], $at->[1])) };
         return ref $value eq 'HASH' ? $value : undef;
     };
-    my $entry;
-    if (defined $project && $top->{projects}) {
-        pos($text) = $top->{projects}[0];
-        my $projects = scan_object(\$text, { $project => 1 });
-        $entry = $decode->($projects->{$project}) if $projects;
-    }
-    return { servers => $decode->($top->{mcpServers}), project => $entry };
+    return { servers => $decode->($top->{mcpServers}), project => $projects ? $decode->($projects->{$project}) : undef };
 }
 
 # The names in a list of server names, or none if it isn't one.
