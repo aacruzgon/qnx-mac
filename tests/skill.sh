@@ -603,7 +603,7 @@ skill_cmd zip install --zip out/notes.zip --json
   [[ "$(cat "$work/zip/out/notes.zip")" == "my notes" ]]
 verdict "install --zip: another file at that path is left alone without --force"
 skill_cmd zip install --zip out/notes.zip --force --json
-[[ $status == 0 && "$(target zip replaced)" == True ]] && unzip -Z1 "$work/zip/out/notes.zip" | grep -qx qnx-mac/SKILL.md
+[[ $status == 0 && "$(target zip replaced)" == True ]] && grep -qx qnx-mac/SKILL.md <<<"$(unzip -Z1 "$work/zip/out/notes.zip")"
 verdict "install --zip --force: replaces it"
 
 # Other zips: only a zip of this skill as --zip writes it (the same entries, a SKILL.md named
