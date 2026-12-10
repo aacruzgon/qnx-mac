@@ -2,12 +2,6 @@
 //! qnx-mac in `tests/fake-qnx-mac` (docs/mcp.md, "Testing"). Nothing here needs QNX, docker or
 //! QEMU.
 
-#![expect(
-    clippy::unwrap_used,
-    clippy::panic,
-    reason = "test code: a failure is the test failing"
-)]
-
 pub mod support;
 
 use std::path::{Path, PathBuf};

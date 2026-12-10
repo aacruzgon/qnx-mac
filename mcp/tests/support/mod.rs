@@ -1,13 +1,6 @@
 //! What the client and end-to-end tests share: starting the built server as a client does, and
 //! talking MCP to it with rmcp's own client.
 
-#![expect(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "test code: a failure is the test failing"
-)]
-
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
