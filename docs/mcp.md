@@ -19,6 +19,7 @@ bundled code (Claude Desktop 5.1231.2's, on 2026-11-11), and **[unverified]** me
 - [At a glance](#at-a-glance)
 - [Sources](#sources)
 - [The protocol](#the-protocol)
+- [The skill over MCP](#the-skill-over-mcp)
 - [rmcp](#rmcp)
 - [The clients](#the-clients)
 - [Client support](#client-support)
@@ -44,9 +45,12 @@ bundled code (Claude Desktop 5.1231.2's, on 2026-11-11), and **[unverified]** me
 - It serves both protocol eras: the `initialize` handshake (2024-11-05 to 2025-11-25) that Codex,
   Zed and most clients use, and the stateless **2026-07-28** revision that Claude Code uses. rmcp
   does both on one stdio connection **[tested]**.
-- Only **tools**. Resources, prompts, completion, sampling, elicitation, roots, logging and the
-  tasks extension are not used: the clients this must work in either don't support them or don't
-  show them to the model (see [The protocol](#the-protocol)).
+- **Tools**, and qnx-mac's Agent Skill as **resources** through the skills extension (SEP-2640,
+  `io.modelcontextprotocol/skills`): `skill://qnx-mac/SKILL.md` and its references, from the
+  checkout's `skills/qnx-mac` ([The skill over MCP](#the-skill-over-mcp)). Prompts, completion,
+  sampling, elicitation, roots, logging and the tasks extension are not used: the clients this must
+  work in either don't support them or don't show them to the model (see [The
+  protocol](#the-protocol)).
 - **No tool call lasts more than 45 seconds.** Codex and Zed end a tool call after 60 seconds by
   default **[source]**, and so does Claude Desktop **[read from the app, not tested]**. A run, a VM
   start, a build or a debug session that takes longer becomes a job or a session the model waits on
@@ -131,12 +135,13 @@ stdio process holds anyway, and identifies sessions and jobs by ids it hands out
 | Tools, `inputSchema`, `outputSchema`, `structuredContent` | **Yes** | The one feature every client supports and shows to the model. Each tool has an output schema and returns structured content plus the same JSON as text, for clients that read only text (rmcp does both **[tested]**). |
 | Tool annotations | Yes | `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint` (always false). Codex's `writes` approval mode and Claude Code's parallel read-only calls use them **[docs]**; they are hints, not permissions. |
 | Tool errors (`isError`) vs protocol errors | Yes | See [Errors](#errors). |
-| Server `instructions` | Yes | A short guide to the tool workflow (VM first, `-g`, waiting on jobs). Claude Code reads them **[docs]**; others ignore them harmlessly. |
+| Server `instructions` | Yes | A short guide to the tool workflow (VM first, `-g`, waiting on jobs), and, when the skill is served, a line that points to `skill://qnx-mac/SKILL.md` (SEP-2640's pointer from server instructions), for clients that read instructions and resources but not the skills extension. Claude Code reads them **[docs]**; others ignore them harmlessly. |
 | Progress notifications | Yes, when the request has a `progressToken` | While a tool waits on a job or a debug session. Claude Code's idle timeout is reset by them **[docs]**; Codex's and Zed's 60-second limits are not, so they are a courtesy, not a way past timeouts. |
 | Cancellation (`notifications/cancelled`) | Yes | Per tool, see [Cancellation](#cancellation). |
 | Ping | Through rmcp | Answered automatically in the legacy era. |
 | Pagination | Through rmcp | The server lists every tool in one page, with no cursor: 33 by default, 43 with the opt-in ones. |
-| Resources and subscriptions | No | VS Code's Copilot doesn't show a native server's resources to the model, Zed doesn't support them **[docs]**; the session state they would hold is returned by `qnx_status` and `qnx_debug_wait` instead. |
+| Resources | **The skill only** | `resources/list` and `resources/read` serve the skill's files ([The skill over MCP](#the-skill-over-mcp)). Session state isn't a resource: VS Code's Copilot doesn't show a native server's resources to the model, Zed doesn't support them **[docs]**, so `qnx_status` and `qnx_debug_wait` return it. No subscriptions and no `listChanged`. |
+| Skills extension (SEP-2640) | **Yes**, with `directoryRead` | `skills/list`, `skills/get` and `resources/directory/read`, through rmcp's `SkillCatalog`. Claude Code 2.1.332 and later loads skills from MCP servers (public beta) **[docs: third-party reports]**; the others in [The clients](#the-clients) don't, and keep the skill install or the zip. |
 | Prompts | No | Zed and Claude Code would show them; VS Code's Copilot doesn't **[docs]**. The skill in `skills/qnx-mac` already teaches the workflow. A later version may add one or two. |
 | Completion | No | Only for prompts and resource templates. |
 | Logging (`notifications/message`) | No | Deprecated in 2026-07-28, which says to log to stderr. The server logs with `tracing` to stderr, which every client keeps in its MCP log. |
@@ -155,6 +160,79 @@ that ignores progress notifications sees nothing different; one that ignores can
 wait run to its own end (at most 45 seconds); one that ignores annotations still works. Nothing
 relies on server-to-client requests, which 2026-07-28 removed.
 
+## The skill over MCP
+
+The server serves qnx-mac's [Agent Skill](https://agentskills.io), the folder `skills/qnx-mac`, over
+the skills extension (SEP-2640, `io.modelcontextprotocol/skills`, final), so that a client that adds
+only the server gets the guide with the tools. `mcp/src/skills.rs` hands the checkout's `skills/`
+folder to rmcp's `SkillCatalog` (`skills-fs` feature).
+
+What a client sees **[tested]** (`mcp/tests/client.rs`, in both eras):
+
+- `initialize` and `server/discover` declare `resources` and
+  `"extensions": {"io.modelcontextprotocol/skills": {"directoryRead": true}}`, and the instructions
+  end with a line naming `skill://qnx-mac/SKILL.md`.
+- `skills/list` returns one entry: `uri` `skill://qnx-mac/SKILL.md`, `frontmatter` with every field
+  of `SKILL.md`'s frontmatter as written (`name`, `description`, `license`, `compatibility`), and
+  `resources`, every file of the skill (`SKILL.md` and `references/*.md`, 12 files, about 60 KB)
+  with `digest` (`sha256:` and the file's SHA-256) and `size`. `skills/get` with that URI returns
+  the same entry; any other URI gets −32602.
+- `resources/read` of `skill://qnx-mac/SKILL.md` or `skill://qnx-mac/references/<topic>.md` returns
+  the file as `text/markdown` text; an unknown URI gets −32602. `resources/list` lists the
+  `SKILL.md`, named and described from its frontmatter.
+- `resources/directory/read` of `skill://qnx-mac` lists `SKILL.md` and `skill://qnx-mac/references`
+  (`inode/directory`), and of the latter each reference; anything else gets −32602.
+- The skill's relative links (`references/rust.md`, `memcheck.md`) resolve against
+  `skill://qnx-mac` to files it serves, as they do in the folder.
+
+**Where the folder comes from.** The server is always started with `--qnx-mac <checkout>/bin/qnx-mac`:
+`qnx-mac mcp serve` passes its own path, and every entry `install` writes, for each client, runs
+`<checkout>/bin/qnx-mac mcp serve`; the binary itself stays in `mcp/target`. So the folder is
+`<checkout>/skills/qnx-mac`, found from the real path of `--qnx-mac`, whatever the client's working
+directory (the Claude Desktop launch test starts it from `/`). It is the checkout whose CLI the
+tools run, so the guide and the tools always match.
+
+**When it can't be served.** A missing `skills/` folder, a `SKILL.md` without frontmatter, or a
+symbolic link or special file inside the skill (the catalog refuses the whole skill rather than
+follow one) leaves the server serving tools only: it declares neither `resources` nor the extension,
+the instructions don't name the skill, and the log says `the qnx-mac skill isn't served: <why>; the
+tools work without it` (rmcp's warning just before it names the file). A served skill is logged as
+`serving the qnx-mac skill ... files=12`.
+
+**Changes on disk.** The catalog holds the files' bytes, so `resources/read` serves exactly what the
+last listing's digests describe. Each `skills/list` and `skills/get` reads the folder again (a few
+milliseconds, off the async workers), so an edit or a `git pull` while the client runs shows up as
+a new entry with new digests at the client's next listing, which is how SEP-2640 says a host
+refreshes a skill; a folder that can no longer be read leaves the last listing served.
+
+**Clients** (as of 2026-12-10):
+
+| Client | Skills from MCP servers | How its users get the skill |
+| --- | --- | --- |
+| Claude Code 2.1.332 and later, interactive | Yes, public beta: a server's skill is listed as `<server>:<skill>`, so `qnx-mac:qnx-mac` for the entry `install` writes **[docs: third-party reports of Claude Code's docs]**. Claude Code 2.1.341 holds the extension's identifier and `resources/directory/read` **[read from the app]**, and its health check sees `hasResources: true` on a 2026-07-28 connection to this server **[tested]** | The server alone: no `qnx-mac skill install` |
+| Claude Code, `claude -p`, cloud sessions, the Agent SDK | No **[docs: third-party reports]**; `claude -p` with this server configured listed no skill named `qnx` **[tested]** | `qnx-mac skill install --claude`, if those matter to you |
+| Codex | No: Codex 0.174.0 has no trace of the extension's identifier; its `skill://` handling is for its own cloud skills **[read from the binary's strings]**. It can read MCP resources with its `read_mcp_resource` tool, so the instructions' pointer may reach the model **[unverified]** | `qnx-mac skill install --codex` |
+| Claude Desktop, claude.ai | No source says so | The zip: `qnx-mac skill install --zip` |
+| VS Code (Copilot), Zed | No source says so | The skill isn't installed for them; the server's instructions are what they get |
+
+Reported limits in Claude Code: 100 KB per text file and 400 KB per skill
+**[docs: third-party reports]**; `tests/skill.sh` keeps the skill under both (its largest file,
+`SKILL.md`, is about 21 KB). SEP-2640's own limits are 512 files and 16 MiB per skill, and the
+catalog skips a larger skill.
+
+**Two copies.** Claude Code with both the server and `qnx-mac skill install --claude` lists the
+skill twice, `qnx-mac` (the folder) and `qnx-mac:qnx-mac` (the server); SEP-2640 forbids a host to
+hide either. Nothing in the server can prevent that, so `qnx-mac skill status` says so when Claude
+Code's configuration runs a qnx-mac server that serves the skill and the link is installed too,
+and advises `qnx-mac skill uninstall --claude` unless `claude -p` or cloud sessions need it.
+
+**How to see it in Claude Code.** After `qnx-mac mcp install --client claude-code`, start a new
+interactive session: `/mcp` shows the `qnx-mac` server connected, the skills Claude Code lists
+include `qnx-mac:qnx-mac`, and asking it to build a QNX program loads that skill **[unverified: the
+owner checks it by hand]**. `claude mcp get qnx-mac` shows the connection but not the skills.
+Claude Code asks before it loads a skill from a server, and a permission rule
+`Skill(mcp__qnx-mac__*)` covers all of a server's skills **[docs: third-party reports]**.
+
 ## rmcp
 
 **Version: 3.13.0**, released 2026-12-09, pinned exactly (`=3.13.0`); its minor releases change APIs
@@ -172,8 +250,10 @@ notification sent before anything else no longer ends the server (3.12.1, [Known
 limits](#known-limits)). None changes a tool or its output: `tests/mcp-golden.sh` wrote the same 78
 golden files, and every test in `mcp/` passed unchanged.
 
-Features used: `server`, `macros`, `transport-io`, `schemars` (pulled in by `server`); for tests,
-`client` and `transport-child-process`. Default features are turned off (`base64` isn't needed).
+Features used: `server`, `macros`, `transport-io`, `schemars` (pulled in by `server`), and
+`skills-fs` (`SkillCatalog`, which brings `cap-std`, `cap-fs-ext` and `yaml_serde` to read the
+skill's folder without following links, and its YAML frontmatter); for tests, `client` and
+`transport-child-process`. Default features are turned off (`base64` isn't needed).
 
 What the spike established **[tested]** (a server and an rmcp client, both lifecycles):
 
@@ -432,6 +512,8 @@ mcp/
     options.rs       the command line (serve, install), parsed by hand
     server.rs        the rmcp ServerHandler: tool router, instructions, start-up report, signals,
                      the one shutdown path; how results become tool results
+    skills.rs        the skill served as resources (SEP-2640): finding skills/qnx-mac, rmcp's
+                     SkillCatalog, the skills and resources methods
     schema.rs        the tools' JSON schemas, with every nested type written in place
     tools/           one module per tool family: setup.rs (doctor, status), vm.rs (with the shell),
                      build.rs, run.rs, trace.rs, jobs.rs, debug.rs, serial.rs (opt-in), project.rs (templates);
@@ -1673,6 +1755,11 @@ qnx-mac and checks, in both lifecycles (`serve` for `initialize`, `serve_with_li
   progress notifications arrive during a wait;
 - cancellation, each row of [the table](#cancellation), with the fake's marker proving the signal
   arrived, and the same call without cancellation completing;
+- the skill: the capability, `skills/list` and `skills/get` against the files on disk (digests
+  from `shasum`, sizes, the frontmatter read by the test itself), `resources/read`,
+  `resources/directory/read`, −32602 for unknown URIs, the relative links, a skill edited while the
+  server runs, and a server without the skill's folder or with a link inside it, which serves the
+  tools alone and says why;
 - shutdown: closing standard input stops the server within the budget and the fake debug and run
   record `SIGTERM` or end of input; `SIGTERM` to the server does the same; `SIGKILL` to the server
   leaves the fake debug seeing end of input; the server's own process group can be killed without
@@ -1778,7 +1865,7 @@ so far, which this design relies on for cancellation, and `active_sessions` to `
 
 | Crate | Version | Features | Why |
 | --- | --- | --- | --- |
-| `rmcp` | `=3.13.0` | `server`, `macros`, `transport-io` (no defaults) | the official SDK |
+| `rmcp` | `=3.13.0` | `server`, `macros`, `transport-io`, `skills-fs` (no defaults) | the official SDK; `skills-fs` serves the skill |
 | `tokio` | `1.54.1` | `rt-multi-thread`, `macros`, `process`, `io-util`, `io-std`, `time`, `signal`, `sync`, `fs` | children, pipes, timers, signals |
 | `tokio-util` | `0.7.20` | none | `CancellationToken` (rmcp's own) |
 | `serde` | `1.0.229` | `derive` | parameters, outputs, qnx-mac's JSON |
