@@ -362,7 +362,7 @@ check "text: control characters escaped" 'REC control: esc[\x1b[31mred\x1b[0m] b
   "$(grep 'REC control' "$out" | sed 's/.*code 201: //')"
 check "text: a byte that isn't UTF-8 escaped" 'REC bytes: latin1[\xe9' "$(grep 'REC bytes' "$out" | sed 's/.*code 202: //')"
 check "text: no control character reaches the terminal" none \
-  "$(perl -ne 'if (/[\x00-\x09\x0b-\x1f\x7f]/) { print "found"; exit }' "$out" | grep -q found && echo found || echo none)"
+  "$(grep -q found <<<"$(perl -ne 'if (/[\x00-\x09\x0b-\x1f\x7f]/) { print "found"; exit }' "$out")" && echo found || echo none)"
 check "text: valid UTF-8" valid "$(perl -e 'local $/; my $t = <STDIN>; print utf8::decode($t) ? "valid" : "invalid"' < "$out")"
 # Characters that reorder text, C1 controls and line separators are escaped; other UTF-8 stays.
 check "text: Unicode controls escaped, other text kept" 'a\u{202e}b\u{2066}c\u{0085}d\u{2028}e é €' \

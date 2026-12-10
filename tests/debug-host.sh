@@ -623,7 +623,7 @@ cd "$tmp/inc" && FAKE_GDB=exit:0 debug "$tmp/inc/prog"
 cd "$root" || exit 1
 check "a header included as ../common/util.h: a session" 0 "$status"
 check "a header included as ../common/util.h: the debug information names it so" yes \
-  "$("${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/llvm-dwarfdump" --show-sources "$tmp/inc/prog" | grep -qxF "$tmp/inc/src/../common/util.h" && echo yes || echo no)"
+  "$(grep -qxF "$tmp/inc/src/../common/util.h" <<<"$("${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/llvm-dwarfdump" --show-sources "$tmp/inc/prog")" && echo yes || echo no)"
 contains "a header included as ../common/util.h: the project's directory is mounted" "type=bind,\"src=$tmp/inc\",\"dst=$tmp/inc\",readonly" "$run_args"
 lacks "a header included as ../common/util.h: no mount by a path with .." "/../" "$run_args"
 lacks "a header included as ../common/util.h: no warning" "warning" "$tmp/err"
@@ -631,7 +631,7 @@ cd "$tmp/oot/build" && FAKE_GDB=exit:0 debug "$tmp/oot/build/prog"
 cd "$root" || exit 1
 check "an out-of-tree build: a session" 0 "$status"
 check "an out-of-tree build: the debug information names ../src/main.c" yes \
-  "$("${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/llvm-dwarfdump" --show-sources "$tmp/oot/build/prog" | grep -qxF "$tmp/oot/build/../src/main.c" && echo yes || echo no)"
+  "$(grep -qxF "$tmp/oot/build/../src/main.c" <<<"$("${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/llvm-dwarfdump" --show-sources "$tmp/oot/build/prog")" && echo yes || echo no)"
 contains "an out-of-tree build: the build directory is mounted" "type=bind,\"src=$tmp/oot/build\",\"dst=$tmp/oot/build\",readonly" "$run_args"
 contains "an out-of-tree build: ../src/main.c is mounted alone, at the path it leads to" ",\"dst=$tmp/oot/src/main.c\",readonly" "$run_args"
 lacks "an out-of-tree build: no mount by a path with .." "/../" "$run_args"

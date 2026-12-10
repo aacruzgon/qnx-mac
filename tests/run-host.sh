@@ -1418,7 +1418,7 @@ coverage_oneshot_checks() {
   check "one-shot --coverage: the program's LLVM_PROFILE_FILE, in QNX's /tmp" "$tmp/oneshot-coverage/%m.profraw" "$(cat "$tmp/coverage-env")"
   check "one-shot --coverage: the variable is the program's alone" 1 "$(grep -c "export .*LLVM_PROFILE_FILE='/tmp/.qnx-mac-coverage/%m.profraw'" "$home/vm/payload/.qnx-mac-run")"
   check "one-shot --coverage: the profile, named after the program, in the directory" "yes" \
-    "$(cov '$c->{profiles}[0]' | grep -qE "^$covdir/prog-[0-9]+-[0-9]+\.profraw$" && cmp -s "$(cov '$c->{profiles}[0]')" "$FAKE_COVERAGE_PROFILE" && echo yes)"
+    "$(grep -qE "^$covdir/prog-[0-9]+-[0-9]+\.profraw$" <<<"$(cov '$c->{profiles}[0]')" && cmp -s "$(cov '$c->{profiles}[0]')" "$FAKE_COVERAGE_PROFILE" && echo yes)"
   check "one-shot --coverage: the directory, the merged profile, a copy of the binary" "$covdir $covdir/coverage.profdata yes" \
     "$(cov '$c->{dir}') $(cov '$c->{profdata}') $(cmp -s "$covdir/binaries/$(build_id "$tmp/cov/prog")/prog" "$tmp/cov/prog" && echo yes)"
   check "one-shot --coverage: the summary is llvm-cov's" "$cov_lines" \
@@ -1470,17 +1470,17 @@ coverage_oneshot_checks() {
   for name in 'a b %m.profraw' '.hidden-%m.profraw' "%m$(printf 'a%.0s' $(seq 1 240)).profraw" '%t%m.profraw'; do
     FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-names" --env "LLVM_PROFILE_FILE=$name" "$tmp/cov/prog"
     check "one-shot --coverage --env LLVM_PROFILE_FILE=${name:0:24}: refused before the boot, with the rule" "126 yes no" \
-      "$status $(json_field error | grep -q 'come back only with names of letters, digits and . _ % + -, not starting with a dot, of at most 255 bytes' && echo yes) $([[ -e "$tmp/qemu-pid" ]] && echo yes || echo no)"
+      "$status $(grep -q 'come back only with names of letters, digits and . _ % + -, not starting with a dot, of at most 255 bytes' <<<"$(json_field error)" && echo yes) $([[ -e "$tmp/qemu-pid" ]] && echo yes || echo no)"
   done
   # A coverage directory, or its binaries/, that can't be written: refused before the VM boots.
   mkdir -p "$tmp/cov-ro" "$tmp/cov-ro-bin/binaries"
   chmod 555 "$tmp/cov-ro" "$tmp/cov-ro-bin/binaries"
   FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-ro" "$tmp/cov/prog"
   check "one-shot --coverage into a directory that can't be written: 126 before the boot, why" "126 yes no" \
-    "$status $(json_field error | grep -q "can't write in the coverage directory $tmp/cov-ro: the profiles and the binaries they need go there" && echo yes) $([[ -e "$tmp/qemu-pid" ]] && echo yes || echo no)"
+    "$status $(grep -q "can't write in the coverage directory $tmp/cov-ro: the profiles and the binaries they need go there" <<<"$(json_field error)" && echo yes) $([[ -e "$tmp/qemu-pid" ]] && echo yes || echo no)"
   FAKE_QEMU=script FAKE_PROG=coverage:ok run --json --coverage="$tmp/cov-ro-bin" "$tmp/cov/prog"
   check "one-shot --coverage, its binaries/ can't be written: 126 before the boot, why" "126 yes no" \
-    "$status $(json_field error | grep -q "can't write in the coverage directory $tmp/cov-ro-bin (its binaries directory)" && echo yes) $([[ -e "$tmp/qemu-pid" ]] && echo yes || echo no)"
+    "$status $(grep -q "can't write in the coverage directory $tmp/cov-ro-bin (its binaries directory)" <<<"$(json_field error)" && echo yes) $([[ -e "$tmp/qemu-pid" ]] && echo yes || echo no)"
   chmod 755 "$tmp/cov-ro" "$tmp/cov-ro-bin/binaries"
   # What isn't a profile, or can't come back, is left out, and said.
   FAKE_QEMU=script FAKE_PROG=coverage:junk run --json --coverage="$tmp/cov-junk" "$tmp/cov/prog"
@@ -1666,10 +1666,10 @@ coverage_oneshot_checks() {
   check "one-shot --coverage: an odd directory name, in valid JSON" "valid yes" \
     "$(valid_json "$tmp/out") $([[ "$(cov '$c->{dir}')" == "$odd" ]] && echo yes)"
   run --json --coverage= "$tmp/cov/prog"
-  check "--coverage= without a directory: 126" "126 yes" "$status $(json_field error | grep -q 'needs a directory' && echo yes)"
+  check "--coverage= without a directory: 126" "126 yes" "$status $(grep -q 'needs a directory' <<<"$(json_field error)" && echo yes)"
   : > "$tmp/cov-file"
   run --json --coverage="$tmp/cov-file" "$tmp/cov/prog"
-  check "--coverage=<a file>: 126" "126 yes" "$status $(json_field error | grep -q 'is a file' && echo yes)"
+  check "--coverage=<a file>: 126" "126 yes" "$status $(grep -q 'is a file' <<<"$(json_field error)" && echo yes)"
 }
 coverage_oneshot_checks
 FAKE_QEMU=script FAKE_PROG=rcheck:ubsan run "$tmp/prog"

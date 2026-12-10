@@ -317,7 +317,7 @@ print("null" if v is None else str(v).lower() if isinstance(v, bool) else v)' "$
 }
 kept=()
 check "core: dumper runs with -I and -H 128M, its own options kept" yes \
-  "$(vm_quiet 'pidin -p dumper -F "%A"' | grep -q -- '-U 30:30 -d /data/var/dumper -M 1000 -D cores -I -H 128M' && echo yes || echo no)"
+  "$(grep -q -- '-U 30:30 -d /data/var/dumper -M 1000 -D cores -I -H 128M' <<<"$(vm_quiet 'pidin -p dumper -F "%A"')" && echo yes || echo no)"
 "$qnx_mac" run --json "$threads" crash >"$out/crash.json" 2>/dev/null
 check "core: the crash gives SIGSEGV" 139 "$?"
 check "core: a core confirms the signal" "SIGSEGV core" "$(field "$out/crash.json" signal) $(field "$out/crash.json" signal_source)"

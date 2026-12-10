@@ -104,11 +104,11 @@ else
   check "coverage runtime: QNX is an ELF platform with section bounds" "T __llvm_profile_begin_data" \
     "$("$llvm/bin/llvm-nm" "$runtime" 2>/dev/null | sed -n '/^InstrProfilingPlatformLinux.o:/,/^$/p' | grep -o 'T __llvm_profile_begin_data' | head -1)"
   check "coverage runtime: the build-ID writer, not the fallback that writes none" "yes" \
-    "$(sed -n '/^InstrProfilingPlatformLinux.o:/,/^$/p' <<< "$symbols" | grep -q ' T __llvm_write_binary_ids' &&
-      "$llvm/bin/llvm-objdump" -d "$runtime" 2>/dev/null | sed -n '/<__llvm_write_binary_ids>:/,/^$/p' | grep -q 'bl' && echo yes)"
+    "$(grep -q ' T __llvm_write_binary_ids' <<<"$(sed -n '/^InstrProfilingPlatformLinux.o:/,/^$/p' <<< "$symbols")" &&
+      grep -q 'bl' <<<"$("$llvm/bin/llvm-objdump" -d "$runtime" 2>/dev/null | sed -n '/<__llvm_write_binary_ids>:/,/^$/p')" && echo yes)"
   # %m's merging of several processes' profiles is safe only with fcntl()'s locks.
   check "coverage runtime: fcntl() locking, for %m" "yes" \
-    "$(sed -n '/^InstrProfilingUtil.o:/,/^$/p' <<< "$symbols" | grep -qE '^ +U fcntl$' && echo yes)"
+    "$(grep -qE '^ +U fcntl$' <<<"$(sed -n '/^InstrProfilingUtil.o:/,/^$/p' <<< "$symbols")" && echo yes)"
   check "coverage runtime: QNX's posix_madvise(), for continuous mode" "yes" \
     "$(grep -qE '^ +U posix_madvise$' <<< "$symbols" && echo yes)"
   # It needs libc alone: no C++ library, no libm.

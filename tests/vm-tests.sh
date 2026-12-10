@@ -265,7 +265,7 @@ for probe_case in "stop STOP 151" "stop TSTP 152" "stop TTIN 154" "stop TTOU 155
   run --timeout 60 "$probe" "$stop_mode" "$stop_signal"
   check "a program $stop_mode SIG$stop_signal: its status, signal and source, ended at once" \
     "$stop_status false SIG$stop_signal stop no" \
-    "$status $(json "$result" ok) $(json "$result" signal) $(json "$result" signal_source) $(json "$result" stdout | grep -q continued && echo continued || echo no)"
+    "$status $(json "$result" ok) $(json "$result" signal) $(json "$result" signal_source) $(grep -q continued <<<"$(json "$result" stdout)" && echo continued || echo no)"
 done
 "$qnx_mac" run --timeout 60 "$probe" stop STOP >/dev/null 2>"$out/vm-tests.err"
 check "a stopped program: the text says so" \
