@@ -4299,6 +4299,34 @@ async fn a_skill_broken_while_the_server_runs_keeps_its_last_good_copy() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_change_on_disk_is_logged_once_not_at_every_reload() {
+    let fixture = fixture();
+    let skill = add_skill(&fixture);
+    let mcp_md = skill.join("references/mcp.md");
+    let server = fixture.start(&[], &[]).await;
+    let changed = "the qnx-mac skill changed on disk";
+    // Every listing loads the folder again; unchanged, none of them is a change.
+    for _ in 0..3 {
+        skills_listed(&server).await;
+    }
+    // Two changes, each listed three times: two lines.
+    for edit in ["first", "second"] {
+        let edited = format!("{}\n{edit}\n", read_file(&mcp_md));
+        std::fs::write(&mcp_md, &edited).unwrap();
+        for _ in 0..3 {
+            skills_listed(&server).await;
+        }
+        assert_eq!(
+            resource_text(&server, "skill://qnx-mac/references/mcp.md").await,
+            edited
+        );
+    }
+    let (status, _, log) = server.close().await;
+    assert!(status.success(), "{log}");
+    assert_eq!(log.matches(changed).count(), 2, "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn only_the_skill_s_own_files_are_served() {
     use rmcp::model::{
         GetSkillRequestParams, ReadResourceDirectoryRequestParams, ReadResourceRequestParams,
