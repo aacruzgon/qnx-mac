@@ -34,7 +34,7 @@ check() {
 
 # A QNX aarch64le executable, as lld writes it.
 is_qnx_program() {
-  file -b "$1" | grep -q 'ELF 64-bit LSB pie executable, ARM aarch64'
+  grep -q 'ELF 64-bit LSB pie executable, ARM aarch64' <<<"$(file -b "$1")"
 }
 
 cat > "$work/a.c" <<'EOF'
@@ -49,9 +49,9 @@ EOF
 static_library() {
   "$bin/qnx-clang" -c b.c -o lib-b.o &&
     "$bin/qnx-ar" rc libb.a lib-b.o && "$bin/qnx-ranlib" libb.a &&
-    "$bin/qnx-nm" libb.a | grep -q ' T b$' &&
+    grep -q ' T b$' <<<"$("$bin/qnx-nm" libb.a)" &&
     "$bin/qnx-clang" a.c -L. -lb -o static-lib && is_qnx_program static-lib &&
-    "$bin/qnx-strip" static-lib && ! "$bin/qnx-readelf" -S static-lib | grep -q '\.symtab'
+    "$bin/qnx-strip" static-lib && ! grep -q '\.symtab' <<<"$("$bin/qnx-readelf" -S static-lib)"
 }
 check "qnx-ar, qnx-ranlib, qnx-nm and qnx-strip" static_library
 
@@ -84,7 +84,7 @@ check "@file with sources" links rsp-sources @sources.rsp
 check "@file with -c" "$bin/qnx-clang" @compile.rsp
 check "nested @file with -Wl, and -D" links rsp-flags @flags.rsp a.c b.c
 quoted_define() {
-  "$bin/qnx-clang" -E -dM @flags.rsp -x c /dev/null | grep -qx '#define GREETING "a b"'
+  grep -qx '#define GREETING "a b"' <<<"$("$bin/qnx-clang" -E -dM @flags.rsp -x c /dev/null)"
 }
 check "@file quoting matches GCC" quoted_define
 
@@ -329,14 +329,14 @@ dynamic_names() {
   "$bin/qnx-readelf" -d "$2" | sed -n "s/.*($1).*\\[\\(.*\\)\\]/\\1/p" | paste -sd, -
 }
 is_qnx_library() {
-  file -b "$1" | grep -q 'ELF 64-bit LSB shared object, ARM aarch64'
+  grep -q 'ELF 64-bit LSB shared object, ARM aarch64' <<<"$(file -b "$1")"
 }
 shared_c() {
   "$bin/qnx-clang" -shared -Wl,-soname,libb.so.1 b.c -o shared-c.so &&
     is_qnx_library shared-c.so &&
     [[ "$(dynamic_names NEEDED shared-c.so)" == libc.so.6,libgcc_s.so.1 ]] &&
     [[ "$(dynamic_names SONAME shared-c.so)" == libb.so.1 ]] &&
-    ! "$bin/qnx-readelf" -l shared-c.so | grep -q INTERP
+    ! grep -q INTERP <<<"$("$bin/qnx-readelf" -l shared-c.so)"
 }
 check "-shared: DT_NEEDED, soname and no interpreter match qcc (C)" shared_c
 printf 'int shared_cxx() { try { throw 1; } catch (int value) { return value; } }\n' > "$work/b.cpp"
@@ -750,7 +750,7 @@ has_runtime() {
   shift 2
   log="$(QNX_MAC_VERBOSE=1 "$bin/qnx-clang" "$@" -o "$output" 2>&1)" || { echo "$log"; return 1; }
   got=no
-  "$bin/qnx-nm" "$output" | grep -q ' T __llvm_profile_write_file$' && got=yes
+  grep -q ' T __llvm_profile_write_file$' <<<"$("$bin/qnx-nm" "$output")" && got=yes
   [[ "$log" == *"-u __llvm_profile_runtime $QNX_MAC_COVERAGE_RUNTIME"* ]] || [[ "$got" == no ]] || got=no-u
   [[ "$got" == "$want" ]] || { echo "runtime: $got, wanted $want"; echo "$log"; return 1; }
 }
@@ -801,7 +801,7 @@ launcher_compile() {
   [[ "$(wc -l <<< "$log")" -eq 1 ]] || { echo "compiles launched: $log"; return 1; }
   [[ "$log" == "$llvm/bin/clang --target=aarch64-unknown-none-elf "* ]] || { echo "launched: $log"; return 1; }
   [[ "$log" == *" -isystem $sysroot/target/qnx/usr/include "* ]] || { echo "no SDP headers: $log"; return 1; }
-  file -b launched-b.o | grep -q 'ELF 64-bit LSB relocatable, ARM aarch64'
+  grep -q 'ELF 64-bit LSB relocatable, ARM aarch64' <<<"$(file -b launched-b.o)"
 }
 check "QNX_MAC_COMPILER_LAUNCHER: -c runs the launcher with Clang's path and the SDP's headers" launcher_compile
 launcher_cxx() {

@@ -83,11 +83,11 @@ run_setup() {
 calls() { cat "$case/fake/calls" 2>/dev/null; }
 
 run_setup docker-failure FAKE_TEST=125 --
-[[ $status != 0 ]] && grep -q "couldn't check volume" "$out" && ! calls | grep -q install-sdp.sh
+[[ $status != 0 ]] && grep -q "couldn't check volume" "$out" && ! grep -q install-sdp.sh <<<"$(calls)"
 verdict "setup stops when docker fails while checking for the SDP"
 
 run_setup fresh FAKE_TEST=1 --
-[[ $status == 0 ]] && calls | grep -q 'QNX_MODE=full.*install-sdp.sh'
+[[ $status == 0 ]] && grep -q 'QNX_MODE=full.*install-sdp.sh' <<<"$(calls)"
 verdict "setup installs when the SDP isn't installed"
 [[ "$(cat "$case/fake/stdin")" == "me@example.com"$'\n'"  pw x " ]]
 verdict "the login reaches the installer unchanged, spaces included"
@@ -95,16 +95,16 @@ verdict "the login reaches the installer unchanged, spaces included"
 verdict "setup.log is readable only by its owner"
 
 run_setup installed -- --installer "$work/installed/home/Downloads/qnx-setup-2.0.4-linux.run"
-[[ $status == 0 ]] && ! grep -q 'myQNX email' "$out" && ! calls | grep -q install-sdp.sh &&
-  grep -q "installed, so --installer isn't used" "$out" && calls | grep -q sync-target.sh
+[[ $status == 0 ]] && ! grep -q 'myQNX email' "$out" && ! grep -q install-sdp.sh <<<"$(calls)" &&
+  grep -q "installed, so --installer isn't used" "$out" && grep -q sync-target.sh <<<"$(calls)"
 verdict "with the SDP installed, setup only copies the target files and says --installer isn't used"
 
 run_setup installed-package -- --package com.example.one --package com.example.two
-[[ $status == 0 ]] && calls | grep -q 'QNX_MODE=packages -e QNX_PACKAGES=com.example.one,com.example.two '
+[[ $status == 0 ]] && grep -q 'QNX_MODE=packages -e QNX_PACKAGES=com.example.one,com.example.two ' <<<"$(calls)"
 verdict "with the SDP installed, --package installs only the packages given"
 
 run_setup fresh-package FAKE_TEST=1 -- --package com.example.extra
-calls | grep -q 'QNX_PACKAGES=com.qnx.qnx800.target.qemuvirt,.*,com.example.extra '
+grep -q 'QNX_PACKAGES=com.qnx.qnx800.target.qemuvirt,.*,com.example.extra ' <<<"$(calls)"
 verdict "--package on a fresh install adds to the QEMU packages"
 
 mkdir -p "$work/empty-download/home/Downloads"
@@ -116,7 +116,7 @@ grep -q 'with qnx-setup-2.0.4-linux.run' "$out"
 verdict "an empty download isn't taken for the installer"
 
 run_setup interrupted FAKE_TEST=1 FAKE_INSTALL=wait --
-[[ $status == 130 ]] && calls | grep -q '^docker kill qnx-mac-setup-'
+[[ $status == 130 ]] && grep -q '^docker kill qnx-mac-setup-' <<<"$(calls)"
 verdict "Ctrl-C during the install stops the installer container"
 
 # The fake sync writes empty target files: a QNX_MAC_SYSROOT the test was started with (the person's
@@ -132,7 +132,7 @@ run_setup relative QNX_MAC_SYSROOT=rel/sys --
 verdict "a relative QNX_MAC_SYSROOT is mounted as a directory"
 
 run_setup colon "QNX_MAC_SYSROOT=$work/colon/a:b" FAKE_TEST=1 -- --installer "$work/colon/home/Downloads/qnx-setup-2.0.4-linux.run"
-[[ $status == 0 && -f "$case/a:b/gcc/crtbegin.o" ]] && calls | grep -q 'install-sdp.sh'
+[[ $status == 0 && -f "$case/a:b/gcc/crtbegin.o" ]] && grep -q 'install-sdp.sh' <<<"$(calls)"
 verdict "paths containing ':' are mounted"
 
 run_setup missing-installer -- --installer /nonexistent/qnx-setup.run --package com.example.extra
@@ -141,7 +141,7 @@ verdict "a missing --installer file is reported before the login prompt"
 
 mkdir -p "$work/no-installer/home/Downloads"
 run_setup no-installer FAKE_IMAGE=0 FAKE_VOLUME=0 --
-[[ $status != 0 ]] && grep -q 'no QNX Software Center installer' "$out" && ! calls | grep -q '^docker build'
+[[ $status != 0 ]] && grep -q 'no QNX Software Center installer' "$out" && ! grep -q '^docker build' <<<"$(calls)"
 verdict "a missing installer is reported before the image is built"
 
 run_setup no-value -- --installer
@@ -161,7 +161,7 @@ for ending in done:0 failed:1 interrupted:wait; do
 done
 
 run_setup sync-package -- --sync-only --package com.example.extra
-[[ $status != 0 ]] && ! calls | grep -q sync-target.sh
+[[ $status != 0 ]] && ! grep -q sync-target.sh <<<"$(calls)"
 verdict "--sync-only with --package is rejected"
 
 # container: the fake prints each argument the command would get, in brackets.
@@ -197,7 +197,7 @@ if [[ -d "${QNX_MAC_SYSROOT:-$HOME/.qnx-mac/qnx800}/target" ]]; then
   verdict "build --json -c gives valid JSON with no output file"
 
   "$qnx_mac" build --json --version >"$out" 2>&1
-  is_json && json_field diagnostics | grep -q 'clang version' && [[ "$(json_field output)" == None ]]
+  is_json && grep -q 'clang version' <<<"$(json_field diagnostics)" && [[ "$(json_field output)" == None ]]
   verdict "build --json --version captures the compiler's output and ignores the old a.out"
 
   "$qnx_mac" build ok.c -oattached >"$out" 2>&1

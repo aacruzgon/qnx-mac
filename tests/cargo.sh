@@ -396,7 +396,7 @@ check "--json --coverage: the runs' profiles, one without, not complete" "2 1 /c
 check "--json --coverage: the runs' warnings, with their programs' names" "prog-test: 2 profiles from an earlier build of prog were left out" \
   "$(json "$tmp/out" coverage/warning)"
 check "--json --coverage, no profile in the directory: said, from the first run that has an error" "$tmp/qnx-coverage yes" \
-  "$(json "$tmp/out" coverage/dir) $(json "$tmp/out" coverage/error | grep -q '^no run brought a profile back: the program was killed at the timeout$' && echo yes)"
+  "$(json "$tmp/out" coverage/dir) $(grep -q '^no run brought a profile back: the program was killed at the timeout$' <<<"$(json "$tmp/out" coverage/error)" && echo yes)"
 FAKE_RUNS=1 fcargo --json test
 check "--json test without --coverage: coverage null" null "$(json "$tmp/out" coverage)"
 # --print-config --coverage: the same, with one [build] table.
@@ -409,7 +409,7 @@ contains "--print-config --coverage: says to build it" "qnx-mac coverage runtime
 printf '#!/bin/sh\nprintf "%%s\\n" "$@"\n' > "$tmp/echo-rustc"
 chmod +x "$tmp/echo-rustc"
 check "coverage-rustc: -C instrument-coverage for a crate built for QNX" "yes yes no" \
-  "$("$root/libexec/qnx-mac/coverage-rustc" "$tmp/echo-rustc" --crate-name a --target aarch64-unknown-qnx | tail -2 | paste -sd ' ' - | grep -qx -- '-C instrument-coverage' && echo yes || echo no) $("$root/libexec/qnx-mac/coverage-rustc" "$tmp/echo-rustc" --target=aarch64-unknown-qnx | grep -qx instrument-coverage && echo yes || echo no) $("$root/libexec/qnx-mac/coverage-rustc" "$tmp/echo-rustc" --crate-name build_script_build | grep -q instrument-coverage && echo yes || echo no)"
+  "$(grep -qx -- '-C instrument-coverage' <<<"$("$root/libexec/qnx-mac/coverage-rustc" "$tmp/echo-rustc" --crate-name a --target aarch64-unknown-qnx | tail -2 | paste -sd ' ' -)" && echo yes || echo no) $(grep -qx instrument-coverage <<<"$("$root/libexec/qnx-mac/coverage-rustc" "$tmp/echo-rustc" --target=aarch64-unknown-qnx)" && echo yes || echo no) $(grep -q instrument-coverage <<<"$("$root/libexec/qnx-mac/coverage-rustc" "$tmp/echo-rustc" --crate-name build_script_build)" && echo yes || echo no)"
 
 # --print-config: the same settings as a .cargo/config.toml.
 fcargo --env RUST_BACKTRACE=1 --print-config
