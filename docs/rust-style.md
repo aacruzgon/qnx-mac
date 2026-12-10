@@ -45,13 +45,13 @@ server has no reason for unsafe code, and a crate that forbids it needs no sound
 
 **4. Dependencies are few, pinned and justified.** Each dependency has a line in the table in
 [mcp.md](mcp.md#dependencies) saying why it is there; adding one adds a line. `rmcp` is pinned
-exactly (`=3.9.0`), because it changes its API in minor releases; the others use caret
+exactly (`=3.13.0`), because it changes its API in minor releases; the others use caret
 requirements, and `Cargo.lock` is committed and used with `--locked`. Features are the fewest that
 build. Why: a small tree builds fast on a first `qnx-mac mcp build`, and a lock file makes that
 build the one that was tested.
 
 **5. The oldest supported Rust is 1.92.** `rust-version = "1.92"`, `edition = "2024"`. Why: rmcp
-3.9.0 declares 1.88, but its dependency `uuid` 1.29 needs 1.89, and the whole tree was checked
+3.13.0 declares 1.88, but its dependency `uuid` 1.29 needs 1.89, and the whole tree was checked
 with 1.92 (1.88 fails). Raise it only with a check on the new version.
 
 ## Lints
@@ -129,7 +129,8 @@ disallowed-methods = [
 ]
 ```
 
-Both were checked with clippy 1.99 on a server built with rmcp 3.9.0's macros: the table names no
+Both were checked with clippy 1.99 on a server built with rmcp 3.9.0's macros, and again with
+clippy 1.100 and rmcp 3.13.0: the table names no
 unknown lint, a clean server passes `-D warnings`, and each disallowed method is reported where it
 is called. Clippy's `indexing_slicing` and `arithmetic_side_effects` stay off: they are too broad for
 a parser that checks lengths first (rule 15 says how the parser avoids panics instead).

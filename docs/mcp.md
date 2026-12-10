@@ -40,7 +40,7 @@ bundled code (Claude Desktop 5.1231.2's, on 2026-11-11), and **[unverified]** me
 
 ## At a glance
 
-- A Rust crate in `mcp/`, binary `qnx-mac-mcp`, on **rmcp 3.9.0**. It speaks MCP over stdio only.
+- A Rust crate in `mcp/`, binary `qnx-mac-mcp`, on **rmcp 3.13.0**. It speaks MCP over stdio only.
 - It serves both protocol eras: the `initialize` handshake (2024-11-05 to 2025-11-25) that Codex,
   Zed and most clients use, and the stateless **2026-07-28** revision that Claude Code uses. rmcp
   does both on one stdio connection **[tested]**.
@@ -77,7 +77,7 @@ bundled code (Claude Desktop 5.1231.2's, on 2026-11-11), and **[unverified]** me
 | --- | --- | --- |
 | [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28), repository [modelcontextprotocol/modelcontextprotocol](https://github.com/modelcontextprotocol/modelcontextprotocol) | 2026-07-28 (latest, tag `2026-07-28`); draft at commit `0b22bfe`, 2026-11-11 | the protocol |
 | Earlier revisions in the same repository | 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25 | what legacy clients negotiate |
-| [rmcp](https://crates.io/crates/rmcp), [modelcontextprotocol/rust-sdk](https://github.com/modelcontextprotocol/rust-sdk) | 3.9.0, 2026-11-05 (tag `rmcp-v3.9.0`); open issues as of 2026-11-11 | the SDK |
+| [rmcp](https://crates.io/crates/rmcp), [modelcontextprotocol/rust-sdk](https://github.com/modelcontextprotocol/rust-sdk) | 3.13.0, 2026-12-09 (tag `rmcp-v3.13.0`), and its changelog from 3.9.0, read 2026-12-10; open issues as of 2026-11-11 | the SDK |
 | [Codex MCP docs](https://developers.openai.com/codex/mcp), [config reference](https://developers.openai.com/codex/config-reference); [openai/codex](https://github.com/openai/codex) `codex-rs/rmcp-client`, `codex-rs/codex-mcp` | fetched 2026-11-11; source at commit `392ced7`; CLI 0.166.0 installed | Codex |
 | [Claude Code MCP docs](https://code.claude.com/docs/en/mcp) | fetched 2026-11-11; CLI 2.1.322 installed | Claude Code |
 | [Connect local servers](https://modelcontextprotocol.io/docs/develop/connect-local-servers), [MCPB](https://claude.com/docs/connectors/building/mcpb), [MCPB manifest spec](https://github.com/modelcontextprotocol/mcpb/blob/main/MANIFEST.md) | fetched 2026-11-11; manifest 0.3 | Claude Desktop |
@@ -109,7 +109,7 @@ The latest released revision is **2026-07-28**. Its changelog against 2025-11-25
 
 The draft after it has only small schema fixes so far. A server for today's clients must also speak
 the legacy revisions: Codex 0.166 negotiates **2025-06-18** **[tested]**, Zed offers
-**2025-11-25** **[source]**, and only Claude Code connects with 2026-07-28 **[tested]**. rmcp 3.9.0
+**2025-11-25** **[source]**, and only Claude Code connects with 2026-07-28 **[tested]**. rmcp 3.13.0
 is dual-era on stdio: it answers `initialize` with the client's version if it supports it, and
 serves a request with modern `_meta` statelessly; `server/discover` is a probe that leaves either
 era open **[source]** (`crates/rmcp/src/service/server.rs`). The server keeps rmcp's default list of
@@ -157,9 +157,20 @@ relies on server-to-client requests, which 2026-07-28 removed.
 
 ## rmcp
 
-**Version: 3.9.0**, released 2026-11-05, pinned exactly (`=3.9.0`); its minor releases change APIs
-(3.4 to 3.9 in two months). It implements 2026-07-28 and every earlier revision
+**Version: 3.13.0**, released 2026-12-09, pinned exactly (`=3.13.0`); its minor releases change APIs
+(3.4 to 3.13 in three months). It implements 2026-07-28 and every earlier revision
 (`ProtocolVersion::LATEST` is 2026-07-28, `LATEST_WITH_INITIALIZE` 2025-11-25) **[source]**.
+
+From 3.9.0 to 3.13.0 (the changelog, read 2026-12-10): 3.10.0 added `SkillCatalog`, which serves a
+folder of skills (SEP-2640), and 3.11.0 hardened it
+(percent-encoded URIs, symbolic links swapped in during a load, NUL bytes). What else a client can
+see: a method whose capability the server didn't declare is answered with −32601 (3.11.0); a
+non-object tool output and list-cache hints are left out for legacy-era peers (3.11.0, 3.12.0);
+a list cursor the server never issued is refused (3.13.0); `logging/setLevel` is refused outside the
+legacy lifecycle (3.13.0); rmcp logs a request's parameters at `trace` only (3.13.0); and a
+notification sent before anything else no longer ends the server (3.12.1, [Known
+limits](#known-limits)). None changes a tool or its output: `tests/mcp-golden.sh` wrote the same 78
+golden files, and every test in `mcp/` passed unchanged.
 
 Features used: `server`, `macros`, `transport-io`, `schemars` (pulled in by `server`); for tests,
 `client` and `transport-child-process`. Default features are turned off (`base64` isn't needed).
@@ -1767,7 +1778,7 @@ so far, which this design relies on for cancellation, and `active_sessions` to `
 
 | Crate | Version | Features | Why |
 | --- | --- | --- | --- |
-| `rmcp` | `=3.9.0` | `server`, `macros`, `transport-io` (no defaults) | the official SDK |
+| `rmcp` | `=3.13.0` | `server`, `macros`, `transport-io` (no defaults) | the official SDK |
 | `tokio` | `1.54.1` | `rt-multi-thread`, `macros`, `process`, `io-util`, `io-std`, `time`, `signal`, `sync`, `fs` | children, pipes, timers, signals |
 | `tokio-util` | `0.7.20` | none | `CancellationToken` (rmcp's own) |
 | `serde` | `1.0.229` | `derive` | parameters, outputs, qnx-mac's JSON |
@@ -1823,7 +1834,8 @@ in place above.
 12. **`install --client claude-code`** reads Claude Code's user configuration (`~/.claude.json`, or
     under `CLAUDE_CONFIG_DIR`) to tell its own entry from another, since `claude mcp add-json` refuses
     a name that exists: it removes its own entry and adds it again.
-13. **rmcp's own log lines** (every request it receives) are shown only at `QNX_MAC_MCP_LOG=debug`;
+13. **rmcp's own log lines** (each request it receives, by method and id; its parameters only at
+    `trace`, since rmcp 3.13.0) are shown only at `QNX_MAC_MCP_LOG=debug`;
     the start-up report and the server's events are at `info`. The protocol is logged when the
     client connects, since it isn't known at start.
 14. **`_meta["anthropic/maxResultSizeChars"]` is 500,000** on `qnx_run`, `qnx_job_wait`,
@@ -1875,25 +1887,17 @@ The design picks these; the owner may want them otherwise.
 
 ## Known limits
 
-Gaps in rmcp 3.9.0's handling of JSON-RPC, seen with the server binary on standard input (each
+Gaps in rmcp 3.13.0's handling of JSON-RPC, seen with the server binary on standard input (each
 `printf` is followed by a 2-second pause before the input closes, so that the server can answer;
 `$Q` is `bin/qnx-mac` or `mcp/tests/fake-qnx-mac`). The server can't work around them without
 taking over rmcp's transport, which it doesn't. Nothing is filed upstream from here. None matters to
 the clients in [The clients](#the-clients), which send valid JSON-RPC and start with `initialize`
 or a request.
 
-1. **A notification as the first message ends the server** in the 2026-07-28 era, where a client
-   may send requests without `initialize`. rmcp expects `initialize` or a request first, logs "the
-   client didn't complete the handshake", and the server exits 0 without answering what follows:
+rmcp 3.9.0 also ended the server when a notification came before anything else (a
+`notifications/cancelled` before `server/discover`); 3.13.0 answers what follows **[tested]**.
 
-   ```sh
-   printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}' \
-     '{"jsonrpc":"2.0","id":2,"method":"server/discover","params":{}}' | qnx-mac-mcp serve --qnx-mac "$Q"
-   # no output; stderr: "the client didn't complete the handshake error=expect initialized request,
-   # but received: Some(Notification(...Cancelled...))"
-   ```
-
-2. **Malformed JSON gets no reply.** JSON-RPC 2.0 asks for a −32700 parse error with `"id": null`;
+1. **Malformed JSON gets no reply.** JSON-RPC 2.0 asks for a −32700 parse error with `"id": null`;
    rmcp drops the line and goes on:
 
    ```sh
@@ -1902,7 +1906,7 @@ or a request.
    # only the initialize result, for id 1
    ```
 
-3. **An "invalid request" reply has no `id`**, though the request had one that could be read:
+2. **An "invalid request" reply has no `id`**, though the request had one that could be read:
 
    ```sh
    printf '%s\n' '{"jsonrpc":"2.0","id":7,"method":42}' | qnx-mac-mcp serve --qnx-mac "$Q"
