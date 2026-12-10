@@ -322,7 +322,9 @@ bug gets a case in the matching test script. Check that the case fails without t
   `mcp/src/skills.rs`), so the skill's text reaches agents through the server too: keep its links
   relative and inside the skill, no symbolic link in its folder (the server then serves none of
   it), and each file under 100 KB and the whole under 400 KB, Claude Code's limits for a server's
-  skill, which `tests/skill.sh` checks.
+  skill, which `tests/skill.sh` checks. The server serves only `SKILL.md` and `references/*.md`, as
+  the zip holds; anything else in the folder is ignored, but a link or unreadable file anywhere in
+  it still stops the skill from being served.
 - `qnx-mac vm serial`'s ports are fixed: port N is `/dev/serN` on QNX, its QEMU socket
   `serial/N.sock` relative to `$QNX_MAC_HOME/vm/persistent` (macOS limits socket paths to 104 bytes),
   and the virtio devices come after the disk, network and RNG, whose slots the image's driver lines

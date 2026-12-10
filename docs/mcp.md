@@ -192,18 +192,39 @@ What a client sees **[tested]** (`mcp/tests/client.rs`, in both eras):
 directory (the Claude Desktop launch test starts it from `/`). It is the checkout whose CLI the
 tools run, so the guide and the tools always match.
 
-**When it can't be served.** A missing `skills/` folder, a `SKILL.md` without frontmatter, or a
-symbolic link or special file inside the skill (the catalog refuses the whole skill rather than
-follow one) leaves the server serving tools only: it declares neither `resources` nor the extension,
-the instructions don't name the skill, and the log says `the qnx-mac skill isn't served: <why>; the
-tools work without it` (rmcp's warning just before it names the file). A served skill is logged as
-`serving the qnx-mac skill ... files=12`.
+**Only the skill's own files.** The server serves what `qnx-mac skill install --zip` copies:
+`SKILL.md` and `references/<name>.md` for a name that doesn't start with a dot. Whatever else lies
+in `skills/` is neither listed, read nor shown in a directory, and gets −32602 like any unknown URI
+**[tested]**: another skill's folder (`skills/other/SKILL.md`), an editor's leftovers (`SKILL.md~`,
+`#SKILL.md#`, vim's `4913` and `.swp` files), other files (`notes.txt`, `notes.md` beside
+`SKILL.md`) and folders (`references/sub/`). Hidden files were never served (rmcp skips them). The
+catalog still reads the whole of `skills/` to find the skill, so a symbolic link or an unreadable
+file anywhere in `skills/qnx-mac`, a leftover included, stops the skill from being served, as it
+stops the zip.
+
+**When it can't be served at start-up.** A missing `skills/` folder, a `SKILL.md` without valid
+frontmatter, or a symbolic link, special file or unreadable file inside the skill (the catalog
+refuses the whole skill rather than follow one) leaves the server serving tools only: it declares
+neither `resources` nor the extension, the instructions don't name the skill, and the log says
+`the qnx-mac skill isn't served: <why>; the tools work without it`, where `<why>` is rmcp's reason
+(`invalid SKILL.md frontmatter: ...`, `qnx-mac/references/hosts.md is unavailable, is a symlink or
+special file, ...`) or what is missing. A served skill is logged as `serving the qnx-mac skill ...
+files=12`.
 
 **Changes on disk.** The catalog holds the files' bytes, so `resources/read` serves exactly what the
-last listing's digests describe. Each `skills/list` and `skills/get` reads the folder again (a few
-milliseconds, off the async workers), so an edit or a `git pull` while the client runs shows up as
-a new entry with new digests at the client's next listing, which is how SEP-2640 says a host
-refreshes a skill; a folder that can no longer be read leaves the last listing served.
+last listing's digests describe. Each `skills/list` and `skills/get` loads the folder again into a
+new catalog (a few milliseconds, off the async workers), so an edit or a `git pull` while the
+client runs shows up as a new entry with new digests at the client's next listing, which is how
+SEP-2640 says a host refreshes a skill. The new catalog replaces the old one only if it serves the
+skill. A load that doesn't (a `SKILL.md` an editor is halfway through saving, with broken
+frontmatter; a symbolic link planted in the skill; a file made unreadable; `skills/qnx-mac` or
+`skills/` itself gone during a `git checkout`) is dropped: the server keeps serving the last catalog
+that did, its listing, its directories and its bytes together, so every read still matches the
+digests the client was given, and the declared capabilities and the instructions' pointer stay
+true. The log says why once, `the qnx-mac skill on disk can't be served now: <why>; serving the
+last copy that could be, until it can`, and again only if the reason changes; the next load that
+serves the skill replaces the old copy and logs `the qnx-mac skill can be served again`
+**[tested]**, for each of those five cases.
 
 **Clients** (as of 2026-12-10):
 
@@ -1757,7 +1778,9 @@ qnx-mac and checks, in both lifecycles (`serve` for `initialize`, `serve_with_li
   arrived, and the same call without cancellation completing;
 - the skill: the capability, `skills/list` and `skills/get` against the files on disk (digests
   from `shasum`, sizes, the frontmatter read by the test itself), `resources/read`,
-  `resources/directory/read`, −32602 for unknown URIs, the relative links, a skill edited while the
+  `resources/directory/read`, −32602 for unknown URIs, only the skill's own files served (another
+  skill, editors' leftovers), the last good copy kept when the skill breaks while the server runs
+  (five ways) and a fix picked up, the relative links, a skill edited while the
   server runs, and a server without the skill's folder or with a link inside it, which serves the
   tools alone and says why;
 - shutdown: closing standard input stops the server within the budget and the fake debug and run

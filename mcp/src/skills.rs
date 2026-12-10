@@ -5,18 +5,33 @@
 //! The server finds the folder from `--qnx-mac`, which is always `<checkout>/bin/qnx-mac`
 //! (`qnx-mac mcp serve` passes its own path, and every client entry that `install` writes runs it),
 //! so a server started from any client, or from the binary in `mcp/target`, serves the skill of the
-//! checkout whose CLI it runs. Without the folder, or with a skill the catalog won't serve (a
-//! symbolic link inside it, a `SKILL.md` without frontmatter), the server says so in its log and
-//! declares neither resources nor the extension: the tools work as before.
+//! checkout whose CLI it runs.
+//!
+//! Only the skill's own files are served, the ones `qnx-mac skill install --zip` copies:
+//! `SKILL.md` and `references/*.md` (names that don't start with a dot). Whatever else lies in
+//! `skills/` (another skill's folder, an editor's backup such as `SKILL.md~` or `#SKILL.md#`, a
+//! swap file, a subfolder of `references/`) is neither listed nor read, nor shown in a directory.
+//!
+//! At start-up, without the folder, or with a skill the catalog won't serve (a symbolic link or a
+//! file it can't read anywhere in the folder, a `SKILL.md` without valid frontmatter), the server
+//! says why in its log and declares neither resources nor the extension: the tools work as before.
+//!
+//! While the server runs, each `skills/list` and `skills/get` loads the folder again. A load that
+//! serves the skill replaces what was served; one that doesn't (a half-written `SKILL.md`, a link
+//! planted, a file made unreadable, the folder or `skills/` itself gone during a `git checkout`)
+//! is dropped, and the server keeps serving the last load that did, its listing and its bytes
+//! together, so that every read still matches the digests the client was given. The log says
+//! once why a load was dropped, and again only when the reason changes; the next load that serves
+//! the skill replaces the old one, and the log says so.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use rmcp::ErrorData;
 use rmcp::handler::server::skill_catalog::SkillCatalog;
 use rmcp::model::{
     GetSkillResult, ListResourcesResult, ListSkillsResult, ReadResourceDirectoryResult,
-    ReadResourceResult,
+    ReadResourceResult, Skill, SkillResources,
 };
 
 /// The skill's name, its folder's name under `skills/`.
@@ -25,11 +40,29 @@ pub const SKILL_NAME: &str = "qnx-mac";
 /// The URI of the skill's `SKILL.md`.
 pub const SKILL_URI: &str = "skill://qnx-mac/SKILL.md";
 
-/// The skills the server serves: the catalog of the checkout's `skills/` folder, when it holds the
-/// qnx-mac skill.
+/// The URI of the skill's folder.
+const SKILL_DIR_URI: &str = "skill://qnx-mac";
+
+/// The URI of the skill's `references` folder.
+const REFERENCES_URI: &str = "skill://qnx-mac/references";
+
+/// The skills the server serves: the qnx-mac skill of the checkout's `skills/` folder, if it could
+/// be served at start-up.
 #[derive(Debug, Clone, Default)]
 pub struct Skills {
-    catalog: Option<Arc<SkillCatalog>>,
+    served: Option<Arc<Served>>,
+}
+
+/// The skill being served, and what a new load needs.
+#[derive(Debug)]
+struct Served {
+    /// The checkout's `skills/` folder.
+    dir: PathBuf,
+    /// The last load that served the skill: a catalog holds the bytes of the files it listed.
+    current: RwLock<Arc<SkillCatalog>>,
+    /// Held for a whole load and its swap, so that an older load never replaces a newer one. Holds
+    /// why the last load was dropped, until one serves the skill again, so that it is logged once.
+    loading: Mutex<Option<String>>,
 }
 
 /// The `skills/` folder of the checkout `qnx_mac` belongs to: `<checkout>/skills` for
@@ -58,113 +91,309 @@ impl Skills {
         Self::load_dir(&dir)
     }
 
-    /// Loads the skills below `dir`, a checkout's `skills/` folder.
+    /// Loads the qnx-mac skill below `dir`, a checkout's `skills/` folder.
     pub fn load_dir(dir: &Path) -> Self {
-        let skill = dir.join(SKILL_NAME);
-        let catalog = match SkillCatalog::from_dir(dir) {
+        let catalog = match load(dir) {
             Ok(catalog) => catalog,
-            Err(error) => {
-                tracing::warn!(
-                    "the qnx-mac skill isn't served: {error}; the tools work without it"
-                );
+            Err(why) => {
+                tracing::warn!("the qnx-mac skill isn't served: {why}; the tools work without it");
                 return Self::none();
             }
         };
-        let Ok(found) = catalog.get_skill(SKILL_URI) else {
-            tracing::warn!(
-                folder = %skill.display(),
-                "the qnx-mac skill isn't served: its folder is missing, or holds what the skills \
-                 extension can't serve (a symbolic link, a SKILL.md without frontmatter: the \
-                 lines above say which); the tools work without it"
-            );
-            return Self::none();
-        };
-        let files = match &found.skill.resources {
-            rmcp::model::SkillResources::Files(files) => files.len(),
-            _ => 0,
-        };
         tracing::info!(
             skill = SKILL_URI,
-            folder = %skill.display(),
-            files,
+            folder = %dir.join(SKILL_NAME).display(),
+            files = own_skill(&catalog).map_or(0, |skill| file_count(&skill)),
             "serving the qnx-mac skill (MCP skills extension)"
         );
         Self {
-            catalog: Some(Arc::new(catalog)),
+            served: Some(Arc::new(Served {
+                dir: dir.to_path_buf(),
+                current: RwLock::new(Arc::new(catalog)),
+                loading: Mutex::new(None),
+            })),
         }
     }
 
     /// Whether the qnx-mac skill is served, and so resources and the skills extension declared.
     pub fn served(&self) -> bool {
-        self.catalog.is_some()
+        self.served.is_some()
     }
 
-    /// Reads the folder again, so that `skills/list` and `skills/get` describe the files as they
-    /// are now (an edit or a `git pull` while the client runs); until the next listing,
-    /// `resources/read` serves the bytes of the last one, which match its digests. A folder that
-    /// can no longer be read leaves the last listing in place.
-    async fn refresh(catalog: &Arc<SkillCatalog>) {
-        let catalog = Arc::clone(catalog);
-        match tokio::task::spawn_blocking(move || catalog.reload()).await {
-            Ok(Ok(changed)) => {
-                if changed {
-                    tracing::info!("the qnx-mac skill changed on disk; serving it as it is now");
-                }
-            }
-            Ok(Err(error)) => {
-                tracing::warn!(
-                    "the skill couldn't be read again, so the last copy is served: {error}"
-                );
-            }
-            Err(error) => {
-                tracing::warn!(%error, "the skill couldn't be read again, so the last copy is served");
-            }
-        }
-    }
-
-    /// `skills/list`: every skill, as it is on disk now.
+    /// `skills/list`: the qnx-mac skill, as it is on disk now if it can be served as it is, or else
+    /// as the last load that could served it.
     pub async fn list(&self) -> Result<ListSkillsResult, ErrorData> {
-        let catalog = self.catalog()?;
-        Self::refresh(catalog).await;
-        Ok(catalog.list_skills())
+        let served = self.serving()?;
+        let catalog = Served::refresh(served).await;
+        Ok(ListSkillsResult::with_all_items(vec![own_skill(&catalog)?]))
     }
 
-    /// `skills/get`: one skill by its `SKILL.md` URI, as it is on disk now; `-32602` for any other.
+    /// `skills/get`: the qnx-mac skill by its `SKILL.md` URI, as [`list`](Self::list) gives it;
+    /// `-32602` for any other URI.
     pub async fn get(&self, uri: &str) -> Result<GetSkillResult, ErrorData> {
-        let catalog = self.catalog()?;
-        Self::refresh(catalog).await;
-        catalog.get_skill(uri)
+        let served = self.serving()?;
+        if uri != SKILL_URI {
+            return Err(ErrorData::invalid_params(
+                format!("unknown skill {uri}"),
+                None,
+            ));
+        }
+        let catalog = Served::refresh(served).await;
+        Ok(GetSkillResult::new(own_skill(&catalog)?))
     }
 
-    /// `resources/list`: each skill's `SKILL.md`.
+    /// `resources/list`: the skill's `SKILL.md`.
     pub fn resources(&self) -> Result<ListResourcesResult, ErrorData> {
+        let catalog = self.serving()?.current();
         Ok(ListResourcesResult::with_all_items(
-            self.catalog()?.resources(),
+            catalog
+                .resources()
+                .into_iter()
+                .filter(|resource| resource.uri == SKILL_URI)
+                .collect(),
         ))
     }
 
-    /// `resources/read`: a file of a skill; `-32602`, as SEP-2640 and the current protocol give an unknown resource, for any other URI.
+    /// `resources/read`: one of the skill's own files, with the bytes of the last listing; `-32602`,
+    /// as SEP-2640 and the current protocol give an unknown resource, for any other URI.
     pub fn read(&self, uri: &str) -> Result<ReadResourceResult, ErrorData> {
-        self.catalog()?
-            .read_resource(uri)
+        let catalog = self.serving()?.current();
+        own_file(uri)
+            .then(|| catalog.read_resource(uri))
+            .flatten()
             .ok_or_else(|| ErrorData::invalid_params(format!("unknown resource {uri}"), None))
     }
 
-    /// `resources/directory/read`: the children of a skill's folder; `-32602` for anything else.
+    /// `resources/directory/read`: the skill's folder (`SKILL.md` and `references`) or its
+    /// `references` folder (the references); `-32602` for anything else.
     pub fn directory(&self, uri: &str) -> Result<ReadResourceDirectoryResult, ErrorData> {
-        self.catalog()?.read_resource_directory(uri)
+        let catalog = self.serving()?.current();
+        if uri != SKILL_DIR_URI && uri != REFERENCES_URI {
+            return Err(ErrorData::invalid_params(
+                format!("not a directory: {uri}"),
+                None,
+            ));
+        }
+        let listed = catalog.read_resource_directory(uri)?;
+        Ok(ReadResourceDirectoryResult::with_all_items(
+            listed
+                .resources
+                .into_iter()
+                .filter(|child| {
+                    own_file(&child.uri) || (uri == SKILL_DIR_URI && child.uri == REFERENCES_URI)
+                })
+                .collect(),
+        ))
     }
 
-    /// The catalog, or `-32601` (method not found): without the skill the server declares neither
-    /// resources nor the skills extension, so their methods are ones it doesn't have.
-    fn catalog(&self) -> Result<&Arc<SkillCatalog>, ErrorData> {
-        self.catalog.as_ref().ok_or_else(|| {
+    /// What is served, or `-32601` (method not found): without the skill the server declares
+    /// neither resources nor the skills extension, so their methods are ones it doesn't have.
+    fn serving(&self) -> Result<&Arc<Served>, ErrorData> {
+        self.served.as_ref().ok_or_else(|| {
             ErrorData::new(
                 rmcp::model::ErrorCode::METHOD_NOT_FOUND,
                 "this server serves no resources: the qnx-mac skill's folder wasn't found",
                 None,
             )
         })
+    }
+}
+
+impl Served {
+    /// The catalog of the last load that served the skill.
+    fn current(&self) -> Arc<SkillCatalog> {
+        Arc::clone(&self.current.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Loads the folder again, off the async workers, and returns what to serve: the new load if it
+    /// serves the skill, or else the last one that did.
+    async fn refresh(served: &Arc<Self>) -> Arc<SkillCatalog> {
+        let loader = Arc::clone(served);
+        if let Err(error) = tokio::task::spawn_blocking(move || loader.reload()).await {
+            tracing::warn!(%error, "the qnx-mac skill couldn't be read again; serving the last copy");
+        }
+        served.current()
+    }
+
+    /// Loads the folder and swaps the new catalog in if it serves the skill; logs a change, and why
+    /// a load was dropped once per reason.
+    fn reload(&self) {
+        let mut dropped = self.loading.lock().unwrap_or_else(PoisonError::into_inner);
+        match load(&self.dir) {
+            Ok(catalog) => {
+                let mut current = self.current.write().unwrap_or_else(PoisonError::into_inner);
+                let changed = own_skill(&current).ok() != own_skill(&catalog).ok();
+                *current = Arc::new(catalog);
+                if dropped.take().is_some() {
+                    tracing::info!(
+                        "the qnx-mac skill can be served again; serving it as it is now on disk"
+                    );
+                } else if changed {
+                    tracing::info!("the qnx-mac skill changed on disk; serving it as it is now");
+                }
+            }
+            Err(why) => {
+                if dropped.as_deref() != Some(why.as_str()) {
+                    tracing::warn!(
+                        "the qnx-mac skill on disk can't be served now: {why}; serving the last \
+                         copy that could be, until it can"
+                    );
+                    *dropped = Some(why);
+                }
+            }
+        }
+    }
+}
+
+/// Loads the skills below `dir` and checks that the catalog serves the qnx-mac skill; else why
+/// not, from the warnings rmcp gave while loading (which go only into that reason, so that the
+/// server logs each reason once) or from what is missing on disk.
+fn load(dir: &Path) -> Result<SkillCatalog, String> {
+    let warnings = Warnings::default();
+    let dispatch = warnings.dispatch();
+    let catalog = tracing::dispatcher::with_default(&dispatch, || SkillCatalog::from_dir(dir))
+        .map_err(|error| error.to_string())?;
+    if catalog.get_skill(SKILL_URI).is_ok() {
+        return Ok(catalog);
+    }
+    let about_the_skill = warnings.about_the_skill();
+    if !about_the_skill.is_empty() {
+        return Err(about_the_skill.join("; "));
+    }
+    let skill = dir.join(SKILL_NAME);
+    Err(if !skill.is_dir() {
+        format!("{} is missing", skill.display())
+    } else if !skill.join("SKILL.md").is_file() {
+        format!("{} has no SKILL.md", skill.display())
+    } else {
+        format!("the skills extension can't serve {}", skill.display())
+    })
+}
+
+/// The qnx-mac skill's entry in `catalog`, its manifest cut to the skill's own files.
+fn own_skill(catalog: &SkillCatalog) -> Result<Skill, ErrorData> {
+    let mut skill = catalog.get_skill(SKILL_URI)?.skill;
+    if let SkillResources::Files(files) = &mut skill.resources {
+        files.retain(|file| own_file(&file.uri));
+    }
+    Ok(skill)
+}
+
+/// How many files the skill's manifest lists.
+fn file_count(skill: &Skill) -> usize {
+    match &skill.resources {
+        SkillResources::Files(files) => files.len(),
+        _ => 0,
+    }
+}
+
+/// Whether `uri` is one of the skill's own files, the ones its zip holds: `SKILL.md`, and
+/// `references/<name>.md` for a name that doesn't start with a dot.
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "the zip takes `.md` exactly (skill-install.pl), and the server serves what it holds"
+)]
+fn own_file(uri: &str) -> bool {
+    let Some(path) = uri.strip_prefix("skill://qnx-mac/") else {
+        return false;
+    };
+    path == "SKILL.md"
+        || path.strip_prefix("references/").is_some_and(|name| {
+            !name.contains('/')
+                && !name.starts_with('.')
+                && name.len() > ".md".len()
+                && name.ends_with(".md")
+        })
+}
+
+/// The warnings rmcp gives while it loads a catalog, kept rather than logged.
+#[derive(Debug, Clone, Default)]
+struct Warnings(Arc<Mutex<Vec<Warning>>>);
+
+/// One warning, by its fields.
+#[derive(Debug, Default)]
+struct Warning {
+    message: String,
+    skill: Option<String>,
+    path: Option<String>,
+    error: Option<String>,
+}
+
+impl Warnings {
+    /// A dispatcher that keeps the warnings and errors logged under it.
+    fn dispatch(&self) -> tracing::Dispatch {
+        use tracing_subscriber::layer::SubscriberExt as _;
+        use tracing_subscriber::{Layer as _, filter::LevelFilter};
+        tracing::Dispatch::new(
+            tracing_subscriber::registry().with(self.clone().with_filter(LevelFilter::WARN)),
+        )
+    }
+
+    /// The warnings about the qnx-mac skill, a file in it, or the folder that holds it, as text.
+    fn about_the_skill(&self) -> Vec<String> {
+        let prefix = format!("{SKILL_NAME}/");
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|warning| {
+                warning.skill.as_deref() == Some(SKILL_NAME)
+                    || warning
+                        .path
+                        .as_deref()
+                        .is_some_and(|path| path == SKILL_NAME || path.starts_with(&prefix))
+            })
+            .map(|warning| {
+                // The reason, without the words that say what rmcp did about it.
+                let mut text = warning
+                    .message
+                    .strip_prefix("skipping skill: ")
+                    .unwrap_or(&warning.message)
+                    .to_owned();
+                if let Some(path) = &warning.path {
+                    text.push_str(": ");
+                    text.push_str(path);
+                }
+                if let Some(error) = &warning.error {
+                    text.push_str(": ");
+                    text.push_str(error);
+                }
+                text
+            })
+            .collect()
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warnings {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _context: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut warning = Warning::default();
+        event.record(&mut warning);
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(warning);
+    }
+}
+
+impl tracing::field::Visit for Warning {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        let value = format!("{value:?}");
+        match field.name() {
+            "message" => self.message = value,
+            "skill" => self.skill = Some(value),
+            "path" => self.path = Some(value),
+            "error" => self.error = Some(value),
+            _ => {}
+        }
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        // A `&str` field's Debug would quote it.
+        self.record_debug(field, &format_args!("{value}"));
     }
 }
 
@@ -201,18 +430,14 @@ mod tests {
     #[test]
     fn the_repository_s_skill_is_served_whole() {
         let skills = Skills::load_dir(&repository_skills());
-        assert!(skills.served());
-        let catalog = skills.catalog.as_ref().unwrap();
-        let skill = catalog.get_skill(SKILL_URI).unwrap().skill;
+        let catalog = skills.serving().unwrap().current();
+        let skill = own_skill(&catalog).unwrap();
         assert_eq!(skill.frontmatter.name, SKILL_NAME);
-        let rmcp::model::SkillResources::Files(files) = &skill.resources else {
-            panic!("the skill's files aren't listed");
-        };
         let on_disk = std::fs::read_dir(repository_skills().join("qnx-mac/references"))
             .unwrap()
             .count()
             + 1;
-        assert_eq!(files.len(), on_disk);
+        assert_eq!(file_count(&skill), on_disk);
     }
 
     #[test]
@@ -221,7 +446,8 @@ mod tests {
         assert!(!Skills::load_dir(&scratch.path().join("skills")).served());
         // A skills folder without the qnx-mac skill.
         std::fs::create_dir(scratch.path().join("skills")).unwrap();
-        assert!(!Skills::load_dir(&scratch.path().join("skills")).served());
+        let why = load(&scratch.path().join("skills")).unwrap_err();
+        assert!(why.ends_with("qnx-mac is missing"), "{why}");
     }
 
     #[test]
@@ -230,6 +456,35 @@ mod tests {
         let skill = scratch.path().join("skills/qnx-mac");
         std::fs::create_dir_all(&skill).unwrap();
         std::fs::write(skill.join("SKILL.md"), "# qnx-mac\n").unwrap();
-        assert!(!Skills::load_dir(&scratch.path().join("skills")).served());
+        let why = load(&scratch.path().join("skills")).unwrap_err();
+        // rmcp's own reason, kept rather than logged.
+        assert!(why.contains("frontmatter"), "{why}");
+    }
+
+    #[test]
+    fn only_the_skill_s_own_files_are_its_own() {
+        for uri in [
+            "skill://qnx-mac/SKILL.md",
+            "skill://qnx-mac/references/run.md",
+            "skill://qnx-mac/references/a.md",
+        ] {
+            assert!(own_file(uri), "{uri}");
+        }
+        for uri in [
+            "skill://qnx-mac/SKILL.md~",
+            "skill://qnx-mac/%23SKILL.md%23",
+            "skill://qnx-mac/notes.md",
+            "skill://qnx-mac/references/run.md.swp",
+            "skill://qnx-mac/references/run.md~",
+            "skill://qnx-mac/references/.run.md",
+            "skill://qnx-mac/references/.md",
+            "skill://qnx-mac/references/sub/x.md",
+            "skill://qnx-mac/references",
+            "skill://qnx-mac",
+            "skill://other/SKILL.md",
+            "skill://qnx-mac-2/SKILL.md",
+        ] {
+            assert!(!own_file(uri), "{uri}");
+        }
     }
 }
