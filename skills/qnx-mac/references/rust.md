@@ -30,7 +30,8 @@ path is the toolchain's on this Mac (it changes with `rustup update`), so it doe
 `diagnostics` (cargo's messages: read it on a failure), and for `run` and `test` `runs` (each
 program's `qnx-mac run` result) and `tests` (per test binary `passed`, `failed`, `ignored`, then
 doctests). Exit status 126 with an `error` means qnx-mac refused before cargo ran: no toolchain, no
-`rust-src` (the error gives the `rustup` command for the person to run), or another `--target`.
+`rust-src` (the error gives the `rustup` command for the person to run), or another `--target` (or a
+`--config` that sets `build.target` to one).
 Don't install toolchains or components yourself unless the person asks. Start the persistent VM
 first for `test`: without it each test binary boots QNX. The program is an ordinary QNX program for
 `qnx-mac run` and `qnx-mac debug`. On QNX 8.0, Rust's backtraces show no symbols yet: use

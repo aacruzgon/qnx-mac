@@ -352,7 +352,7 @@ Usage:
                                    later --config does: your value wins for a key you set, and an
                                    array you set joins qnx-mac's. Exits with cargo's status, or 126
                                    (qnx-mac couldn't run cargo: no toolchain, no rust-src, another
-                                   target)
+                                   target by --target or by --config build.target)
       --json                       Print one JSON result when cargo ends: the programs built,
                                    cargo's messages, and each run's and test binary's result
       --timeout <seconds>, --env <NAME>=<value>, --file <file>, --memcheck[=report|leaks|abort],
@@ -5178,6 +5178,26 @@ cargo_coverage_check() {
     cargo_fail "--coverage needs compiler-rt's profile runtime for QNX, which couldn't be built (above)"
 }
 
+# Refuses a user's --config KEY=VALUE that sets build.target to anything but QNX's target (a string,
+# or an array of them), as --target is refused: it would win over qnx-mac's, and cargo would build for
+# that target with qnx-mac's linker and runner. The key may be quoted and spaced as TOML allows; a
+# --config file, or build as an inline table, isn't looked into. Usage: cargo_config_target_check <value>
+cargo_config_target_check() {
+  local re="^[[:space:]]*(build|\"build\"|'build')[[:space:]]*\\.[[:space:]]*(target|\"target\"|'target')[[:space:]]*=(.*)\$"
+  [[ "$1" =~ $re ]] || return 0
+  local value="${BASH_REMATCH[3]}" item targets=() ok=true
+  value="$(printf '%s' "$value" | tr -d "[:space:]\"'")"
+  value="${value#[}"
+  value="${value%]}"
+  IFS=, read -r -a targets <<< "$value"
+  [[ ${#targets[@]} -gt 0 ]] || ok=false
+  for item in ${targets[@]+"${targets[@]}"}; do
+    [[ "$item" == "$CARGO_TARGET" ]] || ok=false
+  done
+  [[ "$ok" == true ]] ||
+    cargo_fail "qnx-mac cargo builds for $CARGO_TARGET only, not ${value:-an empty list of targets} (--config $1); for another target, run cargo itself"
+}
+
 # Prints the qnx-mac cargo part of the usage. Usage: cargo_usage
 cargo_usage() {
   command_usage cargo
@@ -5276,13 +5296,19 @@ cargo_command() {
     cargo_fail "--json works with cargo build, check, run, test, bench, doc, rustc, rustdoc and clippy, not $subcommand"
   fi
 
-  # Only QNX: any other target is cargo's own business.
-  local arg target_next=false
+  # Only QNX: any other target is cargo's own business, by --target or by a --config of build.target,
+  # which wins over qnx-mac's as a later --config does.
+  local arg target_next=false config_next=false
   for arg in "$@"; do
     if [[ "$target_next" == true ]]; then
       [[ "$arg" == "$CARGO_TARGET" ]] ||
         cargo_fail "qnx-mac cargo builds for $CARGO_TARGET only, not $arg; for another target, run cargo itself"
       target_next=false
+      continue
+    fi
+    if [[ "$config_next" == true ]]; then
+      cargo_config_target_check "$arg"
+      config_next=false
       continue
     fi
     case "$arg" in
@@ -5291,6 +5317,8 @@ cargo_command() {
       --target=*)
         [[ "${arg#--target=}" == "$CARGO_TARGET" ]] ||
           cargo_fail "qnx-mac cargo builds for $CARGO_TARGET only, not ${arg#--target=}; for another target, run cargo itself" ;;
+      --config) config_next=true ;;
+      --config=*) cargo_config_target_check "${arg#--config=}" ;;
       --message-format | --message-format=*)
         [[ "$CARGO_JSON" == false ]] || cargo_fail "--json sets cargo's --message-format itself; leave it out" ;;
     esac

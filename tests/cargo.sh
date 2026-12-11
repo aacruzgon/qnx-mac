@@ -565,6 +565,22 @@ fcargo build --target aarch64-unknown-qnx
 check "--target aarch64-unknown-qnx is accepted" 0 "$status"
 fcargo run -- --target x86_64-apple-darwin
 check "--target after -- is the program's" 0 "$status"
+# A user's --config of build.target would win over qnx-mac's: refused unless it is QNX's alone.
+for value in 'build.target="x86_64-apple-darwin"|x86_64-apple-darwin' \
+  "build . 'target' = [\"aarch64-unknown-qnx\", \"x86_64-pc-qnx\"]|aarch64-unknown-qnx,x86_64-pc-qnx" \
+  '"build".target=[]|an empty list of targets'; do
+  for form in "--config|${value%%|*}" "--config=${value%%|*}"; do
+    if [[ "$form" == *"|"* ]]; then fcargo check --config "${form#*|}"; else fcargo check "$form"; fi
+    check "$form: 126, cargo not run" "126 none" "$status $([[ -e "$tmp/cargo-args" ]] && echo ran || echo none)"
+    contains "$form: says so" "qnx-mac cargo builds for aarch64-unknown-qnx only, not ${value#*|} (--config ${value%%|*}); for another target, run cargo itself" "$tmp/err"
+  done
+done
+for value in 'build.target="aarch64-unknown-qnx"' "build.target = ['aarch64-unknown-qnx']" 'build.target-dir="t"' 'env.build.target="x"'; do
+  fcargo check --config "$value"
+  check "--config $value: accepted" "0 yes" "$status $(args_have "$value")"
+done
+fcargo run -- --config build.target=\"x86_64-apple-darwin\"
+check "a --config of build.target after -- is the program's" 0 "$status"
 
 # The exit status is cargo's.
 FAKE_CARGO_STATUS=101 fcargo test

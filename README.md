@@ -2118,7 +2118,7 @@ takes 10 to 15 seconds the first time. That needs the `rust-src` component
 | --- | --- |
 | Toolchain | The one rustup picks for the directory, as cargo does (a `rust-toolchain.toml` is honoured); `qnx-mac cargo +<toolchain>` or `QNX_MAC_RUST_TOOLCHAIN` picks another. rustup is never let install anything. |
 | `RUSTC_BOOTSTRAP=1` | When the toolchain isn't a nightly, since `-Z build-std` is unstable; it says so once on standard error. It also lets the crate's own code use unstable features, which a nightly would too. |
-| Target | `aarch64-unknown-qnx`; `--target` with any other is refused (126). |
+| Target | `aarch64-unknown-qnx`; `--target` with any other is refused (126), and so is a `--config` of yours that sets `build.target` to another. |
 | Linker | `bin/qnx-clang`, with rustc's own list of libraries (`-nodefaultlibs`): programs need `libgcc_s.so.1` and `libc.so.6`. |
 | C and C++ code (the `cc` crate) | `CC`, `CXX` and `AR` for the target are `qnx-clang`, `qnx-clang++` and `qnx-ar`. |
 | Runner | `libexec/qnx-mac/cargo-runner`, which runs `qnx-mac run` with `--timeout`, `--env` and `--file` as given to `qnx-mac cargo`. Without a persistent VM, runs wait for each other rather than fail as busy, since rustdoc runs doctests several at once. |
@@ -2138,8 +2138,8 @@ nextest`, say) get none of them, since cargo passes none to such a program: put 
 
 `qnx-mac cargo` exits with cargo's status: for `cargo run`, the program's, with `qnx-mac run`'s
 124, 125 and 126; for `cargo test`, 101 when a test failed. It exits 126 itself, before cargo runs,
-for no toolchain, no `rust-src`, a toolchain without the target, another `--target`, or
-`cargo install` (which would put a QNX program in `~/.cargo/bin`).
+for no toolchain, no `rust-src`, a toolchain without the target, another `--target` (or `--config` of
+`build.target`), or `cargo install` (which would put a QNX program in `~/.cargo/bin`).
 
 With `--json` (for `build`, `check`, `run`, `test`, `bench`, `doc`, `rustc`, `rustdoc` and
 `clippy`), cargo's text goes into one result printed when it ends:
