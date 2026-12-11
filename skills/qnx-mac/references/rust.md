@@ -13,9 +13,14 @@ It builds Rust's `aarch64-unknown-qnx` target with `std` built from source, so t
 `rust-src` (`rustup component add rust-src`); on a release toolchain it sets `RUSTC_BOOTSTRAP=1` and
 says so on stderr, which is expected. It also records std's sources at `/rustc/<commit>/library`
 (`--remap-path-prefix`, as profile rustflags beside any of the user's: `RUSTFLAGS`,
-`CARGO_ENCODED_RUSTFLAGS`, `[build]` and `[target]` rustflags all stay), without which QNX's GDB names
-no thread of a program built with Rust 1.100 or later; `qnx-mac debug` maps the path back to the
-toolchain's `rust-src`. The result has `ok`, `exit_code` (cargo's: the program's for
+`CARGO_ENCODED_RUSTFLAGS`, `[build]` and `[target]` rustflags and `.cargo/config.toml`'s and
+`CARGO_PROFILE_<NAME>_RUSTFLAGS`' profile rustflags all stay), without which QNX's GDB names no thread
+of a program built with Rust 1.100 or later; `qnx-mac debug` maps the path back to the toolchain's
+`rust-src`. The exception: when the workspace's `Cargo.toml` sets `rustflags` in `[profile.dev]` or
+`[profile.release]` (`cargo-features = ["profile-rustflags"]`), which the remapping would replace,
+`qnx-mac cargo` leaves the remapping out of that profile, keeps the project's flags, and warns on stderr
+with the exact `--remap-path-prefix=...` flag to add to those rustflags; suggest adding it if the person
+will debug the program. The result has `ok`, `exit_code` (cargo's: the program's for
 `run`, 101 for failed tests), `artifacts` (each program with `path`, `kind`, `machine`, `needed`),
 `diagnostics` (cargo's messages: read it on a failure), and for `run` and `test` `runs` (each
 program's `qnx-mac run` result) and `tests` (per test binary `passed`, `failed`, `ignored`, then

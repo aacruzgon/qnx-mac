@@ -160,8 +160,14 @@ EOF
 # cargo: records its arguments, one per line, and its environment, then exits FAKE_CARGO_STATUS. With
 # --message-format it prints messages as cargo does, and plays the runner's part: a run's result in the
 # runner's results directory.
+# cargo locate-project prints FAKE_MANIFEST, the workspace's root manifest, and records its arguments.
 cat > "$tmp/bin/cargo" <<'EOF'
 #!/bin/bash
+if [[ "${1:-}" == locate-project ]]; then
+  printf '%s\n' "$@" > "$FAKE_DIR/locate-args"
+  [[ -z "${FAKE_MANIFEST:-}" ]] || printf '%s\n' "$FAKE_MANIFEST"
+  exit 0
+fi
 printf '%s\n' "$@" > "$FAKE_DIR/cargo-args"
 {
   echo "RUSTC_BOOTSTRAP=${RUSTC_BOOTSTRAP:-unset}"
@@ -207,7 +213,7 @@ export FAKE_BREW_LLVM
 : > "$tmp/libclang_rt.profile.a"
 sysroot="${QNX_MAC_SYSROOT:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/qnx800}"
 fcargo() {  # Runs qnx-mac cargo with the fakes. Leaves $status, $tmp/out, $tmp/err.
-  rm -f "$tmp/cargo-args" "$tmp/cargo-env" "$tmp/rustup-log"
+  rm -f "$tmp/cargo-args" "$tmp/cargo-env" "$tmp/rustup-log" "$tmp/locate-args"
   (cd "$tmp" && PATH="$fake_path" HOME="$tmp/home" QNX_MAC_HOME="$tmp/home/.qnx-mac" QNX_MAC_SYSROOT="$sysroot" FAKE_DIR="$tmp" "$qnx_mac" cargo "$@") >"$tmp/out" 2>"$tmp/err"
   status=$?
 }
@@ -270,6 +276,86 @@ check "--config: no rustflags of qnx-mac's that would replace the user's" "" \
 FAKE_COMMIT="" fcargo build
 check "a toolchain without a commit hash: no remapping, a build all the same" "0 no no" \
   "$status $(args_have 'unstable.profile-rustflags=true') $(grep -q remap-path-prefix "$tmp/cargo-args" && echo yes || echo no)"
+
+# A workspace's Cargo.toml that sets rustflags in [profile.dev] or [profile.release]: the remapping
+# would replace them (a configuration's profile rustflags replace a manifest's), so it is left out of
+# that profile, the other keeps it, and one warning says what to add to keep it.
+std_flag="--remap-path-prefix=$tmp/sysroot/lib/rustlib/src/rust=/rustc/0123456789abcdef0123456789abcdef01234567"
+mkdir -p "$tmp/manifest"
+manifest() { printf '%b' "$1" > "$tmp/manifest/Cargo.toml"; }  # Usage: manifest <TOML, with \n>
+no_remap() { grep -q remap-path-prefix "$tmp/cargo-args" && echo no || echo yes; }
+manifest '[package]\nname = "m"\n'
+FAKE_MANIFEST="$tmp/manifest/Cargo.toml" fcargo build
+check "a manifest without profile rustflags: the remapping in both, no warning" "yes yes 0" \
+  "$(args_have "profile.dev.rustflags=$std_remap") $(args_have "profile.release.rustflags=$std_remap") $(grep -c 'warning' "$tmp/err")"
+manifest 'cargo-features = ["profile-rustflags"]\n[package]\nname = "m"\n[profile.dev]\nrustflags = ["--cfg", "mine"]\n'
+FAKE_MANIFEST="$tmp/manifest/Cargo.toml" fcargo build
+check "manifest [profile.dev] rustflags: cargo's status" 0 "$status"
+check "manifest [profile.dev] rustflags: no remapping for dev, release keeps it" "no yes yes" \
+  "$(grep -q '^profile\.dev\.' "$tmp/cargo-args" && echo yes || echo no) $(args_have "profile.release.rustflags=$std_remap") $(args_have 'unstable.profile-rustflags=true')"
+check "manifest [profile.dev] rustflags: one warning" 1 "$(grep -c '^qnx-mac: warning: ' "$tmp/err")"
+contains "manifest [profile.dev] rustflags: the warning names the manifest and the table" \
+  "warning: $tmp/manifest/Cargo.toml sets rustflags in [profile.dev], which qnx-mac's remapping" "$tmp/err"
+contains "manifest [profile.dev] rustflags: says what GDB loses" "QNX's GDB may not name this program's Rust threads or find std's sources" "$tmp/err"
+contains "manifest [profile.dev] rustflags: the flag to add" "add \"$std_flag\" to those rustflags" "$tmp/err"
+check "locate-project: the workspace's root" "locate-project --workspace --message-format plain" "$(paste -sd ' ' - < "$tmp/locate-args")"
+manifest '[profile]\nrelease = { rustflags = ["--cfg", "mine"] }\n"dev".rustflags = ["-Copt-level=1"]\n'
+FAKE_MANIFEST="$tmp/manifest/Cargo.toml" fcargo build
+check "manifest rustflags in both profiles (inline table, quoted dotted key): no remapping at all" "yes no" \
+  "$(no_remap) $(args_have 'unstable.profile-rustflags=true')"
+contains "manifest rustflags in both profiles: one warning names both" "sets rustflags in [profile.dev] and [profile.release], which" "$tmp/err"
+check "manifest rustflags in both profiles: one warning" 1 "$(grep -c '^qnx-mac: warning: ' "$tmp/err")"
+# Rustflags that hold the remapping already, as one flag or two: left as they are, with no warning.
+manifest "[profile.release]\nrustflags = [\"--cfg\", \"mine\", \"$std_flag\"]\n[profile.dev]\nrustflags = [\"--remap-path-prefix\", \"${std_flag#--remap-path-prefix=}\"]\n"
+FAKE_MANIFEST="$tmp/manifest/Cargo.toml" fcargo build
+check "manifest rustflags that hold the remapping: no warning, no remapping of qnx-mac's" "0 yes" \
+  "$(grep -c 'warning' "$tmp/err") $(no_remap)"
+manifest "[profile.dev]\nrustflags = [\"--remap-path-prefix=/elsewhere=/rustc/0000\"]\n"
+FAKE_MANIFEST="$tmp/manifest/Cargo.toml" fcargo build
+check "manifest rustflags with another toolchain's remapping: warned" 1 "$(grep -c '^qnx-mac: warning: .* sets rustflags in \[profile.dev\]' "$tmp/err")"
+# What doesn't count: tables that cargo applies after a configuration's profile, so that they stay,
+# and look-alikes in comments, strings and other tables.
+manifest '# [profile.dev]\n# rustflags = ["x"]\n[package]\nname = "m"\ndescription = """\n[profile.release]\nrustflags = ["x"]\n"""\nmetadata = { profile = { dev = { rustflags = ["x"] } } }\n[profile.dev.package."*"]\nrustflags = ["x"]\n[profile.release.build-override]\nrustflags = ["x"]\n[profile.foo]\ninherits = "dev"\nrustflags = ["x"]\n[profile.dev]\nopt-level = 1 # rustflags = ["x"]\nrustflags = []\n'
+FAKE_MANIFEST="$tmp/manifest/Cargo.toml" fcargo build
+check "package, build-override, custom profile, comment, string, empty: the remapping in both, no warning" "yes yes 0" \
+  "$(args_have "profile.dev.rustflags=$std_remap") $(args_have "profile.release.rustflags=$std_remap") $(grep -c 'warning' "$tmp/err")"
+# --manifest-path, as given (not one after --); any other cargo command than a build doesn't look.
+FAKE_MANIFEST="$tmp/manifest/Cargo.toml" fcargo build --manifest-path "$tmp/manifest/Cargo.toml" -- --manifest-path x
+check "--manifest-path: given to locate-project" "locate-project --workspace --message-format plain --manifest-path $tmp/manifest/Cargo.toml" \
+  "$(paste -sd ' ' - < "$tmp/locate-args")"
+FAKE_MANIFEST="$tmp/manifest/Cargo.toml" fcargo test --manifest-path="$tmp/manifest/Cargo.toml"
+check "--manifest-path=: given to locate-project" "locate-project --workspace --message-format plain --manifest-path $tmp/manifest/Cargo.toml" \
+  "$(paste -sd ' ' - < "$tmp/locate-args")"
+FAKE_MANIFEST="$tmp/manifest/Cargo.toml" fcargo tree
+check "cargo tree: no look at the manifest" no "$([[ -f "$tmp/locate-args" ]] && echo yes || echo no)"
+# A manifest that can't be read as TOML: the remapping as usual, and a warning that says so.
+manifest '[profile.dev\nrustflags = ["x"]\n'
+FAKE_MANIFEST="$tmp/manifest/Cargo.toml" fcargo build
+check "a manifest that isn't TOML: the remapping, a build all the same" "0 yes yes" \
+  "$status $(args_have "profile.dev.rustflags=$std_remap") $(args_have "profile.release.rustflags=$std_remap")"
+contains "a manifest that isn't TOML: says so" \
+  "warning: couldn't read the profiles of $tmp/manifest/Cargo.toml (line 1: expected ] after a table's name)" "$tmp/err"
+
+# profile-rustflags.pl on its own: what cargo would read, and nothing that a comment, a string or an
+# inline table holds. Usage: profiles <expected> <TOML, with \n> [remap]
+profiles() {
+  local got
+  printf '%b' "$2" > "$tmp/manifest/Cargo.toml"
+  got="$(perl "$root/libexec/qnx-mac/profile-rustflags.pl" "$tmp/manifest/Cargo.toml" ${3+"$3"} 2>&1 | paste -sd ' ' -)"
+  check "profile-rustflags.pl: $(printf '%b' "$2" | paste -sd '|' - | cut -c1-70)${3+ (remap $3)}" "$1" "$got"
+}
+profiles "" '[package]\nname = "a"\n'
+profiles "dev" '[profile.dev]\nrustflags = ["--cfg", "x"]\n'
+profiles "dev" 'profile.dev.rustflags = ["a"]\n[package]\nname="a"\n'
+profiles "release" "[ profile . 'release' ]\nrustflags=['a']"
+profiles "dev" '[profile.dev]\n"rust\\u0066lags" = ["a"]\r\n'
+profiles "dev" '[profile.dev]\nrustflags = [\n  "--cfg", # a comment ]\n  "x",\n]\n'
+profiles "" "[package]\ndescription = '''\n[profile.release]\nrustflags = [\"x\"]\n'''\n"
+profiles "" '[profile.dev]\nx = """a\\"""" \nrustflags2 = ["a"]\n'
+profiles "" '[package.metadata]\nf = 1.5\nd = 1979-05-27 07:32:00Z\n[[bin]]\nname = "x"\n[[bin]]\nname = "y"\n[profile.dev]\ndebug = true\n'
+profiles "dev remapped" '[profile.dev]\nrustflags = ["--remap-path-prefix=/a=/b"]\n' /a=/b
+profiles "dev" '[profile.dev]\nrustflags = ["--remap-path-prefix=/a=/b"]\n' /a=/c
+
 fcargo build --release
 check "the command and its arguments come last, as given" "build --release" "$(tail -2 "$tmp/cargo-args" | paste -sd ' ' -)"
 fcargo b
@@ -489,6 +575,10 @@ check "--print-config: no toolchain needed" "" "$(cat "$tmp/rustup-log" 2>/dev/n
 contains "--print-config: says how to remap std's sources for the toolchain" \
   '[profile.dev] and [profile.release] rustflags = ["--remap-path-prefix=<sysroot>/lib/rustlib/src/rust=/rustc/<commit-hash>"]' \
   "$tmp/config.toml"
+contains "--print-config: says to add it to a Cargo.toml's own profile rustflags" \
+  "leaves them out of such a profile, with a warning: to keep the remapping, add the flag to its rustflags." "$tmp/config.toml"
+# It sets no profile rustflags itself, which would replace a Cargo.toml's in the plain cargo it is for.
+check "--print-config: no profile rustflags set" "" "$(grep -E '^(rustflags|\[profile)' "$tmp/config.toml")"
 
 # ----------------------------------------------------------------------------- with the real toolchain
 rustup="$(command -v rustup || echo "$HOME/.cargo/bin/rustup")"
@@ -525,6 +615,7 @@ else
   rcargo --json build --locked
   check "build: cargo's status" 0 "$status"
   sed 's/^/    /' "$out/err" | head -5
+  lacks "build: no warning from qnx-mac (no profile rustflags in Cargo.toml)" "qnx-mac: warning:" "$out/err"
   check "build: valid JSON" valid "$(valid_json "$out/out")"
   program="$out/target/aarch64-unknown-qnx/debug/rust-check"
   check "build: the program in artifacts" "$program bin rust-check" \
@@ -589,6 +680,50 @@ else
   user_rustflags "user rustflags, [build] rustflags" "$out/flags" qnx_mac_user_build
   printf '[target.aarch64-unknown-qnx]\nrustflags = ["--cfg", "qnx_mac_user_target"]\n' > "$out/flags/.cargo/config.toml"
   user_rustflags "user rustflags, [target.aarch64-unknown-qnx] rustflags" "$out/flags" qnx_mac_user_target
+  # A Cargo.toml's own [profile.dev] or [profile.release] rustflags (cargo-features =
+  # ["profile-rustflags"]), which the remapping would replace: they stay, in that profile and those
+  # that inherit it, without the remapping, with one warning; the other profile keeps the remapping.
+  # Usage: manifest_rustflags <name> <directory> <cfg> <"flag in their crate, in std, remapping, warnings"> [cargo arguments...]
+  manifest_rustflags() {
+    local name="$1" dir="$2" cfg="$3" expected="$4" own std
+    shift 4
+    (cd "$dir" && RUSTC_WRAPPER="" CARGO_TARGET_DIR="$out/manifest-target" "$qnx_mac" cargo check -v --locked "$@") \
+      >"$out/manifest.log" 2>&1
+    check "$name: cargo check's status" 0 "$?"
+    own="$(grep -F -- '--crate-name qnx_mac_rust_check ' "$out/manifest.log" | grep -F -- '--target aarch64-unknown-qnx' | head -1)"
+    std="$(grep -F -- '--crate-name std ' "$out/manifest.log" | grep -F -- '--target aarch64-unknown-qnx' | head -1)"
+    check "$name: the manifest's flag in their crate and std, qnx-mac's remapping, warnings" "$expected" \
+      "$([[ "$own" == *"--cfg $cfg"* ]] && echo yes || echo no) $([[ "$std" == *"--cfg $cfg"* ]] && echo yes || echo no) $([[ "$std" == *"--remap-path-prefix=$rust_sysroot/lib/rustlib/src/rust=/rustc/$rust_commit"* ]] && echo yes || echo no) $(grep -c '^qnx-mac: warning: .* sets rustflags in \[profile' "$out/manifest.log")"
+  }
+  rm -rf "$out/manifest" "$out/manifest-ws" "$out/manifest-target"
+  mkdir -p "$out/manifest" "$out/manifest-ws/member"
+  cp -R "$project/Cargo.lock" "$project/build.rs" "$project/src" "$project/c" "$out/manifest/"
+  { echo 'cargo-features = ["profile-rustflags"]'; cat "$project/Cargo.toml"
+    printf '[profile.dev]\nrustflags = ["--cfg", "qnx_mac_manifest_dev"]\n[profile.inheriting]\ninherits = "dev"\n'
+  } > "$out/manifest/Cargo.toml"
+  manifest_rustflags "manifest [profile.dev] rustflags" "$out/manifest" qnx_mac_manifest_dev "yes yes no 1"
+  contains "manifest [profile.dev] rustflags: the warning says what to add" \
+    "add \"--remap-path-prefix=$rust_sysroot/lib/rustlib/src/rust=/rustc/$rust_commit\" to those rustflags" "$out/manifest.log"
+  manifest_rustflags "manifest [profile.dev] rustflags, a profile that inherits dev" "$out/manifest" qnx_mac_manifest_dev \
+    "yes yes no 1" --profile inheriting
+  manifest_rustflags "manifest [profile.dev] rustflags, --release: the remapping" "$out/manifest" qnx_mac_manifest_dev \
+    "no no yes 1" --release
+  # With the remapping the warning gives added to them: both, and no warning.
+  perl -pi -e "s{\"qnx_mac_manifest_dev\"\\]}{\"qnx_mac_manifest_dev\", \"--remap-path-prefix=$rust_sysroot/lib/rustlib/src/rust=/rustc/$rust_commit\"]}" \
+    "$out/manifest/Cargo.toml"
+  manifest_rustflags "manifest [profile.dev] rustflags with the remapping" "$out/manifest" qnx_mac_manifest_dev "yes yes yes 0"
+  # A workspace whose root sets them, built from its member's folder: the root's profiles are cargo's.
+  cp -R "$project/build.rs" "$project/src" "$project/c" "$out/manifest-ws/member/"
+  sed '/^\[profile/,$d' "$project/Cargo.toml" > "$out/manifest-ws/member/Cargo.toml"
+  cp "$project/Cargo.lock" "$out/manifest-ws/"
+  printf 'cargo-features = ["profile-rustflags"]\n[workspace]\nmembers = ["member"]\nresolver = "2"\n[profile.dev]\nrustflags = ["--cfg", "qnx_mac_manifest_ws"]\n' \
+    > "$out/manifest-ws/Cargo.toml"
+  manifest_rustflags "a workspace root's [profile.dev] rustflags, from the member's folder" "$out/manifest-ws/member" \
+    qnx_mac_manifest_ws "yes yes no 1"
+  contains "a workspace root's [profile.dev] rustflags: the warning names the root's manifest" \
+    "warning: $out/manifest-ws/Cargo.toml sets rustflags in [profile.dev]," "$out/manifest.log"
+  rm -rf "$out/manifest-target"
+
   # A user's own remapping of their crate's sources is theirs, and std's stay at /rustc/<commit>.
   (cd "$project" && RUSTC_WRAPPER="" CARGO_TARGET_DIR="$out/remap-target" RUSTFLAGS="--remap-path-prefix=$project=/proj" \
     "$qnx_mac" cargo build --locked) >"$out/remap.log" 2>&1
