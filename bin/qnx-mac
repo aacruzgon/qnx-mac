@@ -3700,17 +3700,23 @@ DEBUG_RUST_PRINTERS=/opt/qnx-mac-debug/rust-printers
 # names gdb_load_rust_pretty_printers.py in the program's .debug_gdb_scripts section, and GDB looks
 # for such a script on its source path, and loads it from a safe path. Without them, a Vec or an Arc
 # prints as its raw fields. The toolchain's std sources are mounted read-only too, where -Z build-std
-# compiled them from, so that GDB shows std's lines in a backtrace. Sets DEBUG_GDB_EARLY, GDB options
-# for before the program is read.
+# compiled them from, so that GDB shows std's lines in a backtrace. A build that remapped them to the
+# path of rustc's own std, /rustc/<commit>/library (a compiler cache such as kache, cargo's trim-paths,
+# --remap-path-prefix), gets them through GDB's substitute-path, for the toolchain's commit: another
+# toolchain's sources would show the wrong lines. Sets DEBUG_GDB_EARLY, GDB options for before the
+# program is read.
 debug_rust_printers() {
   DEBUG_GDB_EARLY=()
-  local scripts rustc sysroot dir
+  local scripts rustc sysroot="" dir commit="" src
   scripts="$("$QNX_MAC_LLVM/bin/llvm-readelf" -p .debug_gdb_scripts "$DEBUG_PROGRAM" 2>/dev/null || true)"
   [[ "$scripts" == *gdb_load_rust_pretty_printers.py* ]] || return 0
   rustc="$(rust_tool rustc || true)"
   if [[ -n "$rustc" ]]; then
     sysroot="$(cd "$(dirname "$DEBUG_PROGRAM")" && env RUSTUP_AUTO_INSTALL=0 \
       ${QNX_MAC_RUST_TOOLCHAIN:+"RUSTUP_TOOLCHAIN=$QNX_MAC_RUST_TOOLCHAIN"} "$rustc" --print sysroot 2>/dev/null || true)"
+    commit="$(cd "$(dirname "$DEBUG_PROGRAM")" && env RUSTUP_AUTO_INSTALL=0 \
+      ${QNX_MAC_RUST_TOOLCHAIN:+"RUSTUP_TOOLCHAIN=$QNX_MAC_RUST_TOOLCHAIN"} "$rustc" -vV 2>/dev/null |
+      sed -n 's/^commit-hash: \([0-9a-f]\{40\}\)$/\1/p' || true)"
   fi
   dir="${sysroot:-}/lib/rustlib/etc"
   if [[ -z "${sysroot:-}" || ! -f "$dir/gdb_load_rust_pretty_printers.py" ]]; then
@@ -3718,9 +3724,13 @@ debug_rust_printers() {
     return 0
   fi
   DEBUG_MOUNTS+=(--mount "$(bind_mount "$dir" "$DEBUG_RUST_PRINTERS" readonly)")
-  [[ ! -d "$sysroot/lib/rustlib/src/rust/library" ]] || debug_mount "$sysroot/lib/rustlib/src/rust/library"
   DEBUG_GDB_EARLY+=(-iex "directory $DEBUG_RUST_PRINTERS"
     -iex "add-auto-load-safe-path $DEBUG_RUST_PRINTERS")
+  src="$sysroot/lib/rustlib/src/rust"
+  [[ -d "$src/library" ]] || return 0
+  debug_mount "$src/library"
+  # GDB splits the command's arguments as a shell would: the quotes keep a path with spaces whole.
+  [[ -z "$commit" || "$src" == *[\"\\]* ]] || DEBUG_GDB_EARLY+=(-iex "set substitute-path /rustc/$commit \"$src\"")
 }
 
 # GDB commands that end the session with status 126 unless GDB is connected to pdebug. The qnx target

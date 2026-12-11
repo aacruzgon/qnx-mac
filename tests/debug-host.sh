@@ -536,11 +536,14 @@ session_was_torn_down "--env"
 
 # A Rust program (rustc names its pretty-printers in .debug_gdb_scripts): the toolchain's printers, which a
 # fake rustc places, are mounted read-only and loaded from GDB's source path, before the program is read,
-# with std's sources mounted too. A C program gets none of it.
+# with std's sources mounted too, and found at /rustc/<the toolchain's commit>, where a compiler cache or
+# --remap-path-prefix puts them. A C program gets none of it.
 mkdir -p "$tmp/rust-sysroot/lib/rustlib/etc" "$tmp/rust-sysroot/lib/rustlib/src/rust/library"
 touch "$tmp/rust-sysroot/lib/rustlib/etc/gdb_load_rust_pretty_printers.py"
+rust_commit=0123456789abcdef0123456789abcdef01234567
 # shellcheck disable=SC2016  # expanded by the fake
-printf '#!/bin/bash\n[[ "$*" == "--print sysroot" ]] && echo "${FAKE_RUST_SYSROOT:-%s}"\n' "$tmp/rust-sysroot" > "$tmp/bin/rustc"
+printf '#!/bin/bash\n[[ "$*" == "--print sysroot" ]] && echo "${FAKE_RUST_SYSROOT:-%s}"\n[[ "$*" == -vV ]] && printf "rustc 1.100.1\\ncommit-hash: %%s\\n" "${FAKE_RUST_COMMIT-%s}"\nexit 0\n' \
+  "$tmp/rust-sysroot" "$rust_commit" > "$tmp/bin/rustc"
 chmod +x "$tmp/bin/rustc"
 FAKE_GDB=exit:0 debug "$tmp/project/rusty"
 check "Rust: a session" 0 "$status"
@@ -552,6 +555,12 @@ check "Rust: GDB finds the printers on its source path" 1 "$(grep -cx 'directory
 contains "Rust: and may load them" "add-auto-load-safe-path /opt/qnx-mac-debug/rust-printers" "$run_args"
 check "Rust: before the program is read" "-iex" "$(grep -B1 -x 'directory /opt/qnx-mac-debug/rust-printers' "$run_args" | head -1)"
 check "Rust: the program is still GDB's last argument" "$tmp/project/rusty" "$(tail -1 "$run_args")"
+check "Rust: std's sources at /rustc/<commit> are found in the toolchain's" 1 \
+  "$(grep -cxF "set substitute-path /rustc/$rust_commit \"$tmp/rust-sysroot/lib/rustlib/src/rust\"" "$run_args")"
+check "Rust: substitute-path before the program is read" "-iex" "$(grep -B1 '^set substitute-path ' "$run_args" | head -1)"
+FAKE_RUST_COMMIT=unknown FAKE_GDB=exit:0 debug "$tmp/project/rusty"
+check "Rust, a toolchain without a commit hash: a session" 0 "$status"
+lacks "Rust, a toolchain without a commit hash: no substitute-path" "substitute-path" "$run_args"
 FAKE_RUST_SYSROOT="$tmp/nowhere" FAKE_GDB=exit:0 debug "$tmp/project/rusty"
 check "Rust, no printers found: a session all the same" 0 "$status"
 contains "Rust, no printers found: a warning" "pretty-printers weren't found" "$tmp/err"

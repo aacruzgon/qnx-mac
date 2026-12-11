@@ -2166,7 +2166,13 @@ doesn't yet:
 program (rustc names `gdb_load_rust_pretty_printers.py` in it), it also mounts, read-only, the
 pretty-printers of the toolchain rustup picks for the program's directory, so `print v` shows
 `Vec(size=3) = {10, 20, 30}` rather than raw fields, and std's sources, which `-Z build-std` compiled,
-so that `list` in a std frame shows its lines.
+so that `list` in a std frame shows its lines. A build that records them at the path of rustc's own
+std, `/rustc/<commit>/library` (a compiler cache such as kache, `--remap-path-prefix`), finds them
+there too, when the toolchain's commit is the build's. GDB shows types, `Vec`s and full names such as
+`rust_check::main::{closure#1}` only with full debug information (the dev profile's `debug = true`):
+with `debug = "line-tables-only"`, a closure is `{closure#1}` and a `Vec` has no type. A compiler
+cache that rewrites the paths of the program's own sources (kache records `/kache/workspace`) hides
+them from GDB.
 
 ## Verification
 

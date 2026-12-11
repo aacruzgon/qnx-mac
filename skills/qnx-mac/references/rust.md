@@ -20,7 +20,9 @@ doctests). Exit status 126 with an `error` means qnx-mac refused before cargo ra
 Don't install toolchains or components yourself unless the person asks. Start the persistent VM
 first for `test`: without it each test binary boots QNX. The program is an ordinary QNX program for
 `qnx-mac run` and `qnx-mac debug`. On QNX 8.0, Rust's backtraces show no symbols yet: use
-`qnx-mac debug` and `bt` for a stack. Tests that open files by `CARGO_MANIFEST_DIR` fail on QNX
+`qnx-mac debug` and `bt` for a stack; build with full debug information (the dev profile's
+default, not `debug = "line-tables-only"`), or GDB shows a closure as `{closure#1}` and a `Vec` without
+its type. Tests that open files by `CARGO_MANIFEST_DIR` fail on QNX
 (a Mac path): pass the file with `--file` and open it next to `std::env::current_exe()`.
 
 ```sh
