@@ -701,8 +701,8 @@ $SIG{HUP} = sub { zip_cleanup(); exit 129 };
 sub do_zip {
     my %r = (target => 'zip', path => undef, ok => JSON::PP::false, changed => JSON::PP::false, state => 'absent',
              replaced => JSON::PP::false, bytes => undef, files => undef, error => undef,
-             note => 'a copy of the skill as it is now: it doesn\'t update itself. Upload it in Claude (Customize, Skills, '
-                 . '+, Create skill, Upload a skill), and write and upload it again after updating qnx-mac');
+             note => 'a copy of the skill as it is now: it doesn\'t update itself. Upload it in Claude (Plugins, Add, '
+                 . 'Upload plugin; in older versions Customize, Skills, +, Create skill, Upload a skill), and write and upload it again after updating qnx-mac');
     my $path = $zip;
     $path =~ s{\A~(?=/|\z)}{$home};
     $path = getcwd() . "/$path" unless $path =~ m{\A/};
