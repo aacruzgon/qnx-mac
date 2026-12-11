@@ -5182,26 +5182,6 @@ cargo_coverage_check() {
     cargo_fail "--coverage needs compiler-rt's profile runtime for QNX, which couldn't be built (above)"
 }
 
-# Refuses a user's --config KEY=VALUE that sets build.target to anything but QNX's target (a string,
-# or an array of them), as --target is refused: it would win over qnx-mac's, and cargo would build for
-# that target with qnx-mac's linker and runner. The key may be quoted and spaced as TOML allows; a
-# --config file, or build as an inline table, isn't looked into. Usage: cargo_config_target_check <value>
-cargo_config_target_check() {
-  local re="^[[:space:]]*(build|\"build\"|'build')[[:space:]]*\\.[[:space:]]*(target|\"target\"|'target')[[:space:]]*=(.*)\$"
-  [[ "$1" =~ $re ]] || return 0
-  local value="${BASH_REMATCH[3]}" item targets=() ok=true
-  value="$(printf '%s' "$value" | tr -d "[:space:]\"'")"
-  value="${value#[}"
-  value="${value%]}"
-  IFS=, read -r -a targets <<< "$value"
-  [[ ${#targets[@]} -gt 0 ]] || ok=false
-  for item in ${targets[@]+"${targets[@]}"}; do
-    [[ "$item" == "$CARGO_TARGET" ]] || ok=false
-  done
-  [[ "$ok" == true ]] ||
-    cargo_fail "qnx-mac cargo builds for $CARGO_TARGET only, not ${value:-an empty list of targets} (--config $1); for another target, run cargo itself"
-}
-
 # Refuses cargo install and uninstall, by their names or through an alias of the user's.
 # Usage: cargo_install_check <cargo command> [<the alias that stands for it>]
 cargo_install_check() {
@@ -5438,8 +5418,8 @@ cargo_command() {
     fi
     cargo_fail "Rust's standard library source isn't in $sysroot/lib/rustlib/src/rust/library, and qnx-mac cargo builds std from it; install Rust with rustup (https://rustup.rs) and its rust-src component"
   fi
-  # -Z build-std, and cargo config get (cargo_resolve, cargo_config_target_check), are unstable: a
-  # release needs RUSTC_BOOTSTRAP=1 for them.
+  # -Z build-std, and cargo config get (cargo_resolve, and the check of build.target below), are
+  # unstable: a release needs RUSTC_BOOTSTRAP=1 for them.
   local bootstrap=0
   if [[ "$release" != *-nightly && "$release" != *-dev ]]; then
     bootstrap=1
@@ -5465,7 +5445,7 @@ cargo_command() {
   # which wins over qnx-mac's as a later --config does. Only cargo's own arguments: not the
   # program's, rustc's or rustdoc's.
   cargo_own_args "$subcommand" "$@"
-  local arg target_next=false config_next=false
+  local arg target_next=false config_next=false user_config=()
   for arg in ${CARGO_OWN_ARGS[@]+"${CARGO_OWN_ARGS[@]}"}; do
     if [[ "$target_next" == true ]]; then
       [[ "$arg" == "$CARGO_TARGET" ]] ||
@@ -5474,7 +5454,7 @@ cargo_command() {
       continue
     fi
     if [[ "$config_next" == true ]]; then
-      cargo_config_target_check "$arg"
+      user_config+=(--config "$arg")
       config_next=false
       continue
     fi
@@ -5485,12 +5465,22 @@ cargo_command() {
         [[ "${arg#--target=}" == "$CARGO_TARGET" ]] ||
           cargo_fail "qnx-mac cargo builds for $CARGO_TARGET only, not ${arg#--target=}; for another target, run cargo itself" ;;
       --config) config_next=true ;;
-      --config=*) cargo_config_target_check "${arg#--config=}" ;;
+      --config=*) user_config+=(--config "${arg#--config=}") ;;
       --message-format | --message-format=*)
         [[ "$CARGO_JSON" == false ]] || cargo_fail "--json sets cargo's --message-format itself; leave it out" ;;
     esac
   done
   [[ "$target_next" == false ]] || cargo_fail "--target needs a target"
+  # What the user's --config make of build.target, after qnx-mac's, as cargo reads them (KEY=VALUE
+  # in any of TOML's spellings, or a file). One cargo can't read or merge (a comment, an array where
+  # qnx-mac's target is a string) is cargo's to report: it says the same when it runs.
+  if [[ ${#user_config[@]} -gt 0 ]]; then
+    local user_target
+    if user_target="$("$cargo" -Zunstable-options config get --format json-value --config "build.target=\"$CARGO_TARGET\"" \
+      "${user_config[@]}" build.target 2>/dev/null)" && [[ "$user_target" != "\"$CARGO_TARGET\"" ]]; then
+      cargo_fail "qnx-mac cargo builds for $CARGO_TARGET only, not ${user_target//\"/} (build.target, by your --config ${user_config[*]:1}); for another target, run cargo itself"
+    fi
+  fi
   [[ "$bootstrap" == 0 ]] ||
     echo "qnx-mac: building std from source with RUSTC_BOOTSTRAP=1 on Rust $release ($name); set QNX_MAC_RUST_TOOLCHAIN=nightly-<date> to use a nightly" >&2
   [[ -z "$coverage" ]] || cargo_coverage_check "$rustc_info" "$release" "$name" "$rustup"

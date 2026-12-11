@@ -164,13 +164,19 @@ EOF
 # cargo locate-project --workspace (qnx-mac's, not a user's, which has qnx-mac's --config after the command)
 # prints FAKE_MANIFEST, the workspace's root manifest, and records its arguments.
 # cargo -Zunstable-options config get --format json-value [--config ...] <key> (qnx-mac's own, to follow
-# an alias): appends its arguments to config-get-log, one call a line, and prints alias.<name> from
-# FAKE_ALIASES, lines of <name>=<JSON value>, or says it isn't set.
+# an alias, and build.target): appends its arguments to config-get-log, one call a line, and prints
+# alias.<name> from FAKE_ALIASES, lines of <name>=<JSON value>, or says it isn't set; build.target is
+# FAKE_BUILD_TARGET (JSON, QNX's by default), or FAKE_CONFIG_ERROR is cargo's error.
 cat > "$tmp/bin/cargo" <<'EOF'
 #!/bin/bash
 if [[ "${1:-} ${2:-} ${3:-}" == "-Zunstable-options config get" ]]; then
   printf "%s\n" "$*" >> "$FAKE_DIR/config-get-log"
   key="${!#}"
+  if [[ "$key" == build.target ]]; then
+    [[ -z "${FAKE_CONFIG_ERROR:-}" ]] || { echo "error: $FAKE_CONFIG_ERROR" >&2; exit 101; }
+    printf "%s\n" "${FAKE_BUILD_TARGET:-\"aarch64-unknown-qnx\"}"
+    exit 0
+  fi
   if [[ "$key" == alias.* ]]; then
     while IFS= read -r line; do
       [[ "${line%%=*}" != "${key#alias.}" ]] || { printf "%s\n" "${line#*=}"; exit 0; }
@@ -640,22 +646,31 @@ for args in "run --bin x --target x86_64-apple-darwin prog" "run --bin --target 
   fcargo $args
   check "cargo $args: refused" "126 none" "$status $([[ -e "$tmp/cargo-args" ]] && echo ran || echo none)"
 done
-# A user's --config of build.target would win over qnx-mac's: refused unless it is QNX's alone.
-for value in 'build.target="x86_64-apple-darwin"|x86_64-apple-darwin' \
-  "build . 'target' = [\"aarch64-unknown-qnx\", \"x86_64-pc-qnx\"]|aarch64-unknown-qnx,x86_64-pc-qnx" \
-  '"build".target=[]|an empty list of targets'; do
-  for form in "--config|${value%%|*}" "--config=${value%%|*}"; do
-    if [[ "$form" == *"|"* ]]; then fcargo check --config "${form#*|}"; else fcargo check "$form"; fi
-    check "$form: 126, cargo not run" "126 none" "$status $([[ -e "$tmp/cargo-args" ]] && echo ran || echo none)"
-    contains "$form: says so" "qnx-mac cargo builds for aarch64-unknown-qnx only, not ${value#*|} (--config ${value%%|*}); for another target, run cargo itself" "$tmp/err"
-  done
-done
-for value in 'build.target="aarch64-unknown-qnx"' "build.target = ['aarch64-unknown-qnx']" 'build.target-dir="t"' 'env.build.target="x"'; do
-  fcargo check --config "$value"
-  check "--config $value: accepted" "0 yes" "$status $(args_have "$value")"
-done
-fcargo run -- --config build.target=\"x86_64-apple-darwin\"
-check "a --config of build.target after -- is the program's" 0 "$status"
+# A user's --config of build.target would win over qnx-mac's: refused unless it is QNX's. qnx-mac asks
+# cargo config get what the user's --config make of it after its own, in either form, a file too, and
+# those in an alias; the real toolchain's answers are checked below.
+FAKE_BUILD_TARGET='"x86_64-apple-darwin"' fcargo check --config '"build".target="x86_64-apple-darwin"' --config=env.A=1
+check "a --config of another build.target: 126, cargo not run" "126 none" "$status $([[ -e "$tmp/cargo-args" ]] && echo ran || echo none)"
+contains "a --config of another build.target: says so" \
+  "qnx-mac cargo builds for aarch64-unknown-qnx only, not x86_64-apple-darwin (build.target, by your --config \"build\".target=\"x86_64-apple-darwin\" --config env.A=1); for another target, run cargo itself" "$tmp/err"
+check "a --config of another build.target: cargo config get, with qnx-mac's target first, then the user's in order" \
+  "-Zunstable-options config get --format json-value --config build.target=\"aarch64-unknown-qnx\" --config \"build\".target=\"x86_64-apple-darwin\" --config env.A=1 build.target" \
+  "$(cat "$tmp/config-get-log")"
+FAKE_ALIASES='xt=["check", "--config", "build.target=\"x\""]' FAKE_BUILD_TARGET='"x"' fcargo xt --config "$tmp/prog.c"
+check "a --config of another build.target in an alias, and a file: refused" 126 "$status"
+contains "a --config of another build.target in an alias, and a file: both asked about" \
+  "--config build.target=\"aarch64-unknown-qnx\" --config build.target=\"x\" --config $tmp/prog.c build.target" "$tmp/config-get-log"
+fcargo check --config 'build.target="aarch64-unknown-qnx"'
+check "a --config of QNX's build.target: accepted" "0 yes" "$status $(args_have 'build.target="aarch64-unknown-qnx"')"
+# One cargo can't read or merge is cargo's to report, as it does when it runs.
+FAKE_CONFIG_ERROR="failed to merge --config argument" fcargo check --config "build.target=['aarch64-unknown-qnx']"
+check "a --config that cargo config get can't read: left to cargo" "0 yes" "$status $(args_have "build.target=['aarch64-unknown-qnx']")"
+fcargo check
+check "no --config of the user's: no cargo config get" no "$([[ -e "$tmp/config-get-log" ]] && echo yes || echo no)"
+FAKE_BUILD_TARGET='"x86_64-apple-darwin"' fcargo run -- --config build.target=x86_64-apple-darwin
+check "a --config of build.target after -- is the program's: not asked about" "0 no" "$status $([[ -e "$tmp/config-get-log" ]] && echo yes || echo no)"
+FAKE_BUILD_TARGET='"x86_64-apple-darwin"' fcargo run prog --config build.target=x86_64-apple-darwin
+check "a --config of build.target after cargo run's program is the program's: not asked about" "0 no" "$status $([[ -e "$tmp/config-get-log" ]] && echo yes || echo no)"
 
 # The exit status is cargo's.
 FAKE_CARGO_STATUS=101 fcargo test
@@ -938,6 +953,22 @@ else
   else
     echo "skipped: qnx-mac cargo clippy ($toolchain has no clippy: rustup component add clippy)"
   fi
+  # A user's --config of another build.target, as cargo reads it (cargo config get): in a file, or
+  # with a key in quotes and an escape. Refused before cargo builds anything.
+  printf '[build]\ntarget = "x86_64-apple-darwin"\n' > "$out/target.toml"
+  for config in "$out/target.toml" '"bui\u006cd".target="x86_64-apple-darwin"'; do
+    rcargo check --locked --config "$config"
+    check "--config $config: refused" 126 "$status"
+    contains "--config $config: says so" "qnx-mac cargo builds for aarch64-unknown-qnx only, not x86_64-apple-darwin (build.target, by your --config $config)" "$out/err"
+  done
+  # One that cargo refuses (a comment, an array that won't merge with qnx-mac's string) is cargo's to
+  # report: qnx-mac leaves it to cargo, which fails before it builds.
+  for case in "build.target=\"aarch64-unknown-qnx\" # QNX|includes non-whitespace decoration" \
+    "build.target=['aarch64-unknown-qnx']|failed to merge --config argument"; do
+    rcargo check --locked --config "${case%%|*}"
+    check "--config ${case%%|*}: cargo's error, 101" "101 yes no" \
+      "$status $(grep -qF "${case#*|}" "$out/err" && echo yes || echo no) $(grep -q 'qnx-mac cargo builds for' "$out/err" && echo yes || echo no)"
+  done
   rm -rf "$out/flags"
   mkdir -p "$out/flags/.cargo"
   cp -R "$project/Cargo.toml" "$project/Cargo.lock" "$project/build.rs" "$project/src" "$project/c" "$out/flags/"
