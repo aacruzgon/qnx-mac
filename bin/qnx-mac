@@ -349,11 +349,15 @@ Usage:
                                    custom profile or package."*" in Cargo.toml), and how to keep it.
                                    These settings go to cargo as --config right after the cargo
                                    command (the one an alias stands for: qnx-mac follows your
-                                   aliases and cargo's, as cargo does), and a --config of yours after it adds to them, as a
-                                   later --config does: your value wins for a key you set, and an
-                                   array you set joins qnx-mac's. Exits with cargo's status, or 126
-                                   (qnx-mac couldn't run cargo: no toolchain, no rust-src, another
-                                   target by --target or by --config build.target)
+                                   aliases and cargo's, as cargo does), and a --config of yours
+                                   after it adds to them, as a later --config does: an array joins
+                                   qnx-mac's (build-std, profile rustflags), and any other value you
+                                   set replaces qnx-mac's, the runner too (cargo never joins
+                                   runners). After a subcommand of the command (config get), a
+                                   --config of yours replaces them all: put it before get. Exits
+                                   with cargo's status, or 126 (qnx-mac couldn't run cargo: no
+                                   toolchain, no rust-src, another target by --target or by
+                                   --config build.target)
       --json                       Print one JSON result when cargo ends: the programs built,
                                    cargo's messages, and each run's and test binary's result
       --timeout <seconds>, --env <NAME>=<value>, --file <file>, --memcheck[=report|leaks|abort],

@@ -55,10 +55,13 @@ test binary's profile: [coverage.md](coverage.md). `--print-config` prints the s
 `.cargo/config.toml`, for plain cargo.
 A `--config` of the project's own goes after the cargo command (`qnx-mac cargo build --config
 'env.FOO="1"'`) and adds to qnx-mac's settings, which qnx-mac gives cargo as `--config` right after the
-command: a value it sets wins, and an array joins qnx-mac's. `cargo clippy` gets them too, and so
-does an alias (the project's, or `b`, `rm` and cargo's others), which qnx-mac follows to the command
-it stands for, as cargo would, an alias of `clippy` included; other `cargo-<name>` programs (`cargo
-nextest`) get none from cargo and build for the Mac, unless the project's `.cargo/config.toml` holds `--print-config`'s settings.
+command: an array joins qnx-mac's (`unstable.build-std`, profile rustflags), and any other value it
+sets replaces qnx-mac's, the runner too (cargo never joins runners: the project's runs the programs in
+place of `qnx-mac run`). After a command's own subcommand (`config get`) a `--config` replaces all of
+qnx-mac's: put it before `get`. `cargo clippy` gets them too, and so does an alias (the project's,
+or `b`, `rm` and cargo's others), which qnx-mac follows to the command it stands for, as cargo would,
+an alias of `clippy` included; other `cargo-<name>` programs (`cargo nextest`) get none from cargo
+and build for the Mac, unless the project's `.cargo/config.toml` holds `--print-config`'s settings.
 `qnx-mac cargo --help` (also `qnx-mac cargo +nightly --help`, before any cargo command) prints the
 command's usage; cargo's own help comes after the cargo command (`qnx-mac cargo build --help`), and
 the program's after cargo's `--` (`qnx-mac cargo run -- --help`).

@@ -2126,21 +2126,39 @@ takes 10 to 15 seconds the first time. That needs the `rust-src` component
 
 qnx-mac gives cargo these settings as `--config` options right after the cargo command
 (`qnx-mac cargo build` runs `cargo build --config build.target=... ...`), and a `--config` of yours
-after the command adds to them, as a second `--config` does: yours come later, so a value you set
-wins and an array you set joins qnx-mac's (`--config 'profile.dev.rustflags=["--cfg", "mine"]'` keeps
-the remapping of std's sources beside your flags), in each of cargo's forms (`--config KEY=VALUE`,
-`--config=KEY=VALUE`, `--config <file>`). Cargo takes `--config` before the command too, but a
+after the command adds to them, as a second `--config` does, in each of cargo's forms (`--config
+KEY=VALUE`, `--config=KEY=VALUE`, `--config <file>`). Yours come later, so for each key you set,
+cargo keeps yours or joins it to qnx-mac's by the key:
+
+- Arrays join, qnx-mac's first: `unstable.build-std` (and with `--coverage`
+  `unstable.build-std-features`), and `profile.dev.rustflags` and `profile.release.rustflags`, so
+  `--config 'profile.dev.rustflags=["--cfg", "mine"]'` keeps the remapping of std's sources beside
+  your flags.
+- Your value replaces qnx-mac's: every string and boolean (`target.aarch64-unknown-qnx.linker`, the
+  `env` table's `CC_aarch64_unknown_qnx`, `CXX_...` and `AR_...`, `unstable.profile-rustflags`, with
+  `--coverage` `build.rustc-workspace-wrapper` and `env.LLVM_PROFILER_RT_LIB`), and the runner,
+  `target.aarch64-unknown-qnx.runner`, an array that cargo never joins: a runner of yours (an array)
+  runs your programs in place of `qnx-mac run`, on the Mac unless it runs them on QNX itself. A
+  runner given as a string won't merge with qnx-mac's array, and cargo says so.
+- `build.target` is qnx-mac's alone: another is refused (above).
+
+Cargo takes `--config` before the command too, but a
 `--config` after the command replaces every one before it rather than adding to them, and the build
-would be for the Mac. `cargo clippy` gets them the same way. An alias, yours (`[alias]`, `CARGO_ALIAS_<NAME>`) or cargo's
-(`b`, `c`, `d`, `r`, `rm`, `t`), is followed as cargo follows it, with `cargo config get alias.<name>`
-(a few tens of milliseconds each): yours before cargo's of the same name, a string split at spaces,
-an alias of an alias, its words before the arguments you give. The command it stands for gets
+would be for the Mac. `cargo clippy` gets them the same way. An alias, yours (`[alias]`,
+`CARGO_ALIAS_<NAME>`) or cargo's (`b`, `c`, `d`, `r`, `rm`, `t`), is followed as cargo follows it,
+with `cargo config get alias.<name>` (a few tens of milliseconds each): yours before cargo's of the
+same name, a string split at spaces, an alias of an alias, its words before the arguments you give. The command it stands for gets
 qnx-mac's settings right after it, then the alias's words, then yours: with `[alias] lint = "clippy
 -- -D warnings"`, `qnx-mac cargo lint` runs `cargo clippy --config ... -- -D warnings`. An alias that
 ends at another `cargo-<name>` program, loops, or starts with an option is given to cargo as it is,
 with qnx-mac's settings before it. Other `cargo-<name>` programs (`cargo nextest`, say) get none of
 them, since cargo passes none to such a program: put `qnx-mac cargo --print-config`'s settings in the
 project's `.cargo/config.toml` for those.
+A command with a subcommand of its own (`cargo config get`, `cargo report future-incompatibilities`)
+gets qnx-mac's settings after the first word, as cargo's own commands do, but a `--config` of yours
+after the subcommand (`qnx-mac cargo config get --config ...`) replaces them rather than adding to them,
+as a `--config` after a command does; put yours before the subcommand there (`qnx-mac cargo config
+--config ... get`).
 
 `qnx-mac cargo` exits with cargo's status: for `cargo run`, the program's, with `qnx-mac run`'s
 124, 125 and 126; for `cargo test`, 101 when a test failed. It exits 126 itself, before cargo runs,
