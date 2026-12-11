@@ -336,13 +336,21 @@ check "a manifest that isn't TOML: the remapping, a build all the same" "0 yes y
 contains "a manifest that isn't TOML: says so" \
   "warning: couldn't read the profiles of $tmp/manifest/Cargo.toml (line 1: expected ] after a table's name)" "$tmp/err"
 
+# TOML 1.1, which cargo 1.96 and later read: an inline table over several lines, with a trailing comma.
+manifest '[dependencies]\ncc = {\n    version = "=1.2.60",\n}\n[profile.dev]\nrustflags = ["--cfg", "mine"]\n'
+FAKE_MANIFEST="$tmp/manifest/Cargo.toml" fcargo build
+check "a TOML 1.1 inline table: read, dev's rustflags kept, one warning" "no 1" \
+  "$(grep -q '^profile\.dev\.' "$tmp/cargo-args" && echo yes || echo no) $(grep -c '^qnx-mac: warning: ' "$tmp/err")"
+lacks "a TOML 1.1 inline table: no warning that it can't be read" "couldn't read" "$tmp/err"
+
 # profile-rustflags.pl on its own: what cargo would read, and nothing that a comment, a string or an
-# inline table holds. Usage: profiles <expected> <TOML, with \n> [remap]
+# inline table holds. Usage: profiles <expected> <TOML, with \n> [remap [profile...]]
 profiles() {
-  local got
-  printf '%b' "$2" > "$tmp/manifest/Cargo.toml"
-  got="$(perl "$root/libexec/qnx-mac/profile-rustflags.pl" "$tmp/manifest/Cargo.toml" ${3+"$3"} 2>&1 | paste -sd ' ' -)"
-  check "profile-rustflags.pl: $(printf '%b' "$2" | paste -sd '|' - | cut -c1-70)${3+ (remap $3)}" "$1" "$got"
+  local got expected="$1" toml="$2"
+  shift 2
+  printf '%b' "$toml" > "$tmp/manifest/Cargo.toml"
+  got="$(perl "$root/libexec/qnx-mac/profile-rustflags.pl" "$tmp/manifest/Cargo.toml" "$@" 2>&1 | paste -sd ' ' -)"
+  check "profile-rustflags.pl: $(printf '%b' "$toml" | paste -sd '|' - | cut -c1-70)${1+ ($*)}" "$expected" "${got#"$tmp/manifest/Cargo.toml: "}"
 }
 profiles "" '[package]\nname = "a"\n'
 profiles "dev" '[profile.dev]\nrustflags = ["--cfg", "x"]\n'
@@ -355,6 +363,42 @@ profiles "" '[profile.dev]\nx = """a\\"""" \nrustflags2 = ["a"]\n'
 profiles "" '[package.metadata]\nf = 1.5\nd = 1979-05-27 07:32:00Z\n[[bin]]\nname = "x"\n[[bin]]\nname = "y"\n[profile.dev]\ndebug = true\n'
 profiles "dev remapped" '[profile.dev]\nrustflags = ["--remap-path-prefix=/a=/b"]\n' /a=/b
 profiles "dev" '[profile.dev]\nrustflags = ["--remap-path-prefix=/a=/b"]\n' /a=/c
+# TOML 1.1's inline tables: over lines, with comments, a trailing comma, newlines around =; not an
+# empty entry, nor a newline in a key.
+profiles "dev" '[dependencies]\ncc = {\n    version = "=1.2.60",\n}\n[profile.dev]\nrustflags = ["x"]\n'
+profiles "release" 'p = { # a comment\n  v = "1" # another\n  , w = { a = 1, },\n}\n[profile]\nrelease = {\n  rustflags # here\n  =\n  ["x"],\n}\n'
+profiles "" 'p = {\n}\nq = {}\n[profile.dev]\nx = { rustflags = ["x"] }\n'
+profiles "line 1: expected a key" 'p = { , }\n'
+profiles "line 1: expected a key" 'p = { a = 1,, }\n'
+profiles "line 2: expected = in an inline table" 'p = { a\n.b = 1 }\n'
+# TOML 1.1's escapes (\e, \xHH as U+00HH, in UTF-8) and times without seconds; an escape TOML
+# doesn't have is an error, as it is to cargo.
+profiles "dev remapped" '[profile.dev]\nrustflags = ["--remap-path-prefix=/\\xe9\\u00e9\\e=/b"]\nt = 07:32\nd = 1979-05-27 07:32\n' $'/\xc3\xa9\xc3\xa9\x1b=/b'
+profiles "line 1: an escape that TOML doesn't have" 'a = "\\q"\n'
+# Multi-line strings: a newline right after the quotes isn't part of it, a line-ending backslash
+# removes the space after it, up to five quotes end it.
+profiles "dev remapped" '[profile.dev]\nrustflags = ["""\n--remap-path-\\\n     prefix=/a=/b""", '"'''"'x'"''''"']\n' /a=/b
+profiles "" 'a = """""x"""""\nb = """\n[profile.dev]\nrustflags = ["x"]"""\n'
+profiles "line 1: expected the end of the line" 'a = """x""""""\n'
+# The table std gets rustflags from in place of the remapping, for the profiles given.
+chain='[profile.dev]\nrustflags = ["d"]\n[profile.a]\ninherits = "test"\n[profile.b]\ninherits = "b"\n'
+profiles "dev lost [profile.dev]" "$chain" /r dev test a
+profiles "dev" "$chain" /r release bench
+profiles "dev lost [profile.dev]" "$chain" /r unknown
+profiles "dev lost [profile.dev]" "$chain" /r b
+profiles "lost [profile.test] lost [profile.release.package.\"*\"]" '[profile.test]\nrustflags = ["t"]\n[profile.release.package."*"]\nrustflags = ["r"]\n[profile.c]\ninherits = "dev"\n' /r test release dev c
+profiles "lost [profile.release.package.\"*\"]" '[profile.release.package."*"]\nrustflags = ["r"]\n[profile.bench]\nrustflags = ["b"]\n' /r bench
+profiles "release remapped" '[profile.release]\nrustflags = ["--remap-path-prefix=/r"]\n[profile.c]\ninherits = "release"\nrustflags = ["--remap-path-prefix", "/r"]\n' /r c release
+# In time linear in the file's size: a few megabytes of strings and inline tables, and long strings
+# (each string once searched the rest of the file for """, minutes for this one).
+perl -e 'print "[dependencies]\n"; for (1 .. 40000) { print "d$_ = { version = \"=1.$_\", features = [\x27a\x27, \"b\"] }\n" }
+  print "[package.metadata]\nb = \"", "y" x 200000, "\"\nc = \"\"\"", "z\\n" x 100000, "\"\"\"\nd = \x27\x27\x27", "w" x 300000, "\x27\x27\x27\n";
+  print "[profile.dev]\nrustflags = [\"x\"]\n"' > "$tmp/manifest/Cargo.toml"
+started="$(perl -MTime::HiRes=time -e 'printf "%.3f", time')"
+got="$(perl "$root/libexec/qnx-mac/profile-rustflags.pl" "$tmp/manifest/Cargo.toml" 2>&1)"
+took="$(perl -MTime::HiRes=time -e 'printf "%.1f", time - $ARGV[0]' "$started")"
+check "profile-rustflags.pl: a $(($(wc -c < "$tmp/manifest/Cargo.toml") / 1048576)) MB manifest, in less than 10 s (took $took s)" "dev yes" \
+  "$got $(perl -e 'print $ARGV[0] < 10 ? "yes" : "no"' "$took")"
 
 fcargo build --release
 check "the command and its arguments come last, as given" "build --release" "$(tail -2 "$tmp/cargo-args" | paste -sd ' ' -)"

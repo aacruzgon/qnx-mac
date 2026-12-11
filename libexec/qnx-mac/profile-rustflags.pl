@@ -1,24 +1,35 @@
 #!/usr/bin/perl
-# Reads a Cargo manifest and prints which of the profiles dev and release set rustflags of their own
-# (a list that isn't empty), one per line, for qnx-mac cargo: a configuration's profile rustflags, such
-# as the remapping of std's sources that qnx-mac cargo gives cargo, replace a manifest profile's, so
-# qnx-mac cargo leaves its own out of a profile whose rustflags the workspace's root manifest sets. Only
-# [profile.dev] and [profile.release] themselves count: their package and build-override tables, and a
-# custom profile's own rustflags, are applied after a configuration's, and stay. With <remap>, a
-# profile whose rustflags already hold --remap-path-prefix=<remap> (or the option and <remap> as two
-# flags) is printed as "<name> remapped".
+# Reads a Cargo manifest for qnx-mac cargo, which gives cargo the remapping of std's sources to
+# /rustc/<commit> as [profile.dev] and [profile.release] rustflags in a configuration (--config).
 #
-# The manifest is read as TOML, with a parser of its own (macOS has no TOML module for Perl or Python
-# 3.9, and cargo config get refuses floats and dates, which a manifest's [package.metadata] may
-# hold): comments, every kind of string, quoted and dotted keys, inline tables and arrays of tables,
-# so that no comment, string or inline table can pass for a table or a key, or hide one. Exits 0, or 1
-# with the reason on standard error when the file can't be read or isn't TOML as far as it can tell
-# (cargo then says what is wrong). Usage: profile-rustflags.pl <Cargo.toml> [<remap>]
+# A configuration's rustflags for a profile replace the manifest's for that profile, so qnx-mac cargo
+# leaves the remapping out of dev or release when the workspace's root manifest sets rustflags there.
+# This prints those, one per line: "dev" and "release", for a profile whose rustflags are a list that
+# isn't empty ("dev remapped" when they already hold --remap-path-prefix=<remap>, or the option and
+# <remap> as two flags).
+#
+# With the profiles a command builds, it also prints, for each, the manifest's table whose rustflags
+# std gets in place of the remapping, unless they hold it: "lost [profile.test]". Cargo gives std the
+# rustflags of the first of these that sets them: a [profile.<p>.package."*"] table, from the profile
+# built up through the profiles it inherits; else the rustflags of the profile built, or of the
+# nearest it inherits (test inherits dev, bench release, a custom profile its "inherits"); dev and
+# release count only when qnx-mac left the remapping out of them. A profile's other package tables and
+# build-override don't reach std. A custom profile that the manifest doesn't define, with its
+# "inherits", is looked up as dev and as release.
+#
+# The manifest is read as TOML 1.1, as cargo 1.96 and later read it, with a parser of its own (macOS
+# has no TOML module for Perl or Python 3.9, and cargo config get refuses floats and dates, which a
+# manifest's [package.metadata] may hold): comments, every kind of string and escape, quoted and dotted
+# keys, inline tables over several lines, with comments and a trailing comma, and arrays of tables, so
+# that no comment, string or inline table can pass for a table or a key, or hide one. It reads in time
+# linear in the file's size. Exits 0, or 1 with the reason on standard error when the file can't be
+# read or isn't TOML as far as it can tell (cargo then says what is wrong).
+# Usage: profile-rustflags.pl <Cargo.toml> [<remap> [<profile>...]]
 use strict;
 use warnings;
 
-my ($file, $remap) = @ARGV;
-defined $file or die "usage: profile-rustflags.pl <Cargo.toml> [<remap>]\n";
+my ($file, $remap, @built) = @ARGV;
+defined $file or die "usage: profile-rustflags.pl <Cargo.toml> [<remap> [<profile>...]]\n";
 open(my $fh, '<:raw', $file) or do { print STDERR "$file: $!\n"; exit 1 };
 my $s = do { local $/; <$fh> };
 close $fh;
@@ -44,21 +55,50 @@ sub end_of_line {
   $s =~ /\G\r?\n/gc or at_end() or fail('expected the end of the line');
 }
 
+# A basic string's escape, at a backslash, in UTF-8 like the rest of the file: TOML 1.1's \e, and \xHH,
+# the code point U+00HH. Any other is an error, as it is to cargo.
 my %escape = (b => "\b", t => "\t", n => "\n", f => "\f", r => "\r", e => "\e", '"' => '"', '\\' => '\\');
-sub unescape {
-  my ($t) = @_;
-  $t =~ s/\\(?:([btnfre"\\])|x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8}))/
-    defined $1 ? $escape{$1} : chr(hex($2 \/\/ $3 \/\/ $4))/ge;
-  return $t;
+sub escape {
+  return $escape{$1} if $s =~ /\G\\([btnfre"\\])/gc;
+  if ($s =~ /\G\\(?:x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8}))/gc) {
+    my $c = chr(hex($1 // $2 // $3));
+    utf8::encode($c);
+    return $c;
+  }
+  fail('an escape that TOML doesn\'t have');
 }
 
-# A string, whatever its kind, after its opening quote has been seen (not consumed).
+# A string, whatever its kind, after its opening quote has been seen (not consumed). Read a piece at a
+# time, with no regular expression that looks for the end beyond the string (one that did made a file
+# with many strings take time quadratic in its size) or repeats a group for each character (Perl gives
+# up after 32766 times).
 sub string {
-  if ($s =~ /\G"""((?:[^"\\]|\\.|"{1,2}(?!"))*)("{3,5})/sgc) { return $1 . ('"' x (length($2) - 3)) }
-  if ($s =~ /\G'''((?:[^']|'{1,2}(?!'))*)('{3,5})/sgc) { return $1 . ("'" x (length($2) - 3)) }
-  if ($s =~ /\G"((?:[^"\\\n]|\\.)*)"/gc) { return unescape($1) }
-  if ($s =~ /\G'([^'\n]*)'/gc) { return $1 }
-  fail('a string without its end');
+  my $p = pos($s) // 0;
+  my $q = substr($s, $p, 1);
+  my $t = '';
+  if (substr($s, $p, 3) eq $q x 3) {
+    pos($s) = $p + 3;
+    $s =~ /\G\r?\n/gc;  # A newline right after the opening quotes isn't part of the string.
+    while (1) {
+      if ($q eq "'" ? $s =~ /\G([^']+)/gc : $s =~ /\G([^"\\]+)/gc) { $t .= $1 }
+      elsif ($q eq '"' && $s =~ /\G\\[ \t]*\r?\n[ \t\r\n]*/gc) { }  # A line-ending backslash.
+      elsif ($q eq '"' && substr($s, pos($s), 1) eq '\\') { $t .= escape() }
+      elsif ($s =~ /\G\Q$q\E{3,5}/gc) { return $t . ($q x ($+[0] - $-[0] - 3)) }
+      elsif ($s =~ /\G(\Q$q\E{1,2})/gc) { $t .= $1 }
+      else { fail('a string without its end') }
+    }
+  }
+  pos($s) = $p + 1;
+  if ($q eq "'") {
+    $s =~ /\G([^'\n]*)'/gc or fail('a string without its end');
+    return $1;
+  }
+  while (1) {
+    if ($s =~ /\G([^"\\\n]+)/gc) { $t .= $1 }
+    elsif (substr($s, pos($s), 1) eq '\\') { $t .= escape() }
+    elsif ($s =~ /\G"/gc) { return $t }
+    else { fail('a string without its end') }
+  }
 }
 
 # A key: bare or quoted parts, joined by dots.
@@ -67,7 +107,7 @@ sub key {
   do {
     ws();
     if ($s =~ /\G(?=["'])/) {
-      $s =~ /\G(?:"""|''')/gc and fail('a key can\'t be a multi-line string');
+      substr($s, pos($s), 3) =~ /^(?:"""|''')/ and fail('a key can\'t be a multi-line string');
       push @parts, string();
     } elsif ($s =~ /\G([A-Za-z0-9_-]+)/gc) {
       push @parts, $1;
@@ -113,19 +153,21 @@ sub value {
     }
     return \@a;
   }
+  # TOML 1.1, which cargo 1.96 and later read, lets an inline table take several lines, with comments,
+  # and end in a comma; cargo also takes newlines and comments around its = (not in a key).
   if ($s =~ /\G\{/gc) {
     my %t;
-    ws();
-    return \%t if $s =~ /\G\}/gc;
     while (1) {
+      ws_lines();
+      last if $s =~ /\G\}/gc;
       my @parts = key();
+      ws_lines();
       $s =~ /\G=/gc or fail('expected = in an inline table');
-      ws();
+      ws_lines();
       assign(\%t, value(), @parts);
-      ws();
-      next if $s =~ /\G,/gc;
-      $s =~ /\G\}/gc or fail('expected , or } in an inline table');
-      last;
+      ws_lines();
+      last if $s =~ /\G\}/gc;
+      $s =~ /\G,/gc or fail('expected , or } in an inline table');
     }
     return \%t;
   }
@@ -162,18 +204,68 @@ while (1) {
 }
 
 my $profiles = ref $root{profile} eq 'HASH' ? $root{profile} : {};
-for my $name (qw(dev release)) {
-  my $p = $profiles->{$name};
-  next unless ref $p eq 'HASH' && exists $p->{rustflags};
-  my $flags = $p->{rustflags};
-  next if ref $flags eq 'ARRAY' && !@$flags;
-  my $remapped = '';
-  if (defined $remap && ref $flags eq 'ARRAY') {
-    for my $i (0 .. $#$flags) {
-      next if ref $flags->[$i];
-      $remapped = ' remapped' if $flags->[$i] eq "--remap-path-prefix=$remap" ||
-        ($flags->[$i] eq '--remap-path-prefix' && defined $flags->[$i + 1] && !ref $flags->[$i + 1] && $flags->[$i + 1] eq $remap);
-    }
+sub profile { my $p = $profiles->{$_[0]}; ref $p eq 'HASH' ? $p : {} }
+
+# Whether rustflags hold the remapping, as one flag or two.
+sub remapped {
+  my ($flags) = @_;
+  return 0 unless defined $remap && ref $flags eq 'ARRAY';
+  for my $i (0 .. $#$flags) {
+    next if ref $flags->[$i];
+    return 1 if $flags->[$i] eq "--remap-path-prefix=$remap" ||
+      ($flags->[$i] eq '--remap-path-prefix' && defined $flags->[$i + 1] && !ref $flags->[$i + 1] && $flags->[$i + 1] eq $remap);
   }
-  print "$name$remapped\n";
+  return 0;
+}
+
+# dev's and release's own rustflags, which make qnx-mac cargo leave its remapping out of them.
+my %own;
+for my $name (qw(dev release)) {
+  my $flags = profile($name)->{rustflags};
+  next unless defined $flags && !(ref $flags eq 'ARRAY' && !@$flags);
+  $own{$name} = 1;
+  print $name, (remapped($flags) ? ' remapped' : ''), "\n";
+}
+
+# A profile and those it inherits, ending in dev or release; none for a custom profile that the
+# manifest doesn't define with its "inherits" (cargo's configuration may), or for a loop.
+sub chain {
+  my ($name) = @_;
+  my (@chain, %seen);
+  while (defined $name && !ref $name && !$seen{$name}++) {
+    push @chain, $name;
+    return @chain if $name eq 'dev' || $name eq 'release';
+    $name = $name eq 'test' ? 'dev' : $name eq 'bench' ? 'release' : profile($name)->{inherits};
+  }
+  return ();
+}
+
+# The table whose rustflags std gets in place of the remapping, along a chain; undef when std gets
+# the remapping.
+sub lost {
+  my @chain = @_;
+  for my $name (@chain) {
+    my $package = profile($name)->{package};
+    my $star = ref $package eq 'HASH' && ref $package->{'*'} eq 'HASH' ? $package->{'*'} : {};
+    next unless exists $star->{rustflags};
+    return remapped($star->{rustflags}) ? undef : "[profile.$name.package.\"*\"]";
+  }
+  for my $name (@chain) {
+    my $flags = profile($name)->{rustflags};
+    if ($name eq 'dev' || $name eq 'release') {
+      return $own{$name} && !remapped($flags) ? "[profile.$name]" : undef;
+    }
+    next unless exists profile($name)->{rustflags};
+    return remapped($flags) ? undef : "[profile.$name]";
+  }
+  return undef;
+}
+
+my %said;
+for my $built (@built) {
+  my @chain = chain($built);
+  for my $chain (@chain ? (\@chain) : ([chain('dev')], [chain('release')])) {
+    my $lost = lost(@$chain);
+    print "lost $lost\n" if defined $lost && !$said{$lost}++;
+  }
 }
