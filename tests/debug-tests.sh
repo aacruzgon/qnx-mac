@@ -560,8 +560,23 @@ nothing_left "pdebug out of reach"
 # The program in tests/rust, built with qnx-mac cargo: a breakpoint in a named thread's closure, the
 # threads, a symbolised backtrace into std (whose sources are shown), and a Vec printed by the
 # toolchain's pretty-printers. Skipped without a Rust toolchain that has rust-src.
+# It is built as cargo builds it by default, whatever the caller's environment and cargo configuration
+# say: with the dev profile's full debug information (CARGO_PROFILE_DEV_DEBUG=line-tables-only, which
+# a build-slot script may set, leaves out types and namespaces: GDB then names the closure
+# `{closure#1}` and prints the Vec's raw fields), and with no rustc wrapper (an empty RUSTC_WRAPPER
+# overrides build.rustc-wrapper: kache rewrites the paths of the program's and std's sources).
+# Usage: rust_build <target directory> <log> [variable=value...]
+rust_build() {
+  local target="$1" log="$2" var unset_args=()
+  shift 2
+  while IFS= read -r var; do
+    unset_args+=(-u "$var")
+  done < <(env | sed -n 's/^\(CARGO_PROFILE_[A-Za-z0-9_]*\)=.*/\1/p')
+  (cd "$root/tests/rust" && env ${unset_args[@]+"${unset_args[@]}"} RUSTC_WRAPPER= CARGO_TARGET_DIR="$target" "$@" \
+    "$qnx_mac" cargo build --locked) >"$log" 2>&1
+}
 rust_target="$out/rust-target"
-if (cd "$root/tests/rust" && CARGO_TARGET_DIR="$rust_target" "$qnx_mac" cargo build --locked) >"$out/rust-build.log" 2>&1; then
+if rust_build "$rust_target" "$out/rust-build.log"; then
   rust_program="$rust_target/aarch64-unknown-qnx/debug/rust-check"
   rust_line="$(grep -n '// breakpoint' "$root/tests/rust/src/main.rs" | cut -d: -f1)"
   cat > "$out/rust.gdb" <<GDB
@@ -589,6 +604,23 @@ GDB
   # The program's output comes through GDB, on its standard error when that isn't a terminal.
   contains "Rust: the program ran on to its end" "vec: 60" "$out/rust.err"
   nothing_left "Rust"
+  # std's sources remapped to /rustc/<commit>/library, the path of rustc's own std, as a compiler cache
+  # (kache) or cargo's trim-paths record them: qnx-mac debug finds them in the toolchain's rust-src.
+  rustc="$(command -v rustc || echo "$HOME/.cargo/bin/rustc")"
+  rust_sysroot="$(cd "$root/tests/rust" && "$rustc" --print sysroot)"
+  rust_commit="$(cd "$root/tests/rust" && "$rustc" -vV | sed -n 's/^commit-hash: //p')"
+  if rust_build "$out/rust-remapped" "$out/rust-remapped.log" \
+    RUSTFLAGS="--remap-path-prefix=$rust_sysroot/lib/rustlib/src/rust=/rustc/$rust_commit"; then
+    "$qnx_mac" debug "$out/rust-remapped/aarch64-unknown-qnx/debug/rust-check" vec <"$out/rust.gdb" \
+      >"$out/rust-remapped.out" 2>"$out/rust-remapped.err"
+    check "Rust, std remapped: GDB's status" 0 "$?"
+    contains "Rust, std remapped: the backtrace names /rustc/<commit>" "at /rustc/$rust_commit/library/std/src/sys/backtrace.rs:" \
+      "$out/rust-remapped.out"
+    contains "Rust, std remapped: std's sources are shown" "let result = f();" "$out/rust-remapped.out"
+    nothing_left "Rust, std remapped"
+  else
+    check "Rust, std remapped: built (see $out/rust-remapped.log)" 0 1
+  fi
 else
   echo "skipped: Rust (qnx-mac cargo build failed or there is no Rust toolchain with rust-src; see $out/rust-build.log)"
 fi
