@@ -564,7 +564,8 @@ nothing_left "pdebug out of reach"
 # say: with the dev profile's full debug information (CARGO_PROFILE_DEV_DEBUG=line-tables-only, which
 # a build-slot script may set, leaves out types and namespaces: GDB then names the closure
 # `{closure#1}` and prints the Vec's raw fields), and with no rustc wrapper (an empty RUSTC_WRAPPER
-# overrides build.rustc-wrapper: kache rewrites the paths of the program's and std's sources).
+# overrides build.rustc-wrapper: kache rewrites the paths of the program's and std's sources), so that
+# std's paths are qnx-mac cargo's.
 # Usage: rust_build <target directory> <log> [variable=value...]
 rust_build() {
   local target="$1" log="$2" var unset_args=()
@@ -597,6 +598,11 @@ GDB
   contains "Rust: a breakpoint in a named thread" 'Thread 2 "vec-worker" hit Breakpoint 2, rust_check::main::{closure' "$out/rust.out"
   contains "Rust: info threads names the thread" '"vec-worker"' "$out/rust.out"
   contains "Rust: a backtrace into std" "std::sys::backtrace::__rust_begin_short_backtrace" "$out/rust.out"
+  # qnx-mac cargo records std's sources at /rustc/<commit>/library, without which QNX's GDB names no
+  # thread of a Rust 1.100 program, and qnx-mac debug finds them in the toolchain's rust-src.
+  rust_commit="$(cd "$root/tests/rust" && "$(command -v rustc || echo "$HOME/.cargo/bin/rustc")" -vV |
+    sed -n 's/^commit-hash: //p')"
+  contains "Rust: std's frames at /rustc/<commit>" "at /rustc/$rust_commit/library/std/src/sys/backtrace.rs:" "$out/rust.out"
   contains "Rust: std's sources are shown" "let result = f();" "$out/rust.out"
   contains "Rust: the toolchain's pretty-printers are loaded" "Yes     gdb_load_rust_pretty_printers.py" "$out/rust.out"
   contains "Rust: a Vec, pretty-printed" "Vec(size=3) = {10, 20, 30}" "$out/rust.out"
@@ -604,23 +610,6 @@ GDB
   # The program's output comes through GDB, on its standard error when that isn't a terminal.
   contains "Rust: the program ran on to its end" "vec: 60" "$out/rust.err"
   nothing_left "Rust"
-  # std's sources remapped to /rustc/<commit>/library, the path of rustc's own std, as a compiler cache
-  # (kache) or cargo's trim-paths record them: qnx-mac debug finds them in the toolchain's rust-src.
-  rustc="$(command -v rustc || echo "$HOME/.cargo/bin/rustc")"
-  rust_sysroot="$(cd "$root/tests/rust" && "$rustc" --print sysroot)"
-  rust_commit="$(cd "$root/tests/rust" && "$rustc" -vV | sed -n 's/^commit-hash: //p')"
-  if rust_build "$out/rust-remapped" "$out/rust-remapped.log" \
-    RUSTFLAGS="--remap-path-prefix=$rust_sysroot/lib/rustlib/src/rust=/rustc/$rust_commit"; then
-    "$qnx_mac" debug "$out/rust-remapped/aarch64-unknown-qnx/debug/rust-check" vec <"$out/rust.gdb" \
-      >"$out/rust-remapped.out" 2>"$out/rust-remapped.err"
-    check "Rust, std remapped: GDB's status" 0 "$?"
-    contains "Rust, std remapped: the backtrace names /rustc/<commit>" "at /rustc/$rust_commit/library/std/src/sys/backtrace.rs:" \
-      "$out/rust-remapped.out"
-    contains "Rust, std remapped: std's sources are shown" "let result = f();" "$out/rust-remapped.out"
-    nothing_left "Rust, std remapped"
-  else
-    check "Rust, std remapped: built (see $out/rust-remapped.log)" 0 1
-  fi
 else
   echo "skipped: Rust (qnx-mac cargo build failed or there is no Rust toolchain with rust-src; see $out/rust-build.log)"
 fi

@@ -2114,6 +2114,7 @@ takes 10 to 15 seconds the first time. That needs the `rust-src` component
 | Linker | `bin/qnx-clang`, with rustc's own list of libraries (`-nodefaultlibs`): programs need `libgcc_s.so.1` and `libc.so.6`. |
 | C and C++ code (the `cc` crate) | `CC`, `CXX` and `AR` for the target are `qnx-clang`, `qnx-clang++` and `qnx-ar`. |
 | Runner | `libexec/qnx-mac/cargo-runner`, which runs `qnx-mac run` with `--timeout`, `--env` and `--file` as given to `qnx-mac cargo`. Without a persistent VM, runs wait for each other rather than fail as busy, since rustdoc runs doctests several at once. |
+| std's source paths | `--remap-path-prefix=<sysroot>/lib/rustlib/src/rust=/rustc/<commit-hash>` (from `rustc --print sysroot` and `rustc -vV`), as profile rustflags for `dev` and `release` (`[unstable] profile-rustflags`, which custom profiles inherit), so that std's debug information names `/rustc/<commit>/library`, as in the std rustc ships for other targets. With Rust 1.100 or later, QNX's GDB names no thread of a program whose std names its `rust-src` paths (it warns `Thread 8 (2) does not exist!`; 1.99.1 was fine), and `qnx-mac debug` maps `/rustc/<commit>` back to `rust-src`. Cargo adds profile rustflags to the rustflags of `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` or a configuration's `[build]` or `[target]` table, whichever it uses, so yours stay; it puts them before yours, and rustc applies the last remapping that matches, so a `--remap-path-prefix` of your own crate is yours, and one of a folder that holds `rust-src` (your home) wins for std too. `--print-config` can't know the toolchain, and says what to add. |
 
 `qnx-mac cargo` exits with cargo's status: for `cargo run`, the program's, with `qnx-mac run`'s
 124, 125 and 126; for `cargo test`, 101 when a test failed. It exits 126 itself, before cargo runs,
@@ -2166,9 +2167,10 @@ doesn't yet:
 program (rustc names `gdb_load_rust_pretty_printers.py` in it), it also mounts, read-only, the
 pretty-printers of the toolchain rustup picks for the program's directory, so `print v` shows
 `Vec(size=3) = {10, 20, 30}` rather than raw fields, and std's sources, which `-Z build-std` compiled,
-so that `list` in a std frame shows its lines. A build that records them at the path of rustc's own
-std, `/rustc/<commit>/library` (a compiler cache such as kache, `--remap-path-prefix`), finds them
-there too, when the toolchain's commit is the build's. GDB shows types, `Vec`s and full names such as
+so that `list` in a std frame shows its lines: `qnx-mac cargo` records them at `/rustc/<commit>/library`
+(above), and `qnx-mac debug` has GDB find that path in the `rust-src` of the toolchain it mounts, when
+the toolchain's commit is the build's; so do a compiler cache such as kache and plain cargo with
+`--remap-path-prefix`. GDB shows types, `Vec`s and full names such as
 `rust_check::main::{closure#1}` only with full debug information (the dev profile's `debug = true`):
 with `debug = "line-tables-only"`, a closure is `{closure#1}` and a `Vec` has no type. A compiler
 cache that rewrites the paths of the program's own sources (kache records `/kache/workspace`) hides

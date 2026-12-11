@@ -146,7 +146,10 @@ cat > "$tmp/bin/rustc" <<'EOF'
 case "$*" in
   -vV) llvm="${FAKE_LLVM:-$FAKE_BREW_LLVM}"
     [[ "${RUSTUP_TOOLCHAIN:-}" != 1.99.1-aarch64-apple-darwin ]] || llvm="$FAKE_BREW_LLVM"
-    printf 'rustc %s\nbinary: rustc\nhost: aarch64-apple-darwin\nrelease: %s\nLLVM version: %s\n' "${FAKE_RELEASE:-1.99.1}" "${FAKE_RELEASE:-1.99.1}" "$llvm" ;;
+    printf 'rustc %s\nbinary: rustc\n' "${FAKE_RELEASE:-1.99.1}"
+    [[ "${FAKE_COMMIT-0123456789abcdef0123456789abcdef01234567}" == "" ]] ||
+      printf 'commit-hash: %s\n' "${FAKE_COMMIT-0123456789abcdef0123456789abcdef01234567}"
+    printf 'host: aarch64-apple-darwin\nrelease: %s\nLLVM version: %s\n' "${FAKE_RELEASE:-1.99.1}" "$llvm" ;;
   "--print target-list")
     echo aarch64-apple-darwin
     [[ -n "${FAKE_NO_QNX:-}" ]] || echo aarch64-unknown-qnx
@@ -256,6 +259,18 @@ check "--config: CC for the cc crate" yes "$(args_have "env.CC_aarch64_unknown_q
 check "--config: CXX for the cc crate" yes "$(args_have "env.CXX_aarch64_unknown_qnx=\"$root/bin/qnx-clang++\"")"
 check "--config: AR for the cc crate" yes "$(args_have "env.AR_aarch64_unknown_qnx=\"$root/bin/qnx-ar\"")"
 check "no CRATE_CC_NO_DEFAULTS" "" "$(grep CRATE_CC_NO_DEFAULTS "$tmp/cargo-args")"
+# std's sources recorded at /rustc/<the toolchain's commit>, as profile rustflags, which cargo adds to
+# the user's rustflags from wherever they come.
+std_remap="[\"--remap-path-prefix=$tmp/sysroot/lib/rustlib/src/rust=/rustc/0123456789abcdef0123456789abcdef01234567\"]"
+check "--config: profile rustflags allowed" yes "$(args_have 'unstable.profile-rustflags=true')"
+check "--config: std's sources at /rustc/<commit>, dev" yes "$(args_have "profile.dev.rustflags=$std_remap")"
+check "--config: std's sources at /rustc/<commit>, release" yes "$(args_have "profile.release.rustflags=$std_remap")"
+check "--config: no rustflags of qnx-mac's that would replace the user's" "" \
+  "$(grep -E '^(build|target\.[^.]*)\.rustflags=' "$tmp/cargo-args")"
+FAKE_COMMIT="" fcargo build
+check "a toolchain without a commit hash: no remapping, a build all the same" "0 no no" \
+  "$status $(args_have 'unstable.profile-rustflags=true') $(grep -q remap-path-prefix "$tmp/cargo-args" && echo yes || echo no)"
+fcargo build --release
 check "the command and its arguments come last, as given" "build --release" "$(tail -2 "$tmp/cargo-args" | paste -sd ' ' -)"
 fcargo b
 check "an alias: b is build" build "$(tail -1 "$tmp/cargo-args")"
@@ -471,6 +486,9 @@ contains "--print-config: build-std" 'build-std = ["std", "panic_unwind", "panic
 contains "--print-config: the runner, with --env" "runner = [\"$root/libexec/qnx-mac/cargo-runner\", \"--env\", \"RUST_BACKTRACE=1\", \"--\"]" "$tmp/config.toml"
 contains "--print-config: [env]" "CC_aarch64_unknown_qnx = \"$root/bin/qnx-clang\"" "$tmp/config.toml"
 check "--print-config: no toolchain needed" "" "$(cat "$tmp/rustup-log" 2>/dev/null)"
+contains "--print-config: says how to remap std's sources for the toolchain" \
+  '[profile.dev] and [profile.release] rustflags = ["--remap-path-prefix=<sysroot>/lib/rustlib/src/rust=/rustc/<commit-hash>"]' \
+  "$tmp/config.toml"
 
 # ----------------------------------------------------------------------------- with the real toolchain
 rustup="$(command -v rustup || echo "$HOME/.cargo/bin/rustup")"
@@ -481,12 +499,28 @@ if [[ ! -x "$rustup" || -z "$toolchain" ]] || ! has_src "$toolchain"; then
   echo "cargo: SKIP the real builds (needs rustup and a toolchain with rust-src: rustup component add rust-src)"
 else
   out="$root/build/tests/cargo"
+  # Each run builds anew: cargo doesn't rebuild for another rustc wrapper, so a target directory a
+  # compiler cache built before would keep its paths for the checks of the debug information below.
+  rm -rf "$out/target" "$out/flags-target" "$out/remap-target"
   mkdir -p "$out"
   readelf="${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/llvm-readelf"
+  # Without a rustc wrapper (an empty RUSTC_WRAPPER overrides a configuration's build.rustc-wrapper):
+  # a compiler cache such as kache rewrites the paths the checks below read.
   rcargo() {  # Runs qnx-mac cargo in the project. Leaves $status, $out/out, $out/err.
-    (cd "$project" && CARGO_TARGET_DIR="$out/target" "$qnx_mac" cargo "$@") >"$out/out" 2>"$out/err"
+    (cd "$project" && RUSTC_WRAPPER="" CARGO_TARGET_DIR="$out/target" "$qnx_mac" cargo "$@") >"$out/out" 2>"$out/err"
     status=$?
   }
+  dwarfdump="${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/llvm-dwarfdump"
+  # The compile units of a program: "<name> | <comp_dir>" per line.
+  compile_units() {
+    "$dwarfdump" --debug-info "$1" | perl -ne '
+      if (/DW_TAG_compile_unit/) { print "$n | $d\n" if defined $n; ($n, $d) = ("", "") }
+      $n = $1 if /DW_AT_name\s+\("(.*)"\)/ && defined $n && $n eq "";
+      $d = $1 if /DW_AT_comp_dir\s+\("(.*)"\)/ && defined $d && $d eq "";
+      END { print "$n | $d\n" if defined $n }'
+  }
+  rust_sysroot="$(cd "$project" && "$rustup" run "$toolchain" rustc --print sysroot)"
+  rust_commit="$(cd "$project" && "$rustup" run "$toolchain" rustc -vV | sed -n 's/^commit-hash: //p')"
 
   rcargo --json build --locked
   check "build: cargo's status" 0 "$status"
@@ -506,6 +540,14 @@ else
   symbols="$("$readelf" -s "$program" 2>&1)"
   check "build: the cc crate's C code is linked in" 1 "$(grep -c ' qnx_mac_channel_works$' <<< "$symbols")"
   check "build: the C code calls QNX's ChannelCreate" 1 "$(grep -c ' ChannelCreate' <<< "$symbols" | sed 's/^[1-9][0-9]*$/1/')"
+  # std's sources at /rustc/<commit>/library, as in the std rustc ships for other targets (QNX's GDB
+  # names no thread of a Rust 1.100 program without it), and the program's own where they are.
+  units="$(compile_units "$program")"
+  check "build: std's sources at /rustc/<the toolchain's commit>" yes \
+    "$(grep -q "^/rustc/$rust_commit/library/std/src/lib.rs/@/" <<< "$units" && echo yes || echo no)"
+  check "build: no compile unit at rust-src's own path" "" "$(grep -F "$rust_sysroot/lib/rustlib/src" <<< "$units" || true)"
+  check "build: the program's sources where they are" yes \
+    "$(grep -q "^src/main.rs/@/.* | $project\$" <<< "$units" && echo yes || echo no)"
   # The build script's output: what the cc crate found and ran, in the file cargo's messages lead to
   # (the build is fresh by now, and cargo repeats the message).
   rcargo build --locked --message-format=json
@@ -519,6 +561,43 @@ else
   fi
   contains "build: the cc crate compiled with qnx-clang" "CC_aarch64_unknown_qnx = Some($root/bin/qnx-clang)" "$out/cc-output"
   lacks "build: the cc crate didn't need CRATE_CC_NO_DEFAULTS" "CRATE_CC_NO_DEFAULTS = Some" "$out/cc-output"
+
+  # The user's rustflags stay, wherever they come from (cargo takes one source: CARGO_ENCODED_RUSTFLAGS,
+  # RUSTFLAGS, the configuration's [target.<triple>] or [build] rustflags), with qnx-mac's remapping
+  # of std's sources beside them: a --cfg of the user's in their crate's and std's command lines.
+  # Usage: user_rustflags <name> <project directory> <cfg> [variable=value...]
+  user_rustflags() {
+    local name="$1" dir="$2" cfg="$3" own std
+    shift 3
+    (cd "$dir" && env RUSTC_WRAPPER="" CARGO_TARGET_DIR="$out/flags-target" "$@" "$qnx_mac" cargo check -v --locked) \
+      >"$out/flags.log" 2>&1
+    check "$name: cargo check's status" 0 "$?"
+    own="$(grep -F -- '--crate-name qnx_mac_rust_check ' "$out/flags.log" | grep -F -- '--target aarch64-unknown-qnx' | head -1)"
+    std="$(grep -F -- '--crate-name std ' "$out/flags.log" | grep -F -- '--target aarch64-unknown-qnx' | head -1)"
+    check "$name: the user's flag, in their crate and std" "yes yes" \
+      "$([[ "$own" == *"--cfg $cfg"* ]] && echo yes || echo no) $([[ "$std" == *"--cfg $cfg"* ]] && echo yes || echo no)"
+    check "$name: qnx-mac's remapping of std's sources" yes \
+      "$([[ "$std" == *"--remap-path-prefix=$rust_sysroot/lib/rustlib/src/rust=/rustc/$rust_commit"* ]] && echo yes || echo no)"
+  }
+  user_rustflags "user rustflags, RUSTFLAGS" "$project" qnx_mac_user_env RUSTFLAGS="--cfg qnx_mac_user_env"
+  user_rustflags "user rustflags, CARGO_ENCODED_RUSTFLAGS" "$project" qnx_mac_user_encoded \
+    CARGO_ENCODED_RUSTFLAGS="--cfg"$'\x1f'"qnx_mac_user_encoded"
+  rm -rf "$out/flags"
+  mkdir -p "$out/flags/.cargo"
+  cp -R "$project/Cargo.toml" "$project/Cargo.lock" "$project/build.rs" "$project/src" "$project/c" "$out/flags/"
+  printf '[build]\nrustflags = ["--cfg", "qnx_mac_user_build"]\n' > "$out/flags/.cargo/config.toml"
+  user_rustflags "user rustflags, [build] rustflags" "$out/flags" qnx_mac_user_build
+  printf '[target.aarch64-unknown-qnx]\nrustflags = ["--cfg", "qnx_mac_user_target"]\n' > "$out/flags/.cargo/config.toml"
+  user_rustflags "user rustflags, [target.aarch64-unknown-qnx] rustflags" "$out/flags" qnx_mac_user_target
+  # A user's own remapping of their crate's sources is theirs, and std's stay at /rustc/<commit>.
+  (cd "$project" && RUSTC_WRAPPER="" CARGO_TARGET_DIR="$out/remap-target" RUSTFLAGS="--remap-path-prefix=$project=/proj" \
+    "$qnx_mac" cargo build --locked) >"$out/remap.log" 2>&1
+  check "a user's --remap-path-prefix: builds" 0 "$?"
+  units="$(compile_units "$out/remap-target/aarch64-unknown-qnx/debug/rust-check")"
+  check "a user's --remap-path-prefix: their crate's sources where they put them" yes \
+    "$(grep -q '^src/main.rs/@/.* | /proj$' <<< "$units" && echo yes || echo no)"
+  check "a user's --remap-path-prefix: std's at /rustc/<commit>" yes \
+    "$(grep -q "^/rustc/$rust_commit/library/std/src/lib.rs/@/" <<< "$units" && echo yes || echo no)"
 
   rcargo build --locked --profile abort
   check "panic = \"abort\" builds: cargo's status" 0 "$status"

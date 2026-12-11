@@ -340,7 +340,9 @@ Usage:
                                    running programs on QNX with qnx-mac run. Uses the toolchain
                                    rustup picks for the directory, with RUSTC_BOOTSTRAP=1 if it
                                    isn't a nightly; +<toolchain> or QNX_MAC_RUST_TOOLCHAIN picks
-                                   another. Exits with cargo's status, or 126 (qnx-mac couldn't
+                                   another. std's sources are recorded at /rustc/<commit>, as
+                                   profile rustflags beside the user's, so that QNX's GDB names
+                                   threads. Exits with cargo's status, or 126 (qnx-mac couldn't
                                    run cargo: no toolchain, no rust-src, another target)
       --json                       Print one JSON result when cargo ends: the programs built,
                                    cargo's messages, and each run's and test binary's result
@@ -4992,6 +4994,25 @@ cargo_config() {
       "env LLVM_PROFILER_RT_LIB $(json_string "$CARGO_COVERAGE_RUNTIME")"
     )
   fi
+  # std's sources recorded at /rustc/<commit>/library, as in the std rustc ships for other targets,
+  # rather than in the toolchain's rust-src: with Rust 1.100, QNX's GDB names no thread of a program
+  # whose std has its rust-src paths (it warns "Thread 8 (2) does not exist!"), and does with these.
+  # qnx-mac debug maps them back to rust-src. They are profile rustflags, which cargo adds to the
+  # rustflags of RUSTFLAGS, CARGO_ENCODED_RUSTFLAGS or the configuration's [build] or [target]
+  # tables, so that the user's stay, wherever they come from (rustflags of qnx-mac's own in [build]
+  # or [target] would replace them). Cargo puts them before the user's, and rustc applies the last
+  # remapping that matches: a user's --remap-path-prefix of their own crate is theirs, and one of a
+  # folder that holds rust-src (their home) wins for std too. Custom profiles inherit them from dev or
+  # release. Usage: CARGO_STD_REMAP=<from>=<to>, or empty.
+  if [[ -n "${CARGO_STD_REMAP:-}" ]]; then
+    local remap
+    remap="$(toml_array "--remap-path-prefix=$CARGO_STD_REMAP")"
+    CARGO_CONFIG+=(
+      "unstable profile-rustflags true"
+      "profile.dev rustflags $remap"
+      "profile.release rustflags $remap"
+    )
+  fi
 }
 
 # Prints CARGO_CONFIG as a .cargo/config.toml file: each table once, with its keys in order.
@@ -4999,7 +5020,10 @@ cargo_print_config() {
   local entry table key tables=() seen=" "
   printf '%s\n' "# Cargo's configuration for QNX 8.0 aarch64le with qnx-mac, from qnx-mac cargo --print-config," \
     "# for .cargo/config.toml. [unstable] build-std needs a nightly toolchain, or a release with" \
-    "# RUSTC_BOOTSTRAP=1 in the environment; [env] is for C code built by the cc crate."
+    "# RUSTC_BOOTSTRAP=1 in the environment; [env] is for C code built by the cc crate. qnx-mac cargo" \
+    "# also gives cargo, for the toolchain it runs (rustc --print sysroot, rustc -vV), [unstable]" \
+    "# profile-rustflags = true and [profile.dev] and [profile.release] rustflags = [\"--remap-path-prefix=<sysroot>/lib/rustlib/src/rust=/rustc/<commit-hash>\"]," \
+    "# without which QNX's GDB names no thread of a program built with Rust 1.100 or later."
   [[ -z "${CARGO_COVERAGE_RUNTIME:-}" ]] || printf '%s\n' "# With coverage (--coverage): build LLVM_PROFILER_RT_LIB first, with qnx-mac coverage runtime;" \
     "# the toolchain's LLVM must have Homebrew's major version; run the tests with qnx-mac run --coverage."
   for entry in "${CARGO_CONFIG[@]}"; do
@@ -5243,6 +5267,10 @@ cargo_command() {
     [[ -z "$max_output" ]] || runner+=(--max-output "$max_output")
   fi
   runner+=(${runner_args[@]+"${runner_args[@]}"} --)
+  local commit
+  commit="$(sed -n 's/^commit-hash: \([0-9a-f]\{40\}\)$/\1/p' <<< "$rustc_info")"
+  CARGO_STD_REMAP=""
+  [[ -z "$commit" ]] || CARGO_STD_REMAP="$sysroot/lib/rustlib/src/rust=/rustc/$commit"
   cargo_config "${runner[@]}"
   local cargo_args=() entry table key
   for entry in "${CARGO_CONFIG[@]}"; do

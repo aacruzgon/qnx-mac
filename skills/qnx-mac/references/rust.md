@@ -11,7 +11,11 @@ qnx-mac cargo --json --timeout 600 test                        # each test binar
 
 It builds Rust's `aarch64-unknown-qnx` target with `std` built from source, so the toolchain needs
 `rust-src` (`rustup component add rust-src`); on a release toolchain it sets `RUSTC_BOOTSTRAP=1` and
-says so on stderr, which is expected. The result has `ok`, `exit_code` (cargo's: the program's for
+says so on stderr, which is expected. It also records std's sources at `/rustc/<commit>/library`
+(`--remap-path-prefix`, as profile rustflags beside any of the user's: `RUSTFLAGS`,
+`CARGO_ENCODED_RUSTFLAGS`, `[build]` and `[target]` rustflags all stay), without which QNX's GDB names
+no thread of a program built with Rust 1.100 or later; `qnx-mac debug` maps the path back to the
+toolchain's `rust-src`. The result has `ok`, `exit_code` (cargo's: the program's for
 `run`, 101 for failed tests), `artifacts` (each program with `path`, `kind`, `machine`, `needed`),
 `diagnostics` (cargo's messages: read it on a failure), and for `run` and `test` `runs` (each
 program's `qnx-mac run` result) and `tests` (per test binary `passed`, `failed`, `ignored`, then
