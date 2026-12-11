@@ -4948,6 +4948,10 @@ CARGO_BUILD_STD='["std", "panic_unwind", "panic_abort"]'
 # The cargo commands that compile, and the ones of them that --json reports on.
 CARGO_COMPILES=" build check run test bench doc rustc rustdoc clippy fix "
 CARGO_REPORTS=" build check run test bench doc rustc rustdoc clippy "
+# The commands of cargo's own, and rustup's cargo fmt, that build nothing. Any other may build
+# (an alias, a cargo-<name> program such as cargo-nextest), so qnx-mac cargo reads the workspace's
+# profiles for it (cargo_manifest_profiles).
+CARGO_BUILDS_NOTHING=" add clean config fetch fmt generate-lockfile help info init locate-project login logout metadata new owner pkgid read-manifest remove report search tree uninstall update vendor verify-project version yank "
 
 # Ends qnx-mac cargo with status 126, so that a script can tell it from cargo's own statuses, with a
 # JSON result under --json. Usage: cargo_fail <message>
@@ -5320,7 +5324,7 @@ cargo_command() {
   # it is left out of those profiles (the others keep it), theirs stay, and a warning says how to give
   # them the remapping, unless they already have it.
   CARGO_STD_REMAP_PROFILES="dev release"
-  if [[ -n "$CARGO_STD_REMAP" && "$CARGO_COMPILES" == *" $subcommand "* ]]; then
+  if [[ -n "$CARGO_STD_REMAP" && "$CARGO_BUILDS_NOTHING" != *" $subcommand "* ]]; then
     cargo_manifest_profiles "$cargo" "$@"
     local profile mark replaced=""
     while read -r profile mark; do

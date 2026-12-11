@@ -299,6 +299,20 @@ contains "manifest [profile.dev] rustflags: the warning names the manifest and t
 contains "manifest [profile.dev] rustflags: says what GDB loses" "QNX's GDB may not name this program's Rust threads or find std's sources" "$tmp/err"
 contains "manifest [profile.dev] rustflags: the flag to add" "add \"$std_flag\" to those rustflags" "$tmp/err"
 check "locate-project: the workspace's root" "locate-project --workspace --message-format plain" "$(paste -sd ' ' - < "$tmp/locate-args")"
+# An alias or a cargo-<name> program (cargo xc, cargo nextest) may build: the manifest is read as for
+# a build. cargo metadata, fmt and the like don't look.
+for args in "xc" "nextest run" "udeps --all-targets"; do
+  # shellcheck disable=SC2086 # the words of $args are cargo's arguments
+  FAKE_MANIFEST="$tmp/manifest/Cargo.toml" fcargo $args
+  check "manifest [profile.dev] rustflags, cargo $args: no remapping for dev, a warning" "no yes 1" \
+    "$(grep -q '^profile\.dev\.' "$tmp/cargo-args" && echo yes || echo no) $(args_have "profile.release.rustflags=$std_remap") $(grep -c '^qnx-mac: warning: .* sets rustflags in \[profile.dev\]' "$tmp/err")"
+done
+for args in metadata fmt "locate-project" "generate-lockfile" "help build"; do
+  # shellcheck disable=SC2086
+  FAKE_MANIFEST="$tmp/manifest/Cargo.toml" fcargo $args
+  check "cargo $args: no look at the manifest, the remapping as usual" "no yes" \
+    "$([[ -f "$tmp/locate-args" ]] && echo yes || echo no) $(args_have "profile.release.rustflags=$std_remap")"
+done
 manifest '[profile]\nrelease = { rustflags = ["--cfg", "mine"] }\n"dev".rustflags = ["-Copt-level=1"]\n'
 FAKE_MANIFEST="$tmp/manifest/Cargo.toml" fcargo build
 check "manifest rustflags in both profiles (inline table, quoted dotted key): no remapping at all" "yes no" \
@@ -728,10 +742,11 @@ else
   # ["profile-rustflags"]), which the remapping would replace: they stay, in that profile and those
   # that inherit it, without the remapping, with one warning; the other profile keeps the remapping.
   # Usage: manifest_rustflags <name> <directory> <cfg> <"flag in their crate, in std, remapping, warnings"> [cargo arguments...]
+  # (cargo check's, or with manifest_command=<command> that command's)
   manifest_rustflags() {
     local name="$1" dir="$2" cfg="$3" expected="$4" own std
     shift 4
-    (cd "$dir" && RUSTC_WRAPPER="" CARGO_TARGET_DIR="$out/manifest-target" "$qnx_mac" cargo check -v --locked "$@") \
+    (cd "$dir" && RUSTC_WRAPPER="" CARGO_TARGET_DIR="$out/manifest-target" "$qnx_mac" cargo "${manifest_command:-check}" -v --locked "$@") \
       >"$out/manifest.log" 2>&1
     check "$name: cargo check's status" 0 "$?"
     own="$(grep -F -- '--crate-name qnx_mac_rust_check ' "$out/manifest.log" | grep -F -- '--target aarch64-unknown-qnx' | head -1)"
@@ -752,6 +767,14 @@ else
     "yes yes no 1" --profile inheriting
   manifest_rustflags "manifest [profile.dev] rustflags, --release: the remapping" "$out/manifest" qnx_mac_manifest_dev \
     "no no yes 1" --release
+  # An alias builds as the command it stands for: the same as cargo check. (Each case that builds what
+  # an earlier one built starts from an empty target directory: cargo would print no rustc command.)
+  rm -rf "$out/manifest-target"
+  mkdir -p "$out/manifest/.cargo"
+  printf '[alias]\nqnx-mac-check = "check"\n' > "$out/manifest/.cargo/config.toml"
+  manifest_command=qnx-mac-check manifest_rustflags "manifest [profile.dev] rustflags, an alias of cargo check" "$out/manifest" \
+    qnx_mac_manifest_dev "yes yes no 1"
+  rm -rf "$out/manifest/.cargo"
   # With the remapping the warning gives added to them: both, and no warning.
   perl -pi -e "s{\"qnx_mac_manifest_dev\"\\]}{\"qnx_mac_manifest_dev\", \"--remap-path-prefix=$rust_sysroot/lib/rustlib/src/rust=/rustc/$rust_commit\"]}" \
     "$out/manifest/Cargo.toml"
