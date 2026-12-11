@@ -1,12 +1,13 @@
 #!/bin/bash
 # Checks qnx-mac cargo on the Mac, without QNX. First with fake cargo, rustc and rustup on PATH: the
-# toolchain chosen, RUSTC_BOOTSTRAP, the configuration cargo gets, the refusals, --json and the exit
-# statuses. Then with the real toolchain, when rustup and a toolchain with rust-src are installed: the
-# project in tests/rust built for QNX (std, threads, panics, C through the cc crate), --json,
-# --print-config with plain cargo, a nightly, and a toolchain without rust-src. Needs LLVM and the target
-# files. A few minutes with the real toolchain, which builds std several times. Exits 0 when every
-# check passes; skips the real builds if rustup or rust-src is missing. With --target, also runs the
-# program and its tests on QNX in QEMU, as tests/target-tests.sh does: much faster with a persistent VM.
+# toolchain chosen, RUSTC_BOOTSTRAP, the configuration cargo gets and where a user's --config goes, the
+# refusals, --json and the exit statuses. Then with the real toolchain, when rustup and a toolchain
+# with rust-src are installed: the project in tests/rust built for QNX (std, threads, panics, C through
+# the cc crate, a user's --config, clippy), --json, --print-config with plain cargo, a nightly, and a
+# toolchain without rust-src. Needs LLVM and the target files. A few minutes with the real toolchain,
+# which builds std several times. Exits 0 when every check passes; skips the real builds if rustup or
+# rust-src is missing. With --target, also runs the program and its tests on QNX in QEMU, as
+# tests/target-tests.sh does: much faster with a persistent VM.
 set -uo pipefail
 # Ctrl-C, or SIGINT to this script alone, ends the test: bash would otherwise only end the
 # command running and carry on. The EXIT trap still cleans up.
@@ -160,10 +161,11 @@ EOF
 # cargo: records its arguments, one per line, and its environment, then exits FAKE_CARGO_STATUS. With
 # --message-format it prints messages as cargo does, and plays the runner's part: a run's result in the
 # runner's results directory.
-# cargo locate-project prints FAKE_MANIFEST, the workspace's root manifest, and records its arguments.
+# cargo locate-project --workspace (qnx-mac's, not a user's, which has qnx-mac's --config after the command)
+# prints FAKE_MANIFEST, the workspace's root manifest, and records its arguments.
 cat > "$tmp/bin/cargo" <<'EOF'
 #!/bin/bash
-if [[ "${1:-}" == locate-project ]]; then
+if [[ "${1:-} ${2:-}" == "locate-project --workspace" ]]; then
   printf '%s\n' "$@" > "$FAKE_DIR/locate-args"
   [[ -z "${FAKE_MANIFEST:-}" ]] || printf '%s\n' "$FAKE_MANIFEST"
   exit 0
@@ -472,10 +474,51 @@ took="$(perl -MTime::HiRes=time -e 'printf "%.1f", time - $ARGV[0]' "$started")"
 check "profile-rustflags.pl: a $(($(wc -c < "$tmp/manifest/Cargo.toml") / 1048576)) MB manifest, in less than 10 s (took $took s)" "dev yes" \
   "$got $(perl -e 'print $ARGV[0] < 10 ? "yes" : "no"' "$took")"
 
+# cargo's arguments on one line, with each run of qnx-mac's own --config pairs as <qnx-mac>.
+cargo_line() {
+  perl -e 'chomp(my @a = <STDIN>); my @o;
+    for (my $i = 0; $i < @a; $i++) {
+      if ($a[$i] eq "--config" && $i + 1 < @a && $a[$i + 1] =~ /^(build\.(target|rustc-workspace-wrapper)=|unstable\.|target\.aarch64-unknown-qnx\.|env\.((CC|CXX|AR)_aarch64_unknown_qnx|LLVM_PROFILER_RT_LIB)=|profile\.(dev|release)\.rustflags=\["--remap-path-prefix=)/) {
+        push @o, "<qnx-mac>" unless @o && $o[-1] eq "<qnx-mac>";
+        $i++;
+        next;
+      }
+      push @o, $a[$i];
+    }
+    print join(" ", @o), "\n"' < "$tmp/cargo-args"
+}
 fcargo build --release
-check "the command and its arguments come last, as given" "build --release" "$(tail -2 "$tmp/cargo-args" | paste -sd ' ' -)"
+check "the command, qnx-mac's --config, then the arguments as given" "build <qnx-mac> --release" "$(cargo_line)"
 fcargo b
-check "an alias: b is build" build "$(tail -1 "$tmp/cargo-args")"
+check "an alias: b is build" "build <qnx-mac>" "$(cargo_line)"
+# A --config after the command replaces every --config before it (clap's global arguments), so
+# qnx-mac's go right after cargo's own commands, and the user's add to them, left to right, in each
+# form cargo takes. Arguments of the program's (after --, or after cargo run's program name) stay.
+fcargo build --config 'env.MINE="1"' --release
+check "a user's --config: after qnx-mac's" "0|build <qnx-mac> --config env.MINE=\"1\" --release" "$status|$(cargo_line)"
+check "a user's --config: qnx-mac's all there" "yes yes yes" \
+  "$(args_have 'build.target="aarch64-unknown-qnx"') $(args_have 'unstable.build-std=["std", "panic_unwind", "panic_abort"]') $(args_have "target.aarch64-unknown-qnx.linker=\"$root/bin/qnx-clang\"")"
+fcargo check --config='profile.dev.rustflags=["--cfg", "mine"]' --config "$tmp/prog.c"
+check "a user's --config=KEY=VALUE and --config PATH: after qnx-mac's" \
+  "check <qnx-mac> --config=profile.dev.rustflags=[\"--cfg\", \"mine\"] --config $tmp/prog.c" "$(cargo_line)"
+fcargo --json test --config 'env.MINE="1"' -- --nocapture --config x
+check "--json: the command, qnx-mac's --config, --message-format, then the arguments" \
+  "test <qnx-mac> --message-format=json-render-diagnostics --config env.MINE=\"1\" -- --nocapture --config x" "$(cargo_line)"
+fcargo run prog --config 'env.MINE="1"'
+check "cargo run's program arguments stay as given" "run <qnx-mac> prog --config env.MINE=\"1\"" "$(cargo_line)"
+# clippy, a cargo-<name> program that hands its arguments to cargo check: cargo gives it none of the
+# --config before the command. cargo's built-in alias rm too.
+fcargo clippy --config 'env.MINE="1"' -- -D warnings
+check "clippy: qnx-mac's --config after the command" "clippy <qnx-mac> --config env.MINE=\"1\" -- -D warnings" "$(cargo_line)"
+fcargo rm serde
+check "cargo rm: qnx-mac's --config after the command" "rm <qnx-mac> serde" "$(cargo_line)"
+# An alias of the user's (cargo merges its expansion with the --config before it), or a cargo-<name>
+# program that may not take --config there (cargo fmt doesn't; cargo nextest only after run): before.
+for args in "xc --config env.MINE=1" "nextest run" "fmt --check"; do
+  # shellcheck disable=SC2086  # split on purpose
+  fcargo $args
+  check "cargo $args: qnx-mac's --config before the command" "<qnx-mac> $args" "$(cargo_line)"
+done
 fcargo --timeout 600 --env RUST_BACKTRACE=1 --env 'A=two words' --file "$tmp/prog.c" test
 check "--timeout, --env and --file go to the runner" yes \
   "$(args_have "target.aarch64-unknown-qnx.runner=[\"$root/libexec/qnx-mac/cargo-runner\", \"--timeout\", \"600\", \"--env\", \"RUST_BACKTRACE=1\", \"--env\", \"A=two words\", \"--file\", \"$tmp/prog.c\", \"--\"]")"
@@ -534,8 +577,8 @@ fcargo --json build --release
 check "--json: cargo's status" 0 "$status"
 check "--json: valid JSON" valid "$(valid_json "$tmp/out")"
 check "--json: one line" 1 "$(grep -c . "$tmp/out")"
-check "--json: --message-format right after the command" "build --message-format=json-render-diagnostics --release" \
-  "$(tail -3 "$tmp/cargo-args" | paste -sd ' ' -)"
+check "--json: --message-format right after the command and qnx-mac's --config" "build <qnx-mac> --message-format=json-render-diagnostics --release" \
+  "$(cargo_line)"
 check "--json: ok, exit_code, command" "true 0 build" "$(json "$tmp/out" ok) $(json "$tmp/out" exit_code) $(json "$tmp/out" command)"
 check "--json: toolchain, rustc, bootstrap" "stable 1.99.1 true" \
   "$(json "$tmp/out" toolchain) $(json "$tmp/out" rustc) $(json "$tmp/out" bootstrap)"
@@ -772,11 +815,14 @@ else
   # The user's rustflags stay, wherever they come from (cargo takes one source: CARGO_ENCODED_RUSTFLAGS,
   # RUSTFLAGS, the configuration's [target.<triple>] or [build] rustflags), with qnx-mac's remapping
   # of std's sources beside them: a --cfg of the user's in their crate's and std's command lines.
-  # Usage: user_rustflags <name> <project directory> <cfg> [variable=value...]
+  # Usage: user_rustflags <name> <project directory> <cfg> [variable=value...] [-- <cargo command and
+  # arguments>, check by default]
   user_rustflags() {
-    local name="$1" dir="$2" cfg="$3" own std
+    local name="$1" dir="$2" cfg="$3" own std vars=() command=(check)
     shift 3
-    (cd "$dir" && env RUSTC_WRAPPER="" CARGO_TARGET_DIR="$out/flags-target" "$@" "$qnx_mac" cargo check -v --locked) \
+    while [[ $# -gt 0 && "$1" != -- ]]; do vars+=("$1"); shift; done
+    [[ $# -eq 0 ]] || { shift; command=("$@"); }
+    (cd "$dir" && env RUSTC_WRAPPER="" CARGO_TARGET_DIR="$out/flags-target" ${vars[@]+"${vars[@]}"} "$qnx_mac" cargo "${command[@]}" -v --locked) \
       >"$out/flags.log" 2>&1
     check "$name: cargo check's status" 0 "$?"
     own="$(grep -F -- '--crate-name qnx_mac_rust_check ' "$out/flags.log" | grep -F -- '--target aarch64-unknown-qnx' | head -1)"
@@ -789,6 +835,18 @@ else
   user_rustflags "user rustflags, RUSTFLAGS" "$project" qnx_mac_user_env RUSTFLAGS="--cfg qnx_mac_user_env"
   user_rustflags "user rustflags, CARGO_ENCODED_RUSTFLAGS" "$project" qnx_mac_user_encoded \
     CARGO_ENCODED_RUSTFLAGS="--cfg"$'\x1f'"qnx_mac_user_encoded"
+  # A user's --config after the command adds to qnx-mac's (cargo would otherwise drop every --config
+  # before the command, and build for the Mac): still for QNX, with the user's profile rustflags
+  # joined to qnx-mac's remapping, as cargo joins two --config arrays. Also through clippy, a
+  # cargo-<name> program, which gets no --config before the command.
+  user_rustflags "a user's --config of profile rustflags" "$project" qnx_mac_user_config \
+    -- check --config 'profile.dev.rustflags=["--cfg", "qnx_mac_user_config"]'
+  if [[ " $("$rustup" component list --installed --toolchain "$toolchain" 2>/dev/null | sed 's/-.*//' | paste -sd ' ' -) " == *" clippy "* ]]; then
+    user_rustflags "clippy, a user's --config of profile rustflags" "$project" qnx_mac_user_clippy \
+      -- clippy --config='profile.dev.rustflags=["--cfg", "qnx_mac_user_clippy"]'
+  else
+    echo "skipped: qnx-mac cargo clippy ($toolchain has no clippy: rustup component add clippy)"
+  fi
   rm -rf "$out/flags"
   mkdir -p "$out/flags/.cargo"
   cp -R "$project/Cargo.toml" "$project/Cargo.lock" "$project/build.rs" "$project/src" "$project/c" "$out/flags/"
@@ -911,6 +969,9 @@ else
     check "on QNX: hello and threads" "0 hello from Rust on qnx threads: 499500" "$status $(paste -sd ' ' - < "$out/out")"
     rcargo run --locked -q -- c
     check "on QNX: C from the cc crate makes a QNX channel" "0 c: add 5, channel 1" "$status $(cat "$out/out")"
+    # A user's --config after the command: still built for QNX and run there through the runner.
+    rcargo run --locked -q --config 'env.QNX_MAC_USER_CONFIG="1"' -- c
+    check "on QNX: a user's --config, the program built for QNX and run there" "0 c: add 5, channel 1" "$status $(cat "$out/out")"
     # In a one-shot run without --json, the program's standard error comes with its output, on QNX's
     # console.
     rcargo run --locked -q -- catch

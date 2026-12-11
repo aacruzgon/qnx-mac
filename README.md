@@ -2124,6 +2124,18 @@ takes 10 to 15 seconds the first time. That needs the `rust-src` component
 | Runner | `libexec/qnx-mac/cargo-runner`, which runs `qnx-mac run` with `--timeout`, `--env` and `--file` as given to `qnx-mac cargo`. Without a persistent VM, runs wait for each other rather than fail as busy, since rustdoc runs doctests several at once. |
 | std's source paths | `--remap-path-prefix=<sysroot>/lib/rustlib/src/rust=/rustc/<commit-hash>` (from `rustc --print sysroot` and `rustc -vV`), as profile rustflags for `dev` and `release` (`[unstable] profile-rustflags`, which custom profiles inherit), so that std's debug information names `/rustc/<commit>/library`, as in the std rustc ships for other targets. With Rust 1.100 or later, QNX's GDB names no thread of a program whose std names its `rust-src` paths (it warns `Thread 8 (2) does not exist!`; 1.99.1 was fine), and `qnx-mac debug` maps `/rustc/<commit>` back to `rust-src`. Cargo adds profile rustflags to the rustflags of `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` or a configuration's `[build]` or `[target]` table, whichever it uses, and joins them to a configuration's own profile rustflags (`.cargo/config.toml`, `CARGO_PROFILE_<NAME>_RUSTFLAGS`), so those stay. But they would replace the rustflags of your workspace's `Cargo.toml` in `[profile.dev]` or `[profile.release]` (with `cargo-features = ["profile-rustflags"]`), and so of the profiles that inherit them; so for a profile whose rustflags your `Cargo.toml` sets, `qnx-mac cargo` leaves the remapping out, your rustflags stay, and it warns that QNX's GDB may then not name your program's threads. To have both, move those rustflags to the same table in the project's `.cargo/config.toml`: cargo adds qnx-mac's remapping to them there, and the warning stops. Rustflags that your `Cargo.toml` sets in `[profile.test]`, `[profile.bench]` or a custom profile, or in a profile's `package."*"` table, which covers std, are applied after a configuration's, and replace the remapping for what they cover (in a `.cargo/config.toml` they would too); `qnx-mac cargo` warns about those as well. The warnings are only for the profiles the command builds: `--profile`'s, or `release` with `--release`, or `test`, `bench` or `dev` by the command, and all of them for an alias or a `cargo-<name>` program (`cargo nextest`). Each warning gives the flag to add to those rustflags to keep the remapping, and stops once they hold it; but its path is your toolchain's on your Mac, which changes with `rustup update` and differs for anyone else, so it doesn't belong in a shared `Cargo.toml`. A profile's other `package` tables and `build-override` don't reach std. Cargo puts the remapping before your rustflags, and rustc applies the last remapping that matches, so a `--remap-path-prefix` of your own crate is yours, and one of a folder that holds `rust-src` (your home) wins for std too. `--print-config` can't know the toolchain, and says what to add. |
 
+qnx-mac gives cargo these settings as `--config` options right after the cargo command
+(`qnx-mac cargo build` runs `cargo build --config build.target=... ...`), and a `--config` of yours
+after the command adds to them, as a second `--config` does: yours come later, so a value you set
+wins and an array you set joins qnx-mac's (`--config 'profile.dev.rustflags=["--cfg", "mine"]'` keeps
+the remapping of std's sources beside your flags), in each of cargo's forms (`--config KEY=VALUE`,
+`--config=KEY=VALUE`, `--config <file>`). Cargo takes `--config` before the command too, but a
+`--config` after the command replaces every one before it rather than adding to them, and the build
+would be for the Mac. `cargo clippy` gets them the same way. An alias of yours gets them before the
+command, where cargo merges them with the alias's and yours. Other `cargo-<name>` programs (`cargo
+nextest`, say) get none of them, since cargo passes none to such a program: put `qnx-mac cargo
+--print-config`'s settings in the project's `.cargo/config.toml` for those.
+
 `qnx-mac cargo` exits with cargo's status: for `cargo run`, the program's, with `qnx-mac run`'s
 124, 125 and 126; for `cargo test`, 101 when a test failed. It exits 126 itself, before cargo runs,
 for no toolchain, no `rust-src`, a toolchain without the target, another `--target`, or
@@ -2288,11 +2300,12 @@ them from GDB.
   server's types must parse; `tests/mcp-cli.sh` tests `qnx-mac mcp`. `cargo test --test e2e`, with
   `QNX_MAC_MCP_E2E=1`, runs the server against real QNX.
 - `tests/cargo.sh` tests `qnx-mac cargo` with fake cargo, rustc and rustup (toolchain choice,
-  `RUSTC_BOOTSTRAP`, what cargo is given, the refusals, `--json`), then builds the project in
-  `tests/rust` (std, named threads, panics, C through the `cc` crate, unit tests, an integration test,
-  a doctest) with the real toolchain, a nightly, and `--print-config` with plain cargo, and checks
-  the programs with `llvm-readelf`. With `--target` (from `tests/target-tests.sh`) it runs the program
-  and `cargo test` on QNX.
+  `RUSTC_BOOTSTRAP`, what cargo is given and where a user's `--config` goes, the refusals, `--json`),
+  then builds the project in `tests/rust` (std, named threads, panics, C through the `cc` crate, unit
+  tests, an integration test, a doctest, a user's `--config` with `check` and `clippy`) with the real
+  toolchain, a nightly, and `--print-config` with plain cargo, and checks the programs with
+  `llvm-readelf`. With `--target` (from `tests/target-tests.sh`) it runs the program and `cargo test`
+  on QNX.
 - `tests/debug-host.sh` tests `qnx-mac debug` on the Mac with fake docker, ssh and QEMU: argument
   handling, the mounts, the protocol stream, exit statuses and cleanup, the build-ID check of a core
   against a stand-in `coreinfo`, and `qnx-gdb` opening a kept core by its id. Two copies can run at once.

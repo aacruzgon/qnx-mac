@@ -347,8 +347,12 @@ Usage:
                                    replace. A warning says when std goes without it in the
                                    profiles built (also for rustflags of [profile.test], bench, a
                                    custom profile or package."*" in Cargo.toml), and how to keep it.
-                                   Exits with cargo's status, or 126 (qnx-mac couldn't run cargo:
-                                   no toolchain, no rust-src, another target)
+                                   These settings go to cargo as --config right after the cargo
+                                   command, and a --config of yours after it adds to them, as a
+                                   later --config does: your value wins for a key you set, and an
+                                   array you set joins qnx-mac's. Exits with cargo's status, or 126
+                                   (qnx-mac couldn't run cargo: no toolchain, no rust-src, another
+                                   target)
       --json                       Print one JSON result when cargo ends: the programs built,
                                    cargo's messages, and each run's and test binary's result
       --timeout <seconds>, --env <NAME>=<value>, --file <file>, --memcheck[=report|leaks|abort],
@@ -4954,6 +4958,17 @@ CARGO_REPORTS=" build check run test bench doc rustc rustdoc clippy "
 # (an alias, a cargo-<name> program such as cargo-nextest), so qnx-mac cargo reads the workspace's
 # profiles for it (cargo_manifest_profiles).
 CARGO_BUILDS_NOTHING=" add clean config fetch fmt generate-lockfile help info init locate-project login logout metadata new owner pkgid read-manifest remove report search tree uninstall update vendor verify-project version yank "
+# The commands that get qnx-mac's --config right after the command rather than before it: cargo's own
+# (src/bin/cargo/commands in cargo 1.92 to 1.102) and its built-in aliases, and clippy, which hands
+# its arguments to cargo check. cargo takes --config at either place, but a --config after the command
+# replaces every --config before it (clap's global arguments: a subcommand's values replace the
+# command's) rather than adding to them, so a user's would drop qnx-mac's target, build-std, linker
+# and the rest; after the command, qnx-mac's come first and the user's add to them, left to right.
+# cargo gives a cargo-<name> program (clippy too) none of the --config before the command. Any other
+# command gets them before it: an alias of the user's, whose expansion cargo merges with them, or a
+# cargo-<name> program, which may not take --config where qnx-mac would put it (cargo fmt doesn't,
+# cargo nextest only after its own command).
+CARGO_CONFIG_AFTER=" add b bench build c check clean clippy config d doc fetch fix generate-lockfile git-checkout help info init install locate-project login logout metadata new owner package pkgid publish r read-manifest remove report rm run rustc rustdoc search t test tree uninstall update vendor verify-project version yank "
 
 # Ends qnx-mac cargo with status 126, so that a script can tell it from cargo's own statuses, with a
 # JSON result under --json. Usage: cargo_fail <message>
@@ -5373,13 +5388,18 @@ cargo_command() {
     fi
   fi
   cargo_config "${runner[@]}"
-  local cargo_args=() entry table key
+  local cargo_args=() config_args=() entry table key
   for entry in "${CARGO_CONFIG[@]}"; do
     table="${entry%% *}"
     key="${entry#* }"
-    cargo_args+=(--config "$table.${key%% *}=${key#* }")
+    config_args+=(--config "$table.${key%% *}=${key#* }")
   done
-  cargo_args+=("$subcommand")
+  # After the command when cargo merges a user's --config there with them (CARGO_CONFIG_AFTER).
+  if [[ "$CARGO_CONFIG_AFTER" == *" $subcommand "* ]]; then
+    cargo_args=("$subcommand" "${config_args[@]}")
+  else
+    cargo_args=("${config_args[@]}" "$subcommand")
+  fi
   [[ "$CARGO_JSON" == false ]] || cargo_args+=(--message-format=json-render-diagnostics)
   cargo_args+=("$@")
   if [[ "$CARGO_JSON" == false ]]; then
