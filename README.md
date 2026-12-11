@@ -1630,11 +1630,13 @@ repository and for `.mcp.json` in the folder and every parent. It reads `~/.clau
 `mcpServers` and the entries of the projects it needs, quickly even when the file is tens of MB),
 `.mcp.json` and the settings files, never managed settings, and never runs `claude`.
 
-Claude Desktop and claude.ai don't read a skills folder: upload the zip in **Customize → Skills**
-(**+**, **Create skill**, **Upload a skill**; skills need code execution turned on). It holds the
-`qnx-mac` folder at its top, as the upload asks, with only the skill's own files (`SKILL.md` and
-`references/*.md`; a symbolic link in the skill's folder is refused). Its `SKILL.md` carries a
-description of at most 200 characters, as Claude's upload asks, from
+Claude Desktop and claude.ai don't read a skills folder: upload the zip in **Plugins → Add → Upload
+plugin**, which takes a skill's zip too and adds it as a plugin holding the skill (Claude Desktop
+19.9903.1, tested on 2026-12-11; older versions, and claude.ai until it changes the same way, have it
+under **Customize → Skills**, **+**, **Create skill**, **Upload a skill**; skills need code execution
+turned on). It holds the `qnx-mac` folder at its top, as the upload asks, with only the skill's own
+files (`SKILL.md` and `references/*.md`; a symbolic link in the skill's folder is refused). Its
+`SKILL.md` carries a description of at most 200 characters, as Claude's upload asks, from
 `share/qnx-mac/skill-zip-description.txt`; the links keep the full one. The zip is a copy: it doesn't
 follow the checkout, so write and upload it again after you update qnx-mac (`--zip` replaces a zip
 of this skill that holds the same files, and any other file, an older qnx-mac's zip with other

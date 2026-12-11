@@ -77,10 +77,13 @@ Claude Code and Codex, which read the folder through the links, keep the full de
   `qnx-mac/SKILL.md` under `~/.agents/skills`: Codex reads it through the link.
 - **Other Agent Skills tools**: `~/.agents/skills` is the specification's shared user folder, so
   `--agents` is the same target as `--codex`.
-- **Claude Desktop and claude.ai** **[docs]**: no skills folder. Customize → Skills, **+**, **Create
-  skill**, **Upload a skill** takes a ZIP "containing your skill folder", whose name matches the
-  skill's: `qnx-mac.zip` holding `qnx-mac/SKILL.md` and `qnx-mac/references/`, never the files at the
-  zip's top. Skills there need code execution, so they run in Claude's sandbox, not on the Mac. Only
+- **Claude Desktop and claude.ai** **[docs]**: no skills folder. Claude Desktop 19.9903.1 moved the
+  upload to Plugins → Add → Upload plugin, which takes "a skill from a .skill, .zip, or .md file" and
+  adds it as a plugin of its own (named "Qnx mac", with a `.claude-plugin/plugin.json` it writes)
+  **[tested: 2026-12-11, `qnx-mac.zip` uploaded and a test chat used the MCP server's `qnx_status`]**.
+  Before that, Customize → Skills, **+**, **Create skill**, **Upload a skill** took a ZIP "containing
+  your skill folder", whose name matches the skill's: `qnx-mac.zip` holding `qnx-mac/SKILL.md` and
+  `qnx-mac/references/`, never the files at the zip's top. Skills there need code execution, so they run in Claude's sandbox, not on the Mac. Only
   Claude Desktop reaches the Mac, through a local MCP server or desktop extension: there the skill
   uses qnx-mac's MCP server (`qnx-mac mcp install --client claude-desktop`), which
   `references/mcp.md` describes. claude.ai in a browser can't reach a local stdio MCP server, so there
