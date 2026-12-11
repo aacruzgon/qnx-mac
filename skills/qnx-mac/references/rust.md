@@ -16,11 +16,16 @@ says so on stderr, which is expected. It also records std's sources at `/rustc/<
 `CARGO_ENCODED_RUSTFLAGS`, `[build]` and `[target]` rustflags and `.cargo/config.toml`'s and
 `CARGO_PROFILE_<NAME>_RUSTFLAGS`' profile rustflags all stay), without which QNX's GDB names no thread
 of a program built with Rust 1.100 or later; `qnx-mac debug` maps the path back to the toolchain's
-`rust-src`. The exception: when the workspace's `Cargo.toml` sets `rustflags` in `[profile.dev]` or
-`[profile.release]` (`cargo-features = ["profile-rustflags"]`), which the remapping would replace,
-`qnx-mac cargo` leaves the remapping out of that profile, keeps the project's flags, and warns on stderr
-with the exact `--remap-path-prefix=...` flag to add to those rustflags; suggest adding it if the person
-will debug the program. The result has `ok`, `exit_code` (cargo's: the program's for
+`rust-src`. The exceptions are rustflags in the workspace's `Cargo.toml` (`cargo-features =
+["profile-rustflags"]`). In `[profile.dev]` or `[profile.release]` the remapping would replace them, so
+`qnx-mac cargo` leaves it out of that profile and keeps the project's flags; in `[profile.test]`,
+`[profile.bench]`, a custom profile or `[profile.<name>.package."*"]` they replace the remapping for
+what they cover (std included). Either way it warns on stderr, only for the profiles the command
+builds. If the person will debug the program, suggest moving `[profile.dev]` or `[profile.release]`
+rustflags to the same table in the project's `.cargo/config.toml`, where cargo adds qnx-mac's to them;
+for the other tables, adding the warning's `--remap-path-prefix=...` flag is the only way, and that
+path is the toolchain's on this Mac (it changes with `rustup update`), so it doesn't belong in a shared
+`Cargo.toml`. The result has `ok`, `exit_code` (cargo's: the program's for
 `run`, 101 for failed tests), `artifacts` (each program with `path`, `kind`, `machine`, `needed`),
 `diagnostics` (cargo's messages: read it on a failure), and for `run` and `test` `runs` (each
 program's `qnx-mac run` result) and `tests` (per test binary `passed`, `failed`, `ignored`, then
