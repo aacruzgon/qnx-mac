@@ -348,7 +348,8 @@ Usage:
                                    profiles built (also for rustflags of [profile.test], bench, a
                                    custom profile or package."*" in Cargo.toml), and how to keep it.
                                    These settings go to cargo as --config right after the cargo
-                                   command, and a --config of yours after it adds to them, as a
+                                   command (the one an alias stands for: qnx-mac follows your
+                                   aliases and cargo's, as cargo does), and a --config of yours after it adds to them, as a
                                    later --config does: your value wins for a key you set, and an
                                    array you set joins qnx-mac's. Exits with cargo's status, or 126
                                    (qnx-mac couldn't run cargo: no toolchain, no rust-src, another
@@ -4954,21 +4955,24 @@ CARGO_BUILD_STD='["std", "panic_unwind", "panic_abort"]'
 # The cargo commands that compile, and the ones of them that --json reports on.
 CARGO_COMPILES=" build check run test bench doc rustc rustdoc clippy fix "
 CARGO_REPORTS=" build check run test bench doc rustc rustdoc clippy "
-# The commands of cargo's own, and rustup's cargo fmt, that build nothing. Any other may build
-# (an alias, a cargo-<name> program such as cargo-nextest), so qnx-mac cargo reads the workspace's
-# profiles for it (cargo_manifest_profiles).
+# The commands of cargo's own, and rustup's cargo fmt, that build nothing. Any other may build (a
+# cargo-<name> program such as cargo-nextest, an alias qnx-mac can't follow), so qnx-mac cargo reads
+# the workspace's profiles for it (cargo_manifest_profiles).
 CARGO_BUILDS_NOTHING=" add clean config fetch fmt generate-lockfile help info init locate-project login logout metadata new owner pkgid read-manifest remove report search tree uninstall update vendor verify-project version yank "
-# The commands that get qnx-mac's --config right after the command rather than before it: cargo's own
-# (src/bin/cargo/commands in cargo 1.92 to 1.102) and its built-in aliases, and clippy, which hands
-# its arguments to cargo check. cargo takes --config at either place, but a --config after the command
-# replaces every --config before it (clap's global arguments: a subcommand's values replace the
-# command's) rather than adding to them, so a user's would drop qnx-mac's target, build-std, linker
-# and the rest; after the command, qnx-mac's come first and the user's add to them, left to right.
-# cargo gives a cargo-<name> program (clippy too) none of the --config before the command. Any other
-# command gets them before it: an alias of the user's, whose expansion cargo merges with them, or a
+# cargo's own commands (src/bin/cargo/commands in cargo 1.92 to 1.102), which no alias replaces.
+CARGO_BUILTINS=" add bench build check clean config doc fetch fix generate-lockfile git-checkout help info init install locate-project login logout metadata new owner package pkgid publish read-manifest remove report run rustc rustdoc search test tree uninstall update vendor verify-project version yank "
+# The commands that get qnx-mac's --config right after the command rather than before it: cargo's own,
+# and clippy, which hands its arguments to cargo check. cargo takes --config at either place, but a
+# --config after the command replaces every --config before it (clap's global arguments: a
+# subcommand's values replace the command's) rather than adding to them, so a user's would drop
+# qnx-mac's target, build-std, linker and the rest; after the command, qnx-mac's come first and the
+# user's add to them, left to right. cargo gives a cargo-<name> program (clippy too) none of the
+# --config before the command. An alias, the user's or cargo's (b, c, d, r, rm, t), is followed to
+# the command it stands for first (cargo_resolve). Any other command gets them before it: a
 # cargo-<name> program, which may not take --config where qnx-mac would put it (cargo fmt doesn't,
-# cargo nextest only after its own command).
-CARGO_CONFIG_AFTER=" add b bench build c check clean clippy config d doc fetch fix generate-lockfile git-checkout help info init install locate-project login logout metadata new owner package pkgid publish r read-manifest remove report rm run rustc rustdoc search t test tree uninstall update vendor verify-project version yank "
+# cargo nextest only after its own command), or an alias qnx-mac can't follow, which cargo then
+# reports or expands itself, merging its words with them.
+CARGO_CONFIG_AFTER="${CARGO_BUILTINS}clippy "
 
 # Ends qnx-mac cargo with status 126, so that a script can tell it from cargo's own statuses, with a
 # JSON result under --json. Usage: cargo_fail <message>
@@ -5009,8 +5013,8 @@ toml_array() {
 #
 # The profiles built: --profile's (rustc's check is dev), else release for --release or -r, else
 # test for cargo test, bench for cargo bench, dev for cargo's other builds; for a command qnx-mac
-# doesn't know (an alias, a cargo-<name> program such as cargo-nextest) without --profile or
-# --release, which may build any of them, dev, test, release and bench.
+# doesn't know (a cargo-<name> program such as cargo-nextest, an alias it can't follow) without
+# --profile or --release, which may build any of them, dev, test, release and bench.
 # Usage: cargo_manifest_profiles <cargo> <cargo command> [cargo arguments...]
 cargo_manifest_profiles() {
   local cargo="$1" subcommand="$2" arg next="" manifest_path=() profile="" release=false built=() problem
@@ -5198,6 +5202,60 @@ cargo_config_target_check() {
     cargo_fail "qnx-mac cargo builds for $CARGO_TARGET only, not ${value:-an empty list of targets} (--config $1); for another target, run cargo itself"
 }
 
+# Refuses cargo install and uninstall, by their names or through an alias of the user's.
+# Usage: cargo_install_check <cargo command> [<the alias that stands for it>]
+cargo_install_check() {
+  case "$1" in
+    install | uninstall)
+      cargo_fail "qnx-mac cargo doesn't $1${2:+ (your alias $2 runs cargo $1)}: cargo install puts programs in ~/.cargo/bin on the Mac. Build the QNX program with qnx-mac cargo build, then run it with qnx-mac run" ;;
+  esac
+}
+
+# Follows a cargo command through the user's aliases ([alias] in cargo's configuration, or
+# CARGO_ALIAS_<NAME>, as cargo config get reads them) and cargo's built-in ones (b, c, d, r, rm, t),
+# as cargo does: a command of cargo's own is never an alias, a user's alias comes before a built-in
+# one of the same name, a string alias is split at whitespace, and an alias's words go before the
+# words after it. Sets CARGO_RESOLVED to the command it ends at, CARGO_EXPANSION to the words the
+# aliases put after that command.
+# CARGO_RESOLVED is empty when the alias can't be followed: one that loops or starts with an option
+# is cargo's to report or parse. Each name that isn't cargo's own command costs one cargo config get
+# (a few tens of milliseconds). Usage: cargo_resolve <cargo> <command>
+cargo_resolve() {
+  local cargo="$1" word="$2" seen=" " value item words=()
+  CARGO_RESOLVED=""
+  CARGO_EXPANSION=()
+  while :; do
+    if [[ "$CARGO_BUILTINS" == *" $word "* ]]; then
+      CARGO_RESOLVED="$word"
+      return 0
+    fi
+    [[ -n "$word" && "$word" != -* && "$seen" != *" $word "* ]] || return 0
+    seen+="$word "
+    if value="$("$cargo" -Zunstable-options config get --format json-value "alias.$word" 2>/dev/null)"; then
+      words=()
+      while IFS= read -r -d '' item; do
+        words+=("$item")
+      done < <(printf '%s' "$value" | perl -MJSON::PP -0777 -e '
+        my $v = eval { JSON::PP->new->utf8->allow_nonref->decode(<STDIN>) };
+        binmode STDOUT, ":utf8";
+        print map { "$_\0" } ref $v eq "ARRAY" ? @$v : defined $v && !ref $v ? split(" ", $v) : ()')
+      [[ ${#words[@]} -gt 0 ]] || return 0
+      word="${words[0]}"
+      CARGO_EXPANSION=(${words[@]+"${words[@]:1}"} ${CARGO_EXPANSION[@]+"${CARGO_EXPANSION[@]}"})
+    else
+      case "$word" in
+        b) word=build ;;
+        c) word=check ;;
+        d) word=doc ;;
+        r) word=run ;;
+        rm) word=remove ;;
+        t) word="test" ;;
+        *) CARGO_RESOLVED="$word"; return 0 ;;
+      esac
+    fi
+  done
+}
+
 # Prints the qnx-mac cargo part of the usage. Usage: cargo_usage
 cargo_usage() {
   command_usage cargo
@@ -5281,49 +5339,9 @@ cargo_command() {
     return 0
   fi
   [[ $# -gt 0 ]] || cargo_fail "usage: qnx-mac cargo [options] <cargo command> [cargo arguments...], for example: qnx-mac cargo build"
-  local subcommand="$1"
+  local subcommand="$1" typed="$1"
   shift
-  case "$subcommand" in
-    b) subcommand="build" ;;
-    c) subcommand="check" ;;
-    r) subcommand="run" ;;
-    t) subcommand="test" ;;
-    d) subcommand="doc" ;;
-    install | uninstall)
-      cargo_fail "qnx-mac cargo doesn't $subcommand: cargo install puts programs in ~/.cargo/bin on the Mac. Build the QNX program with qnx-mac cargo build, then run it with qnx-mac run" ;;
-  esac
-  if [[ "$CARGO_JSON" == true && "$CARGO_REPORTS" != *" $subcommand "* ]]; then
-    cargo_fail "--json works with cargo build, check, run, test, bench, doc, rustc, rustdoc and clippy, not $subcommand"
-  fi
-
-  # Only QNX: any other target is cargo's own business, by --target or by a --config of build.target,
-  # which wins over qnx-mac's as a later --config does.
-  local arg target_next=false config_next=false
-  for arg in "$@"; do
-    if [[ "$target_next" == true ]]; then
-      [[ "$arg" == "$CARGO_TARGET" ]] ||
-        cargo_fail "qnx-mac cargo builds for $CARGO_TARGET only, not $arg; for another target, run cargo itself"
-      target_next=false
-      continue
-    fi
-    if [[ "$config_next" == true ]]; then
-      cargo_config_target_check "$arg"
-      config_next=false
-      continue
-    fi
-    case "$arg" in
-      --) break ;;
-      --target) target_next=true ;;
-      --target=*)
-        [[ "${arg#--target=}" == "$CARGO_TARGET" ]] ||
-          cargo_fail "qnx-mac cargo builds for $CARGO_TARGET only, not ${arg#--target=}; for another target, run cargo itself" ;;
-      --config) config_next=true ;;
-      --config=*) cargo_config_target_check "${arg#--config=}" ;;
-      --message-format | --message-format=*)
-        [[ "$CARGO_JSON" == false ]] || cargo_fail "--json sets cargo's --message-format itself; leave it out" ;;
-    esac
-  done
-  [[ "$target_next" == false ]] || cargo_fail "--target needs a target"
+  cargo_install_check "$subcommand"
 
   # The toolchain: the one named, else the one rustup picks for this directory, as cargo would. rustup
   # is never let install anything.
@@ -5364,12 +5382,59 @@ cargo_command() {
     fi
     cargo_fail "Rust's standard library source isn't in $sysroot/lib/rustlib/src/rust/library, and qnx-mac cargo builds std from it; install Rust with rustup (https://rustup.rs) and its rust-src component"
   fi
+  # -Z build-std, and cargo config get (cargo_resolve, cargo_config_target_check), are unstable: a
+  # release needs RUSTC_BOOTSTRAP=1 for them.
   local bootstrap=0
   if [[ "$release" != *-nightly && "$release" != *-dev ]]; then
     bootstrap=1
     export RUSTC_BOOTSTRAP=1
-    echo "qnx-mac: building std from source with RUSTC_BOOTSTRAP=1 on Rust $release ($name); set QNX_MAC_RUST_TOOLCHAIN=nightly-<date> to use a nightly" >&2
   fi
+
+  # An alias, the user's or cargo's, is followed to the command it stands for, which qnx-mac then
+  # runs with the alias's words before the arguments given (as cargo would), so that qnx-mac's
+  # --config go right after the command, where a user's --config in the alias or after it adds to
+  # them: a --config before an alias that ends at clippy, a cargo-<name> program, would reach nothing.
+  # One that ends at another cargo-<name> program, or can't be followed, is given to cargo as it is.
+  cargo_resolve "$cargo" "$subcommand"
+  if [[ -n "$CARGO_RESOLVED" && "$CARGO_CONFIG_AFTER" == *" $CARGO_RESOLVED "* ]]; then
+    subcommand="$CARGO_RESOLVED"
+    set -- ${CARGO_EXPANSION[@]+"${CARGO_EXPANSION[@]}"} "$@"
+    [[ "$subcommand" == "$typed" ]] || cargo_install_check "$subcommand" "$typed"
+  fi
+  if [[ "$CARGO_JSON" == true && "$CARGO_REPORTS" != *" $subcommand "* ]]; then
+    cargo_fail "--json works with cargo build, check, run, test, bench, doc, rustc, rustdoc and clippy, not $subcommand"
+  fi
+
+  # Only QNX: any other target is cargo's own business, by --target or by a --config of build.target,
+  # which wins over qnx-mac's as a later --config does.
+  local arg target_next=false config_next=false
+  for arg in "$@"; do
+    if [[ "$target_next" == true ]]; then
+      [[ "$arg" == "$CARGO_TARGET" ]] ||
+        cargo_fail "qnx-mac cargo builds for $CARGO_TARGET only, not $arg; for another target, run cargo itself"
+      target_next=false
+      continue
+    fi
+    if [[ "$config_next" == true ]]; then
+      cargo_config_target_check "$arg"
+      config_next=false
+      continue
+    fi
+    case "$arg" in
+      --) break ;;
+      --target) target_next=true ;;
+      --target=*)
+        [[ "${arg#--target=}" == "$CARGO_TARGET" ]] ||
+          cargo_fail "qnx-mac cargo builds for $CARGO_TARGET only, not ${arg#--target=}; for another target, run cargo itself" ;;
+      --config) config_next=true ;;
+      --config=*) cargo_config_target_check "${arg#--config=}" ;;
+      --message-format | --message-format=*)
+        [[ "$CARGO_JSON" == false ]] || cargo_fail "--json sets cargo's --message-format itself; leave it out" ;;
+    esac
+  done
+  [[ "$target_next" == false ]] || cargo_fail "--target needs a target"
+  [[ "$bootstrap" == 0 ]] ||
+    echo "qnx-mac: building std from source with RUSTC_BOOTSTRAP=1 on Rust $release ($name); set QNX_MAC_RUST_TOOLCHAIN=nightly-<date> to use a nightly" >&2
   [[ -z "$coverage" ]] || cargo_coverage_check "$rustc_info" "$release" "$name" "$rustup"
 
   if [[ "$CARGO_COMPILES" == *" $subcommand "* ]]; then
