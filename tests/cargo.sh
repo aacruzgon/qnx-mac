@@ -324,13 +324,15 @@ check "locate-project: the workspace's root" "locate-project --workspace --messa
 # The warning is for the profiles the command builds: dev's rustflags don't reach a release build, or a
 # custom profile that inherits release; they reach test and a custom profile that inherits dev.
 manifest '[profile.dev]\nrustflags = ["--cfg", "mine"]\n[profile.rel2]\ninherits = "release"\n[profile.dev2]\ninherits = "dev"\n'
-for args in "build --release" "build -r" "check -vr" "run --profile release" "build --profile=rel2" "bench" "test --release" "rustc --profile bench"; do
+for args in "build --release" "build -r" "check -vr" "run --profile release" "build --profile=rel2" "bench" "test --release" "rustc --profile bench" \
+  "run -r prog --profile dev"; do
   # shellcheck disable=SC2086 # the words of $args are cargo's arguments
   mcargo $args
   check "manifest [profile.dev] rustflags, cargo $args: no remapping for dev, no warning" "no 0" \
     "$(grep -q '^profile\.dev\.' "$tmp/cargo-args" && echo yes || echo no) $(warnings)"
 done
-for args in "test" "check --profile dev2" "rustc --profile check" "check --profile test" "build -p r" "clippy" "doc"; do
+for args in "test" "check --profile dev2" "rustc --profile check" "check --profile test" "build -p r" "clippy" "doc" \
+  "run prog --release" "run --bin x prog -r" "rustc --lib x --release"; do
   # shellcheck disable=SC2086
   mcargo $args
   check "manifest [profile.dev] rustflags, cargo $args: warned" 1 "$(grep -c '^qnx-mac: warning: .* sets rustflags in \[profile.dev\], which' "$tmp/err")"
@@ -346,6 +348,11 @@ for args in "xc" "nextest run" "udeps --all-targets"; do
 done
 mcargo xc --profile dev
 check "manifest [profile.release] rustflags, an alias with --profile dev: no warning" 0 "$(warnings)"
+# An alias qnx-mac follows builds the profiles of the command it stands for.
+FAKE_ALIASES='xr="build --release"' mcargo xr
+check "manifest [profile.release] rustflags, an alias of build --release: warned" 1 "$(warnings)"
+FAKE_ALIASES='xd="build"' mcargo xd
+check "manifest [profile.release] rustflags, an alias of build: no warning" 0 "$(warnings)"
 for args in metadata fmt "locate-project" "generate-lockfile" "help build"; do
   # shellcheck disable=SC2086
   mcargo $args
@@ -617,6 +624,22 @@ fcargo build --target aarch64-unknown-qnx
 check "--target aarch64-unknown-qnx is accepted" 0 "$status"
 fcargo run -- --target x86_64-apple-darwin
 check "--target after -- is the program's" 0 "$status"
+# cargo run's, rustc's and rustdoc's first word that is neither an option nor an option's value starts
+# the arguments of the program, rustc or rustdoc, which are theirs.
+for args in "run prog --target x86_64-apple-darwin" "run --bin rust-check hello --config build.target=x86_64-apple-darwin" \
+  "run -p a -j 2 -Fx --color never --bin=b --release prog --target=x86_64-apple-darwin" "run -pa -j4 prog --target x" \
+  "rustc --lib --target-dir t -- --target x" "rustc --lib x --target x" "rustdoc --open x --target x"; do
+  # shellcheck disable=SC2086  # split on purpose
+  fcargo $args
+  check "cargo $args: the program's, accepted and passed as given" "0|${args#* }" "$status|$(tail -n $(($(wc -w <<< "$args") - 1)) "$tmp/cargo-args" | paste -sd " " -)"
+done
+# An option's value, or a cargo test or bench name, doesn't start them.
+for args in "run --bin x --target x86_64-apple-darwin prog" "run --bin --target x86_64-apple-darwin" "run -vp a --target x86_64-apple-darwin" \
+  "run -j 2 --target x86_64-apple-darwin" "run --color never --features f --target x86_64-apple-darwin" "test name --target x86_64-apple-darwin" "bench name --target=x86_64-apple-darwin"; do
+  # shellcheck disable=SC2086  # split on purpose
+  fcargo $args
+  check "cargo $args: refused" "126 none" "$status $([[ -e "$tmp/cargo-args" ]] && echo ran || echo none)"
+done
 # A user's --config of build.target would win over qnx-mac's: refused unless it is QNX's alone.
 for value in 'build.target="x86_64-apple-darwin"|x86_64-apple-darwin' \
   "build . 'target' = [\"aarch64-unknown-qnx\", \"x86_64-pc-qnx\"]|aarch64-unknown-qnx,x86_64-pc-qnx" \
@@ -1058,6 +1081,10 @@ EOF
     # qnx-mac follows to cargo run: built for QNX and run there, with the alias's arguments.
     CARGO_ALIAS_RM="run --locked -q -- c" rcargo rm
     check "on QNX: a user's alias of run, in place of cargo's rm" "0 c: add 5, channel 1" "$status $(cat "$out/out")"
+    # Words after the program's first argument are the program's, a --config of build.target too.
+    rcargo run --locked -q env --config 'build.target="x86_64-apple-darwin"'
+    check "on QNX: a --config after the program's first argument reaches the program" \
+      "0 env --config [(unset)] env build.target=\"x86_64-apple-darwin\" [(unset)]" "$status $(paste -sd ' ' - < "$out/out")"
     # In a one-shot run without --json, the program's standard error comes with its output, on QNX's
     # console.
     rcargo run --locked -q -- catch

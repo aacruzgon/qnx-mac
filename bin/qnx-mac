@@ -5211,6 +5211,62 @@ cargo_install_check() {
   esac
 }
 
+# The options of cargo's commands that take a value (cargo run, rustc and rustdoc in cargo 1.92 to
+# 1.102): the next word is it, unless it is given as --name=value or -jN. Those whose value is
+# optional (--bin [<NAME>]) take the next word only when it doesn't start with -.
+CARGO_VALUE_OPTIONS=" --color --config --crate-type --features --jobs --lockfile-path --manifest-path --message-format --output-format --print --profile --target --target-dir "
+CARGO_OPTIONAL_VALUE_OPTIONS=" --bench --bin --example --package --test "
+
+# Sets CARGO_OWN_ARGS to the arguments of a cargo command that are cargo's own, as cargo parses them:
+# those before --, and for run, rustc and rustdoc those before the first word that is neither an
+# option nor an option's value, where the arguments for the program, rustc or rustdoc start (in
+# cargo run --bin x prog --config ..., --config is the program's). Short options may be grouped
+# (-vr); -F, -j, -m and -Z take a value, and -p an optional one, attached or in the next word.
+# Usage: cargo_own_args <cargo command> [cargo arguments...]
+cargo_own_args() {
+  local command="$1" arg value=none rest
+  shift
+  CARGO_OWN_ARGS=()
+  for arg in "$@"; do
+    case "$value" in
+      next)
+        CARGO_OWN_ARGS+=("$arg")
+        value=none
+        continue ;;
+      optional)
+        value=none
+        if [[ "$arg" != -* ]]; then
+          CARGO_OWN_ARGS+=("$arg")
+          continue
+        fi ;;
+    esac
+    case "$arg" in
+      --) return 0 ;;
+      --*=*) ;;
+      --*)
+        if [[ "$CARGO_VALUE_OPTIONS" == *" $arg "* ]]; then
+          value=next
+        elif [[ "$CARGO_OPTIONAL_VALUE_OPTIONS" == *" $arg "* ]]; then
+          value=optional
+        fi ;;
+      -?*)
+        rest="${arg#-}"
+        while [[ -n "$rest" ]]; do
+          case "${rest:0:1}" in
+            F | j | m | Z) [[ -n "${rest:1}" ]] || value=next; break ;;
+            p) [[ -n "${rest:1}" ]] || value=optional; break ;;
+          esac
+          rest="${rest:1}"
+        done ;;
+      *)
+        case "$command" in
+          run | rustc | rustdoc) return 0 ;;
+        esac ;;
+    esac
+    CARGO_OWN_ARGS+=("$arg")
+  done
+}
+
 # Follows a cargo command through the user's aliases ([alias] in cargo's configuration, or
 # CARGO_ALIAS_<NAME>, as cargo config get reads them) and cargo's built-in ones (b, c, d, r, rm, t),
 # as cargo does: a command of cargo's own is never an alias, a user's alias comes before a built-in
@@ -5406,9 +5462,11 @@ cargo_command() {
   fi
 
   # Only QNX: any other target is cargo's own business, by --target or by a --config of build.target,
-  # which wins over qnx-mac's as a later --config does.
+  # which wins over qnx-mac's as a later --config does. Only cargo's own arguments: not the
+  # program's, rustc's or rustdoc's.
+  cargo_own_args "$subcommand" "$@"
   local arg target_next=false config_next=false
-  for arg in "$@"; do
+  for arg in ${CARGO_OWN_ARGS[@]+"${CARGO_OWN_ARGS[@]}"}; do
     if [[ "$target_next" == true ]]; then
       [[ "$arg" == "$CARGO_TARGET" ]] ||
         cargo_fail "qnx-mac cargo builds for $CARGO_TARGET only, not $arg; for another target, run cargo itself"
@@ -5464,7 +5522,7 @@ cargo_command() {
   # goes without it in the profiles this command builds, and how to keep it.
   CARGO_STD_REMAP_PROFILES="dev release"
   if [[ -n "$CARGO_STD_REMAP" && "$CARGO_BUILDS_NOTHING" != *" $subcommand "* ]]; then
-    cargo_manifest_profiles "$cargo" "$subcommand" "$@"
+    cargo_manifest_profiles "$cargo" "$subcommand" ${CARGO_OWN_ARGS[@]+"${CARGO_OWN_ARGS[@]}"}
     local line own="" other="" flag="\"--remap-path-prefix=$CARGO_STD_REMAP\""
     while read -r line; do
       case "$line" in
