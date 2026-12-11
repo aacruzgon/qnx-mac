@@ -560,8 +560,24 @@ nothing_left "pdebug out of reach"
 # The program in tests/rust, built with qnx-mac cargo: a breakpoint in a named thread's closure, the
 # threads, a symbolised backtrace into std (whose sources are shown), and a Vec printed by the
 # toolchain's pretty-printers. Skipped without a Rust toolchain that has rust-src.
+# It is built as cargo builds it by default, whatever the caller's environment and cargo configuration
+# say: with the dev profile's full debug information (CARGO_PROFILE_DEV_DEBUG=line-tables-only, which
+# a build-slot script may set, leaves out types and namespaces: GDB then names the closure
+# `{closure#1}` and prints the Vec's raw fields), and with no rustc wrapper (an empty RUSTC_WRAPPER
+# overrides build.rustc-wrapper: kache rewrites the paths of the program's and std's sources), so that
+# std's paths are qnx-mac cargo's.
+# Usage: rust_build <target directory> <log> [variable=value...]
+rust_build() {
+  local target="$1" log="$2" var unset_args=()
+  shift 2
+  while IFS= read -r var; do
+    unset_args+=(-u "$var")
+  done < <(env | sed -n 's/^\(CARGO_PROFILE_[A-Za-z0-9_]*\)=.*/\1/p')
+  (cd "$root/tests/rust" && env ${unset_args[@]+"${unset_args[@]}"} RUSTC_WRAPPER= CARGO_TARGET_DIR="$target" "$@" \
+    "$qnx_mac" cargo build --locked) >"$log" 2>&1
+}
 rust_target="$out/rust-target"
-if (cd "$root/tests/rust" && CARGO_TARGET_DIR="$rust_target" "$qnx_mac" cargo build --locked) >"$out/rust-build.log" 2>&1; then
+if rust_build "$rust_target" "$out/rust-build.log"; then
   rust_program="$rust_target/aarch64-unknown-qnx/debug/rust-check"
   rust_line="$(grep -n '// breakpoint' "$root/tests/rust/src/main.rs" | cut -d: -f1)"
   cat > "$out/rust.gdb" <<GDB
@@ -582,6 +598,11 @@ GDB
   contains "Rust: a breakpoint in a named thread" 'Thread 2 "vec-worker" hit Breakpoint 2, rust_check::main::{closure' "$out/rust.out"
   contains "Rust: info threads names the thread" '"vec-worker"' "$out/rust.out"
   contains "Rust: a backtrace into std" "std::sys::backtrace::__rust_begin_short_backtrace" "$out/rust.out"
+  # qnx-mac cargo records std's sources at /rustc/<commit>/library, without which QNX's GDB names no
+  # thread of a Rust 1.100 program, and qnx-mac debug finds them in the toolchain's rust-src.
+  rust_commit="$(cd "$root/tests/rust" && "$(command -v rustc || echo "$HOME/.cargo/bin/rustc")" -vV |
+    sed -n 's/^commit-hash: //p')"
+  contains "Rust: std's frames at /rustc/<commit>" "at /rustc/$rust_commit/library/std/src/sys/backtrace.rs:" "$out/rust.out"
   contains "Rust: std's sources are shown" "let result = f();" "$out/rust.out"
   contains "Rust: the toolchain's pretty-printers are loaded" "Yes     gdb_load_rust_pretty_printers.py" "$out/rust.out"
   contains "Rust: a Vec, pretty-printed" "Vec(size=3) = {10, 20, 30}" "$out/rust.out"

@@ -247,7 +247,11 @@ compile through it: `ccache /opt/homebrew/opt/llvm/bin/clang++ <every flag> -c .
 own path and the SDP's include directories, so the cache hashes the QNX headers the compile reads.
 The value is a command and its arguments separated by spaces. Links, `--version` and
 `--print-compile-flags` run without it, and a launcher that isn't installed is an error, not an
-uncached build. It works the same from Make, CMake and Cargo's `cc` crate:
+uncached build. So do compiles whose extra files a cache wouldn't give back on a hit: `-gsplit-dwarf`
+with `-dumpdir`, which every one-step build (`qnx-clang a.c b.c -o prog`) has, since ccache looks for
+the `.dwo` only at the object's name and the cached object would name one that isn't there, and
+`-fsave-optimization-record`, whose `.opt.yaml` ccache doesn't keep (`QNX_MAC_VERBOSE=1` says so for
+each). It works the same from Make, CMake and Cargo's `cc` crate:
 
 ```sh
 brew install ccache
@@ -256,15 +260,23 @@ cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$QNX_MAC_CMAKE_TOOLCHAIN" && cmake -
 ```
 
 Set it rather than CMake's `CMAKE_<LANG>_COMPILER_LAUNCHER`, which puts the cache in front of
-`qnx-clang`: the cache would then see a shell script as the compiler, and ccache, which by default
-knows a compiler by its file's size and time, would not notice a `brew upgrade llvm`.
+`qnx-clang`, for two reasons. The cache would see a shell script as the compiler, and ccache, which
+by default knows a compiler by its file's size and time, would not notice a `brew upgrade llvm`. And
+it would hash `qnx-clang`'s command line, without the `-fdebug-compilation-dir` that the drivers add
+(below): with ccache's `hash_dir` off, a second checkout gets the first one's `-g` objects, which
+name the first checkout's directory, so that GDB looks for the sources there. The same holds for any
+cache you run in front of `qnx-clang` yourself, such as `CC="ccache qnx-clang"`.
 
 A cache reuses compiles across checkouts of a project, such as git worktrees, only when the command
 lines match. With ccache, set `base_dir` to the folder that holds the checkouts and turn `hash_dir`
 off (`CCACHE_BASEDIR=<folder> CCACHE_NOHASHDIR=1`), and keep each build directory inside its
 checkout, so that the paths it rewrites relative to the build directory are the same in each. With
-`hash_dir` off, a `-g` object from the cache names the directory of the checkout that compiled it
-first, which `qnx-mac debug` may then show sources from; leave it on for a build you debug.
+`hash_dir` off, ccache would give a second checkout the `-g` objects of the first, whose debug
+information names the first one's directory, so that GDB looked for the sources there (gone, or
+another version of them): the drivers name the directory of each compile with debug information
+(`-fdebug-compilation-dir=$PWD`, only through `QNX_MAC_COMPILER_LAUNCHER`), which ccache hashes, so
+those objects are each checkout's own and only objects without debug information are shared; your own
+`-fdebug-compilation-dir`, `-ffile-compilation-dir` or `-fdebug-prefix-map` still wins.
 
 fmt 11.0.2 with its 21 test programs (CMake, Ninja, `Release`, 54 compiles) built in 19 s without a
 cache and 18 s on ccache's first build; the same build took 0.6 s again after `ninja clean`, and
@@ -2110,6 +2122,7 @@ takes 10 to 15 seconds the first time. That needs the `rust-src` component
 | Linker | `bin/qnx-clang`, with rustc's own list of libraries (`-nodefaultlibs`): programs need `libgcc_s.so.1` and `libc.so.6`. |
 | C and C++ code (the `cc` crate) | `CC`, `CXX` and `AR` for the target are `qnx-clang`, `qnx-clang++` and `qnx-ar`. |
 | Runner | `libexec/qnx-mac/cargo-runner`, which runs `qnx-mac run` with `--timeout`, `--env` and `--file` as given to `qnx-mac cargo`. Without a persistent VM, runs wait for each other rather than fail as busy, since rustdoc runs doctests several at once. |
+| std's source paths | `--remap-path-prefix=<sysroot>/lib/rustlib/src/rust=/rustc/<commit-hash>` (from `rustc --print sysroot` and `rustc -vV`), as profile rustflags for `dev` and `release` (`[unstable] profile-rustflags`, which custom profiles inherit), so that std's debug information names `/rustc/<commit>/library`, as in the std rustc ships for other targets. With Rust 1.100 or later, QNX's GDB names no thread of a program whose std names its `rust-src` paths (it warns `Thread 8 (2) does not exist!`; 1.99.1 was fine), and `qnx-mac debug` maps `/rustc/<commit>` back to `rust-src`. Cargo adds profile rustflags to the rustflags of `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` or a configuration's `[build]` or `[target]` table, whichever it uses, and joins them to a configuration's own profile rustflags (`.cargo/config.toml`, `CARGO_PROFILE_<NAME>_RUSTFLAGS`), so those stay. But they would replace the rustflags of your workspace's `Cargo.toml` in `[profile.dev]` or `[profile.release]` (with `cargo-features = ["profile-rustflags"]`), and so of the profiles that inherit them; so for a profile whose rustflags your `Cargo.toml` sets, `qnx-mac cargo` leaves the remapping out, your rustflags stay, and it warns that QNX's GDB may then not name your program's threads. To have both, move those rustflags to the same table in the project's `.cargo/config.toml`: cargo adds qnx-mac's remapping to them there, and the warning stops. Rustflags that your `Cargo.toml` sets in `[profile.test]`, `[profile.bench]` or a custom profile, or in a profile's `package."*"` table, which covers std, are applied after a configuration's, and replace the remapping for what they cover (in a `.cargo/config.toml` they would too); `qnx-mac cargo` warns about those as well. The warnings are only for the profiles the command builds: `--profile`'s, or `release` with `--release`, or `test`, `bench` or `dev` by the command, and all of them for an alias or a `cargo-<name>` program (`cargo nextest`). Each warning gives the flag to add to those rustflags to keep the remapping, and stops once they hold it; but its path is your toolchain's on your Mac, which changes with `rustup update` and differs for anyone else, so it doesn't belong in a shared `Cargo.toml`. A profile's other `package` tables and `build-override` don't reach std. Cargo puts the remapping before your rustflags, and rustc applies the last remapping that matches, so a `--remap-path-prefix` of your own crate is yours, and one of a folder that holds `rust-src` (your home) wins for std too. `--print-config` can't know the toolchain, and says what to add. |
 
 `qnx-mac cargo` exits with cargo's status: for `cargo run`, the program's, with `qnx-mac run`'s
 124, 125 and 126; for `cargo test`, 101 when a test failed. It exits 126 itself, before cargo runs,
@@ -2162,7 +2175,14 @@ doesn't yet:
 program (rustc names `gdb_load_rust_pretty_printers.py` in it), it also mounts, read-only, the
 pretty-printers of the toolchain rustup picks for the program's directory, so `print v` shows
 `Vec(size=3) = {10, 20, 30}` rather than raw fields, and std's sources, which `-Z build-std` compiled,
-so that `list` in a std frame shows its lines.
+so that `list` in a std frame shows its lines: `qnx-mac cargo` records them at `/rustc/<commit>/library`
+(above), and `qnx-mac debug` has GDB find that path in the `rust-src` of the toolchain it mounts, when
+the toolchain's commit is the build's; so do a compiler cache such as kache and plain cargo with
+`--remap-path-prefix`. GDB shows types, `Vec`s and full names such as
+`rust_check::main::{closure#1}` only with full debug information (the dev profile's `debug = true`):
+with `debug = "line-tables-only"`, a closure is `{closure#1}` and a `Vec` has no type. A compiler
+cache that rewrites the paths of the program's own sources (kache records `/kache/workspace`) hides
+them from GDB.
 
 ## Verification
 

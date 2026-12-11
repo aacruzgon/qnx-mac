@@ -32,6 +32,7 @@ runs QNX.
 | `container/gdb-hint.py` | GDB's Python at GDB's own prompt: after the program was resumed and GDB gave the prompt back with no stop, a `qnx-mac:` line on which thread to select when a thread ended; after a late breakpoint trap, a line that says to continue |
 | `libexec/qnx-mac/cargo-runner` | The runner `qnx-mac cargo` gives cargo: runs each program with `qnx-mac run`, one boot at a time without a persistent VM, and records results for `--json` |
 | `libexec/qnx-mac/cargo-summary.pl` | Builds `qnx-mac cargo --json`'s result from cargo's messages and the runner's results |
+| `libexec/qnx-mac/profile-rustflags.pl` | Which of `[profile.dev]` and `[profile.release]` in the workspace's `Cargo.toml` set rustflags, which `qnx-mac cargo`'s remapping of std's sources would replace (it leaves the remapping out of those), and, for the profiles a command builds, which table's rustflags std gets in place of the remapping (for the warning); read as TOML 1.1, as cargo reads it, with a parser of its own that no comment, string or inline table fools, in time linear in the file's size |
 | `tests/rust/` | The Rust project `tests/cargo.sh`, `target-tests.sh` and `debug-tests.sh` build with `qnx-mac cargo` |
 | `libexec/qnx-mac/serial-bridge.pl` | `qnx-mac vm serial` and `qnx-mac serial`: the commands, and the helper that bridges a Mac serial device to a VM port, records, or replays; `SerialDevice.pm` opens a device (TIOCEXCL, termios, IOSSIOSPEED, the reset sequence), `Pcapng.pm` writes and reads recordings |
 | `tests/fake-serial-qemu`, `tests/fake-serial-device`, `tests/fake-ssh-master` | For the serial and forward tests: a QEMU that serves the ports' sockets and plays the guest; a board made of a pseudo-terminal that can be unplugged; and an ssh connection master whose forwards really listen and relay TCP, and which can die, hang or refuse |
@@ -108,6 +109,7 @@ perl -c libexec/qnx-mac/debug-sources.pl
 perl -c libexec/qnx-mac/debug-input.pl
 perl -c container/gdb-run.pl
 perl -c libexec/qnx-mac/cargo-summary.pl
+perl -c libexec/qnx-mac/profile-rustflags.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/memcheck.pl
 perl -Ilibexec/qnx-mac -c libexec/qnx-mac/coverage.pl
 perl -c tests/coverage/check-counts.pl

@@ -14,6 +14,12 @@ bin="$root/bin"
 sysroot="${QNX_MAC_SYSROOT:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/qnx800}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+# The caller's compiler cache and verbosity don't reach the checks: the checks set the launcher
+# themselves, and ccache runs in a cache and with a configuration of the test's own.
+unset QNX_MAC_COMPILER_LAUNCHER QNX_MAC_VERBOSE
+while IFS= read -r var; do
+  unset "$var"
+done < <(env | sed -n 's/^\(CCACHE_[A-Za-z0-9_]*\)=.*/\1/p')
 
 passed=0
 failed=()
@@ -30,6 +36,56 @@ check() {
     echo "FAIL $name"
     sed 's/^/     /' "$work/log"
   fi
+}
+
+# QNX_MAC_COMPILER_LAUNCHER: a stand-in for ccache, sccache or kache that writes each command it is
+# given on a line of its log, then runs it.
+cat > "$work/fake-cache" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "${FAKE_CACHE_LOG:?}"
+[[ "${1:-}" != --tag=* ]] || shift
+exec "$@"
+EOF
+chmod +x "$work/fake-cache"
+export FAKE_CACHE_LOG="$work/fake-cache.log"
+: > "$FAKE_CACHE_LOG"
+
+# The checks whose compile commands a launcher changes run three ways: with none, with the fake cache,
+# and with ccache if it is installed, each build twice there, so that the second is served from the
+# cache.
+launcher_modes="none fake"
+if command -v ccache > /dev/null 2>&1; then
+  launcher_modes+=" ccache"
+else
+  echo "note: ccache isn't installed: the launcher checks run with no launcher and the fake one"
+fi
+# use_launcher <none|fake|ccache>: the launcher for the rest of a check, which runs in a subshell.
+use_launcher() {
+  case "$1" in
+    none) unset QNX_MAC_COMPILER_LAUNCHER ;;
+    fake) export QNX_MAC_COMPILER_LAUNCHER="$work/fake-cache" ;;
+    ccache)
+      export QNX_MAC_COMPILER_LAUNCHER=ccache CCACHE_DIR="$work/ccache" CCACHE_CONFIGPATH="$work/ccache.conf"
+      : > "$CCACHE_CONFIGPATH" ;;
+  esac
+}
+in_mode() {
+  local mode="$1"
+  shift
+  use_launcher "$mode"
+  if [[ "$mode" == ccache ]]; then
+    "$@" && "$@"
+  else
+    "$@"
+  fi
+}
+# check_modes <name> <command...>: check, once in each launcher mode.
+check_modes() {
+  local name="$1" mode
+  shift
+  for mode in $launcher_modes; do
+    check "$name ($mode)" in_mode "$mode" "$@"
+  done
 }
 
 # A QNX aarch64le executable, as lld writes it.
@@ -97,11 +153,11 @@ cat > "$work/dep.c" <<'EOF'
 int b(void) { return ZERO; }
 EOF
 dependency_file() {
-  mkdir -p deps &&
+  rm -rf deps && mkdir deps &&
     "$bin/qnx-clang" -MMD a.c dep.c -o deps/prog.elf &&
     grep -qx 'deps/prog.elf: a.c' deps/prog.d && grep -qx 'deps/prog.elf: dep.c dep.h' deps/prog.d
 }
-check "-MMD writes <output>.d" dependency_file
+check_modes "-MMD writes <output>.d" dependency_file
 dependency_file_mf() {
   "$bin/qnx-clang" -MMD -MF all.d -MP a.c dep.c -o mf-prog &&
     grep -qx 'mf-prog: dep.c dep.h' all.d && grep -qx 'dep.h:' all.d
@@ -141,23 +197,44 @@ check "-rpath <dir> goes to the linker, and the next argument stays" rpath_link
 # -dumpdir <prefix>, which build tools pass for the compiler's auxiliary files, takes a value: in a
 # link, the prefix is no input file, and -dumpdir doesn't take the next argument (here -c, which made
 # Clang link for the bare-metal target with macOS's ld).
-check "-dumpdir <dir> in a link" links dumpdir a.c b.c -dumpdir ./
-check "-dumpdir before an argument that looks like an option" links dumpdir-dash a.c b.c -dumpdir -c
+check_modes "-dumpdir <dir> in a link" links dumpdir a.c b.c -dumpdir ./
+check_modes "-dumpdir before an argument that looks like an option" links dumpdir-dash a.c b.c -dumpdir -c
 # A one-step build keeps each source's auxiliary files next to the output, as Clang does
 # (<output>-<stem>.<ext>), rather than in the driver's temporary directory, which is removed: the
 # .dwo files that -gsplit-dwarf's debug information is in, and -ftime-trace's reports.
 auxiliary_files() {
-  mkdir -p aux &&
+  rm -rf aux && mkdir aux &&
     links aux/prog -g -gsplit-dwarf -ftime-trace a.c b.c &&
     [[ -s aux/prog-a.dwo && -s aux/prog-b.dwo && -s aux/prog-a.json && -s aux/prog-b.json ]]
 }
-check "a one-step build keeps the .dwo and -ftime-trace files next to the output" auxiliary_files
+check_modes "a one-step build keeps the .dwo and -ftime-trace files next to the output" auxiliary_files
+# Without -ftime-trace too: ccache doesn't cache a compile with it, but would one without.
+split_dwarf_files() {
+  rm -rf aux-split && mkdir aux-split &&
+    links aux-split/prog -g -gsplit-dwarf a.c b.c &&
+    [[ -s aux-split/prog-a.dwo && -s aux-split/prog-b.dwo ]]
+}
+check_modes "a one-step build with -gsplit-dwarf keeps the .dwo files next to the output" split_dwarf_files
 given_dumpdir() {
-  mkdir -p aux-given &&
+  rm -rf aux-given && mkdir aux-given &&
     links aux-given/prog -g -gsplit-dwarf a.c -dumpdir aux-given/mine- b.c &&
     [[ -s aux-given/mine-a.dwo && -s aux-given/mine-b.dwo && ! -e aux-given/prog-a.dwo ]]
 }
-check "a one-step build with -dumpdir uses its prefix" given_dumpdir
+check_modes "a one-step build with -dumpdir uses its prefix" given_dumpdir
+# Compiling only, -dumpdir places the .dwo too.
+given_dumpdir_compile() {
+  rm -rf aux-compile && mkdir aux-compile &&
+    "$bin/qnx-clang" -c -g -gsplit-dwarf -dumpdir aux-compile/mine- b.c -o aux-compile/b.o &&
+    [[ -s aux-compile/b.o && -s aux-compile/mine-b.dwo ]]
+}
+check_modes "-c with -gsplit-dwarf and -dumpdir writes the .dwo at its prefix" given_dumpdir_compile
+# -fsave-optimization-record's file, next to the object.
+optimization_record() {
+  rm -rf opt-record && mkdir opt-record &&
+    "$bin/qnx-clang" -c -O2 -fsave-optimization-record b.c -o opt-record/b.o &&
+    [[ -s opt-record/b.o && -s opt-record/b.opt.yaml ]]
+}
+check_modes "-c with -fsave-optimization-record writes the .opt.yaml" optimization_record
 
 # Compiling without linking doesn't need lld.
 check "-c works without lld" env QNX_MAC_LLD=/nonexistent "$bin/qnx-clang" -c b.c -o no-lld.o
@@ -195,10 +272,11 @@ check "--print-compile-flags names no LLVM path" no_llvm_path
 # The printed flags are exactly those the driver compiles with, in the same order, but for one
 # substitution: a build has -nostdinc and names Clang's headers last, through $QNX_MAC_LLVM (the
 # opt/llvm link), where the printed flags have -nostdlibinc. A one-step build prints its compile
-# command, `clang <driver flags> -c <source> -o <object>`.
+# command, `[<launcher>] clang <driver flags> -c <source> -o <object>`.
 printed_flags_compile() {
-  local driver="$1" source="$2" printed compiled output line words=() word llvm
+  local driver="$1" source="$2" printed compiled output line words=() word llvm launcher_words=() first
   llvm="${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}"
+  read -r -a launcher_words <<< "${QNX_MAC_COMPILER_LAUNCHER:-}"
   printed="$("$bin/$driver" --print-compile-flags)" || return 1
   output="$(QNX_MAC_VERBOSE=1 "$bin/$driver" "$source" -o verbose-build 2>&1)" ||
     { echo "$output"; return 1; }
@@ -206,11 +284,15 @@ printed_flags_compile() {
   [[ -n "$line" ]] || { echo "no compile command in: $output"; return 1; }
   # The driver prints each argument with printf %q, so the line is shell input.
   eval "words=(${line#+ })"
+  # The launcher's words, if one is set, then Clang, then the flags.
+  first=${#launcher_words[@]}
+  [[ "${words[*]:0:first}" == "${launcher_words[*]+"${launcher_words[*]}"}" && "${words[$first]}" == "$llvm/bin/clang"* ]] ||
+    { echo "the compile command must be the launcher (${launcher_words[*]+"${launcher_words[*]}"}), then Clang: $line"; return 1; }
   [[ " ${words[*]} " == *" -nostdinc "* && " ${words[*]} " != *" -nostdlibinc "* ]] ||
     { echo "the compile command must have -nostdinc, not -nostdlibinc: $line"; return 1; }
   [[ " ${words[*]} " == *" -isystem $llvm/lib/clang/"*"/include -c "* ]] ||
     { echo "Clang's headers must come last, through $llvm: $line"; return 1; }
-  compiled="$(i=1
+  compiled="$(i=$((first + 1))
     while [[ $i -lt ${#words[@]} && "${words[$i]}" != -c ]]; do
       word="${words[$i]}"
       if [[ "$word" == -nostdinc ]]; then
@@ -226,8 +308,8 @@ printed_flags_compile() {
 }
 printf 'int main(void) { return 0; }\n' > "$work/c-main.c"
 printf 'int main() { return 0; }\n' > "$work/cxx-main.cpp"
-check "qnx-clang compiles with every printed flag, and -nostdinc" printed_flags_compile qnx-clang c-main.c
-check "qnx-clang++ compiles with every printed flag, and -nostdinc" \
+check_modes "qnx-clang compiles with every printed flag, and -nostdinc" printed_flags_compile qnx-clang c-main.c
+check_modes "qnx-clang++ compiles with every printed flag, and -nostdinc" \
   printed_flags_compile qnx-clang++ cxx-main.cpp
 
 # Dependency files name Clang's headers through the opt/llvm link, not the versioned Cellar folder,
@@ -235,10 +317,10 @@ check "qnx-clang++ compiles with every printed flag, and -nostdinc" \
 dependency_paths() {
   local llvm="${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}"
   printf '#include <arm_neon.h>\n#include <float.h>\nint x;\n' > deps.c &&
-    "$bin/qnx-clang" -c -MD deps.c -o deps.o && cat deps.d &&
+    rm -f deps.d && "$bin/qnx-clang" -c -MD deps.c -o deps.o && cat deps.d &&
     grep -q " $llvm/lib/clang/[^/]*/include/arm_neon.h" deps.d && ! grep -q Cellar deps.d
 }
-check "-MD names Clang's headers through \$QNX_MAC_LLVM" dependency_paths
+check_modes "-MD names Clang's headers through \$QNX_MAC_LLVM" dependency_paths
 
 # fails <arguments>: qnx-clang fails with these arguments.
 fails() {
@@ -775,17 +857,8 @@ print_flags_plain() {
 }
 check "--print-compile-flags is unchanged and takes no -fsanitize" print_flags_plain
 
-# QNX_MAC_COMPILER_LAUNCHER: a stand-in for ccache, sccache or kache that writes each command it is
-# given on a line of its log, then runs it.
+# QNX_MAC_COMPILER_LAUNCHER, with the fake cache (above).
 llvm="${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}"
-cat > "$work/fake-cache" <<'EOF'
-#!/bin/bash
-printf '%s\n' "$*" >> "${FAKE_CACHE_LOG:?}"
-[[ "${1:-}" != --tag=* ]] || shift
-exec "$@"
-EOF
-chmod +x "$work/fake-cache"
-export FAKE_CACHE_LOG="$work/fake-cache.log"
 # Runs <driver args...> with the fake cache as the launcher (<launcher> may add its arguments), then
 # prints its log. Usage: launched <launcher> <driver> <args...>
 launched() {
@@ -848,6 +921,84 @@ launcher_missing() {
     { echo "$out"; return 1; }
 }
 check "QNX_MAC_COMPILER_LAUNCHER that isn't installed: an error, nothing compiled" launcher_missing
+# A compile that writes a file the cache wouldn't give back runs without the launcher: a -gsplit-dwarf
+# .dwo that -dumpdir places (ccache looks for it at the object's name), in a one-step build too, which
+# has a -dumpdir of the driver's, and -fsave-optimization-record's .opt.yaml. Other compiles keep it.
+launcher_uncached() {
+  local log out
+  log="$(launched "$work/fake-cache" qnx-clang -g -gsplit-dwarf a.c b.c -o unlaunched-split)" &&
+    log+="$(launched "$work/fake-cache" qnx-clang -c -gsplit-dwarf -dumpdir unlaunched- b.c -o unlaunched.o)" &&
+    log+="$(launched "$work/fake-cache" qnx-clang -c -fsave-optimization-record b.c -o unlaunched-yaml.o)" &&
+    log+="$(launched "$work/fake-cache" qnx-clang -c -foptimization-record-file=unlaunched.yaml b.c \
+      -o unlaunched-yaml.o)" || return 1
+  [[ -z "$log" ]] || { echo "launched: $log"; return 1; }
+  log="$(launched "$work/fake-cache" qnx-clang -c -gsplit-dwarf b.c -o launched-split.o)" &&
+    log+=$'\n'"$(launched "$work/fake-cache" qnx-clang -gsplit-dwarf -gno-split-dwarf b.c a.c -o launched-nosplit)" &&
+    log+=$'\n'"$(launched "$work/fake-cache" qnx-clang -gsplit-dwarf=single -dumpdir x- -c b.c -o launched-single.o)" &&
+    log+=$'\n'"$(launched "$work/fake-cache" qnx-clang -fsave-optimization-record -fno-save-optimization-record \
+      -c b.c -o launched-noyaml.o)" || return 1
+  [[ "$(grep -c . <<< "$log")" -eq 5 ]] || { echo "five compiles launched wanted: $log"; return 1; }
+  out="$(QNX_MAC_VERBOSE=1 QNX_MAC_COMPILER_LAUNCHER="$work/fake-cache" "$bin/qnx-clang" -c -gsplit-dwarf \
+    -dumpdir unlaunched- b.c -o unlaunched.o 2>&1)" || { echo "$out"; return 1; }
+  [[ "$out" == *"qnx-clang: compiling without QNX_MAC_COMPILER_LAUNCHER: a cache wouldn't give back the files of -gsplit-dwarf with -dumpdir"* ]] ||
+    { echo "no note with QNX_MAC_VERBOSE=1: $out"; return 1; }
+}
+check "QNX_MAC_COMPILER_LAUNCHER: a compile whose .dwo or .opt.yaml a cache can't give back runs without it" \
+  launcher_uncached
+# A compile with debug information through a launcher names its directory as an option, so that a
+# cache that doesn't hash the directory (ccache's hash_dir off) can't give one checkout another's
+# objects, whose debug information names the other's directory. Not without debug information,
+# whose objects checkouts may share, nor without a launcher; a user's own option, after it, wins.
+launcher_compilation_dir() {
+  local log
+  log="$(launched "$work/fake-cache" qnx-clang -c -g b.c -o dir-g.o)" || return 1
+  [[ "$log" == *" -fdebug-compilation-dir=$PWD "* ]] || { echo "-g: $log"; return 1; }
+  log="$(launched "$work/fake-cache" qnx-clang -g a.c b.c -o dir-one-step)" || return 1
+  [[ "$(grep -c -- " -fdebug-compilation-dir=$PWD " <<< "$log")" -eq 2 ]] || { echo "one step: $log"; return 1; }
+  log="$(launched "$work/fake-cache" qnx-clang -c -gline-tables-only b.c -o dir-lines.o)" || return 1
+  [[ "$log" == *" -fdebug-compilation-dir=$PWD "* ]] || { echo "-gline-tables-only: $log"; return 1; }
+  log="$(launched "$work/fake-cache" qnx-clang -c -gdwarf-4 -fdebug-compilation-dir=/mine b.c -o dir-mine.o)" ||
+    return 1
+  [[ "$log" == *" -fdebug-compilation-dir=$PWD "*" -fdebug-compilation-dir=/mine "* ]] || { echo "the user's: $log"; return 1; }
+  log="$(launched "$work/fake-cache" qnx-clang -c b.c -o dir-none.o)" &&
+    log+="$(launched "$work/fake-cache" qnx-clang -c -g -g0 b.c -o dir-g0.o)" || return 1
+  [[ "$log" != *-fdebug-compilation-dir* ]] || { echo "no debug information: $log"; return 1; }
+  log="$(QNX_MAC_VERBOSE=1 "$bin/qnx-clang" -g a.c b.c -o dir-unlaunched 2>&1)" || { echo "$log"; return 1; }
+  [[ "$log" != *-fdebug-compilation-dir* ]] || { echo "no launcher: $log"; return 1; }
+}
+check "QNX_MAC_COMPILER_LAUNCHER: a compile with debug information names its directory" launcher_compilation_dir
+# The same program built in two checkouts with ccache sharing objects between them (base_dir, and
+# hash_dir off): the second's debug information names its own directory, not the first's.
+ccache_checkouts() {
+  local checkout dirs=""
+  use_launcher ccache
+  export CCACHE_BASEDIR="$work/checkouts" CCACHE_NOHASHDIR=1
+  for checkout in first second; do
+    mkdir -p "checkouts/$checkout/build" && cp a.c b.c "checkouts/$checkout/" &&
+      (cd "checkouts/$checkout/build" && "$bin/qnx-clang" -g -c ../a.c -o a.o && "$bin/qnx-clang" -g -c ../b.c -o b.o &&
+        "$bin/qnx-clang" a.o b.o -o prog) || return 1
+  done
+  dirs="$("$llvm/bin/llvm-dwarfdump" --debug-info checkouts/second/build/prog |
+    sed -n 's/.*DW_AT_comp_dir[[:space:]]*("\(.*\)")/\1/p' | grep -F "$work" | sort -u)"
+  [[ "$dirs" == "$PWD/checkouts/second/build" ]] || { echo "the second checkout's program names: $dirs"; return 1; }
+}
+case " $launcher_modes " in
+  *" ccache "*) check "ccache, two checkouts sharing objects: each program names its own directory" ccache_checkouts ;;
+esac
+# ccache, in the test's cache, serves the second of two one-step builds, so that the checks in its
+# mode above test what it gives back.
+ccache_serves() {
+  local stats hits
+  use_launcher ccache
+  ccache -z > /dev/null && links ccache-served a.c b.c && links ccache-served a.c b.c || return 1
+  stats="$(ccache --print-stats)" || return 1
+  hits="$(awk -F '\t' '$1 == "direct_cache_hit" || $1 == "preprocessed_cache_hit" { n += $2 } END { print n + 0 }' \
+    <<< "$stats")"
+  [[ "$hits" -eq 2 ]] || { echo "ccache hits: $hits, wanted 2"; printf '%s\n' "$stats"; return 1; }
+}
+case " $launcher_modes " in
+  *" ccache "*) check "ccache serves the second build's compiles from its cache" ccache_serves ;;
+esac
 unset FAKE_CACHE_LOG
 
 if [[ ${#failed[@]} -gt 0 ]]; then

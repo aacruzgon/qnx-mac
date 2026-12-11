@@ -9,6 +9,13 @@ set -uo pipefail
 trap 'exit 130' INT
 # The person's own core store isn't this test's: its scratch QNX_MAC_HOME holds one.
 unset QNX_MAC_CORE_STORE
+# Nor are the caller's compiler cache and its settings: the programs below are built without one, and
+# with ccache only in a cache of the test's own. A person's cache with hash_dir off (CCACHE_NOHASHDIR)
+# could give them another run's objects.
+unset QNX_MAC_COMPILER_LAUNCHER QNX_MAC_VERBOSE
+while IFS= read -r var; do
+  unset "$var"
+done < <(env | sed -n 's/^\(CCACHE_[A-Za-z0-9_]*\)=.*/\1/p')
 
 # The physical path: qnx-mac names its own files with readlink -f, so a checkout reached through a
 # symlink must compare as the same directory.
@@ -70,6 +77,17 @@ printf '#include "../common/util.h"\nint main(void) { return util(1); }\n' > "$t
 printf 'int gen(void);\nint main(void) { return gen(); }\n' > "$tmp/oot/src/main.c"
 printf 'int gen(void) { return 0; }\n' > "$tmp/oot/build/gen.c"
 (cd "$tmp/oot/build" && "$root/bin/qnx-clang" -g ../src/main.c gen.c -o prog) || exit 1
+# The same program built in two checkouts by a ccache user who shares objects between them (base_dir,
+# and hash_dir off: CCACHE_BASEDIR, CCACHE_NOHASHDIR=1), in a cache of this test's own.
+if command -v ccache >/dev/null 2>&1; then
+  for checkout in first second; do
+    mkdir -p "$tmp/ccache/$checkout/src" "$tmp/ccache/$checkout/build"
+    printf 'int main(void) { return 0; }\n' > "$tmp/ccache/$checkout/src/main.c"
+    (cd "$tmp/ccache/$checkout/build" && export QNX_MAC_COMPILER_LAUNCHER=ccache CCACHE_DIR="$tmp/ccache/cache" \
+      CCACHE_CONFIGPATH="$tmp/ccache/ccache.conf" CCACHE_BASEDIR="$tmp/ccache" CCACHE_NOHASHDIR=1 &&
+      "$root/bin/qnx-clang" -g -c ../src/main.c -o main.o && "$root/bin/qnx-clang" main.o -o prog) || exit 1
+  done
+fi
 # A program whose debug information names files in the home directory's dot-directories and Library,
 # and a source outside the project, by #line, as a crafted program could.
 crafted_home="$tmp/crafted-home"
@@ -536,11 +554,14 @@ session_was_torn_down "--env"
 
 # A Rust program (rustc names its pretty-printers in .debug_gdb_scripts): the toolchain's printers, which a
 # fake rustc places, are mounted read-only and loaded from GDB's source path, before the program is read,
-# with std's sources mounted too. A C program gets none of it.
+# with std's sources mounted too, and found at /rustc/<the toolchain's commit>, where a compiler cache or
+# --remap-path-prefix puts them. A C program gets none of it.
 mkdir -p "$tmp/rust-sysroot/lib/rustlib/etc" "$tmp/rust-sysroot/lib/rustlib/src/rust/library"
 touch "$tmp/rust-sysroot/lib/rustlib/etc/gdb_load_rust_pretty_printers.py"
+rust_commit=0123456789abcdef0123456789abcdef01234567
 # shellcheck disable=SC2016  # expanded by the fake
-printf '#!/bin/bash\n[[ "$*" == "--print sysroot" ]] && echo "${FAKE_RUST_SYSROOT:-%s}"\n' "$tmp/rust-sysroot" > "$tmp/bin/rustc"
+printf '#!/bin/bash\n[[ "$*" == "--print sysroot" ]] && echo "${FAKE_RUST_SYSROOT:-%s}"\n[[ "$*" == -vV ]] && printf "rustc 1.100.1\\ncommit-hash: %%s\\n" "${FAKE_RUST_COMMIT-%s}"\nexit 0\n' \
+  "$tmp/rust-sysroot" "$rust_commit" > "$tmp/bin/rustc"
 chmod +x "$tmp/bin/rustc"
 FAKE_GDB=exit:0 debug "$tmp/project/rusty"
 check "Rust: a session" 0 "$status"
@@ -552,6 +573,12 @@ check "Rust: GDB finds the printers on its source path" 1 "$(grep -cx 'directory
 contains "Rust: and may load them" "add-auto-load-safe-path /opt/qnx-mac-debug/rust-printers" "$run_args"
 check "Rust: before the program is read" "-iex" "$(grep -B1 -x 'directory /opt/qnx-mac-debug/rust-printers' "$run_args" | head -1)"
 check "Rust: the program is still GDB's last argument" "$tmp/project/rusty" "$(tail -1 "$run_args")"
+check "Rust: std's sources at /rustc/<commit> are found in the toolchain's" 1 \
+  "$(grep -cxF "set substitute-path /rustc/$rust_commit \"$tmp/rust-sysroot/lib/rustlib/src/rust\"" "$run_args")"
+check "Rust: substitute-path before the program is read" "-iex" "$(grep -B1 '^set substitute-path ' "$run_args" | head -1)"
+FAKE_RUST_COMMIT=unknown FAKE_GDB=exit:0 debug "$tmp/project/rusty"
+check "Rust, a toolchain without a commit hash: a session" 0 "$status"
+lacks "Rust, a toolchain without a commit hash: no substitute-path" "substitute-path" "$run_args"
 FAKE_RUST_SYSROOT="$tmp/nowhere" FAKE_GDB=exit:0 debug "$tmp/project/rusty"
 check "Rust, no printers found: a session all the same" 0 "$status"
 contains "Rust, no printers found: a warning" "pretty-printers weren't found" "$tmp/err"
@@ -635,6 +662,21 @@ check "an out-of-tree build: the debug information names ../src/main.c" yes \
 contains "an out-of-tree build: the build directory is mounted" "type=bind,\"src=$tmp/oot/build\",\"dst=$tmp/oot/build\",readonly" "$run_args"
 contains "an out-of-tree build: ../src/main.c is mounted alone, at the path it leads to" ",\"dst=$tmp/oot/src/main.c\",readonly" "$run_args"
 lacks "an out-of-tree build: no mount by a path with .." "/../" "$run_args"
+# The ccache user's program in the second checkout (above): its debug information names its own
+# directory, not the first one's, so that its own sources are mounted and GDB finds them there.
+if command -v ccache >/dev/null 2>&1; then
+  cd "$tmp/ccache/second/build" && FAKE_GDB=exit:0 debug "$tmp/ccache/second/build/prog"
+  cd "$root" || exit 1
+  check "ccache across checkouts: a session" 0 "$status"
+  check "ccache across checkouts: the debug information names the second checkout's source" \
+    "$tmp/ccache/second/build/../src/main.c" \
+    "$("${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/llvm-dwarfdump" --show-sources "$tmp/ccache/second/build/prog" | grep '/main\.c$')"
+  contains "ccache across checkouts: its ../src/main.c is mounted, at the path it leads to" \
+    ",\"dst=$tmp/ccache/second/src/main.c\",readonly" "$run_args"
+  lacks "ccache across checkouts: nothing of the first checkout's" "$tmp/ccache/first" "$run_args"
+else
+  echo "skipped: ccache across checkouts (ccache isn't installed)"
+fi
 
 # With no debug information, GDB still runs, with a warning.
 FAKE_GDB=exit:0 debug "$tmp/project/nodebug"

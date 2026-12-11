@@ -289,6 +289,10 @@ user_isystem=()
 isystem_value=false
 pic_level=""
 code_model=small
+split_dwarf=false
+dumpdir_seen=false
+opt_record=false
+debug_info=false
 args=()
 for arg in "$@"; do
   if [[ "$isystem_value" == true ]]; then
@@ -305,6 +309,7 @@ for arg in "$@"; do
     continue
   elif [[ "$arg" == -* ]] && takes_value "$arg"; then
     skip=true
+    [[ "$arg" != -dumpdir ]] || dumpdir_seen=true
   else
     case "$arg" in
       -c | -S | -E | -M | -MM | -fsyntax-only) compile_only=true ;;
@@ -319,6 +324,17 @@ for arg in "$@"; do
       -fPIC | -fPIE) pic_level=2 ;;
       -fno-pic | -fno-PIC | -fno-pie | -fno-PIE) pic_level=0 ;;
       -mcmodel=*) code_model="${arg#-mcmodel=}" ;;
+      # The last of these says whether a compile writes a .dwo file, which a compiler cache may not
+      # put back (below).
+      # Whether the compile writes debug information, which names its directory (below): the last
+      # of these says.
+      -g | -g[123] | -ggdb | -ggdb[0-3] | -gdwarf | -gdwarf-[2-5] | -gdwarf32 | -gdwarf64 | -glldb | -gsce | \
+        -gdbx | -gline-tables-only | -gline-directives-only | -gmlt | -gfull | -gused) debug_info=true ;;
+      -g0 | -ggdb0) debug_info=false ;;
+      -gsplit-dwarf | -gsplit-dwarf=split) split_dwarf=true ;;
+      -gsplit-dwarf=* | -gno-split-dwarf) split_dwarf=false ;;
+      -fsave-optimization-record | -fsave-optimization-record=* | -foptimization-record-file=*) opt_record=true ;;
+      -fno-save-optimization-record) opt_record=false ;;
       -fsanitize=*)
         names=()
         IFS=, read -r -a names <<< "${arg#-fsanitize=}"
@@ -395,6 +411,33 @@ if [[ -n "${QNX_MAC_COMPILER_LAUNCHER//[[:space:]]/}" ]]; then
   read -r -a launcher <<< "$QNX_MAC_COMPILER_LAUNCHER"
   command -v "${launcher[0]}" > /dev/null 2>&1 ||
     die "QNX_MAC_COMPILER_LAUNCHER names ${launcher[0]}, which isn't a command: install it, or unset QNX_MAC_COMPILER_LAUNCHER to compile without it"
+fi
+# A compile that writes a file a cache doesn't give back runs without the launcher: served from the
+# cache, it would leave out the file. ccache (4.14) restores a -gsplit-dwarf .dwo only at the object's
+# name with .dwo, while -dumpdir puts it at <prefix><source's stem>.dwo, and a one-step build always
+# has a -dumpdir (below); and it doesn't keep -fsave-optimization-record's .opt.yaml at all. The
+# object it served would name a .dwo that isn't there, and GDB would find no debug information.
+uncached=""
+if [[ "$split_dwarf" == true && ( "$dumpdir_seen" == true || "$compile_only" == false ) ]]; then
+  uncached="-gsplit-dwarf with -dumpdir (a one-step build has one)"
+elif [[ "$opt_record" == true ]]; then
+  uncached="-fsave-optimization-record"
+fi
+if [[ ${#launcher[@]} -gt 0 && -n "$uncached" ]]; then
+  [[ "$verbose" == 0 ]] ||
+    printf "%s: compiling without QNX_MAC_COMPILER_LAUNCHER: a cache wouldn't give back the files of %s\n" "$name" "$uncached" >&2
+  launcher=()
+fi
+
+# A compile with debug information through a launcher names its directory explicitly: Clang records
+# the directory it ran in (DW_AT_comp_dir), which a cache doesn't hash once told not to (ccache's
+# hash_dir off, CCACHE_NOHASHDIR, which with base_dir lets checkouts share their objects), and a
+# program built in a second checkout then names the first one's directory: GDB looks for its sources
+# there (gone, or another version of them). Named as an option, the directory is part of the command
+# line, which ccache hashes, so the objects with debug information are each checkout's own; a user's
+# -fdebug-compilation-dir, -ffile-compilation-dir or -fdebug-prefix-map, after it, still wins.
+if [[ ${#launcher[@]} -gt 0 && "$debug_info" == true ]]; then
+  compile_flags+=("-fdebug-compilation-dir=$PWD")
 fi
 
 # Without a link step, every argument goes to Clang unchanged.

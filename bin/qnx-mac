@@ -340,8 +340,15 @@ Usage:
                                    running programs on QNX with qnx-mac run. Uses the toolchain
                                    rustup picks for the directory, with RUSTC_BOOTSTRAP=1 if it
                                    isn't a nightly; +<toolchain> or QNX_MAC_RUST_TOOLCHAIN picks
-                                   another. Exits with cargo's status, or 126 (qnx-mac couldn't
-                                   run cargo: no toolchain, no rust-src, another target)
+                                   another. std's sources are recorded at /rustc/<commit>, as
+                                   profile rustflags beside the user's, so that QNX's GDB names
+                                   threads; not in [profile.dev] or [profile.release] when the
+                                   workspace's Cargo.toml sets rustflags there, which they would
+                                   replace. A warning says when std goes without it in the
+                                   profiles built (also for rustflags of [profile.test], bench, a
+                                   custom profile or package."*" in Cargo.toml), and how to keep it.
+                                   Exits with cargo's status, or 126 (qnx-mac couldn't run cargo:
+                                   no toolchain, no rust-src, another target)
       --json                       Print one JSON result when cargo ends: the programs built,
                                    cargo's messages, and each run's and test binary's result
       --timeout <seconds>, --env <NAME>=<value>, --file <file>, --memcheck[=report|leaks|abort],
@@ -3700,17 +3707,23 @@ DEBUG_RUST_PRINTERS=/opt/qnx-mac-debug/rust-printers
 # names gdb_load_rust_pretty_printers.py in the program's .debug_gdb_scripts section, and GDB looks
 # for such a script on its source path, and loads it from a safe path. Without them, a Vec or an Arc
 # prints as its raw fields. The toolchain's std sources are mounted read-only too, where -Z build-std
-# compiled them from, so that GDB shows std's lines in a backtrace. Sets DEBUG_GDB_EARLY, GDB options
-# for before the program is read.
+# compiled them from, so that GDB shows std's lines in a backtrace. A build that remapped them to the
+# path of rustc's own std, /rustc/<commit>/library (a compiler cache such as kache, cargo's trim-paths,
+# --remap-path-prefix), gets them through GDB's substitute-path, for the toolchain's commit: another
+# toolchain's sources would show the wrong lines. Sets DEBUG_GDB_EARLY, GDB options for before the
+# program is read.
 debug_rust_printers() {
   DEBUG_GDB_EARLY=()
-  local scripts rustc sysroot dir
+  local scripts rustc sysroot="" dir commit="" src
   scripts="$("$QNX_MAC_LLVM/bin/llvm-readelf" -p .debug_gdb_scripts "$DEBUG_PROGRAM" 2>/dev/null || true)"
   [[ "$scripts" == *gdb_load_rust_pretty_printers.py* ]] || return 0
   rustc="$(rust_tool rustc || true)"
   if [[ -n "$rustc" ]]; then
     sysroot="$(cd "$(dirname "$DEBUG_PROGRAM")" && env RUSTUP_AUTO_INSTALL=0 \
       ${QNX_MAC_RUST_TOOLCHAIN:+"RUSTUP_TOOLCHAIN=$QNX_MAC_RUST_TOOLCHAIN"} "$rustc" --print sysroot 2>/dev/null || true)"
+    commit="$(cd "$(dirname "$DEBUG_PROGRAM")" && env RUSTUP_AUTO_INSTALL=0 \
+      ${QNX_MAC_RUST_TOOLCHAIN:+"RUSTUP_TOOLCHAIN=$QNX_MAC_RUST_TOOLCHAIN"} "$rustc" -vV 2>/dev/null |
+      sed -n 's/^commit-hash: \([0-9a-f]\{40\}\)$/\1/p' || true)"
   fi
   dir="${sysroot:-}/lib/rustlib/etc"
   if [[ -z "${sysroot:-}" || ! -f "$dir/gdb_load_rust_pretty_printers.py" ]]; then
@@ -3718,9 +3731,13 @@ debug_rust_printers() {
     return 0
   fi
   DEBUG_MOUNTS+=(--mount "$(bind_mount "$dir" "$DEBUG_RUST_PRINTERS" readonly)")
-  [[ ! -d "$sysroot/lib/rustlib/src/rust/library" ]] || debug_mount "$sysroot/lib/rustlib/src/rust/library"
   DEBUG_GDB_EARLY+=(-iex "directory $DEBUG_RUST_PRINTERS"
     -iex "add-auto-load-safe-path $DEBUG_RUST_PRINTERS")
+  src="$sysroot/lib/rustlib/src/rust"
+  [[ -d "$src/library" ]] || return 0
+  debug_mount "$src/library"
+  # GDB splits the command's arguments as a shell would: the quotes keep a path with spaces whole.
+  [[ -z "$commit" || "$src" == *[\"\\]* ]] || DEBUG_GDB_EARLY+=(-iex "set substitute-path /rustc/$commit \"$src\"")
 }
 
 # GDB commands that end the session with status 126 unless GDB is connected to pdebug. The qnx target
@@ -4933,6 +4950,10 @@ CARGO_BUILD_STD='["std", "panic_unwind", "panic_abort"]'
 # The cargo commands that compile, and the ones of them that --json reports on.
 CARGO_COMPILES=" build check run test bench doc rustc rustdoc clippy fix "
 CARGO_REPORTS=" build check run test bench doc rustc rustdoc clippy "
+# The commands of cargo's own, and rustup's cargo fmt, that build nothing. Any other may build
+# (an alias, a cargo-<name> program such as cargo-nextest), so qnx-mac cargo reads the workspace's
+# profiles for it (cargo_manifest_profiles).
+CARGO_BUILDS_NOTHING=" add clean config fetch fmt generate-lockfile help info init locate-project login logout metadata new owner pkgid read-manifest remove report search tree uninstall update vendor verify-project version yank "
 
 # Ends qnx-mac cargo with status 126, so that a script can tell it from cargo's own statuses, with a
 # JSON result under --json. Usage: cargo_fail <message>
@@ -4955,6 +4976,69 @@ toml_array() {
     json_string "$word"
   done
   printf ']'
+}
+
+# What the workspace's root manifest, the one whose profiles cargo uses (cargo locate-project
+# --workspace, from this directory or the user's --manifest-path), does to qnx-mac's remapping of
+# std's sources, which cargo gets as [profile.dev] and [profile.release] rustflags in a configuration.
+# Those replace the manifest's own rustflags in [profile.dev] and [profile.release], and so in every
+# profile that inherits them; and the rustflags of the profile a build uses, or of one it inherits
+# (test, bench, a custom profile), and of a [profile.<name>.package."*"] table, which covers std,
+# replace the remapping in turn, since cargo applies them after a configuration's. Sets CARGO_MANIFEST
+# to the manifest, and CARGO_MANIFEST_PROFILES to profile-rustflags.pl's lines: "dev" or "release"
+# for a profile whose rustflags the manifest sets ("dev remapped" when they already hold
+# --remap-path-prefix=$CARGO_STD_REMAP), and "lost <table>" for a table whose rustflags std gets in
+# place of the remapping in the profiles this command builds. Both are empty when cargo finds no
+# manifest (cargo then says why). A manifest that profile-rustflags.pl can't read gets a warning,
+# and counts as setting none.
+#
+# The profiles built: --profile's (rustc's check is dev), else release for --release or -r, else
+# test for cargo test, bench for cargo bench, dev for cargo's other builds; for a command qnx-mac
+# doesn't know (an alias, a cargo-<name> program such as cargo-nextest) without --profile or
+# --release, which may build any of them, dev, test, release and bench.
+# Usage: cargo_manifest_profiles <cargo> <cargo command> [cargo arguments...]
+cargo_manifest_profiles() {
+  local cargo="$1" subcommand="$2" arg next="" manifest_path=() profile="" release=false built=() problem
+  shift 2
+  CARGO_MANIFEST=""
+  CARGO_MANIFEST_PROFILES=""
+  for arg in "$@"; do
+    if [[ -n "$next" ]]; then
+      if [[ "$next" == manifest ]]; then manifest_path=(--manifest-path "$arg"); else profile="$arg"; fi
+      next=""
+      continue
+    fi
+    case "$arg" in
+      --) break ;;
+      --manifest-path) next=manifest ;;
+      --manifest-path=*) manifest_path=(--manifest-path "${arg#--manifest-path=}") ;;
+      --profile) next=profile ;;
+      --profile=*) profile="${arg#--profile=}" ;;
+      --release) release=true ;;
+      # -r, alone or after -v or -q (-vr); after -p, -j or -F it would be their value.
+      -*) [[ ! "$arg" =~ ^-[vq]*r ]] || release=true ;;
+    esac
+  done
+  if [[ -n "$profile" ]]; then
+    [[ "$subcommand" != rustc || "$profile" != check ]] || profile=dev
+    built=("$profile")
+  elif [[ "$release" == true ]]; then
+    built=(release)
+  else
+    case "$subcommand" in
+      test | bench) built=("$subcommand") ;;
+      build | check | run | rustc | doc | rustdoc | clippy | fix | package | publish) built=(dev) ;;
+      *) built=(dev test release bench) ;;
+    esac
+  fi
+  CARGO_MANIFEST="$("$cargo" locate-project --workspace --message-format plain ${manifest_path[@]+"${manifest_path[@]}"} 2>/dev/null)" ||
+    CARGO_MANIFEST=""
+  [[ -n "$CARGO_MANIFEST" && -f "$CARGO_MANIFEST" ]] || { CARGO_MANIFEST=""; return 0; }
+  if ! CARGO_MANIFEST_PROFILES="$(perl "$root/libexec/qnx-mac/profile-rustflags.pl" "$CARGO_MANIFEST" "$CARGO_STD_REMAP" "${built[@]}" 2>&1)"; then
+    problem="$CARGO_MANIFEST_PROFILES"
+    CARGO_MANIFEST_PROFILES=""
+    echo "qnx-mac: warning: couldn't read the profiles of $CARGO_MANIFEST (${problem#"$CARGO_MANIFEST: "}), so qnx-mac cargo remaps std's sources as usual: if it sets rustflags in [profile.dev] or [profile.release], they are replaced" >&2
+  fi
 }
 
 # Sets CARGO_CONFIG, the cargo configuration that qnx-mac cargo runs with and --print-config prints:
@@ -4982,6 +5066,31 @@ cargo_config() {
       "env LLVM_PROFILER_RT_LIB $(json_string "$CARGO_COVERAGE_RUNTIME")"
     )
   fi
+  # std's sources recorded at /rustc/<commit>/library, as in the std rustc ships for other targets,
+  # rather than in the toolchain's rust-src: with Rust 1.100, QNX's GDB names no thread of a program
+  # whose std has its rust-src paths (it warns "Thread 8 (2) does not exist!"), and does with these.
+  # qnx-mac debug maps them back to rust-src. They are profile rustflags, which cargo adds to the
+  # rustflags of RUSTFLAGS, CARGO_ENCODED_RUSTFLAGS or the configuration's [build] or [target]
+  # tables, so that the user's stay (rustflags of qnx-mac's own in [build] or [target] would replace
+  # them), and joins to a configuration's own profile rustflags (.cargo/config.toml,
+  # CARGO_PROFILE_<name>_RUSTFLAGS). They would replace the rustflags of a manifest's [profile.dev]
+  # or [profile.release], though, so cargo_command leaves them out of a profile whose rustflags the
+  # workspace's Cargo.toml sets (CARGO_STD_REMAP_PROFILES), with a warning. Cargo puts them before
+  # the user's, and rustc applies the last remapping that matches: a user's --remap-path-prefix of
+  # their own crate is theirs, and one of a folder that holds rust-src (their home) wins for std too.
+  # test, bench and custom profiles inherit them from dev or release, unless they set rustflags of their
+  # own, which replace them, as a [profile.<name>.package."*"] table's do for std (cargo_command warns
+  # when the manifest sets those; a configuration's it can't see). Usage:
+  # CARGO_STD_REMAP=<from>=<to>, or empty; CARGO_STD_REMAP_PROFILES=<profiles>, "dev release" when
+  # unset.
+  if [[ -n "${CARGO_STD_REMAP:-}" && "${CARGO_STD_REMAP_PROFILES-dev release}" == *[a-z]* ]]; then
+    local remap profile
+    remap="$(toml_array "--remap-path-prefix=$CARGO_STD_REMAP")"
+    CARGO_CONFIG+=("unstable profile-rustflags true")
+    for profile in ${CARGO_STD_REMAP_PROFILES-dev release}; do
+      CARGO_CONFIG+=("profile.$profile rustflags $remap")
+    done
+  fi
 }
 
 # Prints CARGO_CONFIG as a .cargo/config.toml file: each table once, with its keys in order.
@@ -4989,7 +5098,12 @@ cargo_print_config() {
   local entry table key tables=() seen=" "
   printf '%s\n' "# Cargo's configuration for QNX 8.0 aarch64le with qnx-mac, from qnx-mac cargo --print-config," \
     "# for .cargo/config.toml. [unstable] build-std needs a nightly toolchain, or a release with" \
-    "# RUSTC_BOOTSTRAP=1 in the environment; [env] is for C code built by the cc crate."
+    "# RUSTC_BOOTSTRAP=1 in the environment; [env] is for C code built by the cc crate. qnx-mac cargo" \
+    "# also gives cargo, for the toolchain it runs (rustc --print sysroot, rustc -vV), [unstable]" \
+    "# profile-rustflags = true and [profile.dev] and [profile.release] rustflags = [\"--remap-path-prefix=<sysroot>/lib/rustlib/src/rust=/rustc/<commit-hash>\"]," \
+    "# without which QNX's GDB names no thread of a program built with Rust 1.100 or later. Those would" \
+    "# replace the rustflags of your Cargo.toml's own [profile.dev] or [profile.release]: put both in this" \
+    "# configuration's profile instead (qnx-mac cargo leaves its remapping out of such a profile, with a warning)."
   [[ -z "${CARGO_COVERAGE_RUNTIME:-}" ]] || printf '%s\n' "# With coverage (--coverage): build LLVM_PROFILER_RT_LIB first, with qnx-mac coverage runtime;" \
     "# the toolchain's LLVM must have Homebrew's major version; run the tests with qnx-mac run --coverage."
   for entry in "${CARGO_CONFIG[@]}"; do
@@ -5233,6 +5347,31 @@ cargo_command() {
     [[ -z "$max_output" ]] || runner+=(--max-output "$max_output")
   fi
   runner+=(${runner_args[@]+"${runner_args[@]}"} --)
+  local commit
+  commit="$(sed -n 's/^commit-hash: \([0-9a-f]\{40\}\)$/\1/p' <<< "$rustc_info")"
+  CARGO_STD_REMAP=""
+  [[ -z "$commit" ]] || CARGO_STD_REMAP="$sysroot/lib/rustlib/src/rust=/rustc/$commit"
+  # A manifest's own [profile.dev] or [profile.release] rustflags would be replaced by the remapping:
+  # it is left out of those profiles (the others keep it), and theirs stay. A warning says when std
+  # goes without it in the profiles this command builds, and how to keep it.
+  CARGO_STD_REMAP_PROFILES="dev release"
+  if [[ -n "$CARGO_STD_REMAP" && "$CARGO_BUILDS_NOTHING" != *" $subcommand "* ]]; then
+    cargo_manifest_profiles "$cargo" "$subcommand" "$@"
+    local line own="" other="" flag="\"--remap-path-prefix=$CARGO_STD_REMAP\""
+    while read -r line; do
+      case "$line" in
+        "lost [profile.dev]" | "lost [profile.release]") own="${own:+$own and }${line#lost }" ;;
+        "lost "*) other="${other:+$other and }${line#lost }" ;;
+        dev* | release*) CARGO_STD_REMAP_PROFILES="${CARGO_STD_REMAP_PROFILES/${line%% *}/}" ;;
+      esac
+    done <<< "$CARGO_MANIFEST_PROFILES"
+    if [[ -n "$own" ]]; then
+      echo "qnx-mac: warning: $CARGO_MANIFEST sets rustflags in $own, which qnx-mac's remapping of std's sources to /rustc/<commit> would replace, so qnx-mac cargo leaves the remapping out there and your rustflags stay; without it, QNX's GDB may not name this program's threads. To have both, move those rustflags to the same table in the project's .cargo/config.toml, where cargo adds qnx-mac's to them. (Adding $flag to them works too, but that path is this toolchain's on this Mac: it changes with rustup update, and differs for anyone else.)" >&2
+    fi
+    if [[ -n "$other" ]]; then
+      echo "qnx-mac: warning: $CARGO_MANIFEST sets rustflags in $other, which std gets in place of qnx-mac's remapping of its sources to /rustc/<commit> (cargo applies them after it), so QNX's GDB may not name this program's threads. To keep it, add $flag to them; that path is this toolchain's on this Mac: it changes with rustup update, and differs for anyone else." >&2
+    fi
+  fi
   cargo_config "${runner[@]}"
   local cargo_args=() entry table key
   for entry in "${CARGO_CONFIG[@]}"; do

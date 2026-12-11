@@ -131,7 +131,15 @@ What the toolchain file does (`find_package`, `try_run`, `ctest` on QNX) is in
   in `$QNX_MAC_SYSROOT/target/qnx/usr/include` when `QNX_MAC_SYSROOT` is set.
 - `QNX_MAC_VERBOSE=1` prints the clang and ld.lld commands the drivers run.
 - `QNX_MAC_COMPILER_LAUNCHER=ccache` runs each compile (never the link) through a compiler cache,
-  for Make, CMake and Cargo alike; use it instead of CMake's `CMAKE_<LANG>_COMPILER_LAUNCHER`.
+  for Make, CMake and Cargo alike; use it instead of CMake's `CMAKE_<LANG>_COMPILER_LAUNCHER` (or
+  `CC="ccache qnx-clang"`), which wraps the driver script: ccache would miss a `brew upgrade llvm`, and
+  with `hash_dir` off would give one checkout another's `-g` objects, whose sources GDB then looks
+  for in the other checkout.
+  Compiles with `-gsplit-dwarf` and `-dumpdir` (every one-step build has one) or
+  `-fsave-optimization-record` skip it, since a cache wouldn't give back their `.dwo` or `.opt.yaml`.
+  Through it, a compile with debug information also gets `-fdebug-compilation-dir=$PWD`, so that
+  ccache with `hash_dir` off never gives one checkout another's `-g` objects (which would name the
+  other's sources).
   README's "Compiler caches" has the settings that let checkouts share the cache.
 - Editor or LSP diagnostics such as `'sys/neutrino.h' file not found`, `call to undeclared
   function 'ChannelCreate'` or `incomplete type 'struct _pulse'` mean clangd is reading the code
