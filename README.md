@@ -267,8 +267,12 @@ A cache reuses compiles across checkouts of a project, such as git worktrees, on
 lines match. With ccache, set `base_dir` to the folder that holds the checkouts and turn `hash_dir`
 off (`CCACHE_BASEDIR=<folder> CCACHE_NOHASHDIR=1`), and keep each build directory inside its
 checkout, so that the paths it rewrites relative to the build directory are the same in each. With
-`hash_dir` off, a `-g` object from the cache names the directory of the checkout that compiled it
-first, which `qnx-mac debug` may then show sources from; leave it on for a build you debug.
+`hash_dir` off, ccache would give a second checkout the `-g` objects of the first, whose debug
+information names the first one's directory, so that GDB looked for the sources there (gone, or
+another version of them): the drivers name the directory of each compile with debug information
+(`-fdebug-compilation-dir=$PWD`, through a launcher only), which ccache hashes, so those objects are
+each checkout's own and only objects without debug information are shared; your own
+`-fdebug-compilation-dir`, `-ffile-compilation-dir` or `-fdebug-prefix-map` still wins.
 
 fmt 11.0.2 with its 21 test programs (CMake, Ninja, `Release`, 54 compiles) built in 19 s without a
 cache and 18 s on ccache's first build; the same build took 0.6 s again after `ninja clean`, and

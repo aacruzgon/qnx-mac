@@ -945,6 +945,46 @@ launcher_uncached() {
 }
 check "QNX_MAC_COMPILER_LAUNCHER: a compile whose .dwo or .opt.yaml a cache can't give back runs without it" \
   launcher_uncached
+# A compile with debug information through a launcher names its directory as an option, so that a
+# cache that doesn't hash the directory (ccache's hash_dir off) can't give one checkout another's
+# objects, whose debug information names the other's directory. Not without debug information,
+# whose objects checkouts may share, nor without a launcher; a user's own option, after it, wins.
+launcher_compilation_dir() {
+  local log
+  log="$(launched "$work/fake-cache" qnx-clang -c -g b.c -o dir-g.o)" || return 1
+  [[ "$log" == *" -fdebug-compilation-dir=$PWD "* ]] || { echo "-g: $log"; return 1; }
+  log="$(launched "$work/fake-cache" qnx-clang -g a.c b.c -o dir-one-step)" || return 1
+  [[ "$(grep -c -- " -fdebug-compilation-dir=$PWD " <<< "$log")" -eq 2 ]] || { echo "one step: $log"; return 1; }
+  log="$(launched "$work/fake-cache" qnx-clang -c -gline-tables-only b.c -o dir-lines.o)" || return 1
+  [[ "$log" == *" -fdebug-compilation-dir=$PWD "* ]] || { echo "-gline-tables-only: $log"; return 1; }
+  log="$(launched "$work/fake-cache" qnx-clang -c -gdwarf-4 -fdebug-compilation-dir=/mine b.c -o dir-mine.o)" ||
+    return 1
+  [[ "$log" == *" -fdebug-compilation-dir=$PWD "*" -fdebug-compilation-dir=/mine "* ]] || { echo "the user's: $log"; return 1; }
+  log="$(launched "$work/fake-cache" qnx-clang -c b.c -o dir-none.o)" &&
+    log+="$(launched "$work/fake-cache" qnx-clang -c -g -g0 b.c -o dir-g0.o)" || return 1
+  [[ "$log" != *-fdebug-compilation-dir* ]] || { echo "no debug information: $log"; return 1; }
+  log="$(QNX_MAC_VERBOSE=1 "$bin/qnx-clang" -g a.c b.c -o dir-unlaunched 2>&1)" || { echo "$log"; return 1; }
+  [[ "$log" != *-fdebug-compilation-dir* ]] || { echo "no launcher: $log"; return 1; }
+}
+check "QNX_MAC_COMPILER_LAUNCHER: a compile with debug information names its directory" launcher_compilation_dir
+# The same program built in two checkouts with ccache sharing objects between them (base_dir, and
+# hash_dir off): the second's debug information names its own directory, not the first's.
+ccache_checkouts() {
+  local checkout dirs=""
+  use_launcher ccache
+  export CCACHE_BASEDIR="$work/checkouts" CCACHE_NOHASHDIR=1
+  for checkout in first second; do
+    mkdir -p "checkouts/$checkout/build" && cp a.c b.c "checkouts/$checkout/" &&
+      (cd "checkouts/$checkout/build" && "$bin/qnx-clang" -g -c ../a.c -o a.o && "$bin/qnx-clang" -g -c ../b.c -o b.o &&
+        "$bin/qnx-clang" a.o b.o -o prog) || return 1
+  done
+  dirs="$("$llvm/bin/llvm-dwarfdump" --debug-info checkouts/second/build/prog |
+    sed -n 's/.*DW_AT_comp_dir[[:space:]]*("\(.*\)")/\1/p' | grep -F "$work" | sort -u)"
+  [[ "$dirs" == "$PWD/checkouts/second/build" ]] || { echo "the second checkout's program names: $dirs"; return 1; }
+}
+case " $launcher_modes " in
+  *" ccache "*) check "ccache, two checkouts sharing objects: each program names its own directory" ccache_checkouts ;;
+esac
 # ccache, in the test's cache, serves the second of two one-step builds, so that the checks in its
 # mode above test what it gives back.
 ccache_serves() {

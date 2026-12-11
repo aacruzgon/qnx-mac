@@ -134,6 +134,8 @@ What the toolchain file does (`find_package`, `try_run`, `ctest` on QNX) is in
   for Make, CMake and Cargo alike; use it instead of CMake's `CMAKE_<LANG>_COMPILER_LAUNCHER`.
   Compiles with `-gsplit-dwarf` and `-dumpdir` (every one-step build has one) or
   `-fsave-optimization-record` skip it, since a cache wouldn't give back their `.dwo` or `.opt.yaml`.
+  A compile with debug information also gets `-fdebug-compilation-dir=$PWD`, so that ccache with
+  `hash_dir` off never gives one checkout another's `-g` objects (which would name the other's sources).
   README's "Compiler caches" has the settings that let checkouts share the cache.
 - Editor or LSP diagnostics such as `'sys/neutrino.h' file not found`, `call to undeclared
   function 'ChannelCreate'` or `incomplete type 'struct _pulse'` mean clangd is reading the code
