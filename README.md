@@ -260,8 +260,12 @@ cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$QNX_MAC_CMAKE_TOOLCHAIN" && cmake -
 ```
 
 Set it rather than CMake's `CMAKE_<LANG>_COMPILER_LAUNCHER`, which puts the cache in front of
-`qnx-clang`: the cache would then see a shell script as the compiler, and ccache, which by default
-knows a compiler by its file's size and time, would not notice a `brew upgrade llvm`.
+`qnx-clang`, for two reasons. The cache would see a shell script as the compiler, and ccache, which
+by default knows a compiler by its file's size and time, would not notice a `brew upgrade llvm`. And
+it would hash `qnx-clang`'s command line, without the `-fdebug-compilation-dir` that the drivers add
+(below): with ccache's `hash_dir` off, a second checkout gets the first one's `-g` objects, which
+name the first checkout's directory, so that GDB looks for the sources there. The same holds for any
+cache you run in front of `qnx-clang` yourself, such as `CC="ccache qnx-clang"`.
 
 A cache reuses compiles across checkouts of a project, such as git worktrees, only when the command
 lines match. With ccache, set `base_dir` to the folder that holds the checkouts and turn `hash_dir`
@@ -270,8 +274,8 @@ checkout, so that the paths it rewrites relative to the build directory are the 
 `hash_dir` off, ccache would give a second checkout the `-g` objects of the first, whose debug
 information names the first one's directory, so that GDB looked for the sources there (gone, or
 another version of them): the drivers name the directory of each compile with debug information
-(`-fdebug-compilation-dir=$PWD`, through a launcher only), which ccache hashes, so those objects are
-each checkout's own and only objects without debug information are shared; your own
+(`-fdebug-compilation-dir=$PWD`, only through `QNX_MAC_COMPILER_LAUNCHER`), which ccache hashes, so
+those objects are each checkout's own and only objects without debug information are shared; your own
 `-fdebug-compilation-dir`, `-ffile-compilation-dir` or `-fdebug-prefix-map` still wins.
 
 fmt 11.0.2 with its 21 test programs (CMake, Ninja, `Release`, 54 compiles) built in 19 s without a

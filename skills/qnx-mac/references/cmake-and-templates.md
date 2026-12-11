@@ -16,7 +16,10 @@ target files and never the Mac, `-lsocket` is linked only where used, and
 unless you add `-DCMAKE_CROSSCOMPILING_EMULATOR="$(command -v qnx-mac);run"`, which runs them, and
 `ctest`, on QNX (start `qnx-mac vm start` first to make that fast). For a compiler cache, export
 `QNX_MAC_COMPILER_LAUNCHER=ccache` before configuring rather than setting
-`CMAKE_<LANG>_COMPILER_LAUNCHER`, which would wrap the driver script instead of Clang.
+`CMAKE_<LANG>_COMPILER_LAUNCHER`, which would wrap the driver script instead of Clang: ccache would
+then miss a `brew upgrade llvm`, and, with ccache's `hash_dir` off (to share a cache between
+checkouts), give a second checkout the first one's `-g` objects, so that GDB looks for the sources
+in the first checkout.
 
 ## Starting a project
 
