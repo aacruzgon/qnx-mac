@@ -169,8 +169,8 @@ Tested on 2026-11-14 on this Mac (macOS 27.2, QEMU 11.1.3 with libslirp 4.9.7) a
 persistent VM under a scratch `QNX_MAC_HOME`, with `tests/forward-probe.c` serving on QNX.
 
 - **`--address` is dropped.** With `--address 0.0.0.0`, `curl` through the Mac's own LAN address
-  (`192.168.40.136`) was accepted by QEMU and then timed out (exit 28), while `127.0.0.1` answered.
-  `tcpdump -i vtnet0` on QNX showed the SYNs from `192.168.40.136` arriving and no SYN-ACK leaving:
+  (`192.168.x.y`) was accepted by QEMU and then timed out (exit 28), while `127.0.0.1` answered.
+  `tcpdump -i vtnet0` on QNX showed the SYNs from that address arriving and no SYN-ACK leaving:
   QEMU passes the client's real address to the guest (only loopback is shown as `10.0.2.2`), and
   QNX in qnx-mac's image has no default route, only `10.0.0.0/8`, so it can't answer. With a
   temporary `route add default 10.0.2.2` in the VM, the same request was answered, `restrict=on`
