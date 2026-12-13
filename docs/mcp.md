@@ -192,7 +192,8 @@ What a client sees **[tested]** (`mcp/tests/client.rs`, in both eras):
 `<checkout>/bin/qnx-mac mcp serve`; the binary itself stays in `mcp/target`. So the folder is
 `<checkout>/skills/qnx-mac`, found from the real path of `--qnx-mac`, whatever the client's working
 directory (the Claude Desktop launch test starts it from `/`). It is the checkout whose CLI the
-tools run, so the guide and the tools always match.
+tools run, so the guide and the tools always match. In an installation (Homebrew's), which has no
+`skills/` beside `bin/`, it is `share/qnx-mac/skills/qnx-mac` under the same prefix.
 
 **Only the skill's own files.** The server serves what `qnx-mac skill install --zip` copies:
 `SKILL.md` and `references/<name>.md` for a name that doesn't start with a dot. Whatever else lies
@@ -599,7 +600,11 @@ to have: jobs, output caps, path roots, the build-argument allowlist and the GDB
 
 ## Shipping and installing
 
-qnx-mac is used from a git checkout, so the server is built from that checkout.
+qnx-mac is used from a git checkout, whose server is built from it, or installed with Homebrew,
+whose formula builds the server with it (`cargo install --locked` into the build directory, then
+`libexec/qnx-mac/qnx-mac-mcp`). An installation's server is used as it is: `mcp build` says it came
+with the installation and builds nothing, `serve` and `install` run it, and nothing compares it
+with sources, which aren't installed. qnx_doctor's `mcp-binary` is `ok` for it.
 
 - `qnx-mac mcp build`: runs `cargo build --release --locked --manifest-path "$root/mcp/Cargo.toml"
   --target-dir "$target"`, where `$target` is `QNX_MAC_MCP_TARGET` or `mcp/target`, so that a
@@ -626,11 +631,24 @@ qnx-mac is used from a git checkout, so the server is built from that checkout.
   built (`tests/mcp-cli.sh` reads the limits from `limits.rs`, so the two can't drift apart
   unnoticed). An argument that isn't UTF-8 isn't checked: the server refuses it with 2, after the
   build.
-- No release binaries or Homebrew formula: qnx-mac has neither today. A signed release binary and
-  an `.mcpb` bundle for Claude Desktop are possible later; see [Decisions](#decisions-to-confirm).
+- `qnx-mac-mcp uninstall --client <name> [--scope user|project] [--print] [--json]`: what `qnx-mac
+  uninstall` runs for each client (with `--print --json` first, to list). It removes the entry
+  `install` wrote, only when it is one (named `qnx-mac`, running a `bin/qnx-mac` as `mcp serve`):
+  through `claude mcp remove --scope user qnx-mac` and `codex mcp remove qnx-mac` (after `codex mcp
+  list --json` shows the entry is qnx-mac's), as `install` added them, and from the JSON files by the
+  same parser and rules as `install` (every other key kept in order, a backup the first time, a
+  file that isn't strict JSON left alone and named). Another program's entry is left (`foreign`,
+  exit 0); Zed's settings, Codex's without its command, and Claude Code's without `claude` are said,
+  with what to remove (`manual`, exit 1). `--json` prints `{ok, client, scope, state, file, command,
+  detail}`, `state` one of `absent`, `removed`, `would_remove`, `foreign`, `manual`, `error`.
+- No release binaries: Homebrew builds the server from source, since its tap has no bottles yet. A
+  signed release binary and an `.mcpb` bundle for Claude Desktop are possible later; see
+  [Decisions](#decisions-to-confirm).
 
 The configuration always runs the absolute path of `bin/qnx-mac` with `mcp serve`, so it survives
-rebuilds and works without `PATH`.
+rebuilds and works without `PATH`. An installation's is the path by its stable root (Homebrew's
+`opt/qnx-mac`, which `bin/qnx-mac` passes as `--qnx-mac` and `install` keeps as given, links and
+all), so that it survives `brew upgrade` and `brew cleanup`.
 
 ### Server command line
 
@@ -641,6 +659,7 @@ qnx-mac-mcp serve --qnx-mac <path> [--root <dir>]... [--allow-vm-shell] [--allow
 qnx-mac-mcp install --client <client> [--scope user|project] [--root <dir>]...
                     [--allow-vm-shell] [--allow-gdb-console] [--allow-serial] [--max-sessions <n>]
                     [--max-runs <n>] [--session-idle-timeout <duration>] [--print] [--force]
+qnx-mac-mcp uninstall --client <client> [--scope user|project] [--print] [--json]
 ```
 
 - `--root <dir>`: a directory the server may read programs, files and sources from and write build

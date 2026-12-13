@@ -1,7 +1,6 @@
-# The Homebrew formula the install design proposes (docs/design/install.md). A draft: the tag, the
-# checksum and the code changes it relies on (container/ under libexec, the prebuilt MCP server,
-# install.conf, --version) don't exist yet. Checked with `ruby -c` only; Homebrew 7 refuses to load a
-# formula outside a tap.
+# The Homebrew formula the install design proposed (docs/design/install.md), kept as the draft it
+# was. The formula in use is Formula/qnx-mac.rb in the tap, aacruzgon/homebrew-qnx-mac. Checked with
+# `ruby -c` only; Homebrew 7 refuses to load a formula outside a tap.
 class QnxMac < Formula
   desc "Build QNX 8.0 programs natively on Apple Silicon Macs and run them in QEMU"
   homepage "https://github.com/aacruzgon/qnx-mac"

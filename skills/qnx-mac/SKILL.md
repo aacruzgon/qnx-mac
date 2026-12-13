@@ -12,10 +12,14 @@ runs them on QNX 8.0 in QEMU. Use it in a loop: build, run, read the JSON, fix, 
 
 ## 1. Find the CLI
 
-Run `command -v qnx-mac`. If it isn't on `PATH`, this skill is usually a link into a qnx-mac
+Run `command -v qnx-mac`. Installed with Homebrew (`brew install qnx-mac`, from the
+`aacruzgon/qnx-mac` tap), it is on `PATH`. If it isn't, this skill is usually a link into a qnx-mac
 checkout: the CLI is `<checkout>/bin/qnx-mac`, where `<checkout>` is two folders above the real
-path of this skill's folder (`cd <skill folder> && pwd -P`). Otherwise ask the person where
-qnx-mac is. The examples below write `qnx-mac`; use the full path if it isn't on `PATH`.
+path of this skill's folder (`cd <skill folder> && pwd -P`); in Homebrew's installation the skill is
+in `share/qnx-mac/skills`, four folders below the prefix whose `bin/qnx-mac` it is. Otherwise ask
+the person where qnx-mac is. The examples below write `qnx-mac`; use the full path if it isn't on
+`PATH`. `qnx-mac --version` says which qnx-mac it is (`qnx-mac 0.1.0 (Homebrew)`, or a checkout's
+commit); give it when you report a problem with qnx-mac.
 `qnx-mac <command> --help` (or `-h`, also with `--json`; `qnx-mac vm forward add --help` for a
 subcommand) prints that command's options as text and exits 0 without running anything; one after
 the program of `run`, `trace` or `debug`, or after `--`, is the program's, and an option's value is

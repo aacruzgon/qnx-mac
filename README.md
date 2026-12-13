@@ -20,43 +20,47 @@ mkifs and mkqnximage, and GDB, `traceprinter` and `coreinfo` for debugging, trac
 ## Requirements
 
 - A Mac with Apple Silicon.
-- A myQNX account with a QNX SDP 8.0 license. The free non-commercial license works. This repository
-  contains no QNX software; `qnx-mac setup` installs the SDP under your own license.
-- Homebrew LLVM and lld: `brew install llvm lld`.
+- A myQNX account with a QNX SDP 8.0 license. The free non-commercial license works. qnx-mac contains
+  no QNX software; `qnx-mac setup` installs the SDP under your own license.
+- [Homebrew](https://brew.sh). Installing qnx-mac with it brings Homebrew's LLVM and lld, and QEMU,
+  to run programs in a QNX virtual machine. From a checkout, install those yourself: `brew install
+  llvm lld qemu`.
 - A Docker-compatible container runtime that runs `linux/amd64` images, such as
-  [OrbStack](https://orbstack.dev) or Docker Desktop.
-- QEMU to run programs in a QNX virtual machine: `brew install qemu`.
+  [OrbStack](https://orbstack.dev) (`brew install --cask orbstack`) or Docker Desktop.
 - For [projects from `qnx-mac new`](#starting-a-project) and the [CMake toolchain file](#cmake):
   CMake 3.24 or later (`brew install cmake`).
 - For [Rust programs](#rust): [rustup](https://rustup.rs) with the `rust-src` component
   (`rustup component add rust-src`).
 - For [code coverage](#code-coverage): `git` (from the Command Line Tools), and the network the first
   time, to fetch compiler-rt's sources from GitHub.
-- For the [MCP server](#the-mcp-server) only: Rust 1.92 or later (`brew install rust`, or
-  [rustup](https://rustup.rs)), to build it from this checkout.
+- For the [MCP server](#the-mcp-server) from a checkout only: Rust 1.92 or later (`brew install
+  rust`, or [rustup](https://rustup.rs)), to build it. Homebrew's qnx-mac comes with it built.
 
 Tested with QNX SDP 8.0.0, Homebrew LLVM 23.1.5, QEMU 11.1.3, OrbStack and macOS 27.2.
 
 ## Quick start
 
 ```sh
-git clone https://github.com/aacruzgon/qnx-mac.git
-cd qnx-mac
+# 1. Install qnx-mac from its Homebrew tap. Homebrew loads a tap's formulae only once you trust it.
+brew tap aacruzgon/qnx-mac
+brew trust --tap aacruzgon/qnx-mac
+brew install qnx-mac
 
-# 1. Download the QNX Software Center for Linux Hosts (qnx-setup-*-linux.run) from myQNX:
+# 2. Download the QNX Software Center for Linux Hosts (qnx-setup-*-linux.run) from myQNX:
 #    Download Center > QNX Software Center. Leave it in ~/Downloads.
 
-# 2. Install the SDP and copy its target files to ~/.qnx-mac. Asks for your myQNX login.
-bin/qnx-mac setup
+# 3. Install the SDP and copy its target files to ~/.qnx-mac. Asks for your myQNX login.
+qnx-mac setup
 
-# 3. Check everything is in place.
-bin/qnx-mac doctor
+# 4. Check everything is in place.
+qnx-mac doctor
 
-# 4. Build a QNX program natively, next to its source (.gitignore keeps the binary out of git).
-bin/qnx-mac build -std=c++17 -O2 examples/hello/hello.cpp -o examples/hello/hello
+# 5. Build a QNX program natively.
+cp "$(brew --prefix)/share/qnx-mac/examples/hello/hello.cpp" .
+qnx-mac build -std=c++17 -O2 hello.cpp -o hello
 
-# 5. Run it on QNX 8.0 in QEMU.
-bin/qnx-mac run examples/hello/hello
+# 6. Run it on QNX 8.0 in QEMU.
+qnx-mac run ./hello
 ```
 
 ```text
@@ -69,17 +73,31 @@ qnx-mac: exit status 0 after 0.0s
 ```
 
 The first run takes about 15 seconds, since the image build is slower the first time; later ones
-take about 8 ([Running programs](#running-programs)). The rest of this README writes `qnx-mac`,
-`qnx-clang` and `qnx-clang++` without `bin/`. To have them on `PATH` in your shell, with `CC` and
+take about 8 ([Running programs](#running-programs)). From there: [start a
+project](#starting-a-project), keep a [persistent VM](#the-persistent-vm) running so that each run
+takes under a second, [debug](#debugging) with GDB, or set up your [editor](#editors). `qnx-mac
+--version` says which qnx-mac you have; give it when you report a problem. To update or remove
+qnx-mac, see [Updating and removing](#updating-and-removing).
+
+**From a checkout**, to work on qnx-mac itself or to follow `main`: clone the repository and run
+`bin/qnx-mac` from it. It needs nothing installed beyond the requirements above, and `git pull`
+updates it.
+
+```sh
+git clone https://github.com/aacruzgon/qnx-mac.git
+cd qnx-mac
+bin/qnx-mac setup && bin/qnx-mac doctor
+bin/qnx-mac build -std=c++17 -O2 examples/hello/hello.cpp -o examples/hello/hello   # .gitignore keeps the binary out
+bin/qnx-mac run examples/hello/hello
+```
+
+The rest of this README writes `qnx-mac`, `qnx-clang` and `qnx-clang++`, which Homebrew puts on
+`PATH`. From a checkout, `bin/qnx-mac env` prints the exports that put them there, with `CC` and
 `CXX` set for Makefiles:
 
 ```sh
 eval "$(bin/qnx-mac env)"      # add it to your shell's profile, with the checkout's full path, to keep it
 ```
-
-From there: [start a project](#starting-a-project), keep a [persistent VM](#the-persistent-vm)
-running so that each run takes under a second, [debug](#debugging) with GDB, or set up your
-[editor](#editors).
 
 `setup` reads your myQNX email and password at prompts (the password is hidden) and passes them to
 the container on standard input, so they never appear on a command line or in an environment
@@ -164,11 +182,11 @@ never deletes a checkout: it prints those last steps.
 | `qnx-mac editor [options] [<dir>]` | Writes a `.clangd` file in the project directory (default: the current one), so that editors that use clangd read QNX code as the drivers compile it; see [Editors](#editors). `--force` replaces the project's existing `.clangd`, `--force-target` the target files' one that another qnx-mac checkout wrote, `--headers c\|c++` says how to read `.h` files, `--print` prints the configuration and writes nothing, `--vscode` also writes VS Code's settings for it (see [VS Code](#vs-code)), and `--zed` writes a Zed debug configuration (see [Debugging](#debugging)). |
 | `qnx-mac new [options] <template> <name> [<dir>]` | Writes a QNX project from a template into `<dir>` (default `./<name>`): CMake with a `qnx` preset, clangd's and VS Code's files, a README, and tests that `ctest` runs on QNX. `--list` lists the templates; `--json` prints one result. See [Starting a project](#starting-a-project). |
 | `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
-| `qnx-mac mcp build\|serve\|install` | Builds the [MCP server](#the-mcp-server) for coding agents, runs it on standard input and output as MCP clients do, or adds it to a client's configuration (`install --client claude-code\|codex\|claude-desktop\|vscode\|zed`, building it first if needed). |
-| `qnx-mac skill install\|uninstall\|status` | Installs qnx-mac's [Agent Skill](#coding-agents) for coding agents: links in `~/.claude/skills` (Claude Code) and `~/.agents/skills` (Codex), or with `--zip <file>` a zip to upload in Claude Desktop or claude.ai; removes the links that lead to this checkout, and shows what is installed and whether Claude Code also gets the skill from [the MCP server](#the-mcp-server). `--json` prints one result. |
+| `qnx-mac mcp build\|serve\|install` | Builds the [MCP server](#the-mcp-server) for coding agents (a checkout's; Homebrew's comes built), runs it on standard input and output as MCP clients do, or adds it to a client's configuration (`install --client claude-code\|codex\|claude-desktop\|vscode\|zed`, building it first if needed). |
+| `qnx-mac skill install\|uninstall\|status` | Installs qnx-mac's [Agent Skill](#coding-agents) for coding agents: links in `~/.claude/skills` (Claude Code) and `~/.agents/skills` (Codex), or with `--zip <file>` a zip to upload in Claude Desktop or claude.ai; removes the links that lead to this qnx-mac's skill, and shows what is installed and whether Claude Code also gets the skill from [the MCP server](#the-mcp-server). `--json` prints one result. |
 | `qnx-mac uninstall [options]` | Lists what qnx-mac left on this Mac, with sizes, and removes it after asking: the persistent VM (stopped first), the MCP clients' `qnx-mac` entries that `mcp install` wrote, the skill's links, the target files, the VM images, the cores, logs and builds in `~/.qnx-mac`, the tools image, and last, asked about again, the SDP's volume with your license activation. `--dry-run` only lists, `--yes` removes without asking, `--keep-sdp` and `--keep-cores` keep those, `--json` prints one result. Removes only what it listed in the same run, and never runs `brew` or deletes a checkout: it prints those steps. See [Updating and removing](#updating-and-removing). |
 | `qnx-mac version [--json]` | Prints qnx-mac's version and how it was installed, also as `qnx-mac --version`: `qnx-mac 0.1.0 (Homebrew)`, or in a checkout what `git describe` says (`qnx-mac 0.1.0-14-g3fa21c9-dirty (checkout /Users/you/qnx-mac)`). `--json` gives `version`, `release` (the release it is or leads to), `install` (`homebrew` or `checkout`), `root`, `commit` and `dirty`. `doctor` prints the same line first, and `doctor --json` has `version`. Give it when you report a bug. |
-| `qnx-mac env` | Prints exports for `PATH`, `CC`, `CXX`, `AR`, `RANLIB`, `STRIP`, `NM` and `QNX_MAC_CMAKE_TOOLCHAIN` (the [CMake toolchain file](#cmake)): `eval "$(bin/qnx-mac env)"`. |
+| `qnx-mac env` | Prints exports for `PATH`, `CC`, `CXX`, `AR`, `RANLIB`, `STRIP`, `NM` and `QNX_MAC_CMAKE_TOOLCHAIN` (the [CMake toolchain file](#cmake)): `eval "$(qnx-mac env)"`. With Homebrew, the paths are `$(brew --prefix)/opt/qnx-mac`'s, which outlive upgrades. |
 
 `qnx-mac help` prints every command's options. Every command takes `-h` or `--help`, also with
 `--json`: `qnx-mac <command> --help` prints that command's part of the usage on standard output and
@@ -230,11 +248,11 @@ since QNX's shell said the program stopped. (Before, such a run exited 0.)
 
 ### Compiler drivers
 
-`bin/qnx-clang` and `bin/qnx-clang++` work like `gcc` and `g++`, so they work as `CC` and `CXX` in
+`qnx-clang` and `qnx-clang++` work like `gcc` and `g++`, so they work as `CC` and `CXX` in
 Makefiles:
 
 ```sh
-eval "$(bin/qnx-mac env)"
+eval "$(qnx-mac env)"           # sets CC, CXX and the rest; from a checkout, bin/qnx-mac env
 qnx-clang++ -std=c++17 -O2 -c main.cpp -o main.o
 qnx-clang++ main.o -o main -lsocket
 make -C examples/hello
@@ -1662,13 +1680,13 @@ qnx-mac skill install                 # Claude Code and Codex: links in ~/.claud
 qnx-mac skill install --claude        # only Claude Code (--codex, or --agents: only Codex and other Agent Skills tools)
 qnx-mac skill install --zip ~/Downloads   # ~/Downloads/qnx-mac.zip, to upload in Claude Desktop or claude.ai
 qnx-mac skill status                  # what is installed where, and whether Claude Code gets it from the MCP server
-qnx-mac skill uninstall               # removes the links that lead to this checkout
+qnx-mac skill uninstall               # removes the links that lead to this qnx-mac's skill
 ```
 
 `install` links `~/.claude/skills/qnx-mac` and `~/.agents/skills/qnx-mac` (the user skills folder that
 Codex reads, as do other tools that follow the Agent Skills layout) to this checkout's
-`skills/qnx-mac`, creating the skills folders if needed, so the skill follows the checkout as you
-update it. Running it again changes nothing. It never replaces a directory or file named `qnx-mac`
+`skills/qnx-mac`, or Homebrew's `$(brew --prefix)/opt/qnx-mac/share/qnx-mac/skills/qnx-mac`, creating
+the skills folders if needed, so the skill follows qnx-mac as you update it. Running it again changes nothing. It never replaces a directory or file named `qnx-mac`
 in a skills folder, which may be another skill, and replaces a link that leads elsewhere (another
 checkout, or one that moved) only with `--force`; it says what it found and goes on with the other
 target, then exits 1. `uninstall` removes only links that lead to this checkout's skill. `--json`
@@ -1742,31 +1760,36 @@ Those are the 33 tools listed by default. Ten more are listed only if you turn t
 `qnx_serial_info`, `qnx_serial_replay` and `qnx_serial_step` (see [Serial devices](#serial-devices)).
 
 ```sh
-bin/qnx-mac mcp install --client claude-code     # or codex, claude-desktop, vscode, zed
+qnx-mac mcp install --client claude-code     # or codex, claude-desktop, vscode, zed
 ```
 
-The server also serves [the skill](#coding-agents) from this checkout's `skills/qnx-mac`, as MCP
+The server also serves [the skill](#coding-agents) from qnx-mac's `skills/qnx-mac` (Homebrew's
+`share/qnx-mac/skills/qnx-mac`), as MCP
 resources (`skill://qnx-mac/SKILL.md` and its references) through MCP's skills extension, and its
 instructions point to it. Claude Code 2.1.331 and later (a public beta) lists it as
 `qnx-mac:qnx-mac` in interactive sessions; other clients don't load skills from servers yet, so
 [Coding agents](#coding-agents) says how each one gets it. Without the folder, the server serves its
 tools alone and its log says why.
 
-`install` builds the server the first time (`qnx-mac mcp build`, about a minute), then writes the
-client's configuration: an entry named `qnx-mac` that runs this checkout's `bin/qnx-mac mcp serve`
+Homebrew's qnx-mac comes with the server built. In a checkout, `install` builds it the first time
+(`qnx-mac mcp build`, about a minute). Then it writes the client's configuration: an entry named
+`qnx-mac` that runs this checkout's `bin/qnx-mac mcp serve` (Homebrew's
+`$(brew --prefix)/opt/qnx-mac/bin/qnx-mac`, which outlives upgrades)
 with a `PATH` that has docker, QEMU and ssh, which apps started from the Dock don't. `--root <dir>`
 names the directories its tools may read programs from and build into (default: the current
 directory, if it is a project); paths outside them, and in your home directory's dot-directories
 and `~/Library`, are refused. `--scope project` writes the project's configuration instead,
 `--print` shows what would be written, and `--force` replaces an entry named `qnx-mac` that
-something else wrote. Its design, every tool and what was tested are in [docs/mcp.md](docs/mcp.md).
+something else wrote. `qnx-mac uninstall` removes the entry again (through `qnx-mac-mcp uninstall
+--client <name>`), only where `install` wrote it. Its design, every tool and what was tested are in
+[docs/mcp.md](docs/mcp.md).
 
 `serve` and `install` take the server's limits too, which `install` writes into the entry:
 `--max-sessions <n>` (debug sessions at once, default 2, at most 4), `--max-runs <n>` (runs in the
 persistent VM at once, default 4, at most 8) and `--session-idle-timeout <t>` (a debug session unused
 this long is stopped, such as `90s`, `30m` or `2h`; default `30m`). `install` checks every option
 before it builds, so a mistake costs no build. Two settings belong to the server alone:
-`QNX_MAC_MCP_TARGET` is cargo's target directory for it (default `mcp/target` in this checkout), and
+`QNX_MAC_MCP_TARGET` is cargo's target directory for a checkout's (default `mcp/target`), and
 `QNX_MAC_MCP_LOG` (`error`, `warn`, `info`, `debug` or `trace`; default `info`) how much it logs to
 standard error, which clients keep in their MCP logs. `install` copies your `QNX_MAC_*` settings into
 the entry, so the server finds the same binary and files. More in
@@ -2113,10 +2136,10 @@ qnx-mac run --env RUST_BACKTRACE=1 --env 'GREETING=hello, world' ./app
 drivers relative to its own location, so `qnx-mac env` isn't needed, though it prints the path:
 
 ```sh
-eval "$(bin/qnx-mac env)"
+eval "$(qnx-mac env)"
 cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$QNX_MAC_CMAKE_TOOLCHAIN"
 cmake --build build
-bin/qnx-mac run --file build/libfoo.so.1 build/app
+qnx-mac run --file build/libfoo.so.1 build/app
 ```
 
 The toolchain file does what a Linux-style project expects on QNX:
@@ -2135,7 +2158,7 @@ The toolchain file does what a Linux-style project expects on QNX:
 configures, so by default they stop configuration with `try_run() invoked in cross-compiling mode`,
 as with any cross-compiler. The usual fix is to give the results yourself: the variable a check
 sets (`-DHAVE_WORKING_THING=1`), or for `try_run` the cache variables CMake's error names. To have
-them run on QNX instead, make `qnx-mac run` CMake's emulator, after `eval "$(bin/qnx-mac env)"`:
+them run on QNX instead, make `qnx-mac run` CMake's emulator, after `eval "$(qnx-mac env)"`:
 
 ```sh
 qnx-mac vm start    # optional: each run then takes under a second instead of booting QNX
@@ -2419,9 +2442,13 @@ into the VM, recorded and replayed, port forwards from the Mac to QNX programs (
 forward`), project templates (`qnx-mac new`), kernel event traces viewable in Perfetto (`qnx-mac
 trace`), QNX's system log (`qnx-mac log`, `run --log`), heap checking with QNX's librcheck (`qnx-mac
 run --memcheck`) and UBSan, code coverage for C, C++ and Rust (`run --coverage`, `qnx-mac
-coverage`), an Agent Skill (`qnx-mac skill`) and an MCP server for coding agents.
+coverage`), an Agent Skill (`qnx-mac skill`) and an MCP server for coding agents, installing with
+Homebrew from a tap, `--version`, and `qnx-mac uninstall`. Changes are in
+[CHANGELOG.md](CHANGELOG.md).
 
 Not yet:
+
+- Homebrew bottles: the formula builds from source, with Rust, at install time.
 
 - Static linking (`-static`), non-PIE executables (`-no-pie`) and LTO.
 - AddressSanitizer, ThreadSanitizer and MemorySanitizer (see

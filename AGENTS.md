@@ -19,6 +19,8 @@ runs QNX.
 | `bin/qnx-clang`, `bin/qnx-clang++` | Symlinks to `libexec/qnx-mac/qnx-clang`, the gcc-style compiler driver (mode from the name) |
 | `bin/qnx-{ar,ranlib,strip,nm,objcopy,objdump,readelf}` | Symlinks to `libexec/qnx-mac/qnx-llvm-tool`, which runs the LLVM tool |
 | `libexec/qnx-mac/config.sh` | Settings shared by every script, each one overridable from the environment |
+| `libexec/qnx-mac/layout.sh` | Where qnx-mac's own files are, a checkout or an installation (Homebrew's): `QNX_MAC_STABLE_ROOT` from the package's `install.conf`, the container directory and the skill's folder; sourced by `config.sh` and, before it, by `bin/qnx-mac`; never read from the environment |
+| `share/qnx-mac/VERSION`, `CHANGELOG.md` | The release (`qnx-mac --version`), and what each release changed ([Releases](#releases)) |
 | `libexec/qnx-mac/watch-console.pl` | Follows QEMU's console log during `qnx-mac run` and prints the result |
 | `share/qnx-mac/include/aarch64/atomic.h` | qnx-mac's replacement for the SDP's, whose inline assembly Clang rejects |
 | `share/qnx-mac/include/setjmp.h` | Wraps the SDP's `<setjmp.h>` so that libc++'s `<csetjmp>` compiles with Clang; with `atomic.h`, the only files in that directory |
@@ -63,9 +65,10 @@ runs QNX.
 | `libexec/qnx-mac/skill-install.pl` | `qnx-mac skill install\|uninstall\|status`: links `skills/qnx-mac` into `~/.claude/skills` and `~/.agents/skills`, or zips it for Claude Desktop and claude.ai, with the zip's short description from `share/qnx-mac/skill-zip-description.txt`; `status` reads Claude Code's configuration (never runs `claude`) for a qnx-mac MCP server that serves the skill too |
 | `examples/hello/` | A small program and Makefile |
 | `skills/qnx-mac/` | The Agent Skill for using qnx-mac: `SKILL.md` (finding the CLI, the setup check, build, run and the JSON, exit statuses, a map of the references) and `references/<topic>.md`, one per feature; `.claude/skills/` and `.agents/skills/` link to it, and `qnx-mac skill install` links it into the user's skills folders or zips it |
+| `tests/install.sh` | qnx-mac installed as the Homebrew formula installs it, in a scratch prefix shaped like Homebrew's (never with brew or in `/opt/homebrew`): the paths each writer puts in users' files, a version upgrade and cleanup, `--version`, doctor's update checks, `uninstall`; `tests/release.sh` checks that the version agrees everywhere |
 | `tests/skill.sh` | The skill's frontmatter against the Agent Skills specification, and its links; `qnx-mac skill` in scratch home directories |
 | `tests/doc-links.sh` | Every relative link and `#anchor` in README.md, AGENTS.md, CLAUDE.md, `docs/`, the skill and the templates' README leads to a file and a heading that exist |
-| `mcp/` | The MCP server (`qnx-mac-mcp`), a Rust crate that `qnx-mac mcp` builds and runs, which also serves `skills/qnx-mac` over MCP's skills extension (`src/skills.rs`); `mcp/tests/fake-qnx-mac` is the stand-in its tests drive it with, `mcp/tests/golden/` the JSON of the real `bin/qnx-mac` |
+| `mcp/` | The MCP server (`qnx-mac-mcp`), a Rust crate that `qnx-mac mcp` builds and runs (an installation comes with it built, as `libexec/qnx-mac/qnx-mac-mcp`), which also serves `skills/qnx-mac` over MCP's skills extension (`src/skills.rs`), and removes its client entries for `qnx-mac uninstall` (`src/uninstall.rs`); `mcp/tests/fake-qnx-mac` is the stand-in its tests drive it with, `mcp/tests/golden/` the JSON of the real `bin/qnx-mac` |
 | `docs/mcp.md` | The MCP server's design: protocol, clients, tools, debug sessions, tests |
 | `docs/rust-style.md` | The house style for Rust code, with the crate's lint table and checks |
 
@@ -203,6 +206,24 @@ When a test fails, fix the code, not the test, unless the test is wrong. A new b
 bug gets a case in the matching test script. Check that the case fails without the change.
 
 ## Changing behaviour
+
+- qnx-mac runs from a checkout and from an installation. The Homebrew formula (the tap
+  [aacruzgon/homebrew-qnx-mac](https://github.com/aacruzgon/homebrew-qnx-mac)) installs `bin/`,
+  `libexec/qnx-mac/` and `share/qnx-mac/` side by side in a version's Cellar folder, with
+  `container/` as `libexec/qnx-mac/container`, `skills/` and `examples/` in `share/qnx-mac/`, the MCP
+  server built as `libexec/qnx-mac/qnx-mac-mcp`, and `libexec/qnx-mac/install.conf`; nothing else
+  (no `tests/`, `docs/` or `mcp/` sources). Find those through `layout.sh`'s variables, never as
+  `$root/container` or `$root/skills`. A path that qnx-mac writes into a user's file, or prints for
+  one (`editor`, `env`, `mcp install`, `new`, `skill install`, the drivers' `-isystem`), names
+  `QNX_MAC_STABLE_ROOT`, never `$root`: in Homebrew's installation `$root` is the Cellar folder,
+  which `brew cleanup` deletes after an upgrade, and the stable root is the opt prefix. A new writer
+  gets a case in `tests/install.sh`, and a change to the installed layout goes into the formula and
+  `make_prefix` there together.
+- `qnx-mac uninstall` removes only what it found and listed in the same run, and only folders that
+  hold nothing but qnx-mac's files; the SDP's volume holds the person's license activation and is
+  asked about separately. Never run it, or `qnx-mac-mcp uninstall`, without a scratch `HOME`, a
+  scratch `QNX_MAC_HOME`, fake docker first on `PATH` and no real `claude` or `codex` on it, as
+  `tests/install.sh` does.
 
 - When you change a command, option, exit status or JSON field, update the usage text in
   `bin/qnx-mac`, the tables in `README.md`, and the skill in the same change: `skills/qnx-mac/SKILL.md`

@@ -421,7 +421,8 @@ Usage:
       --force                      Write into a directory that isn't empty; a file already there
                                    is never replaced
       --json                       Print one JSON result
-  qnx-mac mcp build                Build the MCP server for coding agents (needs Rust 1.92 or later)
+  qnx-mac mcp build                Build the MCP server for coding agents (a checkout's, with Rust
+                                   1.92 or later; an installation's, such as Homebrew's, comes built)
   qnx-mac mcp serve [options]      Run the MCP server on standard input and output, as MCP clients
                                    do; never builds it
       --root <dir>                 A directory its tools may use (repeatable; default: the
@@ -444,7 +445,8 @@ Usage:
       --print                      Print what would be written, and write nothing
       --force                      Replace a qnx-mac entry that something else wrote
   qnx-mac skill install [options]  Install qnx-mac's Agent Skill for coding agents, as a link to this
-                                   checkout's skills/qnx-mac, so that it follows the checkout. With no
+                                   checkout's skills/qnx-mac (an installation's, by a path that
+                                   outlives upgrades), so that it follows updates. With no
                                    target given, the Claude Code and Codex links. Makes the skills
                                    folder if missing; never replaces a directory or file there, nor a
                                    link to another skill without --force. Running it again changes
