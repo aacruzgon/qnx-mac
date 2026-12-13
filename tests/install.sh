@@ -573,6 +573,32 @@ un --yes --json
   [[ -f "$uq/vm/vm.lock" && -f "$uq/logs/setup.log" && -f "$uq/coverage/.lock" ]]
 verdict "uninstall --yes: folders that hold names made of newlines, or ending in one, stay whole"
 
+# Links in qnx-mac's folders to the person's files and folders, read-only ones among them: uninstall
+# removes the links and never follows them (what they lead to keeps its contents, modes and change
+# times). A writable folder with a read-only file in it is one a removal that followed links could
+# empty.
+uhome links
+mine="$uq_case/mine"
+mkdir -p "$mine/d1" "$mine/d2/sub" "$mine/d3"
+echo one >"$mine/d1/file" && echo two >"$mine/d2/sub/file" && echo three >"$mine/d3/qversion"
+echo four >"$mine/f1" && echo five >"$mine/f2"
+chmod 444 "$mine/d1/file" "$mine/d2/sub/file" "$mine/f1" "$mine/f2" && chmod 555 "$mine/d2/sub" "$mine/d2"
+rm -rf "${uq:?}/vm/image" "${uq:?}/vm/persistent/serial" "${uq:?}/qnx800/target/qnx/etc" \
+  "${uq:?}/cores/prog-20261213-000000-42/core" "${uq:?}/tools/qnx-mac-slog-0123456789abcdef"
+ln -s "$mine/d1" "$uq/vm/image"
+ln -s "$mine/d2" "$uq/vm/persistent/serial"
+ln -s "$mine/d3" "$uq/qnx800/target/qnx/etc"
+ln -s "$mine/f1" "$uq/cores/prog-20261213-000000-42/core"
+ln -s "$mine/f2" "$uq/tools/qnx-mac-slog-0123456789abcdef"
+# mine_state: every path under mine with its mode and change time, and every file's checksum.
+mine_state() { (cd "$mine" && find . -print0 | sort -z | xargs -0 stat -f '%N %p %.9Fc' && find . -type f -print0 | sort -z | xargs -0 shasum); }
+mine_before="$(mine_state)"
+un --yes --json
+[[ $? == 0 && ! -e "$uq" && "$(mine_state)" == "$mine_before" && -n "$mine_before" ]] &&
+  [[ "$(json_get '" ".join(sorted(i["kind"] for i in j["items"] if i["state"] == "removed"))')" == "cores coverage home image logs serial skill-link target-files tools vm volume" ]]
+verdict "uninstall removes links in qnx-mac's folders, never what they lead to"
+chmod -R u+w "$mine"
+
 # A QNX_MAC_HOME that is a folder of the person's: qnx-mac's folders in it go, the folder stays.
 uhome work
 work_home="$u/Work"
