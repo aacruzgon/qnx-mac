@@ -37,6 +37,8 @@ QNX_MAC_COMPILER_LAUNCHER="${QNX_MAC_COMPILER_LAUNCHER:-}"
 
 # The SDP host tools (Software Center, mkifs, mkqnximage, qcc) exist only for x86-64 Linux and
 # Windows, so they run in a slim container. The installed SDP and its license live in a volume.
-QNX_MAC_IMAGE="${QNX_MAC_IMAGE:-qnx-mac-tools:8.0}"
-QNX_MAC_VOLUME="${QNX_MAC_VOLUME:-qnx-mac-sdp}"
+QNX_MAC_DEFAULT_IMAGE=qnx-mac-tools:8.0
+QNX_MAC_DEFAULT_VOLUME=qnx-mac-sdp
+QNX_MAC_IMAGE="${QNX_MAC_IMAGE:-$QNX_MAC_DEFAULT_IMAGE}"
+QNX_MAC_VOLUME="${QNX_MAC_VOLUME:-$QNX_MAC_DEFAULT_VOLUME}"
 QNX_MAC_PLATFORM="linux/amd64"

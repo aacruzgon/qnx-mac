@@ -6,6 +6,7 @@
 #   FAKE_TEST=<n>      status of the "is the SDP installed" probe: 0 yes, 1 no, 125 docker failed
 #   FAKE_INSTALL=<n>   status of install-sdp.sh (default 0); "wait" waits for docker kill, 10s at most
 #   FAKE_IMAGE_LABEL   the image's qnx-mac.context label (default none)
+#   FAKE_VOLUME_LABEL  the volume's qnx-mac.sdp label (default none)
 #   FAKE_IMAGE_CREATED the image's creation time (default 2026-12-10T16:12:38.271588667-05:00)
 #   FAKE_RM=<n>        status of docker image rm and docker volume rm (default 0)
 # install-sdp.sh writes the path mounted at /opt/installer.run, and its contents, to $FAKE_DIR/installer.
@@ -34,7 +35,10 @@ case "$1" in
     esac
     exit 0 ;;
   volume)
+    [[ "$2" != create ]] || exit 0
     [[ "${FAKE_VOLUME:-1}" == 1 ]] || { [[ "$2" == ls ]]; exit; }
+    # docker volume inspect --format '{{ index .Labels "qnx-mac.sdp" }}' <volume>
+    [[ "$2" != inspect ]] || { echo "${FAKE_VOLUME_LABEL:-}"; exit 0; }
     [[ "$2" == ls ]] && echo "${QNX_MAC_VOLUME:-qnx-mac-sdp}"
     [[ "$2" != rm ]] || exit "${FAKE_RM:-0}"
     exit 0 ;;

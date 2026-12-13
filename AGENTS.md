@@ -222,10 +222,16 @@ bug gets a case in the matching test script. Check that the case fails without t
   cargo it starts). A new writer gets a case in `tests/install.sh`, and a change to the installed
   layout goes into the formula and `make_prefix` there together.
 - `qnx-mac uninstall` removes only what it found and listed in the same run, and only folders that
-  hold nothing but qnx-mac's files; the SDP's volume holds the person's license activation and is
-  asked about separately. Never run it, or `qnx-mac-mcp uninstall`, without a scratch `HOME`, a
-  scratch `QNX_MAC_HOME`, fake docker first on `PATH` and no real `claude` or `codex` on it, as
-  `tests/install.sh` does.
+  hold nothing but what qnx-mac writes there, by the allow-lists of names in `UNINSTALL_OURS` in
+  `bin/qnx-mac` (a new file or folder that qnx-mac writes in its home goes into them, or uninstall
+  leaves the folder as `manual`); a core store entry is a folder with its `info.json`. A folder that
+  holds anything else, or another item's folder (a core store set inside `vm`), stays whole, named
+  with what is in the way. `QNX_MAC_HOME` itself goes only when it is named `.qnx-mac` and nothing
+  else is left in it; an image or volume that `QNX_MAC_IMAGE` or `QNX_MAC_VOLUME` names only when it
+  has the default name or setup's label (`qnx-mac.context`, `qnx-mac.sdp`). The SDP's volume holds
+  the person's license activation and is asked about separately. Never run it, or `qnx-mac-mcp
+  uninstall`, without a scratch `HOME`, a scratch `QNX_MAC_HOME`, fake docker first on `PATH` and no
+  real `claude` or `codex` on it, as `tests/install.sh` does.
 
 - When you change a command, option, exit status or JSON field, update the usage text in
   `bin/qnx-mac`, the tables in `README.md`, and the skill in the same change: `skills/qnx-mac/SKILL.md`

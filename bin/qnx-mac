@@ -497,8 +497,10 @@ Usage:
                                    ~/.qnx-mac, the tools image, and last, asked about again, the
                                    SDP's volume with your license activation. Removes only what it
                                    listed; never runs brew nor deletes the checkout, and says how.
-                                   Exits 0, 1 if something can't be or couldn't be removed (named),
-                                   2 for usage
+                                   A folder that also holds files of yours stays, named with what
+                                   is in the way; QNX_MAC_HOME goes only if it is named .qnx-mac.
+                                   Exits 0, 1 if something can't be or couldn't be removed or
+                                   checked (named), 2 for usage
       --dry-run                    Only list what would be removed
       --yes                        Remove without asking (needed without a terminal, and with --json)
       --keep-sdp                   Keep the SDP's volume, so that no new login or activation is needed
@@ -1088,6 +1090,13 @@ setup() {
     if [[ -n "$old_image" && "$old_image" != "$(docker image inspect --format '{{.Id}}' "$QNX_MAC_IMAGE" 2>/dev/null || true)" ]]; then
       docker image rm "$old_image" >/dev/null 2>&1 || true
     fi
+  fi
+
+  # A volume setup makes is labelled, so that uninstall knows it for qnx-mac's under any name
+  # (QNX_MAC_VOLUME); docker run would make it without the label.
+  if ! volume_exists; then
+    docker volume create --label qnx-mac.sdp=1 "$QNX_MAC_VOLUME" >/dev/null ||
+      die "couldn't create the docker volume $QNX_MAC_VOLUME"
   fi
 
   local installed=false
@@ -5994,28 +6003,91 @@ real_dir() {
   perl -MCwd=realpath -MFile::Spec -e 'my $p = File::Spec->rel2abs(shift); print realpath($p) // $p' "$1"
 }
 
-# Succeeds if a directory is one qnx-mac made, by what is in it, so that a QNX_MAC_HOME set to a
-# folder of the person's own (or a core store pointed elsewhere) never loses anything else.
-# Usage: uninstall_is_ours <kind> <dir>
+# What qnx-mac writes in each folder it makes, by name (shell patterns): f a file, d a folder
+# whatever it holds (qnx-mac's own: the SDP's files, images, a run's files), e a file or folder,
+# c a core store entry (a folder with its info.json), or a nested list for a folder whose entries
+# are checked in turn. Anything else is the person's, and keeps the folder.
+# shellcheck disable=SC2016  # Perl's variables
+UNINSTALL_OURS='
+my %gcc = map { $_ => "f" } qw(crtbegin.o crtend.o libgcc.a libgcc_eh.a);
+my %spec = (
+  "target-files" => {
+    ".clangd" => "f",
+    target => { qnx => {
+      usr => { include => "d" },
+      aarch64le => { lib => "d", usr => { lib => "d" } },
+      etc => { qversion => "f" },
+    } },
+    gcc => \%gcc,
+  },
+  vm => {
+    (map { $_ => "f" } qw(vm.lock vm.lock.owner console.log qemu.log image-build.log core-run watch-result
+      oneshot-qemu cargo-runner.lock trace.lock trace.lock.owner)),
+    (map { $_ => "d" } qw(image image-files payload output core.*)),
+    persistent => {
+      (map { $_ => "f" } qw(state state.* id_ed25519 id_ed25519.pub known_hosts console.log qemu.log
+        image-build.log image-fingerprint image-tools-id forwards forwards.*)),
+      (map { $_ => "d" } qw(image image-files control serial run.* debug.*)),
+    },
+  },
+  cores => { ".lock" => "f", ".pull.*" => "f", "*" => "c" },
+  logs => { "setup.log*" => "f" },
+  coverage => { runtime => "d", src => "d" },
+  tools => { "qnx-mac-slog-*" => "e", ".qnx-mac-slog-*" => "e" },
+  serial => { devices => { "*.lock" => "f" } },
+);
+my ($kind, $dir, %protect) = @ARGV;
+my @foreign;
+sub glob_re { my $g = quotemeta shift; $g =~ s/\\\*/.*/g; $g =~ s/\\\?/./g; qr/\A$g\z/s }
+sub walk {
+  my ($path, $rel, $list) = @_;
+  opendir(my $d, $path) or do { push @foreign, "$rel (unreadable)"; return };
+  my @names = sort grep { $_ ne "." && $_ ne ".." } readdir $d;
+  closedir $d;
+  ENTRY: for my $name (@names) {
+    my ($full, $shown) = ("$path/$name", $rel eq "" ? $name : "$rel/$name");
+    for my $p (sort keys %protect) {
+      if ($p eq $full || index($p, "$full/") == 0) { push @foreign, "$shown ($protect{$p})"; next ENTRY }
+    }
+    my @st = lstat $full;
+    my ($link, $isdir) = (-l _, -d _);
+    my ($rule) = map { $list->{$_} } grep { $name =~ glob_re($_) } sort { length($b) <=> length($a) || $a cmp $b } keys %$list;
+    my $ok = defined $rule && (
+      $rule eq "e" || ($rule eq "f" && !$isdir) || ($rule eq "d" && ($isdir || $link)) ||
+      ($rule eq "c" && $isdir && !$link && -f "$full/info.json") ||
+      (ref $rule && $link) || (ref $rule && $isdir && do { walk($full, $shown, $rule); 1 }));
+    push @foreign, $shown unless $ok;
+  }
+}
+my $list = $spec{$kind} or exit 2;
+walk($dir, "", $list);
+print "$_\n" for @foreign;
+'
+
+# The folders that are items of their own, as "<real path> <label>" pairs: a folder that holds one
+# (a core store or target files set inside vm, say) isn't removed with it.
+UNINSTALL_PROTECT=()
+
+# Prints, one per line, what in a folder qnx-mac didn't write (paths inside it), by its kind's list.
+# Usage: uninstall_foreign <kind> <dir>
+uninstall_foreign() {
+  perl -e "$UNINSTALL_OURS" "$1" "$2" ${UNINSTALL_PROTECT[@]+"${UNINSTALL_PROTECT[@]}"}
+}
+
+# Succeeds if a directory is one qnx-mac made and holds only what qnx-mac writes there, so that a
+# QNX_MAC_HOME set to a folder of the person's own (or a core store pointed elsewhere) never loses
+# anything else. Usage: uninstall_is_ours <kind> <dir>
 uninstall_is_ours() {
-  local dir="$2" entry
-  [[ -d "$dir" && ! -L "$dir" ]] || return 1
-  case "$1" in
-    target-files) [[ -d "$dir/target/qnx" || -d "$dir/gcc" || -z "$(ls -A "$dir" 2>/dev/null)" ]] ;;
-    vm) [[ -e "$dir/vm.lock" || -d "$dir/persistent" || -d "$dir/image" || -d "$dir/payload" ]] ;;
-    cores | logs | coverage | tools)
-      for entry in "$dir"/* "$dir"/.[!.]*; do
-        [[ -e "$entry" || -L "$entry" ]] || continue
-        case "$1:${entry##*/}" in
-          cores:*) [[ -d "$entry" && ! -L "$entry" && ( -f "$entry/info.json" || "${entry##*/}" == .* ) ]] || return 1 ;;
-          logs:setup.log*) ;;
-          coverage:runtime | coverage:src) ;;
-          tools:qnx-mac-slog-* | tools:.qnx-mac-slog-*) ;;
-          *) return 1 ;;
-        esac
-      done ;;
-    *) return 1 ;;
-  esac
+  local foreign
+  [[ -d "$2" && ! -L "$2" ]] || return 1
+  foreign="$(uninstall_foreign "$1" "$2")" || return 1
+  [[ -z "$foreign" ]]
+}
+
+# A list of names for a note: the first five, then how many more. Usage: uninstall_names <lines>
+uninstall_names() {
+  perl -e 'my @n = grep { length } split /\n/, shift; my @s = splice(@n, 0, 5);
+    print join(", ", @s), (@n ? sprintf(" and %d more", scalar @n) : "")' "$1"
 }
 
 # Finds what qnx-mac left, into the UNINSTALL_ arrays. Usage: uninstall_find <keep sdp> <keep cores>
@@ -6058,35 +6130,91 @@ uninstall_find() {
   done < <(perl -MJSON::PP -e 'my $j = eval { decode_json(shift) } // {};
     print "$_->{target}\t$_->{path}\n" for grep { ($_->{state} // "") eq "linked" } @{ $j->{targets} // [] }' "$out")
 
-  # qnx-mac's home: each folder qnx-mac makes, when it is one (by what is in it); the target files
-  # and the core store wherever their settings put them, but outside QNX_MAC_HOME only when they are
-  # still its own folders' default names there.
-  for kind in target-files vm cores logs coverage tools; do
+  # qnx-mac's home: each folder qnx-mac makes, when it holds only what qnx-mac writes there; the
+  # target files and the core store wherever their settings put them, but outside QNX_MAC_HOME only
+  # when they are still its own folders' default names there. A folder that holds anything else is
+  # left for the person (manual), with what is in the way.
+  local kinds=(target-files vm cores logs coverage tools serial) dirs=() foreign
+  for kind in "${kinds[@]}"; do
     case "$kind" in
-      target-files) dir="$QNX_MAC_SYSROOT" name="the target files copied from the SDP" ;;
-      vm) dir="$QNX_MAC_HOME/vm" name="the VM images, one-shot and persistent, and their logs" ;;
-      cores) dir="$QNX_MAC_CORE_STORE" name="the core files of crashes (your programs' memory)" ;;
-      logs) dir="$QNX_MAC_HOME/logs" name="setup's log" ;;
-      coverage) dir="$QNX_MAC_HOME/coverage" name="code coverage's profile runtime and its sources" ;;
-      tools) dir="$QNX_MAC_HOME/tools" name="the system log's reader, built for QNX" ;;
+      target-files) dir="$QNX_MAC_SYSROOT" ;;
+      cores) dir="$QNX_MAC_CORE_STORE" ;;
+      *) dir="$QNX_MAC_HOME/$kind" ;;
     esac
+    dirs+=("$dir")
     [[ -e "$dir" || -L "$dir" ]] || continue
+    case "$kind" in
+      target-files) UNINSTALL_PROTECT+=("$(real_dir "$dir")" "the target files, QNX_MAC_SYSROOT") ;;
+      cores) UNINSTALL_PROTECT+=("$(real_dir "$dir")" "the core store, QNX_MAC_CORE_STORE") ;;
+      *) UNINSTALL_PROTECT+=("$(real_dir "$dir")" "qnx-mac's $kind folder") ;;
+    esac
+  done
+  local k=0
+  for kind in "${kinds[@]}"; do
+    dir="${dirs[$k]}" k=$((k + 1))
+    [[ -e "$dir" || -L "$dir" ]] || continue
+    case "$kind" in
+      target-files) name="the target files copied from the SDP" ;;
+      vm) name="the VM images, one-shot and persistent, and their logs" ;;
+      cores) name="the core files of crashes (your programs' memory)" ;;
+      logs) name="setup's log" ;;
+      coverage) name="code coverage's profile runtime and its sources" ;;
+      tools) name="the system log's reader, built for QNX" ;;
+      serial) name="the serial devices' lock files" ;;
+    esac
     real="$(real_dir "$dir")"
     bytes="$(dir_bytes "$dir")"
     state=planned note=""
     if [[ "$real" != "$home_real"/* ]]; then
       state=left note="outside QNX_MAC_HOME ($QNX_MAC_HOME): remove it yourself if it is no longer needed"
-    elif ! uninstall_is_ours "$kind" "$real"; then
-      state=left note="it holds files qnx-mac didn't write: left as it is"
     elif [[ "$kind" == cores && "$keep_cores" == true ]]; then
       state=kept note="--keep-cores"
+    elif [[ ! -d "$real" || -L "$dir" ]]; then
+      state=left note="it isn't a folder qnx-mac made: left as it is"
+    elif foreign="$(uninstall_foreign "$kind" "$real")" && [[ -z "$foreign" ]]; then
+      :
+    else
+      [[ -n "$foreign" ]] || foreign="what couldn't be read"
+      state=manual note="left as it is: it also holds $(uninstall_names "$foreign"), which qnx-mac didn't write; move that out of $real and run qnx-mac uninstall again, or remove the folder yourself"
     fi
     uninstall_item "$kind" "$real" "$dir: $name" "$bytes" "$state" "$note"
   done
 
+  # Serial recordings are the person's data: listed, never removed.
+  if [[ -e "$QNX_MAC_HOME/recordings" ]]; then
+    uninstall_item recordings "$(real_dir "$QNX_MAC_HOME/recordings")" "$QNX_MAC_HOME/recordings: your serial recordings" \
+      "$(dir_bytes "$QNX_MAC_HOME/recordings")" left "they are your data, which qnx-mac never removes: delete them yourself if you don't need them"
+  fi
+
+  # QNX_MAC_HOME itself goes only when it has qnx-mac's own name (.qnx-mac, the default's), is no
+  # link, and holds nothing but the folders above that are to go: never a folder of the person's that
+  # QNX_MAC_HOME names.
+  if [[ -d "$QNX_MAC_HOME" ]]; then
+    if [[ -L "$QNX_MAC_HOME" || "${home_real##*/}" != .qnx-mac ]]; then
+      uninstall_item home "$home_real" "$QNX_MAC_HOME itself" "" left \
+        "it isn't named .qnx-mac, so it may be a folder of yours: qnx-mac removes only its own folders in it"
+    else
+      local staying=() entry j going
+      for entry in "$home_real"/* "$home_real"/.[!.]* "$home_real"/..?*; do
+        [[ -e "$entry" || -L "$entry" ]] || continue
+        going=false
+        for ((j = 0; j < ${#UNINSTALL_KIND[@]}; j++)); do
+          [[ "${UNINSTALL_TARGET[$j]}" == "$entry" && "${UNINSTALL_STATE[$j]}" == planned ]] && going=true
+        done
+        [[ "$going" == true ]] || staying+=("${entry##*/}")
+      done
+      if [[ ${#staying[@]} -eq 0 ]]; then
+        uninstall_item home "$home_real" "$QNX_MAC_HOME itself, once it is empty"
+      else
+        uninstall_item home "$home_real" "$QNX_MAC_HOME itself" "" left \
+          "it keeps $(uninstall_names "$(printf '%s\n' "${staying[@]}")"), so it stays"
+      fi
+    fi
+  fi
+
   # The container runtime's: the tools image and the SDP's volume. Unknown when it isn't running.
   if ! command -v docker >/dev/null; then
-    :
+    uninstall_item docker "" "the tools image $QNX_MAC_IMAGE and the SDP's volume $QNX_MAC_VOLUME: there is no docker command on PATH, so they can't be checked; put the container runtime's docker on PATH (start OrbStack or Docker Desktop) and run qnx-mac uninstall again" "" unknown
   elif ! docker_ready; then
     uninstall_item docker "" "the tools image $QNX_MAC_IMAGE and the SDP's volume $QNX_MAC_VOLUME: the container runtime isn't running, so they can't be checked; start it and run qnx-mac uninstall again" "" unknown
   else
@@ -6094,11 +6222,23 @@ uninstall_find() {
     if read -r image_id image_size < <(docker image inspect --format '{{.Id}} {{.Size}}' "$QNX_MAC_IMAGE" 2>/dev/null) &&
       [[ "$image_id" == sha256:* ]]; then
       [[ "$image_size" =~ ^[0-9]+$ ]] || image_size=""
-      uninstall_item image "$image_id" "the tools image $QNX_MAC_IMAGE" "$image_size"
+      # An image QNX_MAC_IMAGE names is qnx-mac's when setup built it (its qnx-mac.context label), or
+      # by its default name; never another image the setting points to.
+      state=planned note=""
+      if [[ "$QNX_MAC_IMAGE" != "$QNX_MAC_DEFAULT_IMAGE" &&
+        -z "$(docker image inspect --format '{{ index .Config.Labels "qnx-mac.context" }}' "$QNX_MAC_IMAGE" 2>/dev/null)" ]]; then
+        state=left note="QNX_MAC_IMAGE names it, but setup didn't build it (it has no qnx-mac.context label): not qnx-mac's to remove"
+      fi
+      uninstall_item image "$image_id" "the tools image $QNX_MAC_IMAGE" "$image_size" "$state" "$note"
     fi
     if volume_exists; then
       state=planned note="reinstalling the SDP needs your myQNX login and a new license activation; if your license limits how many activations you have, deactivate it before you remove the volume, or keep the volume with --keep-sdp"
-      [[ "$keep_sdp" == false ]] || state=kept note="--keep-sdp"
+      if [[ "$keep_sdp" == true ]]; then
+        state=kept note="--keep-sdp"
+      elif [[ "$QNX_MAC_VOLUME" != "$QNX_MAC_DEFAULT_VOLUME" &&
+        "$(docker volume inspect --format '{{ index .Labels "qnx-mac.sdp" }}' "$QNX_MAC_VOLUME" 2>/dev/null)" != 1 ]]; then
+        state=left note="QNX_MAC_VOLUME names it, but it has neither qnx-mac's default name ($QNX_MAC_DEFAULT_VOLUME) nor the qnx-mac.sdp label that setup gives a volume it creates: if it holds qnx-mac's SDP, remove it yourself with docker volume rm $QNX_MAC_VOLUME"
+      fi
       uninstall_item volume "$QNX_MAC_VOLUME" "the SDP and your license activation, in the volume $QNX_MAC_VOLUME (about 5 GB)" "" "$state" "$note"
     fi
   fi
@@ -6130,13 +6270,19 @@ uninstall_remove() {
     skill-link)
       out="$(QNX_MAC_SKILL_DIR="$QNX_MAC_SKILL_DIR" perl "$root/libexec/qnx-mac/skill-install.pl" "$root" uninstall "--$target" 2>&1)" ||
         { status=$?; error="$out"; } ;;
-    target-files | vm | cores | logs | coverage | tools)
+    target-files | vm | cores | logs | coverage | tools | serial)
       # Only the path listed, still a folder of qnx-mac's, never the home directory or a volume.
       if [[ "$target" != /?*/?* || "$target" == "$(real_dir "$HOME")" ]] || ! uninstall_is_ours "${UNINSTALL_KIND[$i]}" "$target"; then
         status=1 error="$target changed since it was listed: left as it is"
       else
         error="$(chmod -R u+w "${target:?}" 2>&1; rm -rf "${target:?}" 2>&1)"
         [[ ! -e "$target" ]] || status=1
+      fi ;;
+    home)
+      # Only once every folder in it went: rmdir removes nothing else.
+      if ! error="$(rmdir "${target:?}" 2>&1)"; then
+        status=1
+        error="it still holds $(uninstall_names "$(ls -A "$target" 2>/dev/null)"): left as it is"
       fi ;;
     image) error="$(docker image rm "$target" 2>&1 >/dev/null)" || status=$? ;;
     volume) error="$(docker volume rm "$target" 2>&1 >/dev/null)" || status=$? ;;
@@ -6194,8 +6340,8 @@ uninstall_command() {
     for ((i = 0; i < n; i++)); do
       size=""
       [[ -z "${UNINSTALL_BYTES[$i]}" ]] || size=" ($(human_size "${UNINSTALL_BYTES[$i]}"))"
-      printf '  %-8s %s%s\n' "$1${UNINSTALL_STATE[$i]}" "${UNINSTALL_LABEL[$i]}" "$size"
-      [[ -z "${UNINSTALL_NOTE[$i]}" ]] || printf '  %-8s   %s\n' "" "${UNINSTALL_NOTE[$i]}"
+      printf '  %-12s %s%s\n' "$1${UNINSTALL_STATE[$i]}" "${UNINSTALL_LABEL[$i]}" "$size"
+      [[ -z "${UNINSTALL_NOTE[$i]}" ]] || printf '  %-12s   %s\n' "" "${UNINSTALL_NOTE[$i]}"
     done
   }
 
@@ -6215,7 +6361,7 @@ uninstall_command() {
   fi
 
   # The VM first (its folder goes next), the SDP's volume last.
-  local order=(vm-process mcp-entry skill-link target-files vm cores logs coverage tools image volume) kind
+  local order=(vm-process mcp-entry skill-link target-files vm cores logs coverage tools serial home image volume) kind
   if [[ "$dry_run" == true ]]; then
     for ((i = 0; i < n; i++)); do [[ "${UNINSTALL_STATE[$i]}" != planned ]] || UNINSTALL_STATE[i]=would_remove; done
   else
@@ -6226,8 +6372,6 @@ uninstall_command() {
         uninstall_remove "$i"
       done
     done
-    # The home itself, once nothing is left in it.
-    rmdir "$QNX_MAC_HOME" 2>/dev/null || true
   fi
 
   local ok=true next=()

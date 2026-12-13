@@ -136,7 +136,7 @@ leaves on the Mac, with this Mac's sizes:
 | Setup's log, the coverage runtime and its sources, the system log's reader | `~/.qnx-mac/logs`, `coverage`, `tools` | about 30 MB |
 | The SDP and your license activation | Docker volume `qnx-mac-sdp` | 4.8 GB |
 | The tools image | `qnx-mac-tools:8.0` | 210 MB |
-| MCP client entries | `~/.claude.json`, `~/.codex/config.toml`, `~/.copilot/mcp-config.json`, Claude Desktop's `claude_desktop_config.json`, a project's `.mcp.json` | |
+| MCP client entries, user scope (a project's `.mcp.json` or `.codex/config.toml` you remove by hand) | `~/.claude.json`, `~/.codex/config.toml`, `~/.copilot/mcp-config.json`, Claude Desktop's `claude_desktop_config.json` | |
 | The skill's links | `~/.claude/skills/qnx-mac`, `~/.agents/skills/qnx-mac` | |
 | Editor files | each project's `.clangd`, `.vscode/`, `.zed/debug.json` | |
 
@@ -153,13 +153,20 @@ brew uninstall qnx-mac && brew untap aacruzgon/qnx-mac
 It stops the persistent VM first, removes an MCP client's `qnx-mac` entry only when `qnx-mac mcp
 install` wrote it (through `claude mcp remove`, `codex mcp remove`, or an edit of the JSON file that
 keeps everything else; Zed's settings, which have comments, it only names), removes the skill's
-links only where they lead to this qnx-mac, keeps the cores with `--keep-cores`, and leaves a folder
-in `~/.qnx-mac` that holds files it didn't write. Editor files it lists for the current directory
+links only where they lead to this qnx-mac, and keeps the cores with `--keep-cores`. It removes a
+folder in `~/.qnx-mac` only when it holds nothing but what qnx-mac writes there: one that also holds a
+file of yours stays whole, and the list names what is in the way (`manual`, exit 1). `~/.qnx-mac`
+itself goes once it is empty, but a `QNX_MAC_HOME` with another name (a folder of yours) never does;
+serial recordings in it are yours and stay. An edited JSON file's state just before the removal is
+kept as `<file>.qnx-mac-uninstall-backup`, and one with a key twice is left for you to edit. A tools
+image or volume that `QNX_MAC_IMAGE` or `QNX_MAC_VOLUME` names goes only if setup made it (or it has
+the default name). Without docker on `PATH`, or with the container runtime stopped, it can't check
+the image and the volume, says so, and exits 1. Editor files it lists for the current directory
 only: it doesn't know your other projects. Reinstalling the SDP after removing its volume needs your
 myQNX login and a new license activation; if your license limits activations, deactivate it before
 removing the volume (whether removing it without that uses up an activation isn't known), or keep
 it with `--keep-sdp`. `--yes` removes without asking (scripts need it, and `--json`), and the exit
-status is 0, or 1 when something couldn't be removed, which it names. It never runs `brew`, and
+status is 0, or 1 when something couldn't be removed or checked, which it names. It never runs `brew`, and
 never deletes a checkout: it prints those last steps.
 
 ## Commands

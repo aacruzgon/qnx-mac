@@ -87,12 +87,20 @@ run_setup docker-failure FAKE_TEST=125 --
 verdict "setup stops when docker fails while checking for the SDP"
 
 run_setup fresh FAKE_TEST=1 --
-[[ $status == 0 ]] && grep -q 'QNX_MODE=full.*install-sdp.sh' <<<"$(calls)"
+[[ $status == 0 ]] && grep -q 'QNX_MODE=full.*install-sdp.sh' <<<"$(calls)" && ! grep -q '^docker volume create' <<<"$(calls)"
 verdict "setup installs when the SDP isn't installed"
 [[ "$(cat "$case/fake/stdin")" == "me@example.com"$'\n'"  pw x " ]]
 verdict "the login reaches the installer unchanged, spaces included"
 [[ "$(stat -f %Lp "$case/home/.qnx-mac/logs/setup.log")" == 600 ]]
 verdict "setup.log is readable only by its owner"
+
+# A volume setup makes carries qnx-mac's label, made before any container could make it without.
+# (Fake docker's volume stays missing after it is made, so setup's closing doctor fails: not checked.)
+run_setup fresh-volume FAKE_TEST=1 FAKE_VOLUME=0 --
+created="$(grep -n '^docker volume create --label qnx-mac.sdp=1 qnx-mac-sdp$' <<<"$(calls)" | cut -d: -f1)"
+first_run="$(grep -n '^docker run' <<<"$(calls)" | head -1 | cut -d: -f1)"
+[[ -n "$created" && -n "$first_run" && $created -lt $first_run ]]
+verdict "setup creates the SDP's volume with the qnx-mac.sdp label, before running a container"
 
 run_setup installed -- --installer "$work/installed/home/Downloads/qnx-setup-2.0.4-linux.run"
 [[ $status == 0 ]] && ! grep -q 'myQNX email' "$out" && ! grep -q install-sdp.sh <<<"$(calls)" &&

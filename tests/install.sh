@@ -403,6 +403,7 @@ uhome() {
   echo h >"$uq/qnx800/target/qnx/usr/include/x.h"
   : >"$uq/vm/vm.lock"
   echo '{}' >"$uq/cores/prog-1/info.json"
+  : >"$uq/cores/.lock"
   : >"$uq/logs/setup.log"
   : >"$uq/coverage/runtime/23.1.5/libclang_rt.profile.a"
   : >"$uq/tools/qnx-mac-slog-0123456789abcdef"
@@ -418,7 +419,7 @@ items() { json_get '" ".join(sorted(i["kind"] + ":" + i["state"] for i in j["ite
 
 uhome dry
 FAKE_MCP="claude-desktop=would_remove codex=foreign" un --dry-run --json && is_json &&
-  [[ "$(items)" == "cores:would_remove coverage:would_remove image:would_remove logs:would_remove mcp-entry:left mcp-entry:would_remove skill-link:would_remove target-files:would_remove tools:would_remove vm:would_remove volume:would_remove" ]] &&
+  [[ "$(items)" == "cores:would_remove coverage:would_remove home:would_remove image:would_remove logs:would_remove mcp-entry:left mcp-entry:would_remove skill-link:would_remove target-files:would_remove tools:would_remove vm:would_remove volume:would_remove" ]] &&
   [[ "$(json_get 'j["next"]')" == "['brew uninstall qnx-mac', 'brew untap aacruzgon/qnx-mac']" ]] &&
   [[ -d "$uq/qnx800" && -d "$uq/cores" && -L "$u/.claude/skills/qnx-mac" ]] &&
   ! grep -q ' rm ' "$uq_case/fake/calls" && ! grep -qv -- '--print' "$uq_case/fake/mcp-calls"
@@ -426,6 +427,9 @@ verdict "uninstall --dry-run --json lists exactly what is there, and removes not
 FAKE_MCP="claude-desktop=would_remove" un --dry-run
 grep -q 'would_remove.*the target files copied from the SDP' "$out" && grep -q 'brew uninstall qnx-mac && brew untap aacruzgon/qnx-mac' "$out"
 verdict "uninstall --dry-run's text says what it would remove and how to remove qnx-mac itself"
+# Every row's description starts in the same column, would_remove's and left's alike.
+[[ "$(grep -E '^  (would_remove|left) ' "$out" | sed -E 's/^(  [a-z_]+ +).*/\1/' | awk '{ print length }' | sort -u)" == 15 ]]
+verdict "uninstall --dry-run's rows line up"
 
 un
 [[ $? == 2 ]] && grep -q 'give --yes' "$out.err" && [[ -d "$uq/qnx800" ]]
@@ -439,7 +443,7 @@ verdict "uninstall --bogus: a usage error"
 
 : >"$uq_case/fake/mcp-calls"
 FAKE_MCP="claude-desktop=would_remove" un --yes --keep-sdp --keep-cores --json && is_json &&
-  [[ "$(items)" == "cores:kept coverage:removed image:removed logs:removed mcp-entry:removed skill-link:removed target-files:removed tools:removed vm:removed volume:kept" ]] &&
+  [[ "$(items)" == "cores:kept coverage:removed home:left image:removed logs:removed mcp-entry:removed skill-link:removed target-files:removed tools:removed vm:removed volume:kept" ]] &&
   [[ "$(ls -A "$uq")" == cores && -f "$uq/cores/prog-1/info.json" && ! -e "$u/.claude/skills/qnx-mac" ]] &&
   grep -q '^docker image rm sha256:fakeimage0123$' "$uq_case/fake/calls" && ! grep -q 'volume rm' "$uq_case/fake/calls" &&
   grep -qx 'uninstall --client claude-desktop --json' "$uq_case/fake/mcp-calls"
@@ -459,10 +463,85 @@ mkdir -p "$uq_case/cwd/.vscode"
 printf '# Written by qnx-mac editor for clangd\n' >"$uq_case/cwd/.clangd"
 FAKE_MCP="zed=manual" un --yes --json
 [[ $? == 1 && -f "$uq/logs/notes.txt" ]] &&
-  [[ "$(json_get '[i["state"] for i in j["items"] if i["kind"] == "logs"][0]')" == left ]] &&
+  [[ "$(json_get '[i["state"] for i in j["items"] if i["kind"] == "logs"][0]')" == manual ]] &&
   [[ "$(json_get '[i["state"] for i in j["items"] if i["kind"] == "editor-files"][0]')" == left && -f "$uq_case/cwd/.clangd" ]] &&
   [[ "$(json_get '[i["state"] for i in j["items"] if i["target"] == "zed"][0]')" == manual ]]
 verdict "uninstall leaves a folder with someone else's files, and editor files; a manual entry gives 1"
+
+# The person's own files in qnx-mac's folders: each folder stays whole, named with what is in the
+# way, and the run gives 1; nothing of the person's goes.
+uhome own
+echo notes >"$uq/qnx800/NOTES.txt"
+echo thesis >"$uq/vm/thesis.tex"
+mkdir -p "$uq/cores/.git" && echo ref >"$uq/cores/.git/HEAD"
+mkdir -p "$uq/vm/persistent" && echo mine >"$uq/vm/persistent/notes.md"
+state_of() { json_get "[i[\"state\"] + \" \" + (i[\"note\"] or \"\") for i in j[\"items\"] if i[\"kind\"] == \"$1\"][0]"; }
+un --yes --json
+[[ $? == 1 && -f "$uq/qnx800/NOTES.txt" && -f "$uq/qnx800/target/qnx/usr/include/x.h" && -f "$uq/vm/thesis.tex" &&
+  -f "$uq/cores/.git/HEAD" && -f "$uq/cores/prog-1/info.json" && -f "$uq/vm/persistent/notes.md" ]] &&
+  [[ "$(state_of target-files)" == "manual "*NOTES.txt* && "$(state_of vm)" == "manual "*persistent/notes.md* ]] &&
+  [[ "$(state_of vm)" == *thesis.tex* && "$(state_of cores)" == "manual "*.git* ]] &&
+  [[ "$(state_of logs)" == "removed "* && "$(state_of home)" == "left "*qnx800* && -d "$uq" ]]
+verdict "uninstall leaves qnx800, vm and cores that hold the person's files, names them, and gives 1"
+
+# A QNX_MAC_HOME that is a folder of the person's: qnx-mac's folders in it go, the folder stays.
+uhome work
+work_home="$u/Work"
+mv "$uq" "$work_home" && echo mine >"$work_home/plan.txt" && mkdir -p "$u/Projects"
+(cd "$uq_case/cwd" && env HOME="$u" QNX_MAC_HOME="$work_home" PATH="$fakebin:$prefix/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+  FAKE_DIR="$uq_case/fake" qnx-mac uninstall --yes --json --keep-sdp </dev/null >"$out" 2>"$out.err")
+[[ $? == 0 && -f "$work_home/plan.txt" && ! -e "$work_home/qnx800" && ! -e "$work_home/vm" ]] &&
+  [[ "$(state_of home)" == "left "*".qnx-mac"* ]]
+verdict "uninstall with QNX_MAC_HOME a folder of the person's: removes qnx-mac's folders, keeps the folder"
+rm -f "$work_home/plan.txt"
+(cd "$uq_case/cwd" && env HOME="$u" QNX_MAC_HOME="$work_home" PATH="$fakebin:$prefix/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+  FAKE_DIR="$uq_case/fake" qnx-mac uninstall --yes --json --keep-sdp </dev/null >"$out" 2>"$out.err")
+[[ $? == 0 && -d "$work_home" ]] &&
+  (cd "$uq_case/cwd" && env HOME="$u" QNX_MAC_HOME="$u/Projects" PATH="$fakebin:$prefix/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+    FAKE_DIR="$uq_case/fake" qnx-mac uninstall --yes --json --keep-sdp </dev/null >"$out" 2>"$out.err") &&
+  [[ -d "$u/Projects" && "$(state_of home)" == left* ]]
+verdict "uninstall never removes an empty QNX_MAC_HOME that isn't named .qnx-mac"
+
+# The core store inside vm: it goes (or stays) as the core store, and vm, which holds it, stays.
+uhome nested
+mkdir -p "$uq/vm/cores/prog-2" && echo '{}' >"$uq/vm/cores/prog-2/info.json"
+(cd "$uq_case/cwd" && env HOME="$u" QNX_MAC_HOME="$uq" QNX_MAC_CORE_STORE="$uq/vm/cores" \
+  PATH="$fakebin:$prefix/bin:/usr/bin:/bin:/usr/sbin:/sbin" FAKE_DIR="$uq_case/fake" \
+  qnx-mac uninstall --yes --json --keep-cores </dev/null >"$out" 2>"$out.err")
+[[ $? == 1 && -f "$uq/vm/cores/prog-2/info.json" && -d "$uq/vm/image" ]] &&
+  [[ "$(state_of cores)" == kept* && "$(state_of vm)" == "manual "*"cores (the core store, QNX_MAC_CORE_STORE)"* ]]
+verdict "uninstall with the core store inside vm: --keep-cores keeps it, and says vm stays because of it"
+
+# Serial recordings are the person's: listed, never removed; the serial devices' locks go.
+uhome serial
+mkdir -p "$uq/recordings" "$uq/serial/devices" && : >"$uq/recordings/board.pcapng" && : >"$uq/serial/devices/cu.x.lock"
+un --yes --json
+[[ $? == 0 && -f "$uq/recordings/board.pcapng" && ! -e "$uq/serial" ]] &&
+  [[ "$(state_of recordings)" == left* && "$(state_of serial)" == removed* && "$(state_of home)" == "left "*recordings* ]]
+verdict "uninstall keeps serial recordings and removes the serial devices' locks"
+
+# No docker command on PATH: the image and the volume can't be checked, and that is said.
+uhome nodocker
+(cd "$uq_case/cwd" && env HOME="$u" QNX_MAC_HOME="$uq" PATH="$prefix/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+  FAKE_DIR="$uq_case/fake" qnx-mac uninstall --dry-run --json </dev/null >"$out" 2>"$out.err")
+[[ $? == 1 ]] && is_json && [[ "$(state_of docker)" == "unknown "* ]] &&
+  [[ "$(json_get '[i["description"] for i in j["items"] if i["kind"] == "docker"][0]')" == *"no docker command on PATH"* ]]
+verdict "uninstall without docker on PATH: the image and volume are unknown, and it exits 1"
+
+# QNX_MAC_IMAGE and QNX_MAC_VOLUME set to someone else's: left, unless setup made them (labels).
+uhome named
+(cd "$uq_case/cwd" && env HOME="$u" QNX_MAC_HOME="$uq" QNX_MAC_IMAGE=ubuntu:24.04 QNX_MAC_VOLUME=data \
+  PATH="$fakebin:$prefix/bin:/usr/bin:/bin:/usr/sbin:/sbin" FAKE_DIR="$uq_case/fake" \
+  qnx-mac uninstall --yes --json </dev/null >"$out" 2>"$out.err")
+[[ $? == 0 && "$(state_of image)" == left* && "$(state_of volume)" == left* ]] &&
+  ! grep -q 'image rm' "$uq_case/fake/calls" && ! grep -q 'volume rm' "$uq_case/fake/calls"
+verdict "uninstall leaves an image and a volume that QNX_MAC_IMAGE and QNX_MAC_VOLUME name but setup didn't make"
+uhome labelled
+(cd "$uq_case/cwd" && env HOME="$u" QNX_MAC_HOME="$uq" QNX_MAC_IMAGE=tools:mine QNX_MAC_VOLUME=sdp-mine \
+  FAKE_IMAGE_LABEL=0123 FAKE_VOLUME_LABEL=1 PATH="$fakebin:$prefix/bin:/usr/bin:/bin:/usr/sbin:/sbin" FAKE_DIR="$uq_case/fake" \
+  qnx-mac uninstall --dry-run --json </dev/null >"$out" 2>"$out.err")
+[[ $? == 0 && "$(state_of image)" == would_remove* && "$(state_of volume)" == would_remove* ]]
+verdict "uninstall removes a renamed image and volume that carry setup's labels"
 
 FAKE_RM=1 un --yes --json --keep-cores
 [[ $? == 1 ]] && [[ "$(json_get '[i["state"] for i in j["items"] if i["kind"] == "image"][0]')" == failed ]]

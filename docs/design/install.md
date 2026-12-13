@@ -309,7 +309,20 @@ qnx-mac uninstall [--dry-run] [--json] [--yes] [--keep-sdp] [--keep-cores]
 - Cores are listed with their total size and kept with `--keep-cores`.
 - Editor files in projects are listed only for the current directory, with a sentence about the
   others.
-- Exit status 0, 1 if anything couldn't be removed (named), 2 for usage.
+- Exit status 0, 1 if anything couldn't be removed or checked (named), 2 for usage.
+- What is qnx-mac's [tested: `tests/install.sh`, after an audit found `rm -rf` of folders holding
+  the person's files]: a folder in `QNX_MAC_HOME` goes only when every entry in it is a name qnx-mac
+  writes there (`UNINSTALL_OURS` in `bin/qnx-mac`: `qnx800`'s SDP tree, `vm`'s images, locks and
+  logs and `persistent`'s, a core store's `.lock`, `.pull.*` and folders with `info.json`, `logs`,
+  `coverage`, `tools`, `serial/devices/*.lock`); otherwise it is `manual`, with what is in the way.
+  Another item's folder inside one (a core store set inside `vm`) counts as in the way.
+  `QNX_MAC_HOME` itself is listed for removal only when its real path ends in `/.qnx-mac` and
+  nothing else will be left in it; a folder of the person's with another name is never removed,
+  even empty. `recordings` (serial captures) are the person's: listed, never removed. An image
+  that `QNX_MAC_IMAGE` names goes only with its default name or setup's `qnx-mac.context` label; a
+  volume that `QNX_MAC_VOLUME` names only with its default name or the `qnx-mac.sdp=1` label that
+  setup now gives a volume it creates (`docker volume create`, before any `docker run` would make
+  it without). No `docker` on `PATH` is `unknown`, as a stopped runtime is.
 
 ## Implementation
 
