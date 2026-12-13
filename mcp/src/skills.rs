@@ -5,7 +5,7 @@
 //! The server finds the folder from `--qnx-mac`, which is always `<checkout>/bin/qnx-mac`
 //! (`qnx-mac mcp serve` passes its own path, and every client entry that `install` writes runs it),
 //! so a server started from any client, or from the binary in `mcp/target`, serves the skill of the
-//! checkout whose CLI it runs.
+//! checkout whose CLI it runs. An installation (Homebrew's) keeps it in `share/qnx-mac/skills`.
 //!
 //! Only the skill's own files are served, the ones `qnx-mac skill install --zip` copies:
 //! `SKILL.md` and `references/*.md` (names that don't start with a dot). Whatever else lies in
@@ -68,10 +68,16 @@ struct Served {
 }
 
 /// The `skills/` folder of the checkout `qnx_mac` belongs to: `<checkout>/skills` for
-/// `<checkout>/bin/qnx-mac`, by the real path of `qnx_mac` when it has one.
+/// `<checkout>/bin/qnx-mac`, by the real path of `qnx_mac` when it has one. In an installation
+/// (Homebrew's), which has no `skills/` beside `bin/`, the skill is in `share/qnx-mac/skills`.
 pub fn skills_dir(qnx_mac: &Path) -> Option<PathBuf> {
     let real = std::fs::canonicalize(qnx_mac).unwrap_or_else(|_| qnx_mac.to_path_buf());
-    Some(real.parent()?.parent()?.join("skills"))
+    let top = real.parent()?.parent()?;
+    let installed = top.join("share/qnx-mac/skills");
+    if !top.join("skills").exists() && installed.is_dir() {
+        return Some(installed);
+    }
+    Some(top.join("skills"))
 }
 
 impl Skills {
@@ -473,6 +479,25 @@ mod tests {
             Some(checkout.join("skills"))
         );
         assert_eq!(skills_dir(Path::new("qnx-mac")), None);
+    }
+
+    #[test]
+    fn an_installation_s_skills_folder_is_in_share() {
+        let scratch = tempfile::tempdir().unwrap();
+        let prefix = std::fs::canonicalize(scratch.path()).unwrap();
+        std::fs::create_dir_all(prefix.join("bin")).unwrap();
+        std::fs::write(prefix.join("bin/qnx-mac"), "").unwrap();
+        std::fs::create_dir_all(prefix.join("share/qnx-mac/skills/qnx-mac")).unwrap();
+        assert_eq!(
+            skills_dir(&prefix.join("bin/qnx-mac")),
+            Some(prefix.join("share/qnx-mac/skills"))
+        );
+        // A checkout's own skills/ wins.
+        std::fs::create_dir(prefix.join("skills")).unwrap();
+        assert_eq!(
+            skills_dir(&prefix.join("bin/qnx-mac")),
+            Some(prefix.join("skills"))
+        );
     }
 
     #[test]

@@ -13,7 +13,7 @@ set(CMAKE_SYSTEM_PROCESSOR aarch64)
 get_filename_component(_qnx_mac_bin "${CMAKE_CURRENT_LIST_DIR}/../../bin" ABSOLUTE)
 if(NOT EXISTS "${_qnx_mac_bin}/qnx-clang")
   message(FATAL_ERROR "qnx-mac: ${CMAKE_CURRENT_LIST_FILE}: no qnx-clang in ${_qnx_mac_bin}. "
-    "Use the toolchain file from a qnx-mac checkout.")
+    "Use the toolchain file of a qnx-mac checkout or installation.")
 endif()
 
 # The target files: the same defaults as libexec/qnx-mac/config.sh, and empty counts as unset.

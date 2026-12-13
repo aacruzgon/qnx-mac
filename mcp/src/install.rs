@@ -182,8 +182,16 @@ pub fn entry(
     options: &InstallOptions,
     env: &InstallEnv,
 ) -> anyhow::Result<(ServerEntry, Option<String>)> {
-    let qnx_mac = std::fs::canonicalize(&options.qnx_mac)
+    let canonical = std::fs::canonicalize(&options.qnx_mac)
         .with_context(|| format!("couldn't find {}", options.qnx_mac.display()))?;
+    // An absolute path is kept as given, links and all: an installation passes its stable path
+    // (Homebrew's opt prefix, a link to this version's folder), which leads to the new version after
+    // an upgrade, where the real path would name a folder that `brew cleanup` removes.
+    let qnx_mac = if options.qnx_mac.is_absolute() {
+        options.qnx_mac.clone()
+    } else {
+        canonical
+    };
     let mut args = vec!["mcp".to_owned(), "serve".to_owned()];
     let mut note = None;
     if options.scope == Scope::User {
@@ -989,6 +997,26 @@ mod tests {
             !PathBuf::from(format!("{}.qnx-mac-backup", desktop_file(&s).display())).exists(),
             "nothing to back up"
         );
+    }
+
+    #[test]
+    fn the_entry_runs_qnx_mac_by_the_path_given_links_and_all() {
+        let s = scratch();
+        // Homebrew's opt/qnx-mac is a link to the version's folder: the entry keeps the link.
+        let opt = s.root.join("opt");
+        std::os::unix::fs::symlink(s.qnx_mac.parent().unwrap().parent().unwrap(), &opt).unwrap();
+        let mut options = options(&s, Client::ClaudeDesktop);
+        options.qnx_mac = opt.join("bin/qnx-mac");
+        options.roots = vec![s.project.clone()];
+        install(&s, &options).unwrap();
+        let entry = &read_json(&desktop_file(&s))["mcpServers"]["qnx-mac"];
+        assert_eq!(
+            entry["command"],
+            opt.join("bin/qnx-mac").display().to_string()
+        );
+        // One that doesn't lead to a file is refused, as before.
+        options.qnx_mac = s.root.join("nowhere/bin/qnx-mac");
+        assert!(install(&s, &options).is_err());
     }
 
     #[test]

@@ -1,5 +1,10 @@
-# Settings shared by qnx-mac and its compiler drivers. Each one can be overridden from the environment.
+# Settings shared by qnx-mac and its compiler drivers. Each one can be overridden from the environment,
+# except layout.sh's, which say where qnx-mac's own files are.
 # shellcheck shell=bash disable=SC2034  # used by the scripts that source this file
+
+# Where this qnx-mac's own files are: a checkout or an installation (QNX_MAC_STABLE_ROOT and the rest).
+# shellcheck source=layout.sh
+source "$(dirname "${BASH_SOURCE[0]}")/layout.sh"
 
 QNX_MAC_HOME="${QNX_MAC_HOME:-$HOME/.qnx-mac}"
 # Doubled and trailing slashes go (a QNX_MAC_HOME built from $TMPDIR has them): docker cleans them out

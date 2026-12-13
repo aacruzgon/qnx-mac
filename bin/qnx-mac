@@ -5,6 +5,10 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+# Where qnx-mac's own files are, a checkout or an installation: QNX_MAC_STABLE_ROOT, the path written into
+# users' files, QNX_MAC_CONTAINER_DIR and QNX_MAC_SKILL_DIR. Before config.sh, which qnx-mac skill skips.
+# shellcheck source=libexec/qnx-mac/layout.sh
+source "$root/libexec/qnx-mac/layout.sh"
 usage() {
   cat <<'EOF'
 qnx-mac: QNX 8.0 development on Apple Silicon
@@ -581,7 +585,9 @@ skill_command() {
     exit 2
   fi
   command_help skill "$@"
-  exec perl "$root/libexec/qnx-mac/skill-install.pl" "$root" "$@"
+  # The links name the skill by the stable root, so that they outlive an upgrade (Homebrew's opt path).
+  local link="$QNX_MAC_STABLE_ROOT${QNX_MAC_SKILL_DIR#"$QNX_MAC_ROOT"}"
+  QNX_MAC_SKILL_DIR="$QNX_MAC_SKILL_DIR" QNX_MAC_SKILL_LINK="$link" exec perl "$root/libexec/qnx-mac/skill-install.pl" "$root" "$@"
 }
 
 # qnx-mac skill reads none of config.sh's settings, so it runs before config.sh, which needs HOME for
@@ -647,7 +653,7 @@ container_argv() {
   shift
   CONTAINER_ARGV=(docker run --rm -i --pull never --platform "$QNX_MAC_PLATFORM"
     -v "$QNX_MAC_VOLUME:/home/qnxdev"
-    --mount "$(bind_mount "$root/container" /opt/qnx-mac readonly)"
+    --mount "$(bind_mount "$QNX_MAC_CONTAINER_DIR" /opt/qnx-mac readonly)"
     ${docker_args[@]+"${docker_args[@]}"}
     "$QNX_MAC_IMAGE" "$@")
 }
@@ -890,7 +896,7 @@ setup() {
     echo "== Building the tools image $QNX_MAC_IMAGE (x86-64 Linux, a few minutes)"
     docker build --platform "$QNX_MAC_PLATFORM" \
       --build-arg HOST_UID="$(id -u)" --build-arg HOST_GID="$(id -g)" \
-      -t "$QNX_MAC_IMAGE" "$root/container"
+      -t "$QNX_MAC_IMAGE" "$QNX_MAC_CONTAINER_DIR"
   fi
 
   local installed=false
@@ -4675,7 +4681,7 @@ vscode_extensions() {
 vscode_launch() {
   # shellcheck disable=SC2016  # VS Code's own variables
   local wrapper program='${workspaceFolder}/${input:qnxProgram}'
-  wrapper="$(json_string "$root/bin/qnx-gdb")"
+  wrapper="$(json_string "$QNX_MAC_STABLE_ROOT/bin/qnx-gdb")"
   printf '%s. Debugs a QNX program with qnx-mac debug: start the\n' "$VSCODE_MARK"
   printf '// persistent VM first (qnx-mac vm start), then choose "QNX: debug a program" and give the program'"'"'s\n'
   printf '// path, relative to the project. Program arguments go after the program in miDebuggerArgs, not in\n'
@@ -4744,7 +4750,7 @@ ZED_MARK="// Written by qnx-mac editor --zed"
 # because GDB can't take one with a space there; cwd is one that exists in the container.
 zed_debug() {
   local wrapper
-  wrapper="$(json_string "$root/bin/qnx-gdb")"
+  wrapper="$(json_string "$QNX_MAC_STABLE_ROOT/bin/qnx-gdb")"
   printf '%s. Debugs a QNX program with qnx-mac debug: start the\n' "$ZED_MARK"
   printf '// persistent VM first (qnx-mac vm start). Replace %s in gdb_args with your program'"'"'s path,\n' "${EDITOR_PROGRAM:-a.out}"
   printf '// relative to the project, and put its arguments after it in gdb_args. Its output doesn'"'"'t reach Zed.\n'
@@ -5583,14 +5589,26 @@ cargo_command() {
 
 # ------------------------------------------------------------------------------------------------ mcp
 
-# The MCP server for coding agents is the Rust program in mcp/, built from this checkout: there is no
-# release binary. Clients run `qnx-mac mcp serve`, which never builds, since building takes a minute
-# and Codex gives a server ten seconds to start. QNX_MAC_MCP_TARGET is cargo's target directory for
-# it; install copies QNX_MAC_* settings into the client's configuration, so serve finds the same one.
+# The MCP server for coding agents is the Rust program in mcp/. An installation comes with it built,
+# as libexec/qnx-mac/qnx-mac-mcp (the Homebrew formula builds it), and never builds it again; a
+# checkout builds it from mcp/. Clients run `qnx-mac mcp serve`, which never builds, since building
+# takes a minute and Codex gives a server ten seconds to start. QNX_MAC_MCP_TARGET is cargo's target
+# directory for a checkout's; install copies QNX_MAC_* settings into the client's configuration, so
+# serve finds the same one. A client's entry runs qnx-mac by its stable root (layout.sh), so that it
+# outlives an upgrade.
 mcp_command() {
-  local target="${QNX_MAC_MCP_TARGET:-$root/mcp/target}"
+  local target="${QNX_MAC_MCP_TARGET:-$root/mcp/target}" prebuilt=false
   local binary="$target/release/qnx-mac-mcp"
+  if [[ -x "$root/libexec/qnx-mac/qnx-mac-mcp" ]]; then
+    binary="$root/libexec/qnx-mac/qnx-mac-mcp" prebuilt=true
+  fi
   mcp_build() {
+    if [[ "$prebuilt" == true ]]; then
+      echo "qnx-mac: the MCP server came with this installation of qnx-mac ($binary): there is nothing to build" >&2
+      return 0
+    fi
+    [[ -f "$root/mcp/Cargo.toml" ]] ||
+      die "this installation of qnx-mac has neither the MCP server ($root/libexec/qnx-mac/qnx-mac-mcp) nor its sources: reinstall qnx-mac (brew reinstall qnx-mac)"
     local cargo
     cargo="$(command -v cargo || true)"
     if [[ -z "$cargo" && -x "$HOME/.cargo/bin/cargo" ]]; then
@@ -5685,9 +5703,10 @@ mcp_command() {
       fi
     done
   }
-  # Succeeds if a source of the server is newer than its binary.
+  # Succeeds if a source of the server is newer than its binary. Never for an installation's.
   mcp_stale() {
     local newer
+    [[ "$prebuilt" == false ]] || return 1
     newer="$(find "$root/mcp/src" "$root/mcp/Cargo.toml" "$root/mcp/Cargo.lock" -newer "$binary" 2>/dev/null || true)"
     [[ -n "$newer" ]]
   }
@@ -5696,12 +5715,14 @@ mcp_command() {
       shift
       [[ $# -eq 0 ]] || die "usage: qnx-mac mcp build"
       mcp_build
-      echo "qnx-mac: built $binary" >&2
+      [[ "$prebuilt" == true ]] || echo "qnx-mac: built $binary" >&2
       ;;
     serve)
       shift
       # Standard output belongs to MCP from here on: messages go to standard error, which clients log.
-      [[ -x "$binary" ]] || die "the MCP server isn't built yet: run qnx-mac mcp build"
+      [[ -x "$binary" ]] || [[ ! -f "$root/mcp/Cargo.toml" ]] || die "the MCP server isn't built yet: run qnx-mac mcp build"
+      [[ -x "$binary" ]] ||
+        die "this installation of qnx-mac has no MCP server ($root/libexec/qnx-mac/qnx-mac-mcp): reinstall qnx-mac (brew reinstall qnx-mac)"
       if mcp_stale; then
         echo "qnx-mac: the MCP server is older than its sources; run qnx-mac mcp build, then restart the client" >&2
       fi
@@ -5713,7 +5734,7 @@ mcp_command() {
       if [[ ! -x "$binary" ]] || mcp_stale; then
         mcp_build
       fi
-      exec "$binary" install --qnx-mac "$root/bin/qnx-mac" "$@"
+      exec "$binary" install --qnx-mac "$QNX_MAC_STABLE_ROOT/bin/qnx-mac" "$@"
       ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -5724,7 +5745,8 @@ mcp_command() {
 # qnx-mac new writes a project from a template in share/qnx-mac/templates; the Perl helper does the
 # work, and runs qnx-mac editor for the project's editor files.
 new_command() {
-  QNX_MAC_SYSROOT="$QNX_MAC_SYSROOT" exec perl "$root/libexec/qnx-mac/new-project.pl" "$root" "$@"
+  QNX_MAC_SYSROOT="$QNX_MAC_SYSROOT" QNX_MAC_STABLE_ROOT="$QNX_MAC_STABLE_ROOT" \
+    exec perl "$root/libexec/qnx-mac/new-project.pl" "$root" "$@"
 }
 
 # -------------------------------------------------------------------------------------------- coverage
@@ -5802,9 +5824,9 @@ case "${1:-help}" in
     ;;
   env)
     # shellcheck disable=SC2016  # $PATH is for the shell that evaluates this
-    printf 'export PATH=%q:"$PATH"\n' "$root/bin"
+    printf 'export PATH=%q:"$PATH"\n' "$QNX_MAC_STABLE_ROOT/bin"
     printf 'export CC=qnx-clang CXX=qnx-clang++ AR=qnx-ar RANLIB=qnx-ranlib STRIP=qnx-strip NM=qnx-nm\n'
-    printf 'export QNX_MAC_CMAKE_TOOLCHAIN=%q\n' "$root/share/qnx-mac/qnx-mac.toolchain.cmake"
+    printf 'export QNX_MAC_CMAKE_TOOLCHAIN=%q\n' "$QNX_MAC_STABLE_ROOT/share/qnx-mac/qnx-mac.toolchain.cmake"
     ;;
   help)
     # Text, also with --json, as every command's --help is: help --json run is help run.
