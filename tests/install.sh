@@ -554,6 +554,25 @@ un --yes --json
   [[ "$(state_of logs)" == "removed "* && "$(state_of home)" == "left "*qnx800* && -d "$uq" ]]
 verdict "uninstall leaves qnx800, vm and cores that hold the person's files, names them, and gives 1"
 
+# Names made of newlines, or ending in one (runtime\n looks like coverage's runtime), are names like
+# any other: each folder that holds one stays whole and is named, with the newlines escaped.
+uhome newline
+nl=$'\n'
+mkdir "$uq/vm/$nl" "$uq/logs/$nl$nl" "$uq/coverage/runtime$nl" "$uq/$nl"
+echo thesis >"$uq/vm/$nl/thesis.tex"
+echo notes >"$uq/logs/$nl$nl/notes.txt"
+echo data >"$uq/coverage/runtime$nl/data.txt"
+echo top >"$uq/$nl/top.txt"
+un --dry-run --json
+[[ $? == 1 && "$(state_of vm)" == 'manual '*'\n'* && "$(state_of logs)" == 'manual '*'\n\n'* &&
+  "$(state_of coverage)" == 'manual '*'runtime\n'* && "$(state_of home)" == 'left '*'\n'* ]]
+verdict "uninstall --dry-run: folders that hold names made of newlines, or ending in one, are manual"
+un --yes --json
+[[ $? == 1 && "$(cat "$uq/vm/$nl/thesis.tex" "$uq/logs/$nl$nl/notes.txt" "$uq/coverage/runtime$nl/data.txt" "$uq/$nl/top.txt")" == "thesis${nl}notes${nl}data${nl}top" ]] &&
+  [[ "$(state_of vm)" == manual* && "$(state_of logs)" == manual* && "$(state_of coverage)" == manual* && "$(state_of home)" == left* ]] &&
+  [[ -f "$uq/vm/vm.lock" && -f "$uq/logs/setup.log" && -f "$uq/coverage/.lock" ]]
+verdict "uninstall --yes: folders that hold names made of newlines, or ending in one, stay whole"
+
 # A QNX_MAC_HOME that is a folder of the person's: qnx-mac's folders in it go, the folder stays.
 uhome work
 work_home="$u/Work"

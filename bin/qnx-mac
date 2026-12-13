@@ -6059,17 +6059,21 @@ sub walk {
     push @foreign, $shown unless $ok;
   }
 }
+# A name shown with its control characters and backslashes escaped, so that each is one line.
+sub shown { my $s = shift; $s =~ s/\\/\\\\/g; $s =~ s/\n/\\n/g; $s =~ s/([\x00-\x1f\x7f])/sprintf("\\x%02x", ord $1)/ge; $s }
 my $list = $spec{$kind} or exit 2;
 walk($dir, "", $list);
-print "$_\n" for @foreign;
+print shown($_), "\n" for @foreign;
+exit(@foreign ? 1 : 0);
 '
 
 # The folders that are items of their own, as "<real path> <label>" pairs: a folder that holds one
 # (a core store or target files set inside vm, say) isn't removed with it.
 UNINSTALL_PROTECT=()
 
-# Prints, one per line, what in a folder qnx-mac didn't write (paths inside it), by its kind's list.
-# Usage: uninstall_foreign <kind> <dir>
+# Prints, one per line, what in a folder qnx-mac didn't write (paths inside it, escaped: a name can
+# hold newlines), by its kind's list, and exits 1 when there is any; the status decides, never the
+# text. Usage: uninstall_foreign <kind> <dir>
 uninstall_foreign() {
   perl -e "$UNINSTALL_OURS" "$1" "$2" ${UNINSTALL_PROTECT[@]+"${UNINSTALL_PROTECT[@]}"}
 }
@@ -6078,10 +6082,13 @@ uninstall_foreign() {
 # QNX_MAC_HOME set to a folder of the person's own (or a core store pointed elsewhere) never loses
 # anything else. Usage: uninstall_is_ours <kind> <dir>
 uninstall_is_ours() {
-  local foreign
   [[ -d "$2" && ! -L "$2" ]] || return 1
-  foreign="$(uninstall_foreign "$1" "$2")" || return 1
-  [[ -z "$foreign" ]]
+  uninstall_foreign "$1" "$2" >/dev/null
+}
+
+# A name for a note, with its control characters escaped. Usage: uninstall_shown <name>
+uninstall_shown() {
+  perl -e 'my $s = shift; $s =~ s/\\/\\\\/g; $s =~ s/\n/\\n/g; $s =~ s/([\x00-\x1f\x7f])/sprintf("\\x%02x", ord $1)/ge; print $s' "$1"
 }
 
 # A list of names for a note: the first five, then how many more. Usage: uninstall_names <lines>
@@ -6171,7 +6178,7 @@ uninstall_find() {
       state=kept note="--keep-cores"
     elif [[ ! -d "$real" || -L "$dir" ]]; then
       state=left note="it isn't a folder qnx-mac made: left as it is"
-    elif foreign="$(uninstall_foreign "$kind" "$real")" && [[ -z "$foreign" ]]; then
+    elif foreign="$(uninstall_foreign "$kind" "$real")"; then
       :
     else
       [[ -n "$foreign" ]] || foreign="what couldn't be read"
@@ -6201,7 +6208,7 @@ uninstall_find() {
         for ((j = 0; j < ${#UNINSTALL_KIND[@]}; j++)); do
           [[ "${UNINSTALL_TARGET[$j]}" == "$entry" && "${UNINSTALL_STATE[$j]}" == planned ]] && going=true
         done
-        [[ "$going" == true ]] || staying+=("${entry##*/}")
+        [[ "$going" == true ]] || staying+=("$(uninstall_shown "${entry##*/}")")
       done
       if [[ ${#staying[@]} -eq 0 ]]; then
         uninstall_item home "$home_real" "$QNX_MAC_HOME itself, once it is empty"
