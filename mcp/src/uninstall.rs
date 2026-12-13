@@ -16,7 +16,8 @@ use anyhow::Context as _;
 use serde_json::{Map, Value};
 
 use crate::install::{
-    InstallEnv, MergeError, is_own, lossy_number, run_cli, shell_words, write_file,
+    Backup, InstallEnv, MergeError, duplicate_key, is_own, lossy_number, run_cli, shell_words,
+    write_file_backing_up,
 };
 use crate::options::{Client, Output, Scope, UninstallOptions};
 
@@ -140,8 +141,8 @@ pub enum Removal {
 ///
 /// # Errors
 ///
-/// A file that isn't strict JSON, isn't an object, or holds a number that wouldn't be written back
-/// as it is.
+/// A file that isn't strict JSON, isn't an object, holds a number that wouldn't be written back as
+/// it is, or has an object with a key twice (one would be lost).
 pub fn remove_from(text: &str, servers_key: &'static str) -> Result<Removal, MergeError> {
     let text = text.trim();
     if text.is_empty() {
@@ -171,6 +172,9 @@ pub fn remove_from(text: &str, servers_key: &'static str) -> Result<Removal, Mer
     }
     if let Some(number) = lossy_number(text) {
         return Err(MergeError::LossyNumber(number));
+    }
+    if let Some(key) = duplicate_key(text) {
+        return Err(MergeError::DuplicateKey(key));
     }
     servers.shift_remove("qnx-mac");
     let mut out =
@@ -230,7 +234,7 @@ fn json_file(
                 file.display()
             ),
         ),
-        Ok(Removal::Removed(text)) => match write_file(file, &text) {
+        Ok(Removal::Removed(text)) => match write_file_backing_up(file, &text, Backup::Uninstall) {
             Ok(written) => {
                 let mut detail = format!(
                     "{name}: removed {servers_key}.qnx-mac from {}",
@@ -311,15 +315,7 @@ async fn claude_code(options: &UninstallOptions, env: &InstallEnv) -> Outcome {
     }
     let remove = ["mcp", "remove", "--scope", "user", "qnx-mac"].map(str::to_owned);
     let command = format!("claude {}", shell_words(&remove));
-    if options.output == Output::Print {
-        return Outcome::new(
-            options,
-            State::WouldRemove,
-            format!("Claude Code: would run {command}"),
-        )
-        .file(&config)
-        .command(command);
-    }
+    // Without claude, --print says what the removal would say: the person runs the command.
     let Some(claude) = env.find("claude") else {
         return Outcome::new(
             options,
@@ -329,6 +325,15 @@ async fn claude_code(options: &UninstallOptions, env: &InstallEnv) -> Outcome {
         .file(&config)
         .command(command);
     };
+    if options.output == Output::Print {
+        return Outcome::new(
+            options,
+            State::WouldRemove,
+            format!("Claude Code: would run {command}"),
+        )
+        .file(&config)
+        .command(command);
+    }
     match run_cli(env, &claude, &remove).await {
         Ok((true, _)) => Outcome::new(
             options,
@@ -676,6 +681,88 @@ mod tests {
         );
     }
 
+    /// A key twice anywhere in the file: the parser would keep one, so the file is left as it is.
+    #[test]
+    fn a_file_with_a_key_twice_is_left_and_said() {
+        let s = scratch();
+        let file = desktop(&s);
+        for (text, key) in [
+            (
+                format!(
+                    "{{\"mcpServers\": {{\"a\": {{\"command\": \"/1\"}}, \"a\": {{\"command\": \"/2\"}}, \"qnx-mac\": {OWN}}}}}"
+                ),
+                "mcpServers.a",
+            ),
+            (
+                format!(
+                    "{{\"mcpServers\": {{\"qnx-mac\": {OWN}}}, \"x\": [1, {{\"k\": 1, \"k\": 2}}]}}"
+                ),
+                "x[1].k",
+            ),
+            (
+                format!("{{\"theme\": 1, \"mcpServers\": {{\"qnx-mac\": {OWN}}}, \"theme\": 2}}"),
+                "theme",
+            ),
+        ] {
+            write(&file, &text);
+            for output in [Output::Print, Output::Write] {
+                let outcome = run(
+                    &s,
+                    &UninstallOptions {
+                        output,
+                        ..options(Client::ClaudeDesktop)
+                    },
+                );
+                assert_eq!(outcome.state, State::Manual, "{outcome:?}");
+                assert!(
+                    outcome
+                        .detail
+                        .contains(&format!("the key {key} more than once")),
+                    "{outcome:?}"
+                );
+                assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+            }
+        }
+        assert_eq!(duplicate_key(r#"{"a": {"b": 1}, "c": {"b": 2}}"#), None);
+        assert_eq!(duplicate_key(r#"[{"a": 1}, {"a": 2}]"#), None);
+    }
+
+    /// The file as it was just before uninstall changed it is kept, beside install's first backup,
+    /// which stays as it was.
+    #[test]
+    fn the_file_before_uninstall_is_kept() {
+        let s = scratch();
+        let file = desktop(&s);
+        let installed = format!("{{\"mcpServers\": {{\"qnx-mac\": {OWN}}}}}");
+        write(&file, "{}");
+        write(
+            &PathBuf::from(format!("{}.qnx-mac-backup", file.display())),
+            "{}\n",
+        );
+        let before =
+            format!("{{\"mcpServers\": {{\"qnx-mac\": {OWN}, \"new\": {{\"command\": \"/n\"}}}}}}");
+        write(&file, &before);
+        let outcome = run(&s, &options(Client::ClaudeDesktop));
+        assert_eq!(outcome.state, State::Removed, "{outcome:?}");
+        let backup = PathBuf::from(format!("{}.qnx-mac-uninstall-backup", file.display()));
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), before);
+        assert!(
+            outcome.detail.contains(&backup.display().to_string()),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(format!("{}.qnx-mac-backup", file.display())).unwrap(),
+            "{}\n"
+        );
+        // A second uninstall keeps the file as it was just before that one.
+        write(&file, &installed);
+        assert_eq!(
+            run(&s, &options(Client::ClaudeDesktop)).state,
+            State::Removed
+        );
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), installed);
+    }
+
     #[test]
     fn another_program_s_entry_is_left() {
         let s = scratch();
@@ -739,7 +826,15 @@ mod tests {
             &config,
             &format!("{{\"mcpServers\": {{\"qnx-mac\": {OWN}}}, \"other\": 1}}"),
         );
-        // Without the command: said, nothing changed.
+        // Without the command: said, nothing changed; --print says the same, not would_remove.
+        let printed = run(
+            &s,
+            &UninstallOptions {
+                output: Output::Print,
+                ..options(Client::ClaudeCode)
+            },
+        );
+        assert_eq!(printed.state, State::Manual, "{printed:?}");
         let outcome = run(&s, &options(Client::ClaudeCode));
         assert_eq!(outcome.state, State::Manual, "{outcome:?}");
         assert_eq!(

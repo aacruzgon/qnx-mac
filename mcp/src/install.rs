@@ -276,6 +276,96 @@ pub enum MergeError {
     /// The merged file couldn't be written out as JSON.
     #[error("the merged file couldn't be written as JSON")]
     Serialize(#[source] serde_json::Error),
+    /// An object with a key twice, which a parser keeps once: writing the file back would lose one.
+    #[error("it has the key {0} more than once, which a rewrite would keep only once")]
+    DuplicateKey(String),
+}
+
+/// The first key that an object of a JSON text holds more than once, as a path (`mcpServers.a`,
+/// `list[2].b`), or `None`. Every object counts: the whole file is written back.
+pub(crate) fn duplicate_key(text: &str) -> Option<String> {
+    use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+    use std::collections::HashSet;
+
+    /// The path of the first duplicate key in a value, relative to it.
+    struct First(Option<String>);
+
+    impl<'de> Deserialize<'de> for First {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer.deserialize_any(FirstVisitor)
+        }
+    }
+
+    struct FirstVisitor;
+
+    impl<'de> Visitor<'de> for FirstVisitor {
+        type Value = First;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("JSON")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<First, A::Error> {
+            let mut seen = HashSet::new();
+            let mut found = None;
+            while let Some(key) = map.next_key::<String>()? {
+                let First(inner) = map.next_value::<First>()?;
+                if found.is_none() {
+                    if let Some(inner) = inner {
+                        found = Some(if inner.starts_with('[') {
+                            format!("{key}{inner}")
+                        } else {
+                            format!("{key}.{inner}")
+                        });
+                    } else if !seen.insert(key.clone()) {
+                        found = Some(key);
+                    }
+                }
+            }
+            Ok(First(found))
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<First, A::Error> {
+            let mut found = None;
+            let mut index = 0_usize;
+            while let Some(First(inner)) = seq.next_element::<First>()? {
+                if found.is_none()
+                    && let Some(inner) = inner
+                {
+                    found = Some(if inner.starts_with('[') {
+                        format!("[{index}]{inner}")
+                    } else {
+                        format!("[{index}].{inner}")
+                    });
+                }
+                index += 1;
+            }
+            Ok(First(found))
+        }
+
+        fn visit_bool<E>(self, _: bool) -> Result<First, E> {
+            Ok(First(None))
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<First, E> {
+            Ok(First(None))
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<First, E> {
+            Ok(First(None))
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<First, E> {
+            Ok(First(None))
+        }
+        fn visit_str<E>(self, _: &str) -> Result<First, E> {
+            Ok(First(None))
+        }
+        fn visit_unit<E>(self) -> Result<First, E> {
+            Ok(First(None))
+        }
+    }
+
+    serde_json::from_str::<First>(text)
+        .ok()
+        .and_then(|First(found)| found)
 }
 
 /// Whether an existing entry is one install wrote: it runs a `bin/qnx-mac` as `mcp serve`. Only
@@ -375,6 +465,9 @@ pub fn merge(
                 if let Some(number) = lossy_number(text) {
                     return Err(MergeError::LossyNumber(number));
                 }
+                if let Some(key) = duplicate_key(text) {
+                    return Err(MergeError::DuplicateKey(key));
+                }
                 map
             }
             _ => return Err(MergeError::NotAnObject("the file")),
@@ -436,10 +529,29 @@ fn resolve_target(path: &Path) -> anyhow::Result<PathBuf> {
     Ok(target)
 }
 
+/// Which copy of the file as it was [`write_file_backing_up`] keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Backup {
+    /// `<file>.qnx-mac-backup`, made the first time only: the file before qnx-mac ever changed it.
+    First,
+    /// `<file>.qnx-mac-uninstall-backup`, made anew each time: the file just before uninstall
+    /// changed it. The first backup stays as it is.
+    Uninstall,
+}
+
 /// Writes a file through a temporary file in the same directory, keeping the original's mode, and
 /// keeps a copy of the original as `<file>.qnx-mac-backup` the first time. A symbolic link is
 /// followed: the file it leads to is written, with the backup and the temporary file beside it.
 pub(crate) fn write_file(path: &Path, text: &str) -> anyhow::Result<Written> {
+    write_file_backing_up(path, text, Backup::First)
+}
+
+/// [`write_file`], keeping the copy `backup` says.
+pub(crate) fn write_file_backing_up(
+    path: &Path,
+    text: &str,
+    backup_kind: Backup,
+) -> anyhow::Result<Written> {
     use std::os::unix::fs::PermissionsExt as _;
     let path = &resolve_target(path)?;
     let dir = path.parent().context("the file has no directory")?;
@@ -447,8 +559,12 @@ pub(crate) fn write_file(path: &Path, text: &str) -> anyhow::Result<Written> {
     let mut backup = None;
     let mode = match std::fs::metadata(path) {
         Ok(meta) => {
-            let copy = PathBuf::from(format!("{}.qnx-mac-backup", path.display()));
-            if !copy.exists() {
+            let (suffix, again) = match backup_kind {
+                Backup::First => ("qnx-mac-backup", false),
+                Backup::Uninstall => ("qnx-mac-uninstall-backup", true),
+            };
+            let copy = PathBuf::from(format!("{}.{suffix}", path.display()));
+            if again || !copy.exists() {
                 std::fs::copy(path, &copy)
                     .with_context(|| format!("couldn't back up {}", path.display()))?;
                 backup = Some(copy);
@@ -480,7 +596,7 @@ pub(crate) fn write_file(path: &Path, text: &str) -> anyhow::Result<Written> {
 pub(crate) struct Written {
     /// The file written: the path given, or the file its links lead to.
     pub(crate) file: PathBuf,
-    /// The copy of the file as it was, made the first time.
+    /// The copy of the file as it was, when one was made.
     pub(crate) backup: Option<PathBuf>,
 }
 
@@ -1264,6 +1380,24 @@ mod tests {
         assert!(
             text.contains("18446744073709551616, which install can't write back exactly")
                 && text.contains("\"qnx-mac\""),
+            "{text}"
+        );
+    }
+
+    /// A key twice: install leaves the file as it is (a rewrite would keep one) and prints the entry.
+    #[test]
+    fn a_file_with_a_key_twice_is_left_alone() {
+        let s = scratch();
+        let file = desktop_file(&s);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let original =
+            "{\"mcpServers\": {\"a\": {\"command\": \"/1\"}, \"a\": {\"command\": \"/2\"}}}\n";
+        std::fs::write(&file, original).unwrap();
+        let report = install(&s, &options(&s, Client::ClaudeDesktop)).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+        let text = report.lines.join("\n");
+        assert!(
+            text.contains("the key mcpServers.a more than once") && text.contains("\"qnx-mac\""),
             "{text}"
         );
     }

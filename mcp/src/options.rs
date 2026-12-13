@@ -47,7 +47,9 @@ Usage:
                                    configuration (what qnx-mac uninstall runs): only one that runs a
                                    qnx-mac's bin/qnx-mac as mcp serve, through claude mcp remove,
                                    codex mcp remove, or an edit of the JSON file that keeps every
-                                   other key. Zed's settings are said, not edited. Exits 0 when the
+                                   other key (the file as it was kept as <file>.qnx-mac-uninstall-
+                                   backup; one with a key twice is left). Zed's settings are said,
+                                   not edited. Exits 0 when the
                                    entry is gone or was never there (or is another program's, which
                                    is left), 1 when it couldn't be removed
       --scope user|project         The user's configuration (default) or the current project's
@@ -272,6 +274,9 @@ pub enum OptionsError {
     /// An unknown scope.
     #[error("unknown scope {0}: use user or project")]
     UnknownScope(String),
+    /// `-h` or `--help` after a subcommand: [`parse`] gives [`Command::Help`] for it, never this.
+    #[error("help was asked for")]
+    Help,
 }
 
 /// Parses the arguments after the program name.
@@ -287,7 +292,7 @@ where
         })
         .collect::<Result<Vec<_>, _>>()?
         .into_iter();
-    match args.next().as_deref() {
+    let parsed = match args.next().as_deref() {
         None => Err(OptionsError::NoCommand),
         Some("serve") => parse_serve(args).map(Command::Serve),
         Some("install") => parse_install(args).map(Command::Install),
@@ -295,6 +300,11 @@ where
         Some("help" | "-h" | "--help") => Ok(Command::Help),
         Some("--version" | "-V") => Ok(Command::Version),
         Some(other) => Err(OptionsError::UnknownCommand(other.to_owned())),
+    };
+    // A subcommand's -h or --help, where an option goes (an option's value is its value).
+    match parsed {
+        Err(OptionsError::Help) => Ok(Command::Help),
+        parsed => parsed,
     }
 }
 
@@ -382,6 +392,7 @@ fn parse_serve(mut args: impl Iterator<Item = String>) -> Result<ServeOptions, O
                 let text = value(&mut args, "--session-idle-timeout")?;
                 options.session_idle_timeout = parse_duration(&text, "--session-idle-timeout")?;
             }
+            "-h" | "--help" => return Err(OptionsError::Help),
             _ => {
                 return Err(OptionsError::UnknownOption {
                     command: "serve",
@@ -457,6 +468,7 @@ fn parse_install(mut args: impl Iterator<Item = String>) -> Result<InstallOption
                 parse_duration(&text, "--session-idle-timeout")?;
                 set_limit(&mut options.limits, "--session-idle-timeout", text);
             }
+            "-h" | "--help" => return Err(OptionsError::Help),
             _ => {
                 return Err(OptionsError::UnknownOption {
                     command: "install",
@@ -501,6 +513,7 @@ fn parse_uninstall(
             "--scope" => options.scope = parse_scope(&value(&mut args, "--scope")?)?,
             "--print" => options.output = Output::Print,
             "--json" => options.json = true,
+            "-h" | "--help" => return Err(OptionsError::Help),
             _ => {
                 return Err(OptionsError::UnknownOption {
                     command: "uninstall",
@@ -545,6 +558,15 @@ mod tests {
             parse(args(&["uninstall", "--client", "-h"])),
             Err(OptionsError::UnknownClient("-h".into()))
         );
+        // Each subcommand's -h and --help print the usage, as the command's own does.
+        for line in [
+            &["uninstall", "--help"][..],
+            &["uninstall", "--client", "zed", "-h"],
+            &["install", "--help"],
+            &["serve", "-h"],
+        ] {
+            assert_eq!(parse(args(line)), Ok(Command::Help), "{line:?}");
+        }
         assert!(matches!(
             parse(args(&["uninstall", "--client", "zed", "--force"])),
             Err(OptionsError::UnknownOption { .. })

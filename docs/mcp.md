@@ -636,8 +636,12 @@ with sources, which aren't installed. qnx_doctor's `mcp-binary` is `ok` for it.
   `install` wrote, only when it is one (named `qnx-mac`, running a `bin/qnx-mac` as `mcp serve`):
   through `claude mcp remove --scope user qnx-mac` and `codex mcp remove qnx-mac` (after `codex mcp
   list --json` shows the entry is qnx-mac's), as `install` added them, and from the JSON files by the
-  same parser and rules as `install` (every other key kept in order, a backup the first time, a
-  file that isn't strict JSON left alone and named). Another program's entry is left (`foreign`,
+  same parser and rules as `install` (every other key kept in order; a file that isn't strict JSON,
+  or has an object with a key twice, which the rewrite would keep once, left alone and named,
+  `manual`), with the file as it was just before kept as `<file>.qnx-mac-uninstall-backup` (made
+  anew each time; install's first `<file>.qnx-mac-backup` stays as it is). Without `claude`,
+  `--print` says `manual` too, as the removal would. `-h` and `--help` after any subcommand print
+  the usage. Another program's entry is left (`foreign`,
   exit 0); Zed's settings, Codex's without its command, and Claude Code's without `claude` are said,
   with what to remove (`manual`, exit 1). `--json` prints `{ok, client, scope, state, file, command,
   detail}`, `state` one of `absent`, `removed`, `would_remove`, `foreign`, `manual`, `error`.
@@ -691,7 +695,8 @@ keys keep their order); if it doesn't parse, or holds a number `serde_json` woul
 different one (beyond 64 bits, or with more digits than a double keeps), write nothing and print
 the entry to paste. Only the entry named `qnx-mac` is changed, never one under another name
 whatever it runs; it is replaced only if it is one install wrote (its `command` ends in
-`/bin/qnx-mac` and its `args` start with `mcp serve`), or with `--force`. Keep a copy
+`/bin/qnx-mac` and its `args` start with `mcp serve`), or with `--force`. A file with a key twice
+in an object is left alone too, with the entry to paste: the rewrite would keep one. Keep a copy
 of the original as `<file>.qnx-mac-backup` the first time, write to a temporary file in the same
 directory and rename it, and keep the file's mode. A symbolic link (a configuration kept in a
 dotfiles checkout) is followed: the regular file it leads to is written, with the backup and the
