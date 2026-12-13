@@ -37,7 +37,7 @@ verdict() {
 }
 is_json() { python3 -c 'import json, sys; json.load(sys.stdin)' <"$out" 2>/dev/null; }
 # json_get <expression>: a Python expression on the JSON in $out, as j.
-json_get() { python3 -c 'import json, sys; j = json.load(sys.stdin); print(eval(sys.argv[1]))' "$1" <"$out" 2>/dev/null; }
+json_get() { python3 -c 'import json, sys; j = json.load(sys.stdin); v = eval(sys.argv[1]); print(" ".join(map(str, v)) if isinstance(v, tuple) else v)' "$@" <"$out" 2>/dev/null; }
 
 # Target files of the test's own, as tests/editor.sh makes them: qnx-mac editor writes a .clangd at
 # their root, which must never be the person's.
@@ -166,6 +166,48 @@ env HOME="$work/home" QNX_MAC_HOME="$work/empty-home" PATH="$fakebin:$prefix/bin
   qnx-mac doctor --json >"$out" 2>/dev/null
 [[ $? == 1 ]] && is_json && [[ "$(json_get 'j["ok"]')" == False ]]
 verdict "installed: doctor --json with an empty QNX_MAC_HOME exits 1 with valid JSON (the formula's test)"
+
+# --------------------------------------------------------------------------------------------- versions
+
+[[ "$(env PATH="$prefix/bin:$PATH" qnx-mac --version 2>&1)" == "qnx-mac 9.9.9 (Homebrew)" ]]
+verdict "installed: --version is the package's, with Homebrew"
+
+env PATH="$prefix/bin:$PATH" qnx-mac version --json >"$out" 2>&1 && is_json &&
+  [[ "$(json_get 'j["version"], j["install"], j["root"], j["commit"], j["dirty"]')" == "9.9.9 homebrew $opt None False" ]]
+verdict "installed: version --json: version, install, the opt path as root, no commit"
+
+env HOME="$work/home" QNX_MAC_HOME="$work/empty-home" PATH="$fakebin:$prefix/bin:$PATH" FAKE_DIR="$work/fake" FAKE_IMAGE=0 \
+  qnx-mac doctor >"$out" 2>&1
+[[ "$(head -1 "$out")" == "qnx-mac 9.9.9 (Homebrew)" ]]
+verdict "installed: doctor's first line is the version"
+env HOME="$work/home" QNX_MAC_HOME="$work/empty-home" PATH="$fakebin:$prefix/bin:$PATH" FAKE_DIR="$work/fake" FAKE_IMAGE=0 \
+  qnx-mac doctor --json >"$out" 2>/dev/null
+[[ "$(json_get 'j["version"]')" == 9.9.9 ]]
+verdict "installed: doctor --json's version"
+
+# A checkout: a git repository of qnx-mac's files, with and without a tag, clean and dirty.
+gitq() { git -C "$work/checkout" -c user.name=qnx-mac-test -c user.email=test@example.invalid -c commit.gpgsign=false \
+  -c tag.gpgsign=false "$@" >/dev/null 2>&1; }
+mkdir -p "$work/checkout"
+(cd "$source_tree" && cp -pR bin libexec share "$work/checkout/") && rm -f "$work/checkout/libexec/qnx-mac/install.conf"
+gitq init -q && gitq add -A && gitq commit -q -m one
+checkout_version() { "$work/checkout/bin/qnx-mac" --version 2>&1; }
+short="$(git -C "$work/checkout" rev-parse --short=7 HEAD)"
+[[ "$(checkout_version)" == "qnx-mac $version-g$short (checkout $work/checkout)" ]]
+verdict "checkout: before any tag, --version is the release and the commit"
+gitq tag -a v0.1.0 -m 0.1.0
+[[ "$(checkout_version)" == "qnx-mac 0.1.0 (checkout $work/checkout)" ]]
+verdict "checkout: on a tag, --version is the tag's version"
+echo >>"$work/checkout/share/qnx-mac/VERSION.note" && gitq add -A && gitq commit -q -m two
+short="$(git -C "$work/checkout" rev-parse --short HEAD)"
+[[ "$(checkout_version)" == "qnx-mac 0.1.0-1-g$short (checkout $work/checkout)" ]]
+verdict "checkout: after the tag, --version is what git describe says"
+echo changed >>"$work/checkout/share/qnx-mac/VERSION.note"
+"$work/checkout/bin/qnx-mac" version --json >"$out" 2>&1
+[[ "$(checkout_version)" == "qnx-mac 0.1.0-1-g$short-dirty (checkout $work/checkout)" ]] && is_json &&
+  [[ "$(json_get 'j["version"], j["release"], j["install"], j["commit"] == sys.argv[2], j["dirty"]' "$(git -C "$work/checkout" rev-parse HEAD)")" == \
+    "0.1.0-1-g$short-dirty $version checkout True True" ]]
+verdict "checkout: with a change, -dirty, and version --json's commit and dirty"
 
 cd "$root" || exit 1
 echo

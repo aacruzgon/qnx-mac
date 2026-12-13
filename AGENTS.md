@@ -101,7 +101,7 @@ Run these before you finish a change. All take a few seconds except `target-test
 
 ```sh
 shellcheck bin/qnx-mac libexec/qnx-mac/qnx-clang libexec/qnx-mac/qnx-llvm-tool libexec/qnx-mac/qnx-gdb \
-  libexec/qnx-mac/cargo-runner libexec/qnx-mac/config.sh libexec/qnx-mac/coverage-runtime \
+  libexec/qnx-mac/cargo-runner libexec/qnx-mac/config.sh libexec/qnx-mac/layout.sh libexec/qnx-mac/coverage-runtime \
   libexec/qnx-mac/coverage-rustc container/*.sh tests/*.sh mcp/tests/clients/*.sh
 perl -c libexec/qnx-mac/watch-console.pl
 perl -c libexec/qnx-mac/vm-run.pl
@@ -147,6 +147,9 @@ perl -c tests/vscode-dap.pl
 /bin/bash tests/forward-host.sh  # vm forward with a fake ssh master that relays TCP; needs curl; a minute and a half
 /bin/bash tests/skill.sh         # the skill's frontmatter and links, qnx-mac skill install, uninstall and status; a few seconds
 /bin/bash tests/doc-links.sh     # every relative link and #anchor in the Markdown documents resolves; a second
+/bin/bash tests/install.sh       # qnx-mac installed as the Homebrew formula does, in a scratch prefix: the paths it
+                                 # writes, --version, doctor's update checks, uninstall; needs LLVM and the target files
+/bin/bash tests/release.sh       # VERSION, mcp/Cargo.toml, CHANGELOG.md and --version agree; a second
 ```
 
 These need the installed SDP (`bin/qnx-mac doctor` shows all `ok`). Run them when you change the
@@ -490,6 +493,29 @@ bug gets a case in the matching test script. Check that the case fails without t
   `editor.clangd_target` false with `clangd_target_warning`. A scratch home gets a real `qnx800`
   folder with links inside it, as `tests/editor.sh`, `new.sh` and `vscode-core.sh` make one;
   no test runs `qnx-mac editor` against the default home.
+
+## Releases
+
+The version is in `share/qnx-mac/VERSION` (semantic versioning; while it is 0.x, a minor version for
+anything that changes behaviour), and `mcp/Cargo.toml`'s `version` equals it, which the MCP server
+reports. Every pull request with a change users can see (commit types `feat` and `fix`) adds a line
+to `CHANGELOG.md`'s `## [Unreleased]` section, in the README's words (Added, Changed, Fixed, Removed).
+`tests/release.sh` checks that they agree. A release:
+
+1. A pull request `chore(release): X.Y.Z` that sets `share/qnx-mac/VERSION` and `mcp/Cargo.toml`'s
+   version, runs `cargo update --workspace --offline` in `mcp/` for `Cargo.lock`, turns `## [Unreleased]`
+   into `## [X.Y.Z] - YYYY-MM-DD` under a new, empty `## [Unreleased]`, and adds the links at the end
+   (`[unreleased]: https://github.com/aacruzgon/qnx-mac/compare/vX.Y.Z...HEAD`, and `[X.Y.Z]:` the
+   tag's release page, or `compare/v<previous>...vX.Y.Z` after the first). `tests/release.sh` passes.
+   Merged as usual.
+2. A signed tag on the merge commit: `git tag -s vX.Y.Z -m "qnx-mac X.Y.Z"`, then `git push origin
+   vX.Y.Z`.
+3. A GitHub release from the tag, with the changelog's section as its notes (`gh release create vX.Y.Z
+   --title "qnx-mac X.Y.Z" --notes-file <the section>`).
+4. In the tap, [aacruzgon/homebrew-qnx-mac](https://github.com/aacruzgon/homebrew-qnx-mac):
+   `Formula/qnx-mac.rb`'s `url` to the tag's archive and its `sha256` (`curl -fsSL <url> | shasum -a
+   256`), through a pull request whose CI (`brew style`, `brew audit`, `brew install
+   --build-from-source`, `brew test`) passes.
 
 ## Commits and pull requests
 

@@ -787,8 +787,10 @@ Checks that everything qnx-mac needs is in place. Calls `qnx-mac doctor --json` 
 starts a container once).
 
 - **Input**: none.
-- **Output**: `{ok: bool, checks: [{name, status: ok|fail|warn|skip, detail, fix?}]}`: qnx-mac's
-  checks, then the server's own: `mcp-binary` (warn if older than its sources), `mcp-path` (docker
+- **Output**: `{ok: bool, version?: string, checks: [{name, status: ok|fail|warn|skip, detail, fix?}]}`:
+  qnx-mac's version (`qnx-mac --version`'s, absent before 0.1.0) and checks, then the server's own:
+  `mcp-binary` (warn if older than its sources; ok for an installation's, which came built with it,
+  `libexec/qnx-mac/qnx-mac-mcp`), `mcp-path` (docker
   and QEMU found on the `PATH` children get), `mcp-roots` (the roots, or warn if there are none).
 - **Errors**: failed operation if qnx-mac's `ok` is false; the description tells the model that
   `qnx-mac setup` is for the user to run, never the model (it needs the user's myQNX login).

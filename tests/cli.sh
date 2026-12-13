@@ -446,7 +446,7 @@ help_ok() {
 }
 for flag in --help -h; do
   for command in doctor setup build run trace log vm serial debug core coverage cargo editor mcp new \
-    container env skill; do
+    container env skill version; do
     help_ok "$command" "$command" "$flag"
   done
 done
@@ -468,6 +468,8 @@ help_ok build build --json --help
 help_ok "core list" core list --json --help
 help_ok "vm status" vm status --json --help
 help_ok "skill status" skill status --json --help
+help_ok version version --json --help
+help_ok version --version --help
 help_ok new new --json -h
 # A subcommand's part: what comes before -h that names a subcommand.
 help_ok "vm start" vm start --help

@@ -122,17 +122,9 @@ fn newest_source(mcp: &Path) -> Option<SystemTime> {
     newest
 }
 
-/// The server's own checks: its binary against its sources, the `PATH` its children get, its roots.
-fn server_checks(server: &Server, exe: Option<PathBuf>) -> Vec<DoctorCheck> {
-    let context = server.context();
-    let mut checks = Vec::new();
-    let mcp = context
-        .qnx_mac
-        .path()
-        .parent()
-        .and_then(Path::parent)
-        .map(|checkout| checkout.join("mcp"));
-    let binary = match (exe, mcp.filter(|mcp| mcp.join("Cargo.toml").is_file())) {
+/// `mcp-binary` for a server built from a checkout's `mcp/`: whether it is older than its sources.
+fn binary_check(exe: Option<PathBuf>, mcp: Option<PathBuf>) -> DoctorCheck {
+    match (exe, mcp.filter(|mcp| mcp.join("Cargo.toml").is_file())) {
         (Some(exe), Some(mcp)) => {
             let built = std::fs::metadata(&exe)
                 .and_then(|meta| meta.modified())
@@ -165,8 +157,39 @@ fn server_checks(server: &Server, exe: Option<PathBuf>) -> Vec<DoctorCheck> {
             ),
             fix: None,
         },
-    };
-    checks.push(binary);
+    }
+}
+
+/// `mcp-binary`: an installation's server (`libexec/qnx-mac/qnx-mac-mcp` beside the folder of the
+/// qnx-mac it runs, which the Homebrew formula builds) came with it and has no sources to be older
+/// than; a checkout's is checked against its sources in `mcp/`.
+fn mcp_binary(qnx_mac: &Path, exe: Option<PathBuf>) -> DoctorCheck {
+    let top = qnx_mac.parent().and_then(Path::parent);
+    let installed = top
+        .map(|prefix| prefix.join("libexec/qnx-mac/qnx-mac-mcp"))
+        .and_then(|path| std::fs::canonicalize(path).ok());
+    let exe_real = exe.as_ref().and_then(|exe| std::fs::canonicalize(exe).ok());
+    if let (Some(exe), Some(installed)) = (&exe, &installed)
+        && exe_real.as_ref() == Some(installed)
+    {
+        return DoctorCheck {
+            name: "mcp-binary".into(),
+            status: CheckStatus::Ok,
+            detail: format!(
+                "{} (built with this installation of qnx-mac)",
+                exe.display()
+            ),
+            fix: None,
+        };
+    }
+    binary_check(exe, top.map(|checkout| checkout.join("mcp")))
+}
+
+/// The server's own checks: its binary against its sources, the `PATH` its children get, its roots.
+fn server_checks(server: &Server, exe: Option<PathBuf>) -> Vec<DoctorCheck> {
+    let context = server.context();
+    let mut checks = Vec::new();
+    checks.push(mcp_binary(context.qnx_mac.path(), exe));
 
     let environment = context.qnx_mac.environment();
     let found = |program: &str| {
@@ -345,5 +368,34 @@ impl Server {
                 })
                 .collect(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_installation_s_server_came_with_it() {
+        let scratch = tempfile::tempdir().unwrap();
+        let prefix = std::fs::canonicalize(scratch.path()).unwrap();
+        std::fs::create_dir_all(prefix.join("bin")).unwrap();
+        std::fs::create_dir_all(prefix.join("libexec/qnx-mac")).unwrap();
+        std::fs::write(prefix.join("bin/qnx-mac"), "").unwrap();
+        let server = prefix.join("libexec/qnx-mac/qnx-mac-mcp");
+        std::fs::write(&server, "").unwrap();
+        let check = mcp_binary(&prefix.join("bin/qnx-mac"), Some(server));
+        assert_eq!(check.status, CheckStatus::Ok, "{check:?}");
+        assert!(
+            check
+                .detail
+                .ends_with("(built with this installation of qnx-mac)")
+        );
+        // Another binary, with neither the installation's server nor sources: not checked.
+        let other = mcp_binary(
+            &prefix.join("bin/qnx-mac"),
+            Some(prefix.join("bin/qnx-mac")),
+        );
+        assert_eq!(other.status, CheckStatus::Skip, "{other:?}");
     }
 }

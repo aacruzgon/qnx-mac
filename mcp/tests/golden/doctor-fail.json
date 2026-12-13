@@ -49,5 +49,6 @@
          "status" : "ok"
       }
    ],
-   "ok" : false
+   "ok" : false,
+   "version" : "0.1.0"
 }

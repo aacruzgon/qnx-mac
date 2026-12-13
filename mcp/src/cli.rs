@@ -109,6 +109,10 @@ pub struct DoctorCheck {
 pub struct DoctorReport {
     /// Whether no check failed.
     pub ok: bool,
+    /// qnx-mac's version, as `qnx-mac --version` gives it (`0.1.0`, or in a checkout what git
+    /// describe says); absent from a qnx-mac older than 0.1.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     /// The checks.
     pub checks: Vec<DoctorCheck>,
 }

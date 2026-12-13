@@ -488,6 +488,11 @@ Usage:
   qnx-mac env                      Print shell exports that put the drivers and tools on PATH and
                                    set CC, CXX, AR, RANLIB, STRIP, NM and the path to the CMake
                                    toolchain file as QNX_MAC_CMAKE_TOOLCHAIN: eval "$(qnx-mac env)"
+  qnx-mac version [--json]         Print qnx-mac's version and how it was installed (also qnx-mac
+                                   --version): 0.1.0 (Homebrew), or in a checkout what git describe
+                                   says, such as 0.1.0-14-g3fa21c9-dirty. --json: version, release
+                                   (share/qnx-mac/VERSION), install (homebrew or checkout), root,
+                                   commit and dirty
   qnx-mac help [<command> [<subcommand>]]
                                    Print this usage, or a command's part of it
 
@@ -618,6 +623,64 @@ json_string() {
     s="$(printf '%s' "$s" | perl -pe 's/([\x00-\x1f])/sprintf("\\u%04x", ord $1)/ge')"
   fi
   printf '"%s"' "$s"
+}
+
+# ---------------------------------------------------------------------------------------------- version
+
+# qnx-mac's version, in VERSION_STRING: an installation's package version (install.conf), or the
+# release in share/qnx-mac/VERSION; in a checkout with git, what git describe says of its v* tags
+# (0.1.0-14-g3fa21c9-dirty), or the release and the commit before the first tag (0.1.0-g3fa21c9).
+# Also VERSION_RELEASE, VERSION_COMMIT (the full commit, or empty) and VERSION_DIRTY.
+version_info() {
+  local described="" short=""
+  VERSION_RELEASE="$(head -1 "$root/share/qnx-mac/VERSION" 2>/dev/null || true)"
+  [[ "$VERSION_RELEASE" =~ ^[0-9A-Za-z.+-]{1,64}$ ]] || VERSION_RELEASE=unknown
+  VERSION_STRING="${QNX_MAC_PACKAGE_VERSION:-$VERSION_RELEASE}" VERSION_COMMIT="" VERSION_DIRTY=false
+  [[ "$VERSION_STRING" =~ ^[0-9A-Za-z.+-]{1,64}$ ]] || VERSION_STRING="$VERSION_RELEASE"
+  if [[ "$QNX_MAC_INSTALL" == checkout && -e "$root/.git" ]] && command -v git >/dev/null; then
+    VERSION_COMMIT="$(git -C "$root" rev-parse --verify --quiet HEAD 2>/dev/null || true)"
+    [[ "$VERSION_COMMIT" =~ ^[0-9a-f]{40,64}$ ]] || VERSION_COMMIT=""
+    if [[ -n "$VERSION_COMMIT" ]]; then
+      if described="$(git -C "$root" describe --tags --dirty --match 'v[0-9]*' 2>/dev/null)" && [[ "$described" == v* ]]; then
+        VERSION_STRING="${described#v}"
+      else
+        short="$(git -C "$root" describe --always --dirty --abbrev=7 2>/dev/null || true)"
+        [[ -z "$short" ]] || VERSION_STRING="$VERSION_RELEASE-g$short"
+      fi
+      [[ "$VERSION_STRING" != *-dirty ]] || VERSION_DIRTY=true
+    fi
+  fi
+}
+
+# The line --version and doctor print: qnx-mac 0.1.0 (Homebrew), or a checkout's version and path.
+version_line() {
+  version_info
+  case "$QNX_MAC_INSTALL" in
+    checkout) printf 'qnx-mac %s (checkout %s)\n' "$VERSION_STRING" "$QNX_MAC_STABLE_ROOT" ;;
+    homebrew) printf 'qnx-mac %s (Homebrew)\n' "$VERSION_STRING" ;;
+    *) printf 'qnx-mac %s (%s)\n' "$VERSION_STRING" "$QNX_MAC_INSTALL" ;;
+  esac
+}
+
+# qnx-mac version [--json], and qnx-mac --version [--json].
+version_command() {
+  local json=false arg
+  for arg in "$@"; do
+    case "$arg" in
+      --json) json=true ;;
+      -h | --help) command_usage version; exit 0 ;;
+      *) printf 'qnx-mac: unknown version option: %s\n' "$arg" >&2; command_usage version >&2; exit 2 ;;
+    esac
+  done
+  if [[ "$json" == false ]]; then
+    version_line
+    return 0
+  fi
+  version_info
+  printf '{"version":%s,"release":%s,"install":%s,"root":%s,"commit":%s,"dirty":%s}\n' \
+    "$(json_string "$VERSION_STRING")" "$(json_string "$VERSION_RELEASE")" "$(json_string "$QNX_MAC_INSTALL")" \
+    "$(json_string "$QNX_MAC_STABLE_ROOT")" "$([[ -n "$VERSION_COMMIT" ]] && json_string "$VERSION_COMMIT" || echo null)" \
+    "$VERSION_DIRTY"
 }
 
 docker_ready() {
@@ -799,7 +862,9 @@ doctor() {
   done
 
   if [[ "$json" == true ]]; then
-    printf '{"ok":%s,"checks":[' "$([[ "$failed" == true ]] && echo false || echo true)"
+    version_info
+    printf '{"ok":%s,"version":%s,"checks":[' "$([[ "$failed" == true ]] && echo false || echo true)" \
+      "$(json_string "$VERSION_STRING")"
     for i in "${!names[@]}"; do
       [[ $i -gt 0 ]] && printf ','
       printf '{"name":%s,"status":%s,"detail":%s' "$(json_string "${names[$i]}")" \
@@ -809,6 +874,7 @@ doctor() {
     done
     printf ']}\n'
   else
+    version_line
     for i in "${!names[@]}"; do
       printf '%-5s %-18s %s\n' "${states[$i]}" "${names[$i]}" "${details[$i]}"
       [[ -n "${fixes[$i]}" && "${states[$i]}" != ok ]] && printf '      %-18s fix: %s\n' "" "${fixes[$i]}"
@@ -5786,7 +5852,7 @@ coverage_command() {
 # arguments are all their own, that is here; run, trace, debug and cargo take it before the program or
 # the cargo command, build and container as their first argument (build's after --json).
 case "${1:-}" in
-  doctor | setup | log | vm | serial | core | coverage | editor | mcp | new | env) command_help "$@" ;;
+  doctor | setup | log | vm | serial | core | coverage | editor | mcp | new | env | version) command_help "$@" ;;
   build | container)
     if [[ "${2:-}" == -h || "${2:-}" == --help ||
       ( "$1" == build && "${2:-}" == --json && ( "${3:-}" == -h || "${3:-}" == --help ) ) ]]; then
@@ -5811,6 +5877,7 @@ case "${1:-help}" in
   editor) shift; editor "$@" ;;
   mcp) shift; mcp_command "$@" ;;
   new) shift; new_command "$@" ;;
+  version | --version) shift; version_command "$@" ;;
   container)
     shift
     [[ $# -gt 0 ]] || die "usage: qnx-mac container <command> [args...]"

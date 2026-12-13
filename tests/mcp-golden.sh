@@ -57,6 +57,8 @@ write() {
                 }
                 elsif (exists $fixed{$k} && defined $v->{$k} && !ref $v->{$k} && $v->{$k} != 0) { $v->{$k} = $fixed{$k} }
                 elsif ($k eq "diagnostics" && $v->{$k} ne "") { $v->{$k} = "(the compiler\x27s messages)" }
+                # qnx-mac'"'"'s version, which in a checkout names its commit.
+                elsif ($k eq "version" && defined $v->{$k} && !ref $v->{$k} && $v->{$k} =~ /\A\d+\.\d+\.\d+/) { $v->{$k} = "0.1.0" }
                 else { $v->{$k} = walk($v->{$k}) }
             }
             return $v;
