@@ -135,6 +135,20 @@ run_setup colon "QNX_MAC_SYSROOT=$work/colon/a:b" FAKE_TEST=1 -- --installer "$w
 [[ $status == 0 && -f "$case/a:b/gcc/crtbegin.o" ]] && grep -q 'install-sdp.sh' <<<"$(calls)"
 verdict "paths containing ':' are mounted"
 
+# The tools image's label: the Dockerfile's and the build arguments' hash, which doctor compares.
+context="$({ printf 'HOST_UID=%s HOST_GID=%s\n' "$(id -u)" "$(id -g)"; cat "$root/container/Dockerfile"; } | shasum -a 256 | cut -d' ' -f1)"
+# (Fake docker's image stays missing after its build, so setup's closing doctor fails: not checked.)
+run_setup unbuilt FAKE_IMAGE=0 -- --sync-only
+grep -q -- "^docker build .*--label qnx-mac.context=$context -t qnx-mac-tools:8.0 " <<<"$(calls)"
+verdict "setup builds the tools image labelled with its Dockerfile's hash"
+run_setup labelled "FAKE_IMAGE_LABEL=$context" -- --sync-only
+[[ $status == 0 ]] && ! grep -q '^docker build' <<<"$(calls)"
+verdict "setup --sync-only keeps an image labelled with this Dockerfile's hash"
+run_setup relabel FAKE_IMAGE_LABEL=0123 -- --sync-only
+[[ $status == 0 ]] && grep -q -- "^docker build .*--label qnx-mac.context=$context " <<<"$(calls)" &&
+  grep -q 'Rebuilding the tools image' "$out"
+verdict "setup --sync-only rebuilds an image labelled with another Dockerfile's hash"
+
 run_setup missing-installer -- --installer /nonexistent/qnx-setup.run --package com.example.extra
 [[ $status != 0 ]] && grep -q 'installer not found' "$out" && ! grep -q 'myQNX email' "$out"
 verdict "a missing --installer file is reported before the login prompt"

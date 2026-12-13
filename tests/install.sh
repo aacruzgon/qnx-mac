@@ -203,7 +203,7 @@ verdict "installed: doctor --json's version"
 gitq() { git -C "$work/checkout" -c user.name=qnx-mac-test -c user.email=test@example.invalid -c commit.gpgsign=false \
   -c tag.gpgsign=false "$@" >/dev/null 2>&1; }
 mkdir -p "$work/checkout"
-(cd "$source_tree" && cp -pR bin libexec share "$work/checkout/") && rm -f "$work/checkout/libexec/qnx-mac/install.conf"
+(cd "$source_tree" && cp -pR bin libexec share container "$work/checkout/") && rm -f "$work/checkout/libexec/qnx-mac/install.conf"
 gitq init -q && gitq add -A && gitq commit -q -m one
 checkout_version() { "$work/checkout/bin/qnx-mac" --version 2>&1; }
 short="$(git -C "$work/checkout" rev-parse --short=7 HEAD)"
@@ -222,6 +222,103 @@ echo changed >>"$work/checkout/share/qnx-mac/VERSION.note"
   [[ "$(json_get 'j["version"], j["release"], j["install"], j["commit"] == sys.argv[2], j["dirty"]' "$(git -C "$work/checkout" rev-parse HEAD)")" == \
     "0.1.0-1-g$short-dirty $version checkout True True" ]]
 verdict "checkout: with a change, -dirty, and version --json's commit and dirty"
+
+# ---------------------------------------------------------------------------------- doctor's update checks
+
+# dr <qnx-mac> [VAR=value...]: doctor --json in the scratch home, from the project directory, with fake
+# docker and a fake ps first on PATH; $out holds the JSON.
+dr() {
+  local qnx_mac="$1"
+  shift
+  (cd "$work/project" && env HOME="$work/home" QNX_MAC_HOME="$work/home/.qnx-mac" PATH="$fakebin:$prefix/bin:$PATH" \
+    FAKE_DIR="$work/fake" "$@" "$qnx_mac" doctor --json >"$out" 2>/dev/null)
+}
+check_of() { json_get "[(c[\"status\"], c[\"detail\"], c.get(\"fix\", \"\")) for c in j[\"checks\"] if c[\"name\"] == \"$1\"][0]"; }
+context="$({ printf 'HOST_UID=%s HOST_GID=%s\n' "$(id -u)" "$(id -g)"; cat "$source_tree/container/Dockerfile"; } | shasum -a 256 | cut -d' ' -f1)"
+
+# The image's build reads nothing from container/ but the Dockerfile, which the label hashes.
+! grep -qiE '^[[:space:]]*(COPY|ADD)[[:space:]]' "$source_tree/container/Dockerfile"
+verdict "the Dockerfile copies no file into the image, so its label hashes all the build reads"
+
+dr qnx-mac FAKE_IMAGE_LABEL="$context"
+[[ "$(check_of tools-image)" == "ok qnx-mac-tools:8.0, built from this qnx-mac's Dockerfile " ]]
+verdict "doctor: an image labelled with this Dockerfile's hash is ok"
+dr qnx-mac FAKE_IMAGE_LABEL=0123
+[[ "$(check_of tools-image)" == "warn qnx-mac-tools:8.0 was built from another version of qnx-mac's Dockerfile qnx-mac setup --sync-only"* ]] &&
+  [[ "$(json_get 'j["ok"]')" == True ]]
+verdict "doctor: an image labelled with another hash: warn, setup --sync-only, doctor still ok"
+dr qnx-mac
+[[ "$(check_of tools-image)" == "warn qnx-mac-tools:8.0 was built by a qnx-mac older than 0.1.0, which didn't label its images"*"setup --sync-only"* ]]
+verdict "doctor, installed: an image without a label can't be dated: warn, setup --sync-only"
+dr "$work/checkout/bin/qnx-mac" FAKE_IMAGE_CREATED=2099-01-01T00:00:00Z
+[[ "$(check_of tools-image)" == "ok qnx-mac-tools:8.0, built after the Dockerfile last changed ($(date +%Y-%m-%d)) " ]]
+verdict "doctor, checkout: an unlabelled image built after the Dockerfile's last commit is ok, no fix"
+dr "$work/checkout/bin/qnx-mac" FAKE_IMAGE_CREATED=2026-01-01T09:00:00.5-05:00
+[[ "$(check_of tools-image)" == "warn qnx-mac-tools:8.0 is older than the last change to qnx-mac's Dockerfile"*"setup --sync-only"* ]]
+verdict "doctor, checkout: an unlabelled image older than the Dockerfile's last commit: warn"
+echo '# changed' >>"$work/checkout/container/Dockerfile"
+dr "$work/checkout/bin/qnx-mac" FAKE_IMAGE_CREATED=2099-01-01T00:00:00Z
+[[ "$(check_of tools-image)" == "warn"* ]]
+verdict "doctor, checkout: a Dockerfile changed in the working tree makes an unlabelled image stale"
+gitq checkout -- container/Dockerfile
+
+# The persistent VM: a process that ps calls QEMU, with the command line the test chooses.
+cat >"$fakebin/ps" <<'PS'
+#!/bin/bash
+# ps for doctor's VM check: the command line of FAKE_PS_PID is FAKE_PS_COMMAND.
+if [[ -n "${FAKE_PS_PID:-}" && " $* " == *" -p $FAKE_PS_PID "* && " $* " == *command=* ]]; then
+  if [[ " $* " == *lstart=,command=* ]]; then
+    printf '%s %s\n' "$(LC_ALL=C /bin/ps -p "$FAKE_PS_PID" -o lstart=)" "$FAKE_PS_COMMAND"
+  else
+    printf '%s\n' "$FAKE_PS_COMMAND"
+  fi
+  exit 0
+fi
+exec /bin/ps "$@"
+PS
+chmod +x "$fakebin/ps"
+sleep 120 &
+vm_pid=$!
+vmdir="$work/home/.qnx-mac/vm/persistent"
+mkdir -p "$vmdir"
+printf 'state=running\npid=%s\nstarted=%s\nssh_port=2222\n' "$vm_pid" "$(LC_ALL=C ps -p "$vm_pid" -o lstart=)" >"$vmdir/state"
+# What vm start runs now, from qnx-mac's own function.
+now_command="$(env HOME="$work/home" QNX_MAC_HOME="$work/home/.qnx-mac" PATH="$fakebin:$PATH" FAKE_DIR="$work/fake" \
+  bash -c 'source "$1"; vm_qemu_args 2222; printf "qemu-system-aarch64 %s" "${VM_QEMU_ARGS[*]}"' _ "$opt/bin/qnx-mac")"
+fingerprint="$(env HOME="$work/home" QNX_MAC_HOME="$work/home/.qnx-mac" PATH="$fakebin:$PATH" FAKE_DIR="$work/fake" \
+  bash -c 'source "$1"; vm_fingerprint' _ "$opt/bin/qnx-mac")"
+echo "$fingerprint" >"$vmdir/image-fingerprint"
+dr qnx-mac FAKE_PS_PID="$vm_pid" FAKE_PS_COMMAND="$now_command"
+[[ "$(check_of persistent-vm)" == "ok running (process $vm_pid), up to date " ]]
+verdict "doctor: a persistent VM started with this qnx-mac's QEMU options and image is ok"
+dr qnx-mac FAKE_PS_PID="$vm_pid" FAKE_PS_COMMAND="${now_command/-monitor none/-qmp unix:qmp.sock,server=on,wait=off -monitor none}"
+[[ "$(check_of persistent-vm)" == "warn running, but started by an earlier qnx-mac with other QEMU options (process $vm_pid) qnx-mac vm stop && qnx-mac vm start" ]]
+verdict "doctor: a persistent VM started with other QEMU options: warn, vm stop and vm start"
+echo old >"$vmdir/image-fingerprint"
+dr qnx-mac FAKE_PS_PID="$vm_pid" FAKE_PS_COMMAND="$now_command"
+[[ "$(check_of persistent-vm)" == "warn running, with an image that is out of date qnx-mac vm stop && qnx-mac vm start (rebuilds it)" ]]
+verdict "doctor: a persistent VM whose image is out of date: warn"
+kill "$vm_pid" 2>/dev/null
+wait "$vm_pid" 2>/dev/null
+rm -rf "${vmdir:?}"
+dr qnx-mac
+[[ "$(check_of persistent-vm)" == "ok not running " ]]
+verdict "doctor: no persistent VM is ok"
+
+# The project's .clangd, which editor wrote above with the opt path.
+dr qnx-mac
+[[ "$(check_of editor-files)" == "ok ./.clangd has the drivers' flags " ]]
+verdict "doctor: the current directory's .clangd with the drivers' flags is ok"
+cp "$work/project/.clangd" "$work/clangd.saved"
+sed -i '' "s|$opt/share/qnx-mac/include|$keg/share/qnx-mac/include|" "$work/project/.clangd"
+dr qnx-mac
+[[ "$(check_of editor-files)" == "warn ./.clangd doesn't have the flags this qnx-mac's drivers compile with"*"qnx-mac editor --force"* ]]
+verdict "doctor: a .clangd that names another qnx-mac's headers: warn, editor --force"
+echo 'CompileFlags: {Add: [-DMINE]}' >"$work/project/.clangd"
+dr qnx-mac
+[[ "$(json_get 'len([c for c in j["checks"] if c["name"] == "editor-files"])')" == 0 ]]
+verdict "doctor: a .clangd that qnx-mac didn't write isn't checked"
+mv "$work/clangd.saved" "$work/project/.clangd"
 
 # -------------------------------------------------------------------------------------------- uninstall
 

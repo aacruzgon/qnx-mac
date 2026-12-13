@@ -708,6 +708,45 @@ image_ready() {
   docker image inspect "$QNX_MAC_IMAGE" >/dev/null 2>&1
 }
 
+# What the tools image is built from, as a SHA-256: the Dockerfile and the build arguments. Nothing
+# else in the build context goes into the image (the Dockerfile copies no file; tests/install.sh
+# checks), and the rest of container/ is mounted at /opt/qnx-mac in each container, so a change there
+# needs no rebuild. setup labels the image with it (qnx-mac.context), and doctor compares.
+tools_image_context() {
+  { printf 'HOST_UID=%s HOST_GID=%s\n' "$(id -u)" "$(id -g)"; cat "$QNX_MAC_CONTAINER_DIR/Dockerfile"; } |
+    shasum -a 256 | cut -d' ' -f1
+}
+
+# Whether the tools image is the one this qnx-mac's Dockerfile builds, in TOOLS_IMAGE_STATE: current,
+# stale (its label differs), missing, or for an image without the label (built before qnx-mac 0.1.0)
+# unlabeled-current or unlabeled-stale, from when it was built and when the Dockerfile last changed
+# in a checkout's git history (TOOLS_IMAGE_CHANGED, that date), or unlabeled-unknown without one.
+tools_image_state() {
+  local label created changed=""
+  TOOLS_IMAGE_STATE=missing TOOLS_IMAGE_CHANGED=""
+  label="$(docker image inspect --format '{{ index .Config.Labels "qnx-mac.context" }}' "$QNX_MAC_IMAGE" 2>/dev/null)" || return 0
+  if [[ -n "$label" && "$label" != "<no value>" ]]; then
+    TOOLS_IMAGE_STATE=stale
+    [[ "$label" != "$(tools_image_context)" ]] || TOOLS_IMAGE_STATE=current
+    return 0
+  fi
+  TOOLS_IMAGE_STATE=unlabeled-unknown
+  [[ "$QNX_MAC_INSTALL" == checkout && -e "$root/.git" && "$QNX_MAC_CONTAINER_DIR" == "$root/container" ]] || return 0
+  command -v git >/dev/null || return 0
+  # A Dockerfile changed in the working tree, and not committed, is newer than any image.
+  git -C "$root" diff --quiet HEAD -- container/Dockerfile 2>/dev/null || { TOOLS_IMAGE_STATE=unlabeled-stale; return 0; }
+  changed="$(git -C "$root" log -1 --format=%ct -- container/Dockerfile 2>/dev/null || true)"
+  created="$(docker image inspect --format '{{.Created}}' "$QNX_MAC_IMAGE" 2>/dev/null || true)"
+  created="$(perl -MTime::Local=timegm -e 'my ($y, $mo, $d, $h, $mi, $s, $z) = $ARGV[0] =~
+    /\A(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(Z|[+-]\d\d:\d\d)\z/ or exit 1;
+    my $t = timegm($s, $mi, $h, $d, $mo - 1, $y);
+    $t -= ($1 eq "+" ? 1 : -1) * ($2 * 3600 + $3 * 60) if $z =~ /\A([+-])(\d\d):(\d\d)\z/;
+    print $t' "$created" 2>/dev/null || true)"
+  [[ "$changed" =~ ^[0-9]+$ && "$created" =~ ^[0-9]+$ ]] || return 0
+  TOOLS_IMAGE_CHANGED="$(date -r "$changed" +%Y-%m-%d)"
+  if (( created >= changed )); then TOOLS_IMAGE_STATE=unlabeled-current; else TOOLS_IMAGE_STATE=unlabeled-stale; fi
+}
+
 # A --mount value that binds a host path into the container. Unlike -v, it takes paths containing ":",
 # and the CSV quoting lets them contain "," and '"'. Usage: bind_mount <host path> <path> [readonly]
 bind_mount() {
@@ -804,7 +843,20 @@ doctor() {
   fi
 
   if [[ "$docker_ok" == true ]] && image_ready; then
-    check tools-image ok "$QNX_MAC_IMAGE"
+    # Built from this qnx-mac's Dockerfile? An update can change it; setup --sync-only then rebuilds
+    # the image, with no login. An image older than the label says so only when it surely is stale,
+    # or when nothing can tell (no git history to date the Dockerfile by).
+    tools_image_state
+    case "$TOOLS_IMAGE_STATE" in
+      current) check tools-image ok "$QNX_MAC_IMAGE, built from this qnx-mac's Dockerfile" ;;
+      unlabeled-current) check tools-image ok "$QNX_MAC_IMAGE, built after the Dockerfile last changed ($TOOLS_IMAGE_CHANGED)" ;;
+      stale) check tools-image warn "$QNX_MAC_IMAGE was built from another version of qnx-mac's Dockerfile" \
+        "qnx-mac setup --sync-only (rebuilds the image in a few minutes; no login)" ;;
+      unlabeled-stale) check tools-image warn "$QNX_MAC_IMAGE is older than the last change to qnx-mac's Dockerfile${TOOLS_IMAGE_CHANGED:+ ($TOOLS_IMAGE_CHANGED)}" \
+        "qnx-mac setup --sync-only (rebuilds the image in a few minutes; no login)" ;;
+      *) check tools-image warn "$QNX_MAC_IMAGE was built by a qnx-mac older than 0.1.0, which didn't label its images, so doctor can't tell whether it is current" \
+        "qnx-mac setup --sync-only (rebuilds and labels the image once, in a few minutes; no login)" ;;
+    esac
   elif [[ "$docker_ok" == true ]]; then
     check tools-image fail "$QNX_MAC_IMAGE not built" "qnx-mac setup"
   else
@@ -848,6 +900,46 @@ doctor() {
     check qemu ok "$(qemu-system-aarch64 --version | head -1)"
   else
     check qemu warn "not found; needed to run programs in a QNX virtual machine" "brew install qemu"
+  fi
+
+  # The persistent VM, when it runs: started by an earlier qnx-mac with other QEMU options, or with
+  # an image that is out of date (an update changed a snippet, or setup rebuilt the tools image).
+  local health vm_pid running="" fingerprint recorded
+  health="$(vm_health_quick 2>/dev/null || echo stopped)"
+  if [[ "$health" == stopped ]]; then
+    check persistent-vm ok "not running"
+  else
+    vm_pid="$(state_get pid)"
+    vm_qemu_args "$(state_get ssh_port)"
+    running="$(ps -ww -o command= -p "$vm_pid" 2>/dev/null || true)"
+    recorded="$(cat "$VM_P/image-fingerprint" 2>/dev/null || true)"
+    fingerprint="$(vm_fingerprint 2>/dev/null || true)"
+    if [[ -n "$running" && "$running" != "qemu-system-aarch64 ${VM_QEMU_ARGS[*]}" ]]; then
+      check persistent-vm warn "$health, but started by an earlier qnx-mac with other QEMU options (process $vm_pid)" \
+        "qnx-mac vm stop && qnx-mac vm start"
+    elif [[ -n "$recorded" && -n "$fingerprint" && "$recorded" != "$fingerprint" ]]; then
+      check persistent-vm warn "$health, with an image that is out of date" "qnx-mac vm stop && qnx-mac vm start (rebuilds it)"
+    else
+      check persistent-vm ok "$health (process $vm_pid), up to date"
+    fi
+  fi
+
+  # The current directory's .clangd, when qnx-mac editor wrote it: whether it still has the flags the
+  # drivers compile with (an update can add one, or move qnx-mac's headers).
+  local first headers current
+  if [[ -f .clangd && -d "$QNX_MAC_SYSROOT/target/qnx/usr/include" ]]; then
+    first="$(head -1 .clangd 2>/dev/null || true)"
+    if [[ "$first" == "$EDITOR_MARK"* ]]; then
+      headers=c
+      [[ "$(grep -cx '# \.h headers, as c++' .clangd 2>/dev/null)" == 0 ]] || headers=c++
+      current="$(project_clangd "$headers" 2>/dev/null || true)"
+      if [[ -n "$current" && "$(cat .clangd)" == "$current" ]]; then
+        check editor-files ok "./.clangd has the drivers' flags"
+      else
+        check editor-files warn "./.clangd doesn't have the flags this qnx-mac's drivers compile with (written by an earlier qnx-mac, or edited)" \
+          "qnx-mac editor --force (replaces it; add --vscode or --zed if you used them)"
+      fi
+    fi
   fi
 
   # Optional: the profile runtime of code coverage, built for Homebrew's Clang on first use.
@@ -975,11 +1067,25 @@ setup() {
     [[ -n "$installer" ]] || installer="$(find_installer)" || exit 1
   fi
 
-  if ! image_ready; then
-    echo "== Building the tools image $QNX_MAC_IMAGE (x86-64 Linux, a few minutes)"
+  # The image is built when it is missing or not this qnx-mac's (its qnx-mac.context label, or for
+  # an older unlabeled image, the Dockerfile's history), labelled so that doctor can tell; the image
+  # it replaces is removed once the new one is built.
+  local old_image=""
+  tools_image_state
+  if [[ "$TOOLS_IMAGE_STATE" != current && "$TOOLS_IMAGE_STATE" != unlabeled-current ]]; then
+    if [[ "$TOOLS_IMAGE_STATE" == missing ]]; then
+      echo "== Building the tools image $QNX_MAC_IMAGE (x86-64 Linux, a few minutes)"
+    else
+      old_image="$(docker image inspect --format '{{.Id}}' "$QNX_MAC_IMAGE" 2>/dev/null || true)"
+      echo "== Rebuilding the tools image $QNX_MAC_IMAGE from this qnx-mac's Dockerfile (x86-64 Linux, a few minutes)"
+    fi
     docker build --platform "$QNX_MAC_PLATFORM" \
       --build-arg HOST_UID="$(id -u)" --build-arg HOST_GID="$(id -g)" \
+      --label "qnx-mac.context=$(tools_image_context)" \
       -t "$QNX_MAC_IMAGE" "$QNX_MAC_CONTAINER_DIR"
+    if [[ -n "$old_image" && "$old_image" != "$(docker image inspect --format '{{.Id}}' "$QNX_MAC_IMAGE" 2>/dev/null || true)" ]]; then
+      docker image rm "$old_image" >/dev/null 2>&1 || true
+    fi
   fi
 
   local installed=false
@@ -3217,6 +3323,21 @@ vm_start() {
 # runs in a session of its own, so that the VM outlives the terminal it was started from, and Ctrl-C
 # or a hangup meant for vm start, or for a script that ran it, doesn't reach it: QEMU stops on
 # SIGINT and SIGHUP even when they are ignored. vm stop, and vm start's own cleanup, stop it by pid.
+# The persistent VM's QEMU options after the program's name, in VM_QEMU_ARGS, for the SSH port given:
+# what vm start runs, and what doctor compares a running VM's command line with.
+# Usage: vm_qemu_args <ssh port>
+vm_qemu_args() {
+  vm_serial_qemu_options
+  # shellcheck disable=SC2054  # QEMU's options are comma-separated within one argument
+  VM_QEMU_ARGS=(-machine virt-8.2 -cpu cortex-a710 -accel tcg -smp 2 -m 1G
+    -no-reboot -display none -monitor none
+    -drive "file=$VM_P/image/output/disk-qemu,format=raw,if=none,id=drv0" -device virtio-blk-device,drive=drv0
+    -netdev "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:$1-:22" -device virtio-net-device,netdev=net0
+    -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-device,rng=rng0
+    -kernel "$VM_P/image/output/ifs.bin" -serial "file:$VM_P/console.log"
+    "${VM_SERIAL_QEMU_OPTIONS[@]}")
+}
+
 vm_start_qemu() {
   local port="$1"
   # Programs' output reaches the console log: only its owner reads it. QEMU keeps the mode of a file
@@ -3242,13 +3363,9 @@ vm_start_qemu() {
     # to others, which the command then inherits.
     exec 6>&- 7>&-
     cd "$VM_P" || exit 1
-    exec perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV or exit 127' qemu-system-aarch64 -machine virt-8.2 -cpu cortex-a710 -accel tcg -smp 2 -m 1G \
-      -no-reboot -display none -monitor none \
-      -drive file="$VM_P/image/output/disk-qemu",format=raw,if=none,id=drv0 -device virtio-blk-device,drive=drv0 \
-      -netdev "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:$port-:22" -device virtio-net-device,netdev=net0 \
-      -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-device,rng=rng0 \
-      -kernel "$VM_P/image/output/ifs.bin" -serial file:"$VM_P/console.log" \
-      "${VM_SERIAL_QEMU_OPTIONS[@]}" </dev/null >"$VM_P/qemu.log" 2>&1
+    vm_qemu_args "$port"
+    exec perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV or exit 127' qemu-system-aarch64 "${VM_QEMU_ARGS[@]}" \
+      </dev/null >"$VM_P/qemu.log" 2>&1
   ) &
   VM_QEMU_PID=$!
   disown

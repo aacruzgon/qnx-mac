@@ -100,10 +100,13 @@ for file in target/qnx/usr/include/sys/neutrino.h target/qnx/usr/include/c++/v1/
   target/qnx/aarch64le/usr/lib/libc++.so gcc/crtbegin.o gcc/libgcc_eh.a; do
   mkdir -p "$tmp/doctor/sysroot/$(dirname "$file")" && : > "$tmp/doctor/sysroot/$file"
 done
+# The tools image labelled as setup labels it: the Dockerfile's and the build arguments' hash.
+context="$({ printf 'HOST_UID=%s HOST_GID=%s\n' "$(id -u)" "$(id -g)"; cat "$root/container/Dockerfile"; } | shasum -a 256 | cut -d' ' -f1)"
+# In a directory of its own: doctor checks the current directory's .clangd.
 doctor() {
-  env PATH="$tmp/doctor/bin:/usr/bin:/bin" FAKE_DIR="$tmp/doctor/fake" QNX_MAC_HOME="$tmp/doctor/home" \
-    QNX_MAC_LLVM="$tmp/doctor/llvm" QNX_MAC_LLD="$tmp/doctor/lld" QNX_MAC_SYSROOT="$tmp/doctor/sysroot" \
-    "$qnx_mac" doctor --json > "$tmp/out" 2>/dev/null
+  (cd "$tmp/doctor" && env PATH="$tmp/doctor/bin:/usr/bin:/bin" FAKE_DIR="$tmp/doctor/fake" QNX_MAC_HOME="$tmp/doctor/home" \
+    FAKE_IMAGE_LABEL="$context" QNX_MAC_LLVM="$tmp/doctor/llvm" QNX_MAC_LLD="$tmp/doctor/lld" \
+    QNX_MAC_SYSROOT="$tmp/doctor/sysroot" "$qnx_mac" doctor --json > "$tmp/out" 2>/dev/null)
 }
 doctor
 write doctor-ok "$tmp/out"

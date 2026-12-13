@@ -21,7 +21,7 @@
          "status" : "ok"
       },
       {
-         "detail" : "qnx-mac-tools:8.0",
+         "detail" : "qnx-mac-tools:8.0, built from this qnx-mac's Dockerfile",
          "name" : "tools-image",
          "status" : "ok"
       },
@@ -43,6 +43,11 @@
       {
          "detail" : "QEMU emulator version 99.0.0",
          "name" : "qemu",
+         "status" : "ok"
+      },
+      {
+         "detail" : "not running",
+         "name" : "persistent-vm",
          "status" : "ok"
       },
       {

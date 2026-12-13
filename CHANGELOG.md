@@ -19,6 +19,9 @@ The first release.
   first line; `qnx-mac uninstall`, which lists what qnx-mac left on the Mac (the target files, the
   VM images, the cores, the tools image, the SDP's volume, the MCP clients' entries, the skill's
   links) and removes what you agree to, and `qnx-mac-mcp uninstall --client <name>`.
+- `qnx-mac doctor` says what else an update needs: `setup` labels the tools image with its
+  Dockerfile's hash, and `doctor` warns when the image, the running persistent VM or the current
+  directory's `.clangd` is out of date, with the command that fixes it.
 - `qnx-mac setup`: installs QNX SDP 8.0 under your own myQNX license in a `linux/amd64` container,
   and copies its target files to `~/.qnx-mac/qnx800`; `qnx-mac doctor` checks everything is in place.
 - Compiler drivers `qnx-clang` and `qnx-clang++`, which build C and C++ for QNX 8.0 aarch64le

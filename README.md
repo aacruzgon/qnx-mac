@@ -87,11 +87,67 @@ variable. The Software Center gets them from an options file in the container's 
 masks your password, your email and license keys. A copy of the output is saved in
 `~/.qnx-mac/logs/setup.log`, which only you can read.
 
+## Updating and removing
+
+**Updating.** With Homebrew, `brew upgrade qnx-mac`; in a checkout, `git pull`. There is no
+`qnx-mac update`. Then run `qnx-mac doctor`: it says what else the new version needs, each with the
+command that does it:
+
+| doctor says | What changed | Run |
+| --- | --- | --- |
+| `tools-image` `warn` | The tools image was built from another version's Dockerfile (or by a qnx-mac before 0.1.0, which didn't label it, and doctor can't date it) | `qnx-mac setup --sync-only`: rebuilds the image in a few minutes; no login, and the SDP stays |
+| `persistent-vm` `warn` | The running VM was started by an earlier qnx-mac, with other QEMU options, or its image is out of date | `qnx-mac vm stop && qnx-mac vm start` |
+| `editor-files` `warn` | The current directory's `.clangd` doesn't have the flags the drivers now compile with | `qnx-mac editor --force` (with `--vscode` or `--zed` if you used them), in each project |
+
+The VM image itself is rebuilt by the next boot whenever what it is made of changed. A checkout's
+MCP server is rebuilt with `qnx-mac mcp build` (`mcp serve` says when it is older than its sources);
+Homebrew's comes built with the formula. Paths that qnx-mac writes into your files (`.clangd`,
+`.vscode/launch.json`, `.zed/debug.json`, new projects' `cmake/qnx-mac.local.cmake`, MCP clients'
+entries, the skill's links, `qnx-mac env`) name Homebrew's `$(brew --prefix)/opt/qnx-mac`, which
+leads to the version installed now, so they keep working after `brew upgrade` and `brew cleanup`.
+
+**Removing.** `brew uninstall` (or deleting a checkout) removes only the program. What qnx-mac
+leaves on the Mac, with this Mac's sizes:
+
+| Item | Where | Size |
+| --- | --- | --- |
+| Target files from your SDP | `~/.qnx-mac/qnx800` | 1.0 GB |
+| VM images, one-shot and persistent, and their logs | `~/.qnx-mac/vm` | 540 MB |
+| Cores of crashes (your programs' memory) | `~/.qnx-mac/cores` | up to 1 GB (`QNX_MAC_CORE_MAX_MB`) |
+| Setup's log, the coverage runtime and its sources, the system log's reader | `~/.qnx-mac/logs`, `coverage`, `tools` | about 30 MB |
+| The SDP and your license activation | Docker volume `qnx-mac-sdp` | 4.8 GB |
+| The tools image | `qnx-mac-tools:8.0` | 210 MB |
+| MCP client entries | `~/.claude.json`, `~/.codex/config.toml`, `~/.copilot/mcp-config.json`, Claude Desktop's `claude_desktop_config.json`, a project's `.mcp.json` | |
+| The skill's links | `~/.claude/skills/qnx-mac`, `~/.agents/skills/qnx-mac` | |
+| Editor files | each project's `.clangd`, `.vscode/`, `.zed/debug.json` | |
+
+`qnx-mac uninstall` lists what of this is on your Mac, asks, and removes it, before `brew
+uninstall`:
+
+```sh
+qnx-mac uninstall --dry-run     # only list
+qnx-mac uninstall               # list, ask, remove; asks again before the SDP's volume
+qnx-mac uninstall --keep-sdp    # keep the SDP and your license activation, for a later reinstall
+brew uninstall qnx-mac && brew untap aacruzgon/qnx-mac
+```
+
+It stops the persistent VM first, removes an MCP client's `qnx-mac` entry only when `qnx-mac mcp
+install` wrote it (through `claude mcp remove`, `codex mcp remove`, or an edit of the JSON file that
+keeps everything else; Zed's settings, which have comments, it only names), removes the skill's
+links only where they lead to this qnx-mac, keeps the cores with `--keep-cores`, and leaves a folder
+in `~/.qnx-mac` that holds files it didn't write. Editor files it lists for the current directory
+only: it doesn't know your other projects. Reinstalling the SDP after removing its volume needs your
+myQNX login and a new license activation; if your license limits activations, deactivate it before
+removing the volume (whether removing it without that uses up an activation isn't known), or keep
+it with `--keep-sdp`. `--yes` removes without asking (scripts need it, and `--json`), and the exit
+status is 0, or 1 when something couldn't be removed, which it names. It never runs `brew`, and
+never deletes a checkout: it prints those last steps.
+
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `qnx-mac doctor [--json]` | Checks the host, LLVM, the container runtime, the tools image, the installed SDP, your license, the target files and QEMU, and whether the code coverage runtime is built (optional), and says how to fix anything missing. |
+| `qnx-mac doctor [--json]` | Prints qnx-mac's version, then checks the host, LLVM, the container runtime, the tools image, the installed SDP, your license, the target files and QEMU, and whether the code coverage runtime is built (optional), and says how to fix anything missing. After an update it also says what else to do: a tools image built from another version's Dockerfile (`qnx-mac setup --sync-only`), a persistent VM started by an earlier qnx-mac or with an out-of-date image (`qnx-mac vm stop && qnx-mac vm start`), and a `.clangd` in the current directory without the drivers' flags (`qnx-mac editor --force`). See [Updating and removing](#updating-and-removing). |
 | `qnx-mac setup` | Builds the tools image, installs SDP 8.0 into the `qnx-mac-sdp` volume, and copies the target files to `~/.qnx-mac/qnx800`. Run again to recopy. `--installer <file>` picks the installer, `--package <id>[,<id>...]` adds SDP packages, `--sync-only` only recopies. |
 | `qnx-mac build [--json] <args>` | Compiles and links with `qnx-clang`, or `qnx-clang++` when there is a C++ source file or `-x c++`, then reports the binary's architecture, size and libraries. `--json` gives a machine-readable result, with the compiler's output, for scripts and coding agents. To link C++ object files with no C++ source on the command line, run `qnx-clang++` directly. |
 | `qnx-mac run [options] <program> [args...]` | Builds a QEMU image with the program in `/system/qnx-mac`, boots QNX 8.0 (or, if a persistent VM is running, deploys into it over SSH), runs the program with your arguments, shows its output, and exits with its exit status. `--file <file>` installs another file next to it, on the library search path, so that a shared library installed this way is found, `--env <NAME>=<value>` sets an environment variable for the program (see [The program's environment](#the-programs-environment)), `--timeout <seconds>` (default 300) gives up after that long, `--console` also shows QNX's boot messages, `--no-core` keeps no core file of a crash (see [Crashes and core files](#crashes-and-core-files)), `--memcheck[=report\|leaks\|abort]` runs it with QNX's heap checker and reports overruns, bad frees and leaks with their source lines, with `--memcheck-stacks` and `--memcheck-status <n>` (see [Finding memory errors](#finding-memory-errors)), `--log` adds what the program and its children wrote to QNX's system log (see [The system log](#the-system-log)), `--coverage[=<dir>]` brings back the code coverage profiles of a program built with `-fprofile-instr-generate -fcoverage-mapping`, with `--coverage-continuous` for one that crashes or never returns (see [Code coverage](#code-coverage)), and `--json` prints one result object for scripts and coding agents. With `--json`, `--max-output <bytes>` (at least 256) keeps at most that many bytes of each of `output`, `stdout` and `stderr`: the first quarter and the last three quarters, with a line where the rest was left out, and `output_omitted_bytes`, `stdout_omitted_bytes` and `stderr_omitted_bytes` say how much. |
