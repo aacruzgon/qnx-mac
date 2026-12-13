@@ -47,11 +47,12 @@ Usage:
                                    configuration (what qnx-mac uninstall runs): only one that runs a
                                    qnx-mac's bin/qnx-mac as mcp serve, through claude mcp remove,
                                    codex mcp remove, or an edit of the JSON file that keeps every
-                                   other key (the file as it was kept as <file>.qnx-mac-uninstall-
-                                   backup; one with a key twice is left). Zed's settings are said,
-                                   not edited. Exits 0 when the
-                                   entry is gone or was never there (or is another program's, which
-                                   is left), 1 when it couldn't be removed
+                                   other key (the file as it was kept as
+                                   <file>.qnx-mac-uninstall-backup; one with a key twice is left).
+                                   install's <file>.qnx-mac-backup stays. Zed's settings are said,
+                                   not edited. Exits 0 when the entry is gone or was never there (or
+                                   is another program's, which is left), 1 when it couldn't be
+                                   removed
       --scope user|project         The user's configuration (default) or the current project's
       --print                      Say what would be removed, and remove nothing
       --json                       Print one JSON object: client, scope, state (absent, removed,
@@ -706,6 +707,29 @@ mod tests {
         );
         for client in Client::ALL {
             assert!(USAGE.contains(client.name()));
+        }
+    }
+
+    /// The usage's descriptions are filled to 99 columns: no line of one ends where the next line's
+    /// first word would still fit (`--help` once broke a paragraph after "Exits 0 when the").
+    #[test]
+    fn usage_descriptions_are_filled() {
+        fn description(line: &str) -> Option<&str> {
+            line.strip_prefix("                                   ")
+                .filter(|text| !text.starts_with(' ') && !text.is_empty())
+        }
+        let lines: Vec<&str> = USAGE.lines().collect();
+        for pair in lines.windows(2) {
+            let (Some(_), Some(next)) = (description(pair[0]), description(pair[1])) else {
+                continue;
+            };
+            let word = next.split(' ').next().unwrap_or_default();
+            assert!(
+                pair[0].len() + 1 + word.len() > 99,
+                "{:?} could take {word:?} from the next line",
+                pair[0]
+            );
+            assert!(pair[0].len() <= 100, "{:?} is too long", pair[0]);
         }
     }
 

@@ -314,8 +314,14 @@ qnx-mac uninstall [--dry-run] [--json] [--yes] [--keep-sdp] [--keep-cores]
   the person's files]: a folder in `QNX_MAC_HOME` goes only when every entry in it is a name qnx-mac
   writes there (`UNINSTALL_OURS` in `bin/qnx-mac`: `qnx800`'s SDP tree, `vm`'s images, locks and
   logs and `persistent`'s, a core store's `.lock`, `.pull.*` and folders with `info.json`, `logs`,
-  `coverage`, `tools`, `serial/devices/*.lock`); otherwise it is `manual`, with what is in the way.
-  Another item's folder inside one (a core store set inside `vm`) counts as in the way.
+  `coverage` with its `.lock`, `tools` with `.qnx-mac-slog.lock`, `serial/devices/*.lock`; every
+  writer's names, each with its code, are `UHOME_WRITERS` in `tests/install.sh`); otherwise it is
+  `manual`, with what is in the way. The walker's exit status decides, never its list of names (a
+  name can be only newlines, which `$(...)` strips); the names are escaped for the note. Another
+  item's folder inside one (a core store set inside `vm`) counts as in the way, named by its own
+  path. The copies of clients' files that `mcp install` and `uninstall` kept
+  (`<file>.qnx-mac-backup`, `<file>.qnx-mac-uninstall-backup`) are listed as the person's, never
+  removed.
   `QNX_MAC_HOME` itself is listed for removal only when its real path ends in `/.qnx-mac` and
   nothing else will be left in it; a folder of the person's with another name is never removed,
   even empty. `recordings` (serial captures) are the person's: listed, never removed. An image

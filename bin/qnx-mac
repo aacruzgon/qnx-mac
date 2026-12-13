@@ -498,7 +498,10 @@ Usage:
                                    SDP's volume with your license activation. Removes only what it
                                    listed; never runs brew nor deletes the checkout, and says how.
                                    A folder that also holds files of yours stays, named with what
-                                   is in the way; QNX_MAC_HOME goes only if it is named .qnx-mac.
+                                   is in the way; QNX_MAC_HOME goes only if it is named .qnx-mac;
+                                   the copies of clients' files that mcp install and uninstall kept
+                                   (<file>.qnx-mac-backup, <file>.qnx-mac-uninstall-backup) are
+                                   listed as yours and stay.
                                    Exits 0, 1 if something can't be or couldn't be removed or
                                    checked (named), 2 for usage
       --dry-run                    Only list what would be removed
@@ -6047,7 +6050,7 @@ sub walk {
   ENTRY: for my $name (@names) {
     my ($full, $shown) = ("$path/$name", $rel eq "" ? $name : "$rel/$name");
     for my $p (sort keys %protect) {
-      if ($p eq $full || index($p, "$full/") == 0) { push @foreign, "$shown ($protect{$p})"; next ENTRY }
+      if ($p eq $full || index($p, "$full/") == 0) { push @foreign, substr($p, length($dir) + 1) . " ($protect{$p})"; next ENTRY }
     }
     my @st = lstat $full;
     my ($link, $isdir) = (-l _, -d _);
@@ -6110,13 +6113,26 @@ uninstall_find() {
   fi
 
   # The MCP clients' entries, through the server's own uninstall (--print: what it would remove).
-  local binary out client entry_state detail
+  local binary out client entry_state detail file backup detail_backup
   binary="$(mcp_binary_path)"
   if [[ -x "$binary" ]]; then
     for client in claude-code codex claude-desktop vscode zed; do
       out="$("$binary" uninstall --client "$client" --print --json 2>/dev/null)" || true
       entry_state="$(perl -MJSON::PP -e 'my $j = eval { decode_json(shift) } // {}; print $j->{state} // "error"' "$out")"
       detail="$(perl -MJSON::PP -e 'my $j = eval { decode_json(shift) } // {}; print $j->{detail} // ""' "$out")"
+      file="$(perl -MJSON::PP -e 'my $j = eval { decode_json(shift) } // {}; print $j->{file} // ""' "$out")"
+      # The copies mcp install and an earlier uninstall kept beside the client's file (beside the
+      # file a link leads to): the person's, listed so that they know of them, never removed.
+      [[ -z "$file" ]] || file="$(real_dir "$file")"
+      for backup in ${file:+"$file.qnx-mac-backup" "$file.qnx-mac-uninstall-backup"}; do
+        [[ -f "$backup" ]] || continue
+        case "$backup" in
+          *.qnx-mac-backup) detail_backup="the copy of $client's configuration that qnx-mac mcp install kept from before it first changed $file" ;;
+          *) detail_backup="the copy of $client's configuration that qnx-mac uninstall kept from before it last changed $file" ;;
+        esac
+        uninstall_item mcp-backup "$backup" "$backup: $detail_backup" "" left \
+          "yours to keep or delete: qnx-mac never removes it"
+      done
       case "$entry_state" in
         absent) ;;
         would_remove) uninstall_item mcp-entry "$client" "$detail" ;;
@@ -6197,7 +6213,10 @@ uninstall_find() {
   # link, and holds nothing but the folders above that are to go: never a folder of the person's that
   # QNX_MAC_HOME names.
   if [[ -d "$QNX_MAC_HOME" ]]; then
-    if [[ -L "$QNX_MAC_HOME" || "${home_real##*/}" != .qnx-mac ]]; then
+    if [[ -L "$QNX_MAC_HOME" ]]; then
+      uninstall_item home "$home_real" "$QNX_MAC_HOME itself" "" left \
+        "it is a link (to $home_real): qnx-mac removes only its own folders in the folder it leads to, never the link or that folder"
+    elif [[ "${home_real##*/}" != .qnx-mac ]]; then
       uninstall_item home "$home_real" "$QNX_MAC_HOME itself" "" left \
         "it isn't named .qnx-mac, so it may be a folder of yours: qnx-mac removes only its own folders in it"
     else
@@ -6267,13 +6286,18 @@ uninstall_find() {
 # Removes one listed item, saying how it went in UNINSTALL_STATE (removed or failed) and NOTE.
 # Usage: uninstall_remove <index>
 uninstall_remove() {
-  local i="$1" target="${UNINSTALL_TARGET[$1]}" error="" status=0 out
+  local i="$1" target="${UNINSTALL_TARGET[$1]}" error="" status=0 out file
   case "${UNINSTALL_KIND[$i]}" in
     vm-process) error="$("$root/bin/qnx-mac" vm stop 2>&1 >/dev/null)" || status=$? ;;
     mcp-entry)
       out="$("$(mcp_binary_path)" uninstall --client "$target" --json 2>&1)" || status=$?
       error="$(perl -MJSON::PP -e 'my $j = eval { decode_json(shift) } // {}; print $j->{detail} // ""' "$out")"
-      [[ $status != 0 ]] || error="" ;;
+      [[ $status != 0 ]] || error=""
+      file="$(perl -MJSON::PP -e 'my $j = eval { decode_json(shift) } // {}; print $j->{file} // ""' "$out")"
+      [[ -z "$file" ]] || file="$(real_dir "$file")"
+      if [[ $status == 0 && -n "$file" && -f "$file.qnx-mac-uninstall-backup" ]]; then
+        UNINSTALL_NOTE[i]="$file as it was before is kept as $file.qnx-mac-uninstall-backup, which is yours to keep or delete"
+      fi ;;
     skill-link)
       out="$(QNX_MAC_SKILL_DIR="$QNX_MAC_SKILL_DIR" perl "$root/libexec/qnx-mac/skill-install.pl" "$root" uninstall "--$target" 2>&1)" ||
         { status=$?; error="$out"; } ;;

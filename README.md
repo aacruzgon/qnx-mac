@@ -158,7 +158,9 @@ folder in `~/.qnx-mac` only when it holds nothing but what qnx-mac writes there:
 file of yours stays whole, and the list names what is in the way (`manual`, exit 1). `~/.qnx-mac`
 itself goes once it is empty, but a `QNX_MAC_HOME` with another name (a folder of yours) never does;
 serial recordings in it are yours and stay. An edited JSON file's state just before the removal is
-kept as `<file>.qnx-mac-uninstall-backup`, and one with a key twice is left for you to edit. A tools
+kept as `<file>.qnx-mac-uninstall-backup`, and one with a key twice is left for you to edit; that
+copy and `<file>.qnx-mac-backup`, the file from before `mcp install` first changed it, are yours:
+listed, never removed. A tools
 image or volume that `QNX_MAC_IMAGE` or `QNX_MAC_VOLUME` names goes only if setup made it (or it has
 the default name). Without docker on `PATH`, or with the container runtime stopped, it can't check
 the image and the volume, says so, and exits 1. Editor files it lists for the current directory

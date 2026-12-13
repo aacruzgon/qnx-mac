@@ -70,16 +70,19 @@ make_prefix() {
     cp -pR examples "$keg/share/qnx-mac/examples"
   ) || return 1
   # uninstall --client <c> [--print] --json answers from FAKE_MCP (client=state ...), absent by
-  # default, and records the call in $FAKE_DIR/mcp-calls.
+  # default, with the file FAKE_MCP_FILES names (client=path ...), and records the call in
+  # $FAKE_DIR/mcp-calls.
   cat >"$keg/libexec/qnx-mac/qnx-mac-mcp" <<'STUB'
 #!/bin/bash
 if [[ "$1" == uninstall ]]; then
   echo "$*" >>"$FAKE_DIR/mcp-calls"
   state=absent
   for pair in ${FAKE_MCP:-}; do [[ "${pair%%=*}" != "$3" ]] || state="${pair#*=}"; done
+  file=null
+  for pair in ${FAKE_MCP_FILES:-}; do [[ "${pair%%=*}" != "$3" ]] || file="\"${pair#*=}\""; done
   [[ "$state" != would_remove || " $* " != *" --print "* ]] || true
   [[ " $* " == *" --print "* || "$state" != would_remove ]] || state=removed
-  printf '{"ok":true,"client":"%s","scope":"user","state":"%s","file":null,"command":null,"detail":"%s: %s"}\n' "$3" "$state" "$3" "$state"
+  printf '{"ok":true,"client":"%s","scope":"user","state":"%s","file":%s,"command":null,"detail":"%s: %s"}\n' "$3" "$state" "$file" "$3" "$state"
   exit 0
 fi
 echo "stub-mcp $*"
@@ -619,13 +622,36 @@ verdict "uninstall never removes an empty QNX_MAC_HOME that isn't named .qnx-mac
 
 # The core store inside vm: it goes (or stays) as the core store, and vm, which holds it, stays.
 uhome nested
-mkdir -p "$uq/vm/cores/prog-2" && echo '{}' >"$uq/vm/cores/prog-2/info.json"
-(cd "$uq_case/cwd" && env HOME="$u" QNX_MAC_HOME="$uq" QNX_MAC_CORE_STORE="$uq/vm/cores" \
+store="$uq/vm/persistent/run.1/cores"
+mkdir -p "$store/prog-2" && echo '{}' >"$store/prog-2/info.json"
+(cd "$uq_case/cwd" && env HOME="$u" QNX_MAC_HOME="$uq" QNX_MAC_CORE_STORE="$store" \
   PATH="$fakebin:$prefix/bin:/usr/bin:/bin:/usr/sbin:/sbin" FAKE_DIR="$uq_case/fake" \
   qnx-mac uninstall --yes --json --keep-cores </dev/null >"$out" 2>"$out.err")
-[[ $? == 1 && -f "$uq/vm/cores/prog-2/info.json" && -d "$uq/vm/image" ]] &&
-  [[ "$(state_of cores)" == kept* && "$(state_of vm)" == "manual "*"cores (the core store, QNX_MAC_CORE_STORE)"* ]]
-verdict "uninstall with the core store inside vm: --keep-cores keeps it, and says vm stays because of it"
+[[ $? == 1 && -f "$store/prog-2/info.json" && -d "$uq/vm/image" ]] &&
+  [[ "$(state_of cores)" == kept* && "$(state_of vm)" == "manual "*"holds persistent/run.1/cores (the core store, QNX_MAC_CORE_STORE)"* ]]
+verdict "uninstall with the core store inside vm: --keep-cores keeps it, and says vm stays because of it, by its path"
+
+# A ~/.qnx-mac that is a link: qnx-mac's folders in the folder it leads to go, the link and the folder
+# stay, and the list says why.
+uhome linkhome
+mkdir -p "$u/disk" && mv "$uq" "$u/disk/.qnx-mac" && ln -s "$u/disk/.qnx-mac" "$uq"
+un --yes --json
+[[ $? == 0 && -L "$uq" && -d "$u/disk/.qnx-mac" && ! -e "$u/disk/.qnx-mac/vm" ]] &&
+  [[ "$(state_of home)" == "left it is a link (to $u/disk/.qnx-mac)"* ]]
+verdict "uninstall with ~/.qnx-mac a link: removes qnx-mac's folders, keeps the link, and says it is one"
+
+# The copies of a client's configuration that mcp install and an earlier uninstall kept beside it (the
+# file a link leads to): listed as the person's, never removed.
+uhome backups
+mkdir -p "$u/cfg/real" && echo '{}' >"$u/cfg/real/desktop.json" && ln -s "$u/cfg/real/desktop.json" "$u/cfg/desktop.json"
+echo before >"$u/cfg/real/desktop.json.qnx-mac-backup" && echo last >"$u/cfg/real/desktop.json.qnx-mac-uninstall-backup"
+FAKE_MCP="claude-desktop=would_remove" FAKE_MCP_FILES="claude-desktop=$u/cfg/desktop.json" un --yes --json
+[[ $? == 0 && "$(cat "$u/cfg/real/desktop.json.qnx-mac-backup" "$u/cfg/real/desktop.json.qnx-mac-uninstall-backup")" == "before${nl}last" ]] &&
+  [[ "$(json_get '" ".join(sorted(i["state"] + ":" + i["target"] for i in j["items"] if i["kind"] == "mcp-backup"))')" == \
+    "left:$u/cfg/real/desktop.json.qnx-mac-backup left:$u/cfg/real/desktop.json.qnx-mac-uninstall-backup" ]] &&
+  [[ "$(state_of mcp-backup)" == *"never removes it"* ]] &&
+  [[ "$(json_get '[i["note"] for i in j["items"] if i["kind"] == "mcp-entry"][0]')" == *"kept as $u/cfg/real/desktop.json.qnx-mac-uninstall-backup"* ]]
+verdict "uninstall lists the copies mcp install and uninstall kept of a client's file, and keeps them"
 
 # Serial recordings are the person's: listed, never removed; the serial devices' locks go.
 uhome serial
