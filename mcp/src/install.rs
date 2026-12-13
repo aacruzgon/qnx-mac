@@ -65,7 +65,7 @@ impl InstallEnv {
         })
     }
 
-    fn find(&self, program: &str) -> Option<PathBuf> {
+    pub(crate) fn find(&self, program: &str) -> Option<PathBuf> {
         std::env::split_paths(&self.path)
             .map(|dir| dir.join(program))
             .find(|path| path.is_file())
@@ -281,7 +281,7 @@ pub enum MergeError {
 /// Whether an existing entry is one install wrote: it runs a `bin/qnx-mac` as `mcp serve`. Only
 /// the entry named `qnx-mac` is ever looked at; entries under other names are never changed,
 /// whatever they run.
-fn is_own(entry: &Value) -> bool {
+pub(crate) fn is_own(entry: &Value) -> bool {
     let runs_qnx_mac = entry
         .get("command")
         .and_then(Value::as_str)
@@ -298,7 +298,7 @@ fn is_own(entry: &Value) -> bool {
 
 /// The first number in a JSON text that `serde_json` (without `arbitrary_precision`, which would
 /// change how rmcp reads numbers too) would write back as a different number.
-fn lossy_number(text: &str) -> Option<String> {
+pub(crate) fn lossy_number(text: &str) -> Option<String> {
     let mut chars = text.char_indices().peekable();
     while let Some((start, c)) = chars.next() {
         if c == '"' {
@@ -439,7 +439,7 @@ fn resolve_target(path: &Path) -> anyhow::Result<PathBuf> {
 /// Writes a file through a temporary file in the same directory, keeping the original's mode, and
 /// keeps a copy of the original as `<file>.qnx-mac-backup` the first time. A symbolic link is
 /// followed: the file it leads to is written, with the backup and the temporary file beside it.
-fn write_file(path: &Path, text: &str) -> anyhow::Result<Written> {
+pub(crate) fn write_file(path: &Path, text: &str) -> anyhow::Result<Written> {
     use std::os::unix::fs::PermissionsExt as _;
     let path = &resolve_target(path)?;
     let dir = path.parent().context("the file has no directory")?;
@@ -477,11 +477,11 @@ fn write_file(path: &Path, text: &str) -> anyhow::Result<Written> {
 
 /// What [`write_file`] wrote.
 #[derive(Debug)]
-struct Written {
+pub(crate) struct Written {
     /// The file written: the path given, or the file its links lead to.
-    file: PathBuf,
+    pub(crate) file: PathBuf,
     /// The copy of the file as it was, made the first time.
-    backup: Option<PathBuf>,
+    pub(crate) backup: Option<PathBuf>,
 }
 
 /// What install did, to print.
@@ -563,7 +563,7 @@ fn merge_into(
 }
 
 /// Runs a client's CLI, returning whether it succeeded and what it said.
-async fn run_cli(
+pub(crate) async fn run_cli(
     env: &InstallEnv,
     program: &Path,
     args: &[String],
@@ -607,7 +607,7 @@ async fn run_cli(
     Ok((status.code == Some(0), text.trim().to_owned()))
 }
 
-fn shell_words(words: &[String]) -> String {
+pub(crate) fn shell_words(words: &[String]) -> String {
     words
         .iter()
         .map(|word| {

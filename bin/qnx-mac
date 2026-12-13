@@ -488,6 +488,23 @@ Usage:
   qnx-mac env                      Print shell exports that put the drivers and tools on PATH and
                                    set CC, CXX, AR, RANLIB, STRIP, NM and the path to the CMake
                                    toolchain file as QNX_MAC_CMAKE_TOOLCHAIN: eval "$(qnx-mac env)"
+  qnx-mac uninstall [options]      List what qnx-mac left on this Mac and remove it, after asking:
+                                   the persistent VM (stopped), the MCP clients' qnx-mac entries
+                                   (only the ones mcp install wrote), the skill's links, the target
+                                   files, the VM images, the cores, logs and builds in
+                                   ~/.qnx-mac, the tools image, and last, asked about again, the
+                                   SDP's volume with your license activation. Removes only what it
+                                   listed; never runs brew nor deletes the checkout, and says how.
+                                   Exits 0, 1 if something can't be or couldn't be removed (named),
+                                   2 for usage
+      --dry-run                    Only list what would be removed
+      --yes                        Remove without asking (needed without a terminal, and with --json)
+      --keep-sdp                   Keep the SDP's volume, so that no new login or activation is needed
+      --keep-cores                 Keep the core store
+      --json                       Print one JSON result: ok, dry_run, items (kind, target,
+                                   description, bytes, state: would_remove, removed, failed, kept,
+                                   left, manual or unknown, note) and next, the commands that remove
+                                   qnx-mac itself
   qnx-mac version [--json]         Print qnx-mac's version and how it was installed (also qnx-mac
                                    --version): 0.1.0 (Homebrew), or in a checkout what git describe
                                    says, such as 0.1.0-14-g3fa21c9-dirty. --json: version, release
@@ -5662,12 +5679,18 @@ cargo_command() {
 # directory for a checkout's; install copies QNX_MAC_* settings into the client's configuration, so
 # serve finds the same one. A client's entry runs qnx-mac by its stable root (layout.sh), so that it
 # outlives an upgrade.
-mcp_command() {
-  local target="${QNX_MAC_MCP_TARGET:-$root/mcp/target}" prebuilt=false
-  local binary="$target/release/qnx-mac-mcp"
+# The MCP server's binary: an installation's, or a checkout's build (which may not exist yet).
+mcp_binary_path() {
   if [[ -x "$root/libexec/qnx-mac/qnx-mac-mcp" ]]; then
-    binary="$root/libexec/qnx-mac/qnx-mac-mcp" prebuilt=true
+    printf '%s\n' "$root/libexec/qnx-mac/qnx-mac-mcp"
+  else
+    printf '%s\n' "${QNX_MAC_MCP_TARGET:-$root/mcp/target}/release/qnx-mac-mcp"
   fi
+}
+mcp_command() {
+  local target="${QNX_MAC_MCP_TARGET:-$root/mcp/target}" prebuilt=false binary
+  binary="$(mcp_binary_path)"
+  [[ "$binary" != "$root/libexec/qnx-mac/qnx-mac-mcp" ]] || prebuilt=true
   mcp_build() {
     if [[ "$prebuilt" == true ]]; then
       echo "qnx-mac: the MCP server came with this installation of qnx-mac ($binary): there is nothing to build" >&2
@@ -5806,6 +5829,327 @@ mcp_command() {
   esac
 }
 
+# ------------------------------------------------------------------------------------------ uninstall
+
+# qnx-mac uninstall: lists what qnx-mac left on this Mac (docs/design/install.md, "Uninstalling"),
+# asks, and removes exactly what it listed in the same run, nothing else: each item is found first,
+# with what it is, and the removal goes through that list only. The person's own data is the SDP's
+# volume (their license activation; asked about separately) and the cores (kept with --keep-cores).
+# Never runs brew and never deletes the checkout: it says how, last.
+
+# The items, one per index: kind, what it is (a path, volume, image ID, client or link), a line for
+# the list, its size in bytes (or empty), its state and a note. The states: planned (to remove;
+# would_remove with --dry-run, then removed or failed), kept (--keep-sdp, --keep-cores, a no), left
+# (not qnx-mac's to remove: another program's entry, a folder with other files, editor files),
+# manual (qnx-mac's, but only the person can remove it: the note says how) and unknown (it can't be
+# checked: the container runtime isn't running). The run is ok without failed, manual or unknown.
+UNINSTALL_KIND=() UNINSTALL_TARGET=() UNINSTALL_LABEL=() UNINSTALL_BYTES=() UNINSTALL_STATE=() UNINSTALL_NOTE=()
+uninstall_item() {
+  UNINSTALL_KIND+=("$1") UNINSTALL_TARGET+=("$2") UNINSTALL_LABEL+=("$3") UNINSTALL_BYTES+=("${4:-}")
+  UNINSTALL_STATE+=("${5:-planned}") UNINSTALL_NOTE+=("${6:-}")
+}
+
+# A size for people: 1.0 GB, 536 MB, 3.6 MB, 12 KB. Usage: human_size <bytes>
+human_size() {
+  perl -e 'my $b = shift; my @u = ("bytes", "KB", "MB", "GB", "TB"); my $i = 0;
+    while ($b >= 1000 && $i < $#u) { $b /= 1000; $i++ }
+    printf($i == 0 ? "%d %s" : $b < 10 ? "%.1f %s" : "%.0f %s", $b, $u[$i])' "$1"
+}
+
+# A directory's size in bytes, from du. Usage: dir_bytes <dir>
+dir_bytes() {
+  local kb
+  kb="$(du -sk "$1" 2>/dev/null | cut -f1)" || kb=""
+  [[ "$kb" =~ ^[0-9]+$ ]] && echo $((kb * 1024))
+}
+
+# A path made absolute and without .., by its real path when it exists. Usage: real_dir <path>
+real_dir() {
+  perl -MCwd=realpath -MFile::Spec -e 'my $p = File::Spec->rel2abs(shift); print realpath($p) // $p' "$1"
+}
+
+# Succeeds if a directory is one qnx-mac made, by what is in it, so that a QNX_MAC_HOME set to a
+# folder of the person's own (or a core store pointed elsewhere) never loses anything else.
+# Usage: uninstall_is_ours <kind> <dir>
+uninstall_is_ours() {
+  local dir="$2" entry
+  [[ -d "$dir" && ! -L "$dir" ]] || return 1
+  case "$1" in
+    target-files) [[ -d "$dir/target/qnx" || -d "$dir/gcc" || -z "$(ls -A "$dir" 2>/dev/null)" ]] ;;
+    vm) [[ -e "$dir/vm.lock" || -d "$dir/persistent" || -d "$dir/image" || -d "$dir/payload" ]] ;;
+    cores | logs | coverage | tools)
+      for entry in "$dir"/* "$dir"/.[!.]*; do
+        [[ -e "$entry" || -L "$entry" ]] || continue
+        case "$1:${entry##*/}" in
+          cores:*) [[ -d "$entry" && ! -L "$entry" && ( -f "$entry/info.json" || "${entry##*/}" == .* ) ]] || return 1 ;;
+          logs:setup.log*) ;;
+          coverage:runtime | coverage:src) ;;
+          tools:qnx-mac-slog-* | tools:.qnx-mac-slog-*) ;;
+          *) return 1 ;;
+        esac
+      done ;;
+    *) return 1 ;;
+  esac
+}
+
+# Finds what qnx-mac left, into the UNINSTALL_ arrays. Usage: uninstall_find <keep sdp> <keep cores>
+uninstall_find() {
+  local keep_sdp="$1" keep_cores="$2" home_real health pid kind dir real name state bytes note
+  home_real="$(real_dir "$QNX_MAC_HOME")"
+
+  # The persistent VM, and with it the serial helpers and the forwards' ssh master.
+  health="$(vm_health_quick 2>/dev/null || echo stopped)"
+  if [[ "$health" != stopped ]]; then
+    pid="$(state_get pid)"
+    uninstall_item vm-process "$VM_P" "the persistent VM ($health, QEMU process $pid), its serial bridges and port forwards: qnx-mac vm stop"
+  fi
+
+  # The MCP clients' entries, through the server's own uninstall (--print: what it would remove).
+  local binary out client entry_state detail
+  binary="$(mcp_binary_path)"
+  if [[ -x "$binary" ]]; then
+    for client in claude-code codex claude-desktop vscode zed; do
+      out="$("$binary" uninstall --client "$client" --print --json 2>/dev/null)" || true
+      entry_state="$(perl -MJSON::PP -e 'my $j = eval { decode_json(shift) } // {}; print $j->{state} // "error"' "$out")"
+      detail="$(perl -MJSON::PP -e 'my $j = eval { decode_json(shift) } // {}; print $j->{detail} // ""' "$out")"
+      case "$entry_state" in
+        absent) ;;
+        would_remove) uninstall_item mcp-entry "$client" "$detail" ;;
+        foreign) uninstall_item mcp-entry "$client" "$detail" "" left ;;
+        *)
+          [[ -n "$detail" ]] || detail="$client: couldn't check its configuration"
+          uninstall_item mcp-entry "$client" "$detail" "" manual ;;
+      esac
+    done
+  else
+    uninstall_item mcp-entry "" "MCP clients: the MCP server isn't built, so no client runs it (nothing to remove)" "" left
+  fi
+
+  # The skill's links, where they lead to this qnx-mac's skill.
+  out="$(QNX_MAC_SKILL_DIR="$QNX_MAC_SKILL_DIR" perl "$root/libexec/qnx-mac/skill-install.pl" "$root" status --json 2>/dev/null)" || true
+  while IFS=$'\t' read -r name dir; do
+    [[ -n "$name" ]] && uninstall_item skill-link "$name" "the Agent Skill's link $dir"
+  done < <(perl -MJSON::PP -e 'my $j = eval { decode_json(shift) } // {};
+    print "$_->{target}\t$_->{path}\n" for grep { ($_->{state} // "") eq "linked" } @{ $j->{targets} // [] }' "$out")
+
+  # qnx-mac's home: each folder qnx-mac makes, when it is one (by what is in it); the target files
+  # and the core store wherever their settings put them, but outside QNX_MAC_HOME only when they are
+  # still its own folders' default names there.
+  for kind in target-files vm cores logs coverage tools; do
+    case "$kind" in
+      target-files) dir="$QNX_MAC_SYSROOT" name="the target files copied from the SDP" ;;
+      vm) dir="$QNX_MAC_HOME/vm" name="the VM images, one-shot and persistent, and their logs" ;;
+      cores) dir="$QNX_MAC_CORE_STORE" name="the core files of crashes (your programs' memory)" ;;
+      logs) dir="$QNX_MAC_HOME/logs" name="setup's log" ;;
+      coverage) dir="$QNX_MAC_HOME/coverage" name="code coverage's profile runtime and its sources" ;;
+      tools) dir="$QNX_MAC_HOME/tools" name="the system log's reader, built for QNX" ;;
+    esac
+    [[ -e "$dir" || -L "$dir" ]] || continue
+    real="$(real_dir "$dir")"
+    bytes="$(dir_bytes "$dir")"
+    state=planned note=""
+    if [[ "$real" != "$home_real"/* ]]; then
+      state=left note="outside QNX_MAC_HOME ($QNX_MAC_HOME): remove it yourself if it is no longer needed"
+    elif ! uninstall_is_ours "$kind" "$real"; then
+      state=left note="it holds files qnx-mac didn't write: left as it is"
+    elif [[ "$kind" == cores && "$keep_cores" == true ]]; then
+      state=kept note="--keep-cores"
+    fi
+    uninstall_item "$kind" "$real" "$dir: $name" "$bytes" "$state" "$note"
+  done
+
+  # The container runtime's: the tools image and the SDP's volume. Unknown when it isn't running.
+  if ! command -v docker >/dev/null; then
+    :
+  elif ! docker_ready; then
+    uninstall_item docker "" "the tools image $QNX_MAC_IMAGE and the SDP's volume $QNX_MAC_VOLUME: the container runtime isn't running, so they can't be checked; start it and run qnx-mac uninstall again" "" unknown
+  else
+    local image_id image_size
+    if read -r image_id image_size < <(docker image inspect --format '{{.Id}} {{.Size}}' "$QNX_MAC_IMAGE" 2>/dev/null) &&
+      [[ "$image_id" == sha256:* ]]; then
+      [[ "$image_size" =~ ^[0-9]+$ ]] || image_size=""
+      uninstall_item image "$image_id" "the tools image $QNX_MAC_IMAGE" "$image_size"
+    fi
+    if volume_exists; then
+      state=planned note="reinstalling the SDP needs your myQNX login and a new license activation; if your license limits how many activations you have, deactivate it before you remove the volume, or keep the volume with --keep-sdp"
+      [[ "$keep_sdp" == false ]] || state=kept note="--keep-sdp"
+      uninstall_item volume "$QNX_MAC_VOLUME" "the SDP and your license activation, in the volume $QNX_MAC_VOLUME (about 5 GB)" "" "$state" "$note"
+    fi
+  fi
+
+  # Editor files in the current directory: listed, never removed (qnx-mac doesn't know which
+  # projects have others).
+  local files=() file first
+  for file in .clangd .vscode/settings.json .vscode/launch.json .vscode/extensions.json .zed/debug.json; do
+    [[ -f "$file" ]] || continue
+    first="$(head -1 "$file" 2>/dev/null || true)"
+    [[ "$first" == "$EDITOR_MARK"* || "$first" == "$VSCODE_MARK"* || "$first" == "$ZED_MARK"* ]] && files+=("$file")
+  done
+  if [[ ${#files[@]} -gt 0 ]]; then
+    uninstall_item editor-files "$PWD" "editor files qnx-mac editor wrote here: ${files[*]}" "" left \
+      "remove them by hand, and those in your other projects; qnx-mac doesn't know which they are"
+  fi
+}
+
+# Removes one listed item, saying how it went in UNINSTALL_STATE (removed or failed) and NOTE.
+# Usage: uninstall_remove <index>
+uninstall_remove() {
+  local i="$1" target="${UNINSTALL_TARGET[$1]}" error="" status=0 out
+  case "${UNINSTALL_KIND[$i]}" in
+    vm-process) error="$("$root/bin/qnx-mac" vm stop 2>&1 >/dev/null)" || status=$? ;;
+    mcp-entry)
+      out="$("$(mcp_binary_path)" uninstall --client "$target" --json 2>&1)" || status=$?
+      error="$(perl -MJSON::PP -e 'my $j = eval { decode_json(shift) } // {}; print $j->{detail} // ""' "$out")"
+      [[ $status != 0 ]] || error="" ;;
+    skill-link)
+      out="$(QNX_MAC_SKILL_DIR="$QNX_MAC_SKILL_DIR" perl "$root/libexec/qnx-mac/skill-install.pl" "$root" uninstall "--$target" 2>&1)" ||
+        { status=$?; error="$out"; } ;;
+    target-files | vm | cores | logs | coverage | tools)
+      # Only the path listed, still a folder of qnx-mac's, never the home directory or a volume.
+      if [[ "$target" != /?*/?* || "$target" == "$(real_dir "$HOME")" ]] || ! uninstall_is_ours "${UNINSTALL_KIND[$i]}" "$target"; then
+        status=1 error="$target changed since it was listed: left as it is"
+      else
+        error="$(chmod -R u+w "${target:?}" 2>&1; rm -rf "${target:?}" 2>&1)"
+        [[ ! -e "$target" ]] || status=1
+      fi ;;
+    image) error="$(docker image rm "$target" 2>&1 >/dev/null)" || status=$? ;;
+    volume) error="$(docker volume rm "$target" 2>&1 >/dev/null)" || status=$? ;;
+    *) status=1 error="not something uninstall removes" ;;
+  esac
+  if [[ $status == 0 ]]; then
+    UNINSTALL_STATE[i]=removed
+  else
+    UNINSTALL_STATE[i]=failed
+    UNINSTALL_NOTE[i]="$(printf '%s' "${error:-status $status}" | tr '\n' ' ' | sed 's/ *$//')"
+  fi
+}
+
+# Asks a yes-or-no question at the terminal; no answer is no. Usage: uninstall_ask <question>
+uninstall_ask() {
+  local answer=""
+  printf '%s [y/N] ' "$1" >/dev/tty
+  read -r answer </dev/tty || true
+  [[ "$answer" == y || "$answer" == Y || "$answer" == yes ]]
+}
+
+uninstall_command() {
+  local dry_run=false json=false yes=false keep_sdp=false keep_cores=false arg i
+  for arg in "$@"; do
+    case "$arg" in
+      --dry-run) dry_run=true ;;
+      --json) json=true ;;
+      --yes) yes=true ;;
+      --keep-sdp) keep_sdp=true ;;
+      --keep-cores) keep_cores=true ;;
+      *) printf 'qnx-mac: unknown uninstall option: %s\n' "$arg" >&2; command_usage uninstall >&2; exit 2 ;;
+    esac
+  done
+  local can_ask=false
+  if [[ "$dry_run" == false && "$yes" == false ]]; then
+    { : </dev/tty; } 2>/dev/null && [[ -t 0 ]] && can_ask=true
+    if [[ "$json" == true || "$can_ask" == false ]]; then
+      printf 'qnx-mac: uninstall removes files and the SDP: give --yes to remove without asking, or --dry-run to only list\n' >&2
+      exit 2
+    fi
+  fi
+  # A home that is the person's home directory, or above it, is never cleared folder by folder.
+  local home_real
+  home_real="$(real_dir "$QNX_MAC_HOME")"
+  if [[ "$home_real" == / || "$(real_dir "$HOME")" == "$home_real" || "$(real_dir "$HOME")" == "$home_real"/* ]]; then
+    die "QNX_MAC_HOME is $QNX_MAC_HOME, the home directory or above it: uninstall won't remove folders from it"
+  fi
+
+  uninstall_find "$keep_sdp" "$keep_cores"
+  local planned=0 n="${#UNINSTALL_KIND[@]}"
+  for ((i = 0; i < n; i++)); do [[ "${UNINSTALL_STATE[$i]}" != planned ]] || planned=$((planned + 1)); done
+
+  uninstall_print_list() {
+    local i size
+    for ((i = 0; i < n; i++)); do
+      size=""
+      [[ -z "${UNINSTALL_BYTES[$i]}" ]] || size=" ($(human_size "${UNINSTALL_BYTES[$i]}"))"
+      printf '  %-8s %s%s\n' "$1${UNINSTALL_STATE[$i]}" "${UNINSTALL_LABEL[$i]}" "$size"
+      [[ -z "${UNINSTALL_NOTE[$i]}" ]] || printf '  %-8s   %s\n' "" "${UNINSTALL_NOTE[$i]}"
+    done
+  }
+
+  if [[ "$dry_run" == false && "$yes" == false && $planned -gt 0 ]]; then
+    echo "qnx-mac uninstall found:"
+    uninstall_print_list ""
+    if ! uninstall_ask "Remove what is marked planned?"; then
+      echo "qnx-mac: nothing removed"
+      exit 0
+    fi
+    for ((i = 0; i < n; i++)); do
+      if [[ "${UNINSTALL_KIND[$i]}" == volume && "${UNINSTALL_STATE[$i]}" == planned ]] &&
+        ! uninstall_ask "Remove the SDP's volume $QNX_MAC_VOLUME too? ${UNINSTALL_NOTE[$i]}."; then
+        UNINSTALL_STATE[i]=kept UNINSTALL_NOTE[i]="kept, as you answered"
+      fi
+    done
+  fi
+
+  # The VM first (its folder goes next), the SDP's volume last.
+  local order=(vm-process mcp-entry skill-link target-files vm cores logs coverage tools image volume) kind
+  if [[ "$dry_run" == true ]]; then
+    for ((i = 0; i < n; i++)); do [[ "${UNINSTALL_STATE[$i]}" != planned ]] || UNINSTALL_STATE[i]=would_remove; done
+  else
+    for kind in "${order[@]}"; do
+      for ((i = 0; i < n; i++)); do
+        [[ "${UNINSTALL_KIND[$i]}" == "$kind" && "${UNINSTALL_STATE[$i]}" == planned ]] || continue
+        [[ "$json" == true ]] || printf 'qnx-mac: removing %s\n' "${UNINSTALL_LABEL[$i]}" >&2
+        uninstall_remove "$i"
+      done
+    done
+    # The home itself, once nothing is left in it.
+    rmdir "$QNX_MAC_HOME" 2>/dev/null || true
+  fi
+
+  local ok=true next=()
+  for ((i = 0; i < n; i++)); do
+    case "${UNINSTALL_STATE[$i]}" in failed | manual | unknown) ok=false ;; esac
+  done
+  case "$QNX_MAC_INSTALL" in
+    homebrew) next=("brew uninstall qnx-mac" "brew untap aacruzgon/qnx-mac") ;;
+    checkout) next=("rm -rf $(printf '%q' "$root")") ;;
+  esac
+
+  if [[ "$json" == true ]]; then
+    printf '{"ok":%s,"dry_run":%s,"items":[' "$ok" "$dry_run"
+    for ((i = 0; i < n; i++)); do
+      [[ $i == 0 ]] || printf ','
+      printf '{"kind":%s,"target":%s,"description":%s,"bytes":%s,"state":%s,"note":%s}' \
+        "$(json_string "${UNINSTALL_KIND[$i]}")" "$(json_string "${UNINSTALL_TARGET[$i]}")" \
+        "$(json_string "${UNINSTALL_LABEL[$i]}")" "${UNINSTALL_BYTES[$i]:-null}" \
+        "$(json_string "${UNINSTALL_STATE[$i]}")" \
+        "$([[ -n "${UNINSTALL_NOTE[$i]}" ]] && json_string "${UNINSTALL_NOTE[$i]}" || echo null)"
+    done
+    printf '],"next":['
+    for ((i = 0; i < ${#next[@]}; i++)); do
+      [[ $i == 0 ]] || printf ','
+      json_string "${next[$i]}"
+    done
+    printf ']}\n'
+  else
+    if [[ $n -eq 0 ]]; then
+      echo "qnx-mac: nothing of qnx-mac's is left on this Mac"
+    elif [[ "$dry_run" == true ]]; then
+      echo "qnx-mac uninstall would do this (--dry-run: nothing removed):"
+      uninstall_print_list ""
+    else
+      echo "qnx-mac uninstall:"
+      uninstall_print_list ""
+    fi
+    if [[ ${#next[@]} -gt 0 ]]; then
+      if [[ "$QNX_MAC_INSTALL" == homebrew ]]; then
+        echo "Last, remove qnx-mac itself: ${next[0]} && ${next[1]}"
+      else
+        echo "Last, remove qnx-mac itself by deleting this checkout: ${next[0]}"
+      fi
+    fi
+  fi
+  [[ "$ok" == true ]]
+}
+
 # ------------------------------------------------------------------------------------------------ new
 
 # qnx-mac new writes a project from a template in share/qnx-mac/templates; the Perl helper does the
@@ -5852,7 +6196,7 @@ coverage_command() {
 # arguments are all their own, that is here; run, trace, debug and cargo take it before the program or
 # the cargo command, build and container as their first argument (build's after --json).
 case "${1:-}" in
-  doctor | setup | log | vm | serial | core | coverage | editor | mcp | new | env | version) command_help "$@" ;;
+  doctor | setup | log | vm | serial | core | coverage | editor | mcp | new | env | version | uninstall) command_help "$@" ;;
   build | container)
     if [[ "${2:-}" == -h || "${2:-}" == --help ||
       ( "$1" == build && "${2:-}" == --json && ( "${3:-}" == -h || "${3:-}" == --help ) ) ]]; then
@@ -5878,6 +6222,7 @@ case "${1:-help}" in
   mcp) shift; mcp_command "$@" ;;
   new) shift; new_command "$@" ;;
   version | --version) shift; version_command "$@" ;;
+  uninstall) shift; uninstall_command "$@" ;;
   container)
     shift
     [[ $# -gt 0 ]] || die "usage: qnx-mac container <command> [args...]"

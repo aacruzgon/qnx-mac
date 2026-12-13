@@ -16,7 +16,9 @@ The first release.
 
 - Install with Homebrew from the `aacruzgon/qnx-mac` tap (`brew install qnx-mac`), which builds the
   MCP server with it; `qnx-mac --version` and `qnx-mac version --json`, and the version as `doctor`'s
-  first line.
+  first line; `qnx-mac uninstall`, which lists what qnx-mac left on the Mac (the target files, the
+  VM images, the cores, the tools image, the SDP's volume, the MCP clients' entries, the skill's
+  links) and removes what you agree to, and `qnx-mac-mcp uninstall --client <name>`.
 - `qnx-mac setup`: installs QNX SDP 8.0 under your own myQNX license in a `linux/amd64` container,
   and copies its target files to `~/.qnx-mac/qnx800`; `qnx-mac doctor` checks everything is in place.
 - Compiler drivers `qnx-clang` and `qnx-clang++`, which build C and C++ for QNX 8.0 aarch64le

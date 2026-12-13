@@ -11,7 +11,7 @@
 # and the target files from qnx-mac setup. Exits 0 when every case passes.
 set -uo pipefail
 trap 'exit 130' INT
-unset QNX_MAC_CORE_STORE QNX_MAC_MCP_TARGET QNX_MAC_COVERAGE
+unset QNX_MAC_CORE_STORE QNX_MAC_MCP_TARGET QNX_MAC_COVERAGE CLAUDE_CONFIG_DIR CODEX_HOME COPILOT_HOME
 
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 source_tree="$(cd "${1:-$root}" && pwd -P)" || exit 2
@@ -69,7 +69,21 @@ make_prefix() {
     cp -pR skills "$keg/share/qnx-mac/skills"
     cp -pR examples "$keg/share/qnx-mac/examples"
   ) || return 1
-  printf '#!/bin/sh\necho "stub-mcp $*"\n' >"$keg/libexec/qnx-mac/qnx-mac-mcp"
+  # uninstall --client <c> [--print] --json answers from FAKE_MCP (client=state ...), absent by
+  # default, and records the call in $FAKE_DIR/mcp-calls.
+  cat >"$keg/libexec/qnx-mac/qnx-mac-mcp" <<'STUB'
+#!/bin/bash
+if [[ "$1" == uninstall ]]; then
+  echo "$*" >>"$FAKE_DIR/mcp-calls"
+  state=absent
+  for pair in ${FAKE_MCP:-}; do [[ "${pair%%=*}" != "$3" ]] || state="${pair#*=}"; done
+  [[ "$state" != would_remove || " $* " != *" --print "* ]] || true
+  [[ " $* " == *" --print "* || "$state" != would_remove ]] || state=removed
+  printf '{"ok":true,"client":"%s","scope":"user","state":"%s","file":null,"command":null,"detail":"%s: %s"}\n' "$3" "$state" "$3" "$state"
+  exit 0
+fi
+echo "stub-mcp $*"
+STUB
   chmod +x "$keg/libexec/qnx-mac/qnx-mac-mcp"
   printf 'QNX_MAC_INSTALL=homebrew\nQNX_MAC_STABLE_ROOT=%s\nQNX_MAC_VERSION=%s\n' "$prefix/opt/qnx-mac" "$version" \
     >"$keg/libexec/qnx-mac/install.conf"
@@ -208,6 +222,108 @@ echo changed >>"$work/checkout/share/qnx-mac/VERSION.note"
   [[ "$(json_get 'j["version"], j["release"], j["install"], j["commit"] == sys.argv[2], j["dirty"]' "$(git -C "$work/checkout" rev-parse HEAD)")" == \
     "0.1.0-1-g$short-dirty $version checkout True True" ]]
 verdict "checkout: with a change, -dirty, and version --json's commit and dirty"
+
+# -------------------------------------------------------------------------------------------- uninstall
+
+# A home with everything qnx-mac leaves, in a scratch HOME. Only fake docker and the stub server: the
+# PATH has neither the person's claude nor codex, nor their docker.
+# uhome <case>: makes it, in $work/<case>; sets $u (its HOME) and $uq (its QNX_MAC_HOME).
+uhome() {
+  u="$work/$1/home" uq="$work/$1/home/.qnx-mac"
+  mkdir -p "$uq/qnx800/target/qnx/usr/include" "$uq/qnx800/gcc" "$uq/vm/image" "$uq/cores/prog-1" "$uq/logs" \
+    "$uq/coverage/runtime/23.1.5" "$uq/coverage/src" "$uq/tools" "$work/$1/fake" "$work/$1/cwd"
+  echo h >"$uq/qnx800/target/qnx/usr/include/x.h"
+  : >"$uq/vm/vm.lock"
+  echo '{}' >"$uq/cores/prog-1/info.json"
+  : >"$uq/logs/setup.log"
+  : >"$uq/coverage/runtime/23.1.5/libclang_rt.profile.a"
+  : >"$uq/tools/qnx-mac-slog-0123456789abcdef"
+  uq_case="$work/$1"
+  env HOME="$u" PATH="$prefix/bin:/usr/bin:/bin" qnx-mac skill install --claude >/dev/null 2>&1
+}
+# un <args>: the installed qnx-mac uninstall in the case's home and directory, without a terminal.
+un() {
+  (cd "$uq_case/cwd" && env HOME="$u" QNX_MAC_HOME="$uq" PATH="$fakebin:$prefix/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+    FAKE_DIR="$uq_case/fake" qnx-mac uninstall "$@" </dev/null >"$out" 2>"$out.err")
+}
+items() { json_get '" ".join(sorted(i["kind"] + ":" + i["state"] for i in j["items"]))'; }
+
+uhome dry
+FAKE_MCP="claude-desktop=would_remove codex=foreign" un --dry-run --json && is_json &&
+  [[ "$(items)" == "cores:would_remove coverage:would_remove image:would_remove logs:would_remove mcp-entry:left mcp-entry:would_remove skill-link:would_remove target-files:would_remove tools:would_remove vm:would_remove volume:would_remove" ]] &&
+  [[ "$(json_get 'j["next"]')" == "['brew uninstall qnx-mac', 'brew untap aacruzgon/qnx-mac']" ]] &&
+  [[ -d "$uq/qnx800" && -d "$uq/cores" && -L "$u/.claude/skills/qnx-mac" ]] &&
+  ! grep -q ' rm ' "$uq_case/fake/calls" && ! grep -qv -- '--print' "$uq_case/fake/mcp-calls"
+verdict "uninstall --dry-run --json lists exactly what is there, and removes nothing"
+FAKE_MCP="claude-desktop=would_remove" un --dry-run
+grep -q 'would_remove.*the target files copied from the SDP' "$out" && grep -q 'brew uninstall qnx-mac && brew untap aacruzgon/qnx-mac' "$out"
+verdict "uninstall --dry-run's text says what it would remove and how to remove qnx-mac itself"
+
+un
+[[ $? == 2 ]] && grep -q 'give --yes' "$out.err" && [[ -d "$uq/qnx800" ]]
+verdict "uninstall without a terminal or --yes: 2, nothing removed"
+un --json
+[[ $? == 2 && -d "$uq/qnx800" ]]
+verdict "uninstall --json without --yes: 2, nothing removed"
+un --bogus
+[[ $? == 2 ]] && grep -q 'unknown uninstall option: --bogus' "$out.err"
+verdict "uninstall --bogus: a usage error"
+
+: >"$uq_case/fake/mcp-calls"
+FAKE_MCP="claude-desktop=would_remove" un --yes --keep-sdp --keep-cores --json && is_json &&
+  [[ "$(items)" == "cores:kept coverage:removed image:removed logs:removed mcp-entry:removed skill-link:removed target-files:removed tools:removed vm:removed volume:kept" ]] &&
+  [[ "$(ls -A "$uq")" == cores && -f "$uq/cores/prog-1/info.json" && ! -e "$u/.claude/skills/qnx-mac" ]] &&
+  grep -q '^docker image rm sha256:fakeimage0123$' "$uq_case/fake/calls" && ! grep -q 'volume rm' "$uq_case/fake/calls" &&
+  grep -qx 'uninstall --client claude-desktop --json' "$uq_case/fake/mcp-calls"
+verdict "uninstall --yes --keep-sdp --keep-cores: removes the rest, keeps the volume and the cores"
+
+uhome all
+un --yes --json
+[[ $? == 0 && ! -e "$uq" ]] && grep -q '^docker volume rm qnx-mac-sdp$' "$uq_case/fake/calls" &&
+  [[ "$(json_get '[i["state"] for i in j["items"] if i["kind"] == "volume"][0]')" == removed ]]
+verdict "uninstall --yes: the volume too, and the empty QNX_MAC_HOME"
+un --json --yes && [[ "$(json_get 'len([i for i in j["items"] if i["state"] != "left"])')" == 2 ]]
+verdict "uninstall again: only what is still there (the image and volume, which fake docker keeps)"
+
+uhome foreign
+echo mine >"$uq/logs/notes.txt"
+mkdir -p "$uq_case/cwd/.vscode"
+printf '# Written by qnx-mac editor for clangd\n' >"$uq_case/cwd/.clangd"
+FAKE_MCP="zed=manual" un --yes --json
+[[ $? == 1 && -f "$uq/logs/notes.txt" ]] &&
+  [[ "$(json_get '[i["state"] for i in j["items"] if i["kind"] == "logs"][0]')" == left ]] &&
+  [[ "$(json_get '[i["state"] for i in j["items"] if i["kind"] == "editor-files"][0]')" == left && -f "$uq_case/cwd/.clangd" ]] &&
+  [[ "$(json_get '[i["state"] for i in j["items"] if i["target"] == "zed"][0]')" == manual ]]
+verdict "uninstall leaves a folder with someone else's files, and editor files; a manual entry gives 1"
+
+FAKE_RM=1 un --yes --json --keep-cores
+[[ $? == 1 ]] && [[ "$(json_get '[i["state"] for i in j["items"] if i["kind"] == "image"][0]')" == failed ]]
+verdict "uninstall: what docker couldn't remove is failed, and gives 1"
+
+uhome self
+(cd "$uq_case/cwd" && env HOME="$u" QNX_MAC_HOME="$u" PATH="$fakebin:$prefix/bin:/usr/bin:/bin" FAKE_DIR="$uq_case/fake" \
+  qnx-mac uninstall --yes >"$out" 2>&1)
+[[ $? == 1 && -d "$uq/qnx800" ]] && grep -q 'the home directory or above it' "$out"
+verdict "uninstall refuses a QNX_MAC_HOME that is the home directory"
+
+uhome asked
+(cd "$uq_case/cwd" && { sleep 1; printf 'n\n'; sleep 1; } | env HOME="$u" QNX_MAC_HOME="$uq" PATH="$fakebin:$prefix/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+  FAKE_DIR="$uq_case/fake" script -q /dev/null qnx-mac uninstall >"$out" 2>&1)
+grep -q 'Remove what is marked planned' "$out" && grep -q 'nothing removed' "$out" && [[ -d "$uq/qnx800" && -d "$uq/vm" ]] &&
+  ! grep -q ' rm ' "$uq_case/fake/calls"
+verdict "uninstall asks at a terminal, and no removes nothing"
+(cd "$uq_case/cwd" && { sleep 1; printf 'y\n'; sleep 1; printf 'n\n'; sleep 1; } | env HOME="$u" QNX_MAC_HOME="$uq" PATH="$fakebin:$prefix/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+  FAKE_DIR="$uq_case/fake" script -q /dev/null qnx-mac uninstall >"$out" 2>&1)
+grep -q "Remove the SDP's volume" "$out" && [[ ! -e "$uq/qnx800" ]] && ! grep -q 'volume rm' "$uq_case/fake/calls" &&
+  grep -q 'kept, as you answered' "$out"
+verdict "uninstall at a terminal: yes, then no for the SDP's volume, keeps the volume"
+
+# A checkout's last step is deleting it, which uninstall only says.
+uhome checkout
+(cd "$uq_case/cwd" && env HOME="$u" QNX_MAC_HOME="$uq" PATH="$fakebin:/usr/bin:/bin:/usr/sbin:/sbin" FAKE_DIR="$uq_case/fake" \
+  "$work/checkout/bin/qnx-mac" uninstall --dry-run >"$out" 2>&1)
+grep -qF "by deleting this checkout: rm -rf $work/checkout" "$out" && [[ -d "$work/checkout/bin" ]]
+verdict "checkout: uninstall says to delete the checkout, and doesn't"
 
 cd "$root" || exit 1
 echo

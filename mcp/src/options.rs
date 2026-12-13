@@ -1,4 +1,4 @@
-//! The server's command line: `serve` and `install`.
+//! The server's command line: `serve`, `install` and `uninstall`.
 //!
 //! Parsed by hand, so that the crate needs no argument-parsing dependency; every option is checked
 //! here against its range in [`crate::limits`].
@@ -42,6 +42,18 @@ Usage:
       --session-idle-timeout <t>   As for serve, written into the entry
       --print                      Print what would be written, and write nothing
       --force                      Replace a qnx-mac entry that another program wrote
+  qnx-mac-mcp uninstall --client <client> [options]
+                                   Remove the qnx-mac entry that install wrote from a client's MCP
+                                   configuration (what qnx-mac uninstall runs): only one that runs a
+                                   qnx-mac's bin/qnx-mac as mcp serve, through claude mcp remove,
+                                   codex mcp remove, or an edit of the JSON file that keeps every
+                                   other key. Zed's settings are said, not edited. Exits 0 when the
+                                   entry is gone or was never there (or is another program's, which
+                                   is left), 1 when it couldn't be removed
+      --scope user|project         The user's configuration (default) or the current project's
+      --print                      Say what would be removed, and remove nothing
+      --json                       Print one JSON object: client, scope, state (absent, removed,
+                                   would_remove, foreign, manual, error), file, command and detail
   qnx-mac-mcp --version            Print the version
 
 Logging: QNX_MAC_MCP_LOG=error|warn|info|debug|trace (default info), to standard error.
@@ -54,6 +66,8 @@ pub enum Command {
     Serve(ServeOptions),
     /// Write a client's configuration.
     Install(InstallOptions),
+    /// Remove qnx-mac's entry from a client's configuration.
+    Uninstall(UninstallOptions),
     /// Print the usage text.
     Help,
     /// Print the version.
@@ -193,11 +207,24 @@ pub struct InstallOptions {
     pub limits: Vec<(&'static str, String)>,
 }
 
+/// The options of `uninstall`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UninstallOptions {
+    /// The client whose configuration to change.
+    pub client: Client,
+    /// User or project configuration.
+    pub scope: Scope,
+    /// Remove, or only say what would be removed.
+    pub output: Output,
+    /// Print one JSON object rather than text.
+    pub json: bool,
+}
+
 /// A command line that can't be used.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OptionsError {
     /// No subcommand.
-    #[error("a command is needed: serve or install")]
+    #[error("a command is needed: serve, install or uninstall")]
     NoCommand,
     /// An unknown subcommand.
     #[error("unknown command: {0}")]
@@ -264,6 +291,7 @@ where
         None => Err(OptionsError::NoCommand),
         Some("serve") => parse_serve(args).map(Command::Serve),
         Some("install") => parse_install(args).map(Command::Install),
+        Some("uninstall") => parse_uninstall(args).map(Command::Uninstall),
         Some("help" | "-h" | "--help") => Ok(Command::Help),
         Some("--version" | "-V") => Ok(Command::Version),
         Some(other) => Err(OptionsError::UnknownCommand(other.to_owned())),
@@ -442,9 +470,86 @@ fn parse_install(mut args: impl Iterator<Item = String>) -> Result<InstallOption
     Ok(options)
 }
 
+fn parse_client(name: String) -> Result<Client, OptionsError> {
+    Client::ALL
+        .into_iter()
+        .find(|known| known.name() == name)
+        .ok_or(OptionsError::UnknownClient(name))
+}
+
+fn parse_scope(text: &str) -> Result<Scope, OptionsError> {
+    match text {
+        "user" => Ok(Scope::User),
+        "project" => Ok(Scope::Project),
+        other => Err(OptionsError::UnknownScope(other.to_owned())),
+    }
+}
+
+fn parse_uninstall(
+    mut args: impl Iterator<Item = String>,
+) -> Result<UninstallOptions, OptionsError> {
+    let mut client = None;
+    let mut options = UninstallOptions {
+        client: Client::ClaudeCode,
+        scope: Scope::User,
+        output: Output::Write,
+        json: false,
+    };
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--client" => client = Some(parse_client(value(&mut args, "--client")?)?),
+            "--scope" => options.scope = parse_scope(&value(&mut args, "--scope")?)?,
+            "--print" => options.output = Output::Print,
+            "--json" => options.json = true,
+            _ => {
+                return Err(OptionsError::UnknownOption {
+                    command: "uninstall",
+                    option: arg,
+                });
+            }
+        }
+    }
+    options.client = client.ok_or(OptionsError::Required("--client"))?;
+    Ok(options)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uninstall_takes_a_client_a_scope_print_and_json() {
+        let parsed = parse(args(&[
+            "uninstall",
+            "--client",
+            "codex",
+            "--scope",
+            "project",
+            "--print",
+            "--json",
+        ]));
+        assert_eq!(
+            parsed,
+            Ok(Command::Uninstall(UninstallOptions {
+                client: Client::Codex,
+                scope: Scope::Project,
+                output: Output::Print,
+                json: true,
+            }))
+        );
+        assert_eq!(
+            parse(args(&["uninstall"])),
+            Err(OptionsError::Required("--client"))
+        );
+        assert_eq!(
+            parse(args(&["uninstall", "--client", "-h"])),
+            Err(OptionsError::UnknownClient("-h".into()))
+        );
+        assert!(matches!(
+            parse(args(&["uninstall", "--client", "zed", "--force"])),
+            Err(OptionsError::UnknownOption { .. })
+        ));
+    }
 
     fn args(text: &[&str]) -> Vec<OsString> {
         text.iter().map(OsString::from).collect()
