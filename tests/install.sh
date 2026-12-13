@@ -140,8 +140,8 @@ brew_qnx_mac env >"$out" 2>&1 && grep -qF "export PATH=$opt/bin:" "$out" &&
   grep -qF "QNX_MAC_CMAKE_TOOLCHAIN=$opt/share/qnx-mac/qnx-mac.toolchain.cmake" "$out" && cellar_free "$out"
 verdict "installed: env prints the opt path"
 
-brew_qnx_mac mcp serve --max-runs 2 >"$out" 2>&1 && grep -qF "stub-mcp serve --qnx-mac $keg/bin/qnx-mac --max-runs 2" "$out"
-verdict "installed: mcp serve runs the prebuilt server, with no build"
+brew_qnx_mac mcp serve --max-runs 2 >"$out" 2>&1 && grep -qF "stub-mcp serve --qnx-mac $opt/bin/qnx-mac --max-runs 2" "$out"
+verdict "installed: mcp serve runs the prebuilt server, with no build, and gives it the opt path's qnx-mac"
 
 brew_qnx_mac mcp build >"$out" 2>&1 && grep -q 'came with this installation' "$out" && [[ ! -e "$keg/mcp" ]]
 verdict "installed: mcp build says the server came with the installation, and builds nothing"
@@ -164,15 +164,86 @@ verdict "installed: skill install links the skill by the opt path"
 brew_qnx_mac skill install --zip "$work/skill.zip" >"$out" 2>&1 && [[ "$(unzip -l "$work/skill.zip")" == *' qnx-mac/SKILL.md'* ]]
 verdict "installed: skill install --zip finds the skill in share/qnx-mac/skills"
 
+# cargo --print-config's output goes into the person's .cargo/config.toml: every path in it is the
+# opt path's (checked again after the upgrade below).
+mkdir -p .cargo
+brew_qnx_mac cargo --print-config >.cargo/config.toml 2>"$out" &&
+  grep -qF "linker = \"$opt/bin/qnx-clang\"" .cargo/config.toml &&
+  grep -qF "runner = [\"$opt/libexec/qnx-mac/cargo-runner\", \"--\"]" .cargo/config.toml &&
+  grep -qF "CC_aarch64_unknown_qnx = \"$opt/bin/qnx-clang\"" .cargo/config.toml &&
+  grep -qF "AR_aarch64_unknown_qnx = \"$opt/bin/qnx-ar\"" .cargo/config.toml &&
+  cellar_free .cargo/config.toml
+verdict "installed: cargo --print-config names the opt path, never the Cellar"
+brew_qnx_mac cargo --coverage --print-config >"$work/coverage-config.toml" 2>"$out" &&
+  grep -qF "rustc-workspace-wrapper = \"$opt/libexec/qnx-mac/coverage-rustc\"" "$work/coverage-config.toml" &&
+  cellar_free "$work/coverage-config.toml"
+verdict "installed: cargo --coverage --print-config names the opt path's coverage-rustc"
+
+# A real MCP server, when one is built in this checkout, started before the upgrade below: its
+# qnx_doctor must still run qnx-mac after the first version's folder is gone (mcp_session).
+mcp_real=""
+for candidate in "$root/mcp/target/release/qnx-mac-mcp" "$root/mcp/target/debug/qnx-mac-mcp"; do
+  [[ -x "$candidate" ]] && { mcp_real="$candidate"; break; }
+done
+
 # An upgrade: a second version's folder, opt relinked to it, and the first one's folder removed, as
 # brew upgrade and brew cleanup do. What the first version wrote still works.
-make_prefix "$prefix" 9.9.9 && rm -rf "${keg:?}"
+upgrade() { make_prefix "$prefix" 9.9.9 && rm -rf "${keg:?}"; }
+if [[ -n "$mcp_real" ]]; then
+  # mcp_session: the server through opt's qnx-mac mcp serve; qnx_doctor, then the upgrade and brew
+  # cleanup, then qnx_doctor again. Prints each call's text, one per line, as JSON strings.
+  cp "$keg/libexec/qnx-mac/qnx-mac-mcp" "$work/mcp-stub"
+  cp "$mcp_real" "$keg/libexec/qnx-mac/qnx-mac-mcp"
+  export -f upgrade make_prefix
+  export prefix keg source_tree
+  env HOME="$work/home" QNX_MAC_HOME="$work/home/.qnx-mac" PATH="$fakebin:$prefix/bin:$PATH" FAKE_DIR="$work/fake" \
+    python3 - "$prefix/bin/qnx-mac" >"$out" 2>"$out.err" <<'PY'
+import json, subprocess, sys
+server = subprocess.Popen([sys.argv[1], "mcp", "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+def call(n, method, params):
+    server.stdin.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params}) + "\n")
+    server.stdin.flush()
+    while True:
+        reply = json.loads(server.stdout.readline())
+        if reply.get("id") == n:
+            return reply
+call(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "install-test", "version": "0"}})
+server.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+for n in (2, 3):
+    if n == 3:
+        subprocess.run(["bash", "-c", "upgrade"], check=True)
+    result = call(n, "tools/call", {"name": "qnx_doctor", "arguments": {}})["result"]
+    text = " ".join(c.get("text", "") for c in result.get("content", []))
+    print(json.dumps({"error": result.get("isError", False), "text": text[:300]}))
+# The skill, read again from disk at each request, from the opt path.
+skill = call(4, "resources/read", {"uri": "skill://qnx-mac/SKILL.md"})["result"]["contents"][0]["text"]
+print(json.dumps({"skill": skill.startswith("---")}))
+server.stdin.close()
+server.wait(timeout=30)
+PY
+  status=$?
+  cat "$out.err" >>"$out"
+  [[ $status == 0 && "$(sed -n 2p "$out")" == *'\"version\":\"9.9.9\"'* && "$(sed -n 3p "$out")" == '{"skill": true}' ]] &&
+    ! grep -q "Couldn't run" "$out" && grep -qF "folder=$opt/share/qnx-mac/skills/qnx-mac" "$out.err" &&
+    ! grep -q "can't be served now" "$out.err"
+  verdict "installed: an MCP server started before an upgrade and brew cleanup still runs qnx_doctor and serves the skill"
+  cp "$work/mcp-stub" "$prefix/Cellar/qnx-mac/9.9.9/libexec/qnx-mac/qnx-mac-mcp"
+else
+  echo "skip installed: an MCP server across an upgrade (no built server in $root/mcp/target: qnx-mac mcp build)"
+  upgrade
+fi
 gdb_path="$(sed -n 's|^ *"miDebuggerPath": "\(.*\)",$|\1|p' .vscode/launch.json | head -1)"
 echo "miDebuggerPath: $gdb_path" >"$out"
 [[ -n "$gdb_path" && -x "$gdb_path" ]] &&
   [[ -d "$opt/share/qnx-mac/include" && -e "$work/home/.claude/skills/qnx-mac/SKILL.md" ]] &&
   [[ -f "$(sed -n 's|^set(_qnx_mac_toolchain "\(.*\)")$|\1|p' "$work/new-project/cmake/qnx-mac.local.cmake")" ]]
 verdict "installed: after an upgrade and brew cleanup, the paths written before still lead to qnx-mac"
+for tool in "$(sed -n 's|^linker = "\(.*\)"$|\1|p' .cargo/config.toml)" \
+  "$(sed -n 's|^runner = \["\([^"]*\)".*|\1|p' .cargo/config.toml)"; do
+  echo "cargo config: $tool" >>"$out"
+  [[ -n "$tool" && -x "$tool" ]] || false
+done
+verdict "installed: after an upgrade and brew cleanup, cargo --print-config's linker and runner are there"
 keg="$prefix/Cellar/qnx-mac/9.9.9"
 
 # The formula's test: doctor --json with an empty QNX_MAC_HOME exits 1 with valid JSON.

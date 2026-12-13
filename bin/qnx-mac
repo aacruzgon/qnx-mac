@@ -5274,17 +5274,21 @@ cargo_manifest_profiles() {
 }
 
 # Sets CARGO_CONFIG, the cargo configuration that qnx-mac cargo runs with and --print-config prints:
-# "<table> <key> <TOML value>" per entry. Usage: cargo_config <runner command...>
+# "<table> <key> <TOML value>" per entry. Its paths start with CARGO_CONFIG_ROOT: $root for a run,
+# which uses the files of the qnx-mac that is running, and QNX_MAC_STABLE_ROOT for --print-config,
+# whose output goes into the person's .cargo/config.toml and must outlive brew cleanup.
+# Usage: cargo_config <runner command...>
+CARGO_CONFIG_ROOT="$root"
 cargo_config() {
-  local suffix="${CARGO_TARGET//-/_}"
+  local suffix="${CARGO_TARGET//-/_}" base="$CARGO_CONFIG_ROOT"
   CARGO_CONFIG=(
     "build target \"$CARGO_TARGET\""
     "unstable build-std $CARGO_BUILD_STD"
-    "target.$CARGO_TARGET linker $(json_string "$root/bin/qnx-clang")"
+    "target.$CARGO_TARGET linker $(json_string "$base/bin/qnx-clang")"
     "target.$CARGO_TARGET runner $(toml_array "$@")"
-    "env CC_$suffix $(json_string "$root/bin/qnx-clang")"
-    "env CXX_$suffix $(json_string "$root/bin/qnx-clang++")"
-    "env AR_$suffix $(json_string "$root/bin/qnx-ar")"
+    "env CC_$suffix $(json_string "$base/bin/qnx-clang")"
+    "env CXX_$suffix $(json_string "$base/bin/qnx-clang++")"
+    "env AR_$suffix $(json_string "$base/bin/qnx-ar")"
   )
   # --coverage: profiler_builtins, Rust's profile runtime crate, linked from compiler-rt's archive for
   # QNX (LLVM_PROFILER_RT_LIB, which its build script links as it is; without the profiler feature
@@ -5294,7 +5298,7 @@ cargo_config() {
     CARGO_CONFIG[1]="unstable build-std ${CARGO_BUILD_STD%]}, \"profiler_builtins\"]"
     CARGO_CONFIG+=(
       "unstable build-std-features [\"panic-unwind\", \"backtrace\", \"default\", \"profiler\"]"
-      "build rustc-workspace-wrapper $(json_string "$root/libexec/qnx-mac/coverage-rustc")"
+      "build rustc-workspace-wrapper $(json_string "$base/libexec/qnx-mac/coverage-rustc")"
       "env LLVM_PROFILER_RT_LIB $(json_string "$CARGO_COVERAGE_RUNTIME")"
     )
   fi
@@ -5583,7 +5587,8 @@ cargo_command() {
 
   if [[ "$print_config" == true ]]; then
     [[ $# -eq 0 ]] || cargo_fail "--print-config takes no cargo command"
-    cargo_config "$root/libexec/qnx-mac/cargo-runner" ${runner_args[@]+"${runner_args[@]}"} --
+    CARGO_CONFIG_ROOT="$QNX_MAC_STABLE_ROOT"
+    cargo_config "$QNX_MAC_STABLE_ROOT/libexec/qnx-mac/cargo-runner" ${runner_args[@]+"${runner_args[@]}"} --
     cargo_print_config
     return 0
   fi
@@ -5934,7 +5939,9 @@ mcp_command() {
       if mcp_stale; then
         echo "qnx-mac: the MCP server is older than its sources; run qnx-mac mcp build, then restart the client" >&2
       fi
-      exec "$binary" serve --qnx-mac "$root/bin/qnx-mac" "$@"
+      # The stable path, as for mcp install: a server that keeps running across brew upgrade and
+      # brew cleanup still finds a qnx-mac, the one installed now.
+      exec "$binary" serve --qnx-mac "$QNX_MAC_STABLE_ROOT/bin/qnx-mac" "$@"
       ;;
     install)
       shift

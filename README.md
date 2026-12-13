@@ -121,8 +121,9 @@ The VM image itself is rebuilt by the next boot whenever what it is made of chan
 MCP server is rebuilt with `qnx-mac mcp build` (`mcp serve` says when it is older than its sources);
 Homebrew's comes built with the formula. Paths that qnx-mac writes into your files (`.clangd`,
 `.vscode/launch.json`, `.zed/debug.json`, new projects' `cmake/qnx-mac.local.cmake`, MCP clients'
-entries, the skill's links, `qnx-mac env`) name Homebrew's `$(brew --prefix)/opt/qnx-mac`, which
-leads to the version installed now, so they keep working after `brew upgrade` and `brew cleanup`.
+entries, the skill's links, `qnx-mac env`, `qnx-mac cargo --print-config`) name Homebrew's
+`$(brew --prefix)/opt/qnx-mac`, which leads to the version installed now, so they keep working after
+`brew upgrade` and `brew cleanup`; so does a running MCP server, which keeps working across them.
 
 **Removing.** `brew uninstall` (or deleting a checkout) removes only the program. What qnx-mac
 leaves on the Mac, with this Mac's sizes:

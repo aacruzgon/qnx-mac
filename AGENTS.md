@@ -214,11 +214,13 @@ bug gets a case in the matching test script. Check that the case fails without t
   server built as `libexec/qnx-mac/qnx-mac-mcp`, and `libexec/qnx-mac/install.conf`; nothing else
   (no `tests/`, `docs/` or `mcp/` sources). Find those through `layout.sh`'s variables, never as
   `$root/container` or `$root/skills`. A path that qnx-mac writes into a user's file, or prints for
-  one (`editor`, `env`, `mcp install`, `new`, `skill install`, the drivers' `-isystem`), names
-  `QNX_MAC_STABLE_ROOT`, never `$root`: in Homebrew's installation `$root` is the Cellar folder,
-  which `brew cleanup` deletes after an upgrade, and the stable root is the opt prefix. A new writer
-  gets a case in `tests/install.sh`, and a change to the installed layout goes into the formula and
-  `make_prefix` there together.
+  one (`editor`, `env`, `mcp install`, `new`, `skill install`, `cargo --print-config`, the drivers'
+  `-isystem`), or gives a process that may outlive an upgrade (`mcp serve`'s `--qnx-mac`, and the
+  skill's folder the server reads), names `QNX_MAC_STABLE_ROOT`, never `$root`: in Homebrew's
+  installation `$root` is the Cellar folder, which `brew cleanup` deletes after an upgrade, and the
+  stable root is the opt prefix. A command's own run may use `$root` (`cargo`'s configuration for the
+  cargo it starts). A new writer gets a case in `tests/install.sh`, and a change to the installed
+  layout goes into the formula and `make_prefix` there together.
 - `qnx-mac uninstall` removes only what it found and listed in the same run, and only folders that
   hold nothing but qnx-mac's files; the SDP's volume holds the person's license activation and is
   asked about separately. Never run it, or `qnx-mac-mcp uninstall`, without a scratch `HOME`, a

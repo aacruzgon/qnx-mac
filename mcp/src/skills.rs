@@ -69,13 +69,24 @@ struct Served {
 
 /// The `skills/` folder of the checkout `qnx_mac` belongs to: `<checkout>/skills` for
 /// `<checkout>/bin/qnx-mac`, by the real path of `qnx_mac` when it has one. In an installation
-/// (Homebrew's), which has no `skills/` beside `bin/`, the skill is in `share/qnx-mac/skills`.
+/// (Homebrew's), which has no `skills/` beside `bin/`, the skill is in `share/qnx-mac/skills`,
+/// named by the path given when that leads to the same folder: `opt/qnx-mac/share/...` outlives
+/// `brew upgrade` and `brew cleanup`, which remove the version's `Cellar` folder under a running
+/// server, and the skill is read again from it at each request.
 pub fn skills_dir(qnx_mac: &Path) -> Option<PathBuf> {
     let real = std::fs::canonicalize(qnx_mac).unwrap_or_else(|_| qnx_mac.to_path_buf());
     let top = real.parent()?.parent()?;
     let installed = top.join("share/qnx-mac/skills");
     if !top.join("skills").exists() && installed.is_dir() {
-        return Some(installed);
+        let stable = qnx_mac
+            .parent()
+            .and_then(Path::parent)
+            .map(|given| given.join("share/qnx-mac/skills"))
+            .filter(|stable| {
+                stable.is_absolute()
+                    && std::fs::canonicalize(stable).ok() == std::fs::canonicalize(&installed).ok()
+            });
+        return Some(stable.unwrap_or(installed));
     }
     Some(top.join("skills"))
 }
@@ -490,6 +501,22 @@ mod tests {
         std::fs::create_dir_all(prefix.join("share/qnx-mac/skills/qnx-mac")).unwrap();
         assert_eq!(
             skills_dir(&prefix.join("bin/qnx-mac")),
+            Some(prefix.join("share/qnx-mac/skills"))
+        );
+        // Homebrew's opt link to the version's folder: the skill by the opt path, which outlives
+        // the version's folder; a path given whose share/ is another folder: the real path's.
+        std::fs::create_dir_all(prefix.join("opt")).unwrap();
+        std::os::unix::fs::symlink(&prefix, prefix.join("opt/qnx-mac")).unwrap();
+        assert_eq!(
+            skills_dir(&prefix.join("opt/qnx-mac/bin/qnx-mac")),
+            Some(prefix.join("opt/qnx-mac/share/qnx-mac/skills"))
+        );
+        let other = prefix.join("other");
+        std::fs::create_dir_all(other.join("bin")).unwrap();
+        std::fs::create_dir_all(other.join("share/qnx-mac/skills/qnx-mac")).unwrap();
+        std::os::unix::fs::symlink(prefix.join("bin/qnx-mac"), other.join("bin/qnx-mac")).unwrap();
+        assert_eq!(
+            skills_dir(&other.join("bin/qnx-mac")),
             Some(prefix.join("share/qnx-mac/skills"))
         );
         // A checkout's own skills/ wins.
