@@ -87,12 +87,20 @@ run_setup docker-failure FAKE_TEST=125 --
 verdict "setup stops when docker fails while checking for the SDP"
 
 run_setup fresh FAKE_TEST=1 --
-[[ $status == 0 ]] && grep -q 'QNX_MODE=full.*install-sdp.sh' <<<"$(calls)"
+[[ $status == 0 ]] && grep -q 'QNX_MODE=full.*install-sdp.sh' <<<"$(calls)" && ! grep -q '^docker volume create' <<<"$(calls)"
 verdict "setup installs when the SDP isn't installed"
 [[ "$(cat "$case/fake/stdin")" == "me@example.com"$'\n'"  pw x " ]]
 verdict "the login reaches the installer unchanged, spaces included"
 [[ "$(stat -f %Lp "$case/home/.qnx-mac/logs/setup.log")" == 600 ]]
 verdict "setup.log is readable only by its owner"
+
+# A volume setup makes carries qnx-mac's label, made before any container could make it without.
+# (Fake docker's volume stays missing after it is made, so setup's closing doctor fails: not checked.)
+run_setup fresh-volume FAKE_TEST=1 FAKE_VOLUME=0 --
+created="$(grep -n '^docker volume create --label qnx-mac.sdp=1 qnx-mac-sdp$' <<<"$(calls)" | cut -d: -f1)"
+first_run="$(grep -n '^docker run' <<<"$(calls)" | head -1 | cut -d: -f1)"
+[[ -n "$created" && -n "$first_run" && $created -lt $first_run ]]
+verdict "setup creates the SDP's volume with the qnx-mac.sdp label, before running a container"
 
 run_setup installed -- --installer "$work/installed/home/Downloads/qnx-setup-2.0.4-linux.run"
 [[ $status == 0 ]] && ! grep -q 'myQNX email' "$out" && ! grep -q install-sdp.sh <<<"$(calls)" &&
@@ -134,6 +142,20 @@ verdict "a relative QNX_MAC_SYSROOT is mounted as a directory"
 run_setup colon "QNX_MAC_SYSROOT=$work/colon/a:b" FAKE_TEST=1 -- --installer "$work/colon/home/Downloads/qnx-setup-2.0.4-linux.run"
 [[ $status == 0 && -f "$case/a:b/gcc/crtbegin.o" ]] && grep -q 'install-sdp.sh' <<<"$(calls)"
 verdict "paths containing ':' are mounted"
+
+# The tools image's label: the Dockerfile's and the build arguments' hash, which doctor compares.
+context="$({ printf 'HOST_UID=%s HOST_GID=%s\n' "$(id -u)" "$(id -g)"; cat "$root/container/Dockerfile"; } | shasum -a 256 | cut -d' ' -f1)"
+# (Fake docker's image stays missing after its build, so setup's closing doctor fails: not checked.)
+run_setup unbuilt FAKE_IMAGE=0 -- --sync-only
+grep -q -- "^docker build .*--label qnx-mac.context=$context -t qnx-mac-tools:8.0 " <<<"$(calls)"
+verdict "setup builds the tools image labelled with its Dockerfile's hash"
+run_setup labelled "FAKE_IMAGE_LABEL=$context" -- --sync-only
+[[ $status == 0 ]] && ! grep -q '^docker build' <<<"$(calls)"
+verdict "setup --sync-only keeps an image labelled with this Dockerfile's hash"
+run_setup relabel FAKE_IMAGE_LABEL=0123 -- --sync-only
+[[ $status == 0 ]] && grep -q -- "^docker build .*--label qnx-mac.context=$context " <<<"$(calls)" &&
+  grep -q 'Rebuilding the tools image' "$out"
+verdict "setup --sync-only rebuilds an image labelled with another Dockerfile's hash"
 
 run_setup missing-installer -- --installer /nonexistent/qnx-setup.run --package com.example.extra
 [[ $status != 0 ]] && grep -q 'installer not found' "$out" && ! grep -q 'myQNX email' "$out"
@@ -446,7 +468,7 @@ help_ok() {
 }
 for flag in --help -h; do
   for command in doctor setup build run trace log vm serial debug core coverage cargo editor mcp new \
-    container env skill; do
+    container env skill version uninstall; do
     help_ok "$command" "$command" "$flag"
   done
 done
@@ -468,6 +490,9 @@ help_ok build build --json --help
 help_ok "core list" core list --json --help
 help_ok "vm status" vm status --json --help
 help_ok "skill status" skill status --json --help
+help_ok version version --json --help
+help_ok version --version --help
+help_ok uninstall uninstall --yes --help
 help_ok new new --json -h
 # A subcommand's part: what comes before -h that names a subcommand.
 help_ok "vm start" vm start --help

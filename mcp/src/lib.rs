@@ -33,3 +33,4 @@ pub mod skills;
 pub mod tools;
 pub mod trace;
 pub mod truncate;
+pub mod uninstall;

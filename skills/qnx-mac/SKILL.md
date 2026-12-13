@@ -12,10 +12,14 @@ runs them on QNX 8.0 in QEMU. Use it in a loop: build, run, read the JSON, fix, 
 
 ## 1. Find the CLI
 
-Run `command -v qnx-mac`. If it isn't on `PATH`, this skill is usually a link into a qnx-mac
+Run `command -v qnx-mac`. Installed with Homebrew (`brew install qnx-mac`, from the
+`aacruzgon/qnx-mac` tap), it is on `PATH`. If it isn't, this skill is usually a link into a qnx-mac
 checkout: the CLI is `<checkout>/bin/qnx-mac`, where `<checkout>` is two folders above the real
-path of this skill's folder (`cd <skill folder> && pwd -P`). Otherwise ask the person where
-qnx-mac is. The examples below write `qnx-mac`; use the full path if it isn't on `PATH`.
+path of this skill's folder (`cd <skill folder> && pwd -P`); in Homebrew's installation the skill is
+in `share/qnx-mac/skills`, four folders below the prefix whose `bin/qnx-mac` it is. Otherwise ask
+the person where qnx-mac is. The examples below write `qnx-mac`; use the full path if it isn't on
+`PATH`. `qnx-mac --version` says which qnx-mac it is (`qnx-mac 0.1.0 (Homebrew)`, or a checkout's
+commit); give it when you report a problem with qnx-mac.
 `qnx-mac <command> --help` (or `-h`, also with `--json`; `qnx-mac vm forward add --help` for a
 subcommand) prints that command's options as text and exits 0 without running anything; one after
 the program of `run`, `trace` or `debug`, or after `--`, is the program's, and an option's value is
@@ -43,7 +47,8 @@ with `qnx-mac skill install`, and for Claude Desktop with `qnx-mac skill install
 qnx-mac doctor --json
 ```
 
-It prints `{"ok":true|false,"checks":[{"name","status","detail","fix"?}...]}`. `status` is `ok`,
+It prints `{"ok":true|false,"version":"0.1.0","checks":[{"name","status","detail","fix"?}...]}`
+(`version` is what `qnx-mac --version` says; give it when you report a problem). `status` is `ok`,
 `warn`, `fail`, or `skip` (not checked because an earlier check failed), and `fix`, when present,
 says how to repair it. `ok` is false when any check is `fail`.
 
@@ -51,6 +56,13 @@ says how to repair it. `ok` is false when any check is `fail`.
   setup` in their own terminal (`qnx-mac setup --sync-only` for `target-files` alone). It asks for
   their myQNX email and password. **Never run `qnx-mac setup` yourself, and never ask for, type or
   handle myQNX credentials or license keys.**
+- `tools-image` `warn` (after an update of qnx-mac): the image wasn't built from this version's
+  Dockerfile, or can't be dated. Things usually still work; the fix, `qnx-mac setup --sync-only`,
+  rebuilds it in a few minutes with no login, but it is the person's to run, as setup always is.
+- `persistent-vm` `warn`: the running VM was started by an earlier qnx-mac or its image is out of
+  date. `qnx-mac vm stop && qnx-mac vm start` fixes it; ask first if anything else may be using the
+  VM. `editor-files` `warn`: the current directory's `.clangd` lacks the drivers' flags; `qnx-mac
+  editor --force` rewrites it (ask first if the person may have edited it).
 - `clang`, `lld` or `qemu` not ok: the fix is `brew install llvm lld` or `brew install qemu`. Ask
   before installing. Without QEMU (`warn`) you can build but not run.
 - `container-runtime` not ok: ask the person to start OrbStack or Docker Desktop. But if you run

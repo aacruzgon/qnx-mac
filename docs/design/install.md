@@ -1,7 +1,9 @@
 # Installing, updating and removing qnx-mac
 
-Status: design. Not implemented. Size: **medium** (a few small code changes for an installed layout,
-`--version`, a release check, the formula and tap, `uninstall`, and their tests and docs).
+Status: **implemented** (December 2026), with the owner's choices: a separate tap
+`aacruzgon/homebrew-qnx-mac`, no `qnx-mac update`, builds from source with no bottles, `qnx-mac
+uninstall`, first version 0.1.0. [As implemented](#as-implemented) says what differs from the
+design below, which is kept as it was written (at `ad2be77`).
 
 Today you clone the repository and run `bin/qnx-mac`. That is fine for a developer and awkward for
 everyone else: the README's quick start starts with `git clone`, nothing says which version you have,
@@ -10,6 +12,7 @@ versions and releases, and an `uninstall`, and argues against a `qnx-mac update`
 
 ## Contents
 
+- [As implemented](#as-implemented)
 - [Sources and labels](#sources-and-labels)
 - [What assumes a checkout](#what-assumes-a-checkout)
 - [The layout spike](#the-layout-spike)
@@ -24,6 +27,44 @@ versions and releases, and an `uninstall`, and argues against a `qnx-mac update`
 - [Risks](#risks)
 - [Decisions for the owner](#decisions-for-the-owner)
 - [Not verified](#not-verified)
+
+## As implemented
+
+- **Layout.** `libexec/qnx-mac/layout.sh` (sourced by `config.sh`, and by `bin/qnx-mac` before it)
+  holds `QNX_MAC_STABLE_ROOT`, `QNX_MAC_CONTAINER_DIR` and `QNX_MAC_SKILL_DIR`; none is read from the
+  environment. A stable root is used only when it holds a `bin/qnx-mac`. Besides `editor`, `env` and
+  `mcp install`, the writers the design missed use it too: `new`'s `cmake/qnx-mac.local.cmake`,
+  `skill install`'s links, and the drivers' `-isystem` for qnx-mac's headers (in `.clangd` through
+  `--print-compile-flags`, and in `-MD` dependency files). The MCP server keeps `--qnx-mac` as given
+  (it took the real path, which is the Cellar's), finds the skill in `share/qnx-mac/skills`, and
+  qnx_doctor's `mcp-binary` is `ok` for the installed server. `install.conf` also has
+  `QNX_MAC_VERSION`, Homebrew's version, so that `--HEAD` says `HEAD-<commit>`.
+- **Versions.** Before the first tag a checkout says `0.1.0-g<commit>`; `version --json` also has
+  `release` (the `VERSION` file) and `dirty`.
+- **Tools image label.** `qnx-mac.context` is the SHA-256 of the Dockerfile and the build arguments,
+  not of all of `container/`: the build copies nothing else (a test checks), and the rest is mounted
+  at run time, so hashing it would ask for rebuilds that change nothing. An image without the label
+  is `ok` when the checkout's git history shows the Dockerfile last changed before the image was
+  built, `warn` when after or when the Dockerfile has a local change, and `warn` as unknown without
+  git (an installation), with `setup --sync-only`, which rebuilds those once.
+- **Persistent VM.** There is no QMP socket (the owner kept `-monitor none`), so doctor compares the
+  running QEMU's command line (`ps`) with what `vm start` runs now (`vm_qemu_args`), and the image
+  fingerprint as `vm status` does.
+- **Uninstall.** Also removes the skill's links. It refuses a `QNX_MAC_HOME` that is the home
+  directory or above it, leaves a folder that holds files it didn't write, and lists editor files
+  and other programs' MCP entries without removing them. Without a terminal, and with `--json`, it
+  needs `--yes` or `--dry-run`. It exits 1 for anything it couldn't remove or that only the person
+  can (Zed's entry, an MCP client whose command isn't on `PATH`) or couldn't check (the container
+  runtime not running).
+- **Formula.** `cargo install *std_cargo_args` into the build directory (Homebrew's style refuses
+  `cargo build`), and a longer `test do` (the server's version, the container directory, the
+  skill). The tap's README gives `brew trust --tap`; its CI runs on `macos-26`, the arm64 runner
+  Homebrew 7.0.20's own tap template uses.
+- **Tests** are `tests/install.sh` (the layout, versions, doctor's checks, uninstall) and
+  `tests/release.sh`, rather than cases in `tests/cli.sh`; setup's label is in `tests/cli.sh`.
+- Still not verified: everything inside real Homebrew (the formula installing, `brew style`, `brew
+  audit`, `brew test`, `brew trust`, `brew upgrade` and `brew cleanup`), which the tap's CI and the
+  owner's install do.
 
 ## Sources and labels
 
@@ -268,7 +309,30 @@ qnx-mac uninstall [--dry-run] [--json] [--yes] [--keep-sdp] [--keep-cores]
 - Cores are listed with their total size and kept with `--keep-cores`.
 - Editor files in projects are listed only for the current directory, with a sentence about the
   others.
-- Exit status 0, 1 if anything couldn't be removed (named), 2 for usage.
+- Exit status 0, 1 if anything couldn't be removed or checked (named), 2 for usage.
+- What is qnx-mac's [tested: `tests/install.sh`, after an audit found `rm -rf` of folders holding
+  the person's files]: a folder in `QNX_MAC_HOME` goes only when every entry in it is a name qnx-mac
+  writes there (`UNINSTALL_OURS` in `bin/qnx-mac`: `qnx800`'s SDP tree, `vm`'s images, locks and
+  logs and `persistent`'s, a core store's `.lock`, `.pull.*` and folders with `info.json`, `logs`,
+  `coverage` with its `.lock`, `tools` with `.qnx-mac-slog.lock`, `serial/devices/*.lock`; every
+  writer's names, each with its code, are `UHOME_WRITERS` in `tests/install.sh`); otherwise it is
+  `manual`, with what is in the way. The walker's exit status decides, never its list of names (a
+  name can be only newlines, which `$(...)` strips); the names are escaped for the note. Another
+  item's folder inside one (a core store set inside `vm`) counts as in the way, named by its own
+  path. The copies of clients' files that `mcp install` and `uninstall` kept
+  (`<file>.qnx-mac-backup`, `<file>.qnx-mac-uninstall-backup`) are listed as the person's, never
+  removed. The tools image and the SDP's volume, which every qnx-mac home shares, are offered only
+  for a home qnx-mac recognises (the owner's decision, after `QNX_MAC_HOME=~/Projects qnx-mac
+  uninstall --yes` removed them from an empty folder): `~/.qnx-mac` (as given or by real path), or
+  a `QNX_MAC_HOME` with at least one of qnx-mac's folders that holds something and passes the
+  allow-list; otherwise they are `kept`, with why, and not checked when docker can't be reached.
+  `QNX_MAC_HOME` itself is listed for removal only when its real path ends in `/.qnx-mac` and
+  nothing else will be left in it; a folder of the person's with another name is never removed,
+  even empty. `recordings` (serial captures) are the person's: listed, never removed. An image
+  that `QNX_MAC_IMAGE` names goes only with its default name or setup's `qnx-mac.context` label; a
+  volume that `QNX_MAC_VOLUME` names only with its default name or the `qnx-mac.sdp=1` label that
+  setup now gives a volume it creates (`docker volume create`, before any `docker run` would make
+  it without). No `docker` on `PATH` is `unknown`, as a stopped runtime is.
 
 ## Implementation
 

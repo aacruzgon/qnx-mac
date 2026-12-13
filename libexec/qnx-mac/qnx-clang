@@ -151,7 +151,9 @@ fi
 # qnx-mac's headers come before the SDP's: <aarch64/atomic.h>, because the SDP's doesn't compile
 # with Clang, and <setjmp.h>, which declares longjmp() so that libc++'s <csetjmp> compiles with Clang,
 # then includes the SDP's. They are the only files in that directory, so this changes nothing else.
-include_flags+=(-isystem "$prefix/share/qnx-mac/include" -isystem "$target/usr/include"
+# Named by the stable root (layout.sh): in a Homebrew installation the opt path, which outlives an
+# upgrade, rather than this version's Cellar folder, since .clangd files and -MD dependency files keep it.
+include_flags+=(-isystem "$QNX_MAC_STABLE_ROOT/share/qnx-mac/include" -isystem "$target/usr/include"
   ${builtin_include[@]+"${builtin_include[@]}"})
 
 if [[ "$print_flags" == true ]]; then

@@ -108,9 +108,19 @@ usage_error('--force is for skill install only: uninstall never removes what it 
     if $force && $command ne 'install';
 usage_error('skill status reports on every target: it takes only --json', 1) if $command eq 'status' && %wanted;
 
-# The skill: this checkout's skills/qnx-mac, by its real path, which is what the links name.
-my $skill = abs_path("$root/skills/qnx-mac");
-fail("this qnx-mac has no skill at $root/skills/qnx-mac/SKILL.md") unless defined $skill && -f "$skill/SKILL.md";
+# The skill: this checkout's skills/qnx-mac (an installation's share/qnx-mac/skills/qnx-mac, which
+# bin/qnx-mac passes in QNX_MAC_SKILL_DIR), by its real path, which is what a link must lead to.
+my $skill_dir = $ENV{QNX_MAC_SKILL_DIR} // "$root/skills/qnx-mac";
+my $skill = abs_path($skill_dir);
+fail("this qnx-mac has no skill at $skill_dir/SKILL.md") unless defined $skill && -f "$skill/SKILL.md";
+# What the links name: the real path in a checkout; in an installation, the path by its stable root
+# (QNX_MAC_SKILL_LINK, Homebrew's opt prefix), which leads to the new version's skill after an upgrade
+# rather than to a folder that brew cleanup removes. Only a path that leads to this skill.
+my $skill_link = $ENV{QNX_MAC_SKILL_LINK} // $skill;
+{
+    my $leads = abs_path($skill_link);
+    $skill_link = $skill unless $skill_link =~ m{\A/} && defined $leads && $leads eq $skill;
+}
 
 my $home = $ENV{HOME} // '';
 fail('HOME isn\'t set, so there is no skills folder to link into') unless length $home;
@@ -175,7 +185,7 @@ sub replace_link {
     my $path = shift;
     my $temporary = dirname($path) . '/.qnx-mac-skill-link-' . $$;
     unlink $temporary;
-    symlink($skill, $temporary) or return "couldn't make a link next to " . tilde($path) . ": $!";
+    symlink($skill_link, $temporary) or return "couldn't make a link next to " . tilde($path) . ": $!";
     unless (rename($temporary, $path)) {
         my $error = $!;
         unlink $temporary;
@@ -208,8 +218,11 @@ sub serves_skill {
     my $real = abs_path($command);
     return undef unless defined $real;
     my $checkout = dirname(dirname($real));
-    return $command if $checkout eq dirname(dirname($skill));
-    return -f "$checkout/skills/qnx-mac/SKILL.md" && -f "$checkout/mcp/src/skills.rs" ? $command : undef;
+    my $own = abs_path($root);
+    return $command if defined $own && $checkout eq $own;
+    # Another checkout, or an installation (its skill in share/qnx-mac/skills and its server built).
+    return $command if -f "$checkout/skills/qnx-mac/SKILL.md" && -f "$checkout/mcp/src/skills.rs";
+    return -f "$checkout/share/qnx-mac/skills/qnx-mac/SKILL.md" && -x "$checkout/libexec/qnx-mac/qnx-mac-mcp" ? $command : undef;
 }
 
 # Claude Code's configuration, as its documentation describes it (code.claude.com/docs/en/mcp, read
@@ -565,8 +578,8 @@ sub do_link {
             }
             $r{note} = 'created ' . tilde($dir);
         }
-        if (symlink($skill, $path)) {
-            @r{qw(state changed link_target)} = ('linked', JSON::PP::true, $skill);
+        if (symlink($skill_link, $path)) {
+            @r{qw(state changed link_target)} = ('linked', JSON::PP::true, $skill_link);
             return \%r;
         }
         my $error = $!;
@@ -585,7 +598,7 @@ sub do_link {
         if (defined $error) {
             @r{qw(ok error)} = (JSON::PP::false, $error);
         } else {
-            @r{qw(state changed previous link_target)} = ('linked', JSON::PP::true, $info->{link_target}, $skill);
+            @r{qw(state changed previous link_target)} = ('linked', JSON::PP::true, $info->{link_target}, $skill_link);
         }
         return \%r;
     }
@@ -849,7 +862,7 @@ if ($json) {
         obj(map { ($_ => $_ eq 'mcp_server' && $server ? \obj(map { ($_ => $server->{$_}) } qw(name scope config command))
                        : $_ eq 'mcp_servers_unused' ? \$unused : $t->{$_}) } @keys);
     } @results;
-    print obj(ok => $ok ? JSON::PP::true : JSON::PP::false, command => $command, skill => $skill,
+    print obj(ok => $ok ? JSON::PP::true : JSON::PP::false, command => $command, skill => $skill_link,
               targets => \('[' . join(', ', @targets) . ']')), "\n";
 } else {
     for my $t (@results) {
@@ -869,7 +882,7 @@ if ($json) {
         } elsif ($command eq 'uninstall') {
             $line = $t->{changed} ? "removed $where" : $t->{state} eq 'absent' ? "not installed at $where" : "$where $t->{note}";
         } else {
-            $line = ($t->{changed} ? (defined $t->{previous} ? 'relinked' : 'linked') : 'already linked') . " $where -> $skill";
+            $line = ($t->{changed} ? (defined $t->{previous} ? 'relinked' : 'linked') : 'already linked') . " $where -> $skill_link";
             $line .= " (it led to $t->{previous})" if defined $t->{previous};
         }
         $line .= "; $t->{note}" if defined $t->{note} && $t->{target} ne 'zip' && $command ne 'uninstall';

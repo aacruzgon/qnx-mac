@@ -26,6 +26,9 @@ use File::Spec;
 use JSON::PP;
 
 my $root = shift @ARGV;
+# The path to this qnx-mac that outlives an upgrade (Homebrew's opt prefix; a checkout's own path),
+# which bin/qnx-mac passes: what the project's files name.
+my $stable_root = $ENV{QNX_MAC_STABLE_ROOT} // $root;
 my $templates_dir = "$root/share/qnx-mac/templates";
 my $qnx_mac = "$root/bin/qnx-mac";
 
@@ -227,9 +230,15 @@ sub slurp {
   return $content // '';
 }
 
-# qnx-mac's commit, when the checkout is a git repository, for .qnx-mac-template.
+# qnx-mac's commit, when the checkout is a git repository, for .qnx-mac-template; for an installation,
+# its version (share/qnx-mac/VERSION).
 sub commit {
-  return 'unknown' unless -e "$root/.git";
+  if (!-e "$root/.git") {
+    open(my $v, '<', "$root/share/qnx-mac/VERSION") or return 'unknown';
+    my $version = <$v> // '';
+    chomp $version;
+    return $version =~ /\A[0-9A-Za-z.+-]{1,64}\z/ ? $version : 'unknown';
+  }
   my $pid = open(my $git, '-|') // return 'unknown';
   if (!$pid) {
     open(STDERR, '>', File::Spec->devnull);
@@ -242,11 +251,12 @@ sub commit {
 }
 
 # The generated files that aren't copies of the template: the record of what made the project, and
-# the path of this checkout's toolchain file, which cmake/qnx-mac.cmake reads (CMake string escapes).
+# the path of this qnx-mac's toolchain file, which cmake/qnx-mac.cmake reads (CMake string escapes), by
+# the stable root, so that a Homebrew upgrade doesn't leave it naming a removed version's folder.
 my %generated;
 $generated{'.qnx-mac-template'} = "# Written by qnx-mac new: the template this project started from.\n"
   . "template=$template\nversion=$manifest->{version}\nname=$name\nqnx_mac=" . commit() . "\n";
-my $toolchain = "$root/share/qnx-mac/qnx-mac.toolchain.cmake";
+my $toolchain = "$stable_root/share/qnx-mac/qnx-mac.toolchain.cmake";
 my $cmake_path = $toolchain =~ s/([\\"\$;])/\\$1/gr;
 $generated{'cmake/qnx-mac.local.cmake'} = "# Written by qnx-mac new: the toolchain file of the qnx-mac that made this project, which\n"
   . "# cmake/qnx-mac.cmake uses when QNX_MAC_CMAKE_TOOLCHAIN isn't set. It is a path on this Mac, so\n"

@@ -21,7 +21,7 @@
          "status" : "ok"
       },
       {
-         "detail" : "qnx-mac-tools:8.0",
+         "detail" : "qnx-mac-tools:8.0, built from this qnx-mac's Dockerfile",
          "name" : "tools-image",
          "status" : "ok"
       },
@@ -46,10 +46,16 @@
          "status" : "ok"
       },
       {
+         "detail" : "not running",
+         "name" : "persistent-vm",
+         "status" : "ok"
+      },
+      {
          "detail" : "not built (optional: built at the first link with -fprofile-instr-generate, or by qnx-mac coverage runtime, once its sources are fetched from GitHub; offline, set QNX_MAC_COVERAGE_SOURCES to an llvm-project checkout at llvmorg-99.0.0)",
          "name" : "coverage-runtime",
          "status" : "ok"
       }
    ],
-   "ok" : true
+   "ok" : true,
+   "version" : "0.1.0"
 }

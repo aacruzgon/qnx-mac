@@ -5,6 +5,10 @@
 #   FAKE_VOLUME=0|1    whether the SDP volume exists (default 1)
 #   FAKE_TEST=<n>      status of the "is the SDP installed" probe: 0 yes, 1 no, 125 docker failed
 #   FAKE_INSTALL=<n>   status of install-sdp.sh (default 0); "wait" waits for docker kill, 10s at most
+#   FAKE_IMAGE_LABEL   the image's qnx-mac.context label (default none)
+#   FAKE_VOLUME_LABEL  the volume's qnx-mac.sdp label (default none)
+#   FAKE_IMAGE_CREATED the image's creation time (default 2026-12-10T16:12:38.271588667-05:00)
+#   FAKE_RM=<n>        status of docker image rm and docker volume rm (default 0)
 # install-sdp.sh writes the path mounted at /opt/installer.run, and its contents, to $FAKE_DIR/installer.
 set -uo pipefail
 dir="${FAKE_DIR:?}"
@@ -13,10 +17,30 @@ dir="${FAKE_DIR:?}"
 case "$1" in
   info) exit 0 ;;
   context) echo fake; exit 0 ;;
-  image) [[ "${FAKE_IMAGE:-1}" == 1 ]]; exit ;;
+  image)
+    [[ "${FAKE_IMAGE:-1}" == 1 ]] || exit 1
+    case "$2" in
+      rm) exit "${FAKE_RM:-0}" ;;
+      inspect)
+        # docker image inspect [--format <template>] <image>: the fields qnx-mac asks for.
+        if [[ "$3" == --format ]]; then
+          format="$4"
+          format="${format//'{{.Id}}'/sha256:fakeimage0123}"
+          format="${format//'{{.Size}}'/210261513}"
+          format="${format//'{{.Created}}'/${FAKE_IMAGE_CREATED:-2026-12-10T16:12:38.271588667-05:00}}"
+          format="${format//'{{ index .Config.Labels "qnx-mac.context" }}'/${FAKE_IMAGE_LABEL:-}}"
+          printf '%s\n' "$format"
+        fi
+        exit 0 ;;
+    esac
+    exit 0 ;;
   volume)
+    [[ "$2" != create ]] || exit 0
     [[ "${FAKE_VOLUME:-1}" == 1 ]] || { [[ "$2" == ls ]]; exit; }
+    # docker volume inspect --format '{{ index .Labels "qnx-mac.sdp" }}' <volume>
+    [[ "$2" != inspect ]] || { echo "${FAKE_VOLUME_LABEL:-}"; exit 0; }
     [[ "$2" == ls ]] && echo "${QNX_MAC_VOLUME:-qnx-mac-sdp}"
+    [[ "$2" != rm ]] || exit "${FAKE_RM:-0}"
     exit 0 ;;
   build) echo "(fake image build)"; exit 0 ;;
   kill) touch "$dir/killed"; exit 0 ;;

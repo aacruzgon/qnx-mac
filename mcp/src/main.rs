@@ -1,4 +1,5 @@
-//! `qnx-mac-mcp`: parses the command line, sets up logging and runs the server or the installer.
+//! `qnx-mac-mcp`: parses the command line, sets up logging and runs the server, the installer or
+//! the uninstaller.
 //! Everything else is in the library (docs/rust-style.md, rule 2).
 
 use std::process::ExitCode;
@@ -36,6 +37,14 @@ fn main() -> ExitCode {
         }
         Command::Install(options) => match qnx_mac_mcp::install::install(&options) {
             Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                report(&format!("qnx-mac-mcp: {error:#}"));
+                ExitCode::FAILURE
+            }
+        },
+        Command::Uninstall(options) => match qnx_mac_mcp::uninstall::uninstall(&options) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
             Err(error) => {
                 report(&format!("qnx-mac-mcp: {error:#}"));
                 ExitCode::FAILURE
