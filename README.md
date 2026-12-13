@@ -160,9 +160,13 @@ itself goes once it is empty, but a `QNX_MAC_HOME` with another name (a folder o
 serial recordings in it are yours and stay. An edited JSON file's state just before the removal is
 kept as `<file>.qnx-mac-uninstall-backup`, and one with a key twice is left for you to edit; that
 copy and `<file>.qnx-mac-backup`, the file from before `mcp install` first changed it, are yours:
-listed, never removed. A tools
-image or volume that `QNX_MAC_IMAGE` or `QNX_MAC_VOLUME` names goes only if setup made it (or it has
-the default name). Without docker on `PATH`, or with the container runtime stopped, it can't check
+listed, never removed. The tools image and the SDP's volume are shared by every qnx-mac home, so
+they are offered only when the home is one qnx-mac recognises: `~/.qnx-mac`, or a `QNX_MAC_HOME`
+that holds at least one of qnx-mac's folders with nothing of yours in it. With any other
+`QNX_MAC_HOME` (an empty folder, or one emptied by an earlier uninstall) they are listed as kept,
+with why; run `qnx-mac uninstall` with `QNX_MAC_HOME` unset to remove them. A tools image or volume
+that `QNX_MAC_IMAGE` or `QNX_MAC_VOLUME` names goes only if setup made it (or it has the default
+name). Without docker on `PATH`, or with the container runtime stopped, it can't check
 the image and the volume, says so, and exits 1. Editor files it lists for the current directory
 only: it doesn't know your other projects. Reinstalling the SDP after removing its volume needs your
 myQNX login and a new license activation; if your license limits activations, deactivate it before
@@ -194,7 +198,7 @@ never deletes a checkout: it prints those last steps.
 | `qnx-mac container <command>` | Runs an SDP host tool, such as `qcc`, `mkifs` or `mkqnximage`, in the container in the current directory. |
 | `qnx-mac mcp build\|serve\|install` | Builds the [MCP server](#the-mcp-server) for coding agents (a checkout's; Homebrew's comes built), runs it on standard input and output as MCP clients do, or adds it to a client's configuration (`install --client claude-code\|codex\|claude-desktop\|vscode\|zed`, building it first if needed). |
 | `qnx-mac skill install\|uninstall\|status` | Installs qnx-mac's [Agent Skill](#coding-agents) for coding agents: links in `~/.claude/skills` (Claude Code) and `~/.agents/skills` (Codex), or with `--zip <file>` a zip to upload in Claude Desktop or claude.ai; removes the links that lead to this qnx-mac's skill, and shows what is installed and whether Claude Code also gets the skill from [the MCP server](#the-mcp-server). `--json` prints one result. |
-| `qnx-mac uninstall [options]` | Lists what qnx-mac left on this Mac, with sizes, and removes it after asking: the persistent VM (stopped first), the MCP clients' `qnx-mac` entries that `mcp install` wrote, the skill's links, the target files, the VM images, the cores, logs and builds in `~/.qnx-mac`, the tools image, and last, asked about again, the SDP's volume with your license activation. `--dry-run` only lists, `--yes` removes without asking, `--keep-sdp` and `--keep-cores` keep those, `--json` prints one result. Removes only what it listed in the same run, and never runs `brew` or deletes a checkout: it prints those steps. See [Updating and removing](#updating-and-removing). |
+| `qnx-mac uninstall [options]` | Lists what qnx-mac left on this Mac, with sizes, and removes it after asking: the persistent VM (stopped first), the MCP clients' `qnx-mac` entries that `mcp install` wrote, the skill's links, the target files, the VM images, the cores, logs and builds in `~/.qnx-mac`, the tools image, and last, asked about again, the SDP's volume with your license activation (those two only for `~/.qnx-mac` or a `QNX_MAC_HOME` that holds qnx-mac's folders: every home shares them). `--dry-run` only lists, `--yes` removes without asking, `--keep-sdp` and `--keep-cores` keep those, `--json` prints one result. Removes only what it listed in the same run, and never runs `brew` or deletes a checkout: it prints those steps. See [Updating and removing](#updating-and-removing). |
 | `qnx-mac version [--json]` | Prints qnx-mac's version and how it was installed, also as `qnx-mac --version`: `qnx-mac 0.1.0 (Homebrew)`, or in a checkout what `git describe` says (`qnx-mac 0.1.0-14-g3fa21c9-dirty (checkout /Users/you/qnx-mac)`). `--json` gives `version`, `release` (the release it is or leads to), `install` (`homebrew` or `checkout`), `root`, `commit` and `dirty`. `doctor` prints the same line first, and `doctor --json` has `version`. Give it when you report a bug. |
 | `qnx-mac env` | Prints exports for `PATH`, `CC`, `CXX`, `AR`, `RANLIB`, `STRIP`, `NM` and `QNX_MAC_CMAKE_TOOLCHAIN` (the [CMake toolchain file](#cmake)): `eval "$(qnx-mac env)"`. With Homebrew, the paths are `$(brew --prefix)/opt/qnx-mac`'s, which outlive upgrades. |
 

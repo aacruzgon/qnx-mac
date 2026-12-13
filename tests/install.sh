@@ -609,8 +609,9 @@ mv "$uq" "$work_home" && echo mine >"$work_home/plan.txt" && mkdir -p "$u/Projec
 (cd "$uq_case/cwd" && env HOME="$u" QNX_MAC_HOME="$work_home" PATH="$fakebin:$prefix/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
   FAKE_DIR="$uq_case/fake" qnx-mac uninstall --yes --json --keep-sdp </dev/null >"$out" 2>"$out.err")
 [[ $? == 0 && -f "$work_home/plan.txt" && ! -e "$work_home/qnx800" && ! -e "$work_home/vm" ]] &&
-  [[ "$(state_of home)" == "left "*".qnx-mac"* ]]
-verdict "uninstall with QNX_MAC_HOME a folder of the person's: removes qnx-mac's folders, keeps the folder"
+  [[ "$(state_of home)" == "left "*".qnx-mac"* && "$(state_of image)" == removed* ]] &&
+  grep -q '^docker image rm ' "$uq_case/fake/calls"
+verdict "uninstall with QNX_MAC_HOME a folder of the person's: removes qnx-mac's folders and the tools image, keeps the folder"
 rm -f "$work_home/plan.txt"
 (cd "$uq_case/cwd" && env HOME="$u" QNX_MAC_HOME="$work_home" PATH="$fakebin:$prefix/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
   FAKE_DIR="$uq_case/fake" qnx-mac uninstall --yes --json --keep-sdp </dev/null >"$out" 2>"$out.err")
@@ -619,6 +620,27 @@ rm -f "$work_home/plan.txt"
     FAKE_DIR="$uq_case/fake" qnx-mac uninstall --yes --json --keep-sdp </dev/null >"$out" 2>"$out.err") &&
   [[ -d "$u/Projects" && "$(state_of home)" == left* ]]
 verdict "uninstall never removes an empty QNX_MAC_HOME that isn't named .qnx-mac"
+
+# The tools image and the SDP's volume are every qnx-mac home's: a QNX_MAC_HOME that is neither
+# ~/.qnx-mac nor holds qnx-mac's folders (an empty folder, the one above once emptied) keeps them,
+# with why, even without --keep-sdp; so does one whose only qnx-mac folder holds the person's files.
+: >"$uq_case/fake/calls"
+mkdir -p "$u/Mixed/logs" && echo mine >"$u/Mixed/logs/notes.txt"
+kept_all=true
+for other in Projects Work Mixed; do
+  (cd "$uq_case/cwd" && env HOME="$u" QNX_MAC_HOME="$u/$other" PATH="$fakebin:$prefix/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+    FAKE_DIR="$uq_case/fake" qnx-mac uninstall --yes --json </dev/null >"$out" 2>"$out.err")
+  status=$?
+  [[ "$other" == Mixed && $status == 1 || $status == 0 ]] &&
+    [[ "$(state_of image)" == "kept every qnx-mac home shares it, and $u/$other isn't one qnx-mac recognises"* ]] &&
+    [[ "$(state_of volume)" == "kept every qnx-mac home shares it"*"QNX_MAC_HOME unset"* ]] || { kept_all=false; break; }
+done
+[[ "$kept_all" == true ]] && ! grep -q ' rm ' "$uq_case/fake/calls" && [[ -f "$u/Mixed/logs/notes.txt" ]]
+verdict "uninstall with a QNX_MAC_HOME it doesn't recognise keeps the tools image and the SDP's volume, and says why"
+(cd "$uq_case/cwd" && env HOME="$u" QNX_MAC_HOME="$u/Projects" PATH="$prefix/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+  FAKE_DIR="$uq_case/fake" qnx-mac uninstall --dry-run --json </dev/null >"$out" 2>"$out.err")
+[[ $? == 0 && "$(state_of docker)" == "kept not checked: every qnx-mac home shares them"* ]]
+verdict "uninstall with a QNX_MAC_HOME it doesn't recognise and no docker: the image and volume are kept, not unknown"
 
 # The core store inside vm: it goes (or stays) as the core store, and vm, which holds it, stays.
 uhome nested

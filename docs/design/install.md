@@ -321,7 +321,11 @@ qnx-mac uninstall [--dry-run] [--json] [--yes] [--keep-sdp] [--keep-cores]
   item's folder inside one (a core store set inside `vm`) counts as in the way, named by its own
   path. The copies of clients' files that `mcp install` and `uninstall` kept
   (`<file>.qnx-mac-backup`, `<file>.qnx-mac-uninstall-backup`) are listed as the person's, never
-  removed.
+  removed. The tools image and the SDP's volume, which every qnx-mac home shares, are offered only
+  for a home qnx-mac recognises (the owner's decision, after `QNX_MAC_HOME=~/Projects qnx-mac
+  uninstall --yes` removed them from an empty folder): `~/.qnx-mac` (as given or by real path), or
+  a `QNX_MAC_HOME` with at least one of qnx-mac's folders that holds something and passes the
+  allow-list; otherwise they are `kept`, with why, and not checked when docker can't be reached.
   `QNX_MAC_HOME` itself is listed for removal only when its real path ends in `/.qnx-mac` and
   nothing else will be left in it; a folder of the person's with another name is never removed,
   even empty. `recordings` (serial captures) are the person's: listed, never removed. An image

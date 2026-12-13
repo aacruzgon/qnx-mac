@@ -501,7 +501,9 @@ Usage:
                                    is in the way; QNX_MAC_HOME goes only if it is named .qnx-mac;
                                    the copies of clients' files that mcp install and uninstall kept
                                    (<file>.qnx-mac-backup, <file>.qnx-mac-uninstall-backup) are
-                                   listed as yours and stay.
+                                   listed as yours and stay. The tools image and the SDP's volume,
+                                   which every qnx-mac home shares, are offered only for ~/.qnx-mac
+                                   or a QNX_MAC_HOME that holds qnx-mac's folders; otherwise kept.
                                    Exits 0, 1 if something can't be or couldn't be removed or
                                    checked (named), 2 for usage
       --dry-run                    Only list what would be removed
@@ -6172,7 +6174,20 @@ uninstall_find() {
       *) UNINSTALL_PROTECT+=("$(real_dir "$dir")" "qnx-mac's $kind folder") ;;
     esac
   done
-  local k=0
+  # Whether this is a qnx-mac home: the default, ~/.qnx-mac, or one that holds at least one of
+  # qnx-mac's folders with something in it and nothing but what qnx-mac writes there. Only then are
+  # the tools image and the SDP's volume, which every qnx-mac home shares, offered for removal.
+  local home_known=false k=0
+  [[ "$QNX_MAC_HOME" != "$HOME/.qnx-mac" && "$home_real" != "$(real_dir "$HOME/.qnx-mac")" ]] || home_known=true
+  for kind in "${kinds[@]}"; do
+    dir="${dirs[$k]}" k=$((k + 1))
+    real="$(real_dir "$dir")"
+    if [[ "$home_known" == false && "$real" == "$home_real"/* && -d "$real" && ! -L "$dir" &&
+      -n "$(ls -A "$real" 2>/dev/null)" ]] && uninstall_foreign "$kind" "$real" >/dev/null; then
+      home_known=true
+    fi
+  done
+  k=0
   for kind in "${kinds[@]}"; do
     dir="${dirs[$k]}" k=$((k + 1))
     [[ -e "$dir" || -L "$dir" ]] || continue
@@ -6238,8 +6253,13 @@ uninstall_find() {
     fi
   fi
 
-  # The container runtime's: the tools image and the SDP's volume. Unknown when it isn't running.
-  if ! command -v docker >/dev/null; then
+  # The container runtime's: the tools image and the SDP's volume. Unknown when it isn't running;
+  # kept, with why, when this isn't a home qnx-mac knows as its own (they are every home's).
+  local shared_note="every qnx-mac home shares it, and $QNX_MAC_HOME isn't one qnx-mac recognises (it isn't ~/.qnx-mac and holds none of qnx-mac's folders): run qnx-mac uninstall with QNX_MAC_HOME unset to remove it"
+  if [[ "$home_known" == false ]] && { ! command -v docker >/dev/null || ! docker_ready; }; then
+    uninstall_item docker "" "the tools image $QNX_MAC_IMAGE and the SDP's volume $QNX_MAC_VOLUME" "" kept \
+      "not checked: every qnx-mac home shares them, and $QNX_MAC_HOME isn't one qnx-mac recognises (it isn't ~/.qnx-mac and holds none of qnx-mac's folders): run qnx-mac uninstall with QNX_MAC_HOME unset to remove them"
+  elif ! command -v docker >/dev/null; then
     uninstall_item docker "" "the tools image $QNX_MAC_IMAGE and the SDP's volume $QNX_MAC_VOLUME: there is no docker command on PATH, so they can't be checked; put the container runtime's docker on PATH (start OrbStack or Docker Desktop) and run qnx-mac uninstall again" "" unknown
   elif ! docker_ready; then
     uninstall_item docker "" "the tools image $QNX_MAC_IMAGE and the SDP's volume $QNX_MAC_VOLUME: the container runtime isn't running, so they can't be checked; start it and run qnx-mac uninstall again" "" unknown
@@ -6254,6 +6274,8 @@ uninstall_find() {
       if [[ "$QNX_MAC_IMAGE" != "$QNX_MAC_DEFAULT_IMAGE" &&
         -z "$(docker image inspect --format '{{ index .Config.Labels "qnx-mac.context" }}' "$QNX_MAC_IMAGE" 2>/dev/null)" ]]; then
         state=left note="QNX_MAC_IMAGE names it, but setup didn't build it (it has no qnx-mac.context label): not qnx-mac's to remove"
+      elif [[ "$home_known" == false ]]; then
+        state=kept note="$shared_note"
       fi
       uninstall_item image "$image_id" "the tools image $QNX_MAC_IMAGE" "$image_size" "$state" "$note"
     fi
@@ -6261,6 +6283,8 @@ uninstall_find() {
       state=planned note="reinstalling the SDP needs your myQNX login and a new license activation; if your license limits how many activations you have, deactivate it before you remove the volume, or keep the volume with --keep-sdp"
       if [[ "$keep_sdp" == true ]]; then
         state=kept note="--keep-sdp"
+      elif [[ "$home_known" == false ]]; then
+        state=kept note="$shared_note"
       elif [[ "$QNX_MAC_VOLUME" != "$QNX_MAC_DEFAULT_VOLUME" &&
         "$(docker volume inspect --format '{{ index .Labels "qnx-mac.sdp" }}' "$QNX_MAC_VOLUME" 2>/dev/null)" != 1 ]]; then
         state=left note="QNX_MAC_VOLUME names it, but it has neither qnx-mac's default name ($QNX_MAC_DEFAULT_VOLUME) nor the qnx-mac.sdp label that setup gives a volume it creates: if it holds qnx-mac's SDP, remove it yourself with docker volume rm $QNX_MAC_VOLUME"

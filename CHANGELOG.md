@@ -18,7 +18,9 @@ The first release.
   MCP server with it; `qnx-mac --version` and `qnx-mac version --json`, and the version as `doctor`'s
   first line; `qnx-mac uninstall`, which lists what qnx-mac left on the Mac (the target files, the
   VM images, the cores, the tools image, the SDP's volume, the MCP clients' entries, the skill's
-  links) and removes what you agree to, never a folder that holds files of yours, and
+  links) and removes what you agree to, never a folder that holds files of yours (the tools image
+  and the SDP's volume, which every qnx-mac home shares, only for `~/.qnx-mac` or a home that holds
+  qnx-mac's folders), and
   `qnx-mac-mcp uninstall --client <name>`.
 - `qnx-mac doctor` says what else an update needs: `setup` labels the tools image with its
   Dockerfile's hash, and `doctor` warns when the image, the running persistent VM or the current
