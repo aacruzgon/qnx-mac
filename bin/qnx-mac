@@ -6032,8 +6032,8 @@ my %spec = (
   },
   cores => { ".lock" => "f", ".pull.*" => "f", "*" => "c" },
   logs => { "setup.log*" => "f" },
-  coverage => { runtime => "d", src => "d" },
-  tools => { "qnx-mac-slog-*" => "e", ".qnx-mac-slog-*" => "e" },
+  coverage => { ".lock" => "f", runtime => "d", src => "d" },
+  tools => { ".qnx-mac-slog.lock" => "f", "qnx-mac-slog-*" => "e", ".qnx-mac-slog-*" => "e" },
   serial => { devices => { "*.lock" => "f" } },
 );
 my ($kind, $dir, %protect) = @ARGV;

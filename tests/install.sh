@@ -393,20 +393,90 @@ mv "$work/clangd.saved" "$work/project/.clangd"
 
 # -------------------------------------------------------------------------------------------- uninstall
 
+# Every name qnx-mac writes in its home, one per line: the file (in QNX_MAC_HOME), then the writer's
+# file and a piece of its code that makes the name, tab-separated. uhome builds its home from this
+# list, and the first case below checks that each writer still has that code, so a name a writer adds
+# or renames is a failure here until this list (and UNINSTALL_OURS in bin/qnx-mac) has it. Not here:
+# setup.XXXXXX (setup's copy of the installer, which its trap removes), recordings (the person's).
+# shellcheck disable=SC2016  # the writers' code, as it is written
+UHOME_WRITERS='qnx800/.clangd	bin/qnx-mac	"$QNX_MAC_SYSROOT/.clangd"
+qnx800/target/qnx/usr/include/x.h	container/sync-target.sh	"$QNX_TARGET/usr/include" /out/target/qnx/usr/
+qnx800/target/qnx/aarch64le/lib/libc.so	container/sync-target.sh	"$QNX_TARGET/aarch64le/lib" /out/target/qnx/aarch64le/
+qnx800/target/qnx/aarch64le/usr/lib/libm.so	container/sync-target.sh	"$QNX_TARGET/aarch64le/usr/lib" /out/target/qnx/aarch64le/usr/
+qnx800/target/qnx/etc/qversion	container/sync-target.sh	"$QNX_TARGET/etc/qversion" /out/target/qnx/etc/
+qnx800/gcc/crtbegin.o	container/sync-target.sh	"$gcc_dir"/crtbegin.o
+qnx800/gcc/crtend.o	container/sync-target.sh	"$gcc_dir"/crtend.o
+qnx800/gcc/libgcc.a	container/sync-target.sh	"$gcc_dir"/libgcc.a
+qnx800/gcc/libgcc_eh.a	container/sync-target.sh	"$gcc_dir"/libgcc_eh.a
+vm/vm.lock	bin/qnx-mac	exec 9>>"$vm/vm.lock"
+vm/vm.lock.owner	bin/qnx-mac	> "$vm/vm.lock.owner"
+vm/oneshot-qemu	bin/qnx-mac	> "$vm/oneshot-qemu"
+vm/console.log	bin/qnx-mac	: > "$vm/console.log"
+vm/qemu.log	bin/qnx-mac	>"$vm/qemu.log"
+vm/image-build.log	bin/qnx-mac	run_wait --log "$vm/image-build.log"
+vm/core-run	bin/qnx-mac	core_run_file "$vm/core-run"
+vm/watch-result	bin/qnx-mac	"$vm/watch-result"
+vm/output/stdout	bin/qnx-mac	mkdir "$vm/output"
+vm/payload/.qnx-mac-run	bin/qnx-mac	> "$vm/payload/.qnx-mac-run"
+vm/image/local/options	bin/qnx-mac	mkdir -p "$vm/payload" "$vm/image/local/snippets"
+vm/image-files/snippets/system_files.custom	bin/qnx-mac	mkdir -p "$1/image-files/snippets"
+vm/core.AbC123/core	libexec/qnx-mac/watch-console.pl	tempdir('\''core.XXXXXX'\'', DIR => File::Basename::dirname($log)
+vm/cargo-runner.lock	libexec/qnx-mac/cargo-runner	exec 8>>"$QNX_MAC_HOME/vm/cargo-runner.lock"
+vm/trace.lock	bin/qnx-mac	exec 8>>"$VM_HOME/trace.lock"
+vm/trace.lock.owner	bin/qnx-mac	> "$VM_HOME/trace.lock.owner"
+vm/persistent/state	bin/qnx-mac	VM_STATE="$VM_P/state"
+vm/persistent/state.4242	bin/qnx-mac	$VM_STATE.$$
+vm/persistent/id_ed25519	bin/qnx-mac	VM_KEY="$VM_P/id_ed25519"
+vm/persistent/id_ed25519.pub	bin/qnx-mac	$VM_KEY.pub
+vm/persistent/known_hosts	bin/qnx-mac	VM_KNOWN_HOSTS="$VM_P/known_hosts"
+vm/persistent/console.log	bin/qnx-mac	"$VM_P/console.log"
+vm/persistent/qemu.log	bin/qnx-mac	"$VM_P/qemu.log"
+vm/persistent/image-build.log	bin/qnx-mac	"$VM_P/image-build.log"
+vm/persistent/image-fingerprint	bin/qnx-mac	"$VM_P/image-fingerprint"
+vm/persistent/image-tools-id	bin/qnx-mac	"$VM_P/image-tools-id"
+vm/persistent/image/output/ifs.bin	bin/qnx-mac	"$VM_P/image/output/ifs.bin"
+vm/persistent/image-files/snippets/post_start.custom	bin/qnx-mac	image_manifest "$VM_HOME" persistent/image-files
+vm/persistent/control/fwd.master	libexec/qnx-mac/vm-forward.pl	my $master_file = "$control/fwd.master";
+vm/persistent/serial/2.lock	libexec/qnx-mac/serial-bridge.pl	my $serial_dir = "$vm_dir/serial";
+vm/persistent/forwards	libexec/qnx-mac/vm-forward.pl	my $list_file = '\''forwards'\'';
+vm/persistent/forwards.lock	libexec/qnx-mac/vm-forward.pl	take_lock('\''forwards.lock'\''
+vm/persistent/forwards.4242.tmp	libexec/qnx-mac/vm-forward.pl	my $tmp = "$list_file.$$.tmp";
+vm/persistent/run.4242.AbC123/core-run	bin/qnx-mac	mktemp -d "$VM_P/run.$$.XXXXXX"
+vm/persistent/debug.AbC123/known_hosts	bin/qnx-mac	mktemp -d "$VM_P/debug.XXXXXX"
+cores/.lock	libexec/qnx-mac/CoreStore.pm	"$self->{dir}/.lock"
+cores/.pull.AbC123	bin/qnx-mac	mktemp "$CORE_STORE/.pull.XXXXXX"
+cores/prog-20261213-000000-42/info.json	libexec/qnx-mac/CoreStore.pm	"$dir/info.json"
+cores/prog-20261213-000000-42/core	libexec/qnx-mac/CoreStore.pm	"$dir/core"
+cores/prog-20261213-000000-42/program/prog	libexec/qnx-mac/CoreStore.pm	"$dir/program/$base_name"
+logs/setup.log	bin/qnx-mac	log="$QNX_MAC_HOME/logs/setup.log"
+coverage/.lock	libexec/qnx-mac/coverage-runtime	"$base/.lock"
+coverage/runtime/21.1.5/libclang_rt.profile.a	libexec/qnx-mac/coverage-runtime	out="$base/runtime/$version"
+coverage/runtime/.build.4242/out/obj/x.o	libexec/qnx-mac/coverage-runtime	work="$base/runtime/.build.$$"
+coverage/src/llvmorg-21.1.5/.qnx-mac-fetched	libexec/qnx-mac/coverage-runtime	"$base/src/$tag/.qnx-mac-fetched"
+tools/.qnx-mac-slog.lock	bin/qnx-mac	"$dir/.qnx-mac-slog.lock"
+tools/qnx-mac-slog-0123456789abcdef	bin/qnx-mac	out="$QNX_MAC_HOME/tools/qnx-mac-slog-$key"
+tools/qnx-mac-slog-fedcba9876543210.4242	bin/qnx-mac	-o "$out.$$"
+serial/devices/cu.usbserial-1.lock	libexec/qnx-mac/serial-bridge.pl	return "$devices_dir/$name.lock";'
+
+# Each writer still has the code the list names.
+missing=""
+while IFS=$'\t' read -r path writer code; do
+  grep -qF -- "$code" "$root/$writer" || missing+="$path: $writer has no $code"$'\n'
+done <<<"$UHOME_WRITERS"
+[[ -z "$missing" ]] || printf '%s' "$missing" >"$out"
+[[ -z "$missing" ]]
+verdict "uninstall's test home has every name qnx-mac's writers make there"
+
 # A home with everything qnx-mac leaves, in a scratch HOME. Only fake docker and the stub server: the
 # PATH has neither the person's claude nor codex, nor their docker.
 # uhome <case>: makes it, in $work/<case>; sets $u (its HOME) and $uq (its QNX_MAC_HOME).
 uhome() {
   u="$work/$1/home" uq="$work/$1/home/.qnx-mac"
-  mkdir -p "$uq/qnx800/target/qnx/usr/include" "$uq/qnx800/gcc" "$uq/vm/image" "$uq/cores/prog-1" "$uq/logs" \
-    "$uq/coverage/runtime/23.1.5" "$uq/coverage/src" "$uq/tools" "$work/$1/fake" "$work/$1/cwd"
-  echo h >"$uq/qnx800/target/qnx/usr/include/x.h"
-  : >"$uq/vm/vm.lock"
-  echo '{}' >"$uq/cores/prog-1/info.json"
-  : >"$uq/cores/.lock"
-  : >"$uq/logs/setup.log"
-  : >"$uq/coverage/runtime/23.1.5/libclang_rt.profile.a"
-  : >"$uq/tools/qnx-mac-slog-0123456789abcdef"
+  mkdir -p "$work/$1/fake" "$work/$1/cwd"
+  local path writer code
+  while IFS=$'\t' read -r path writer code; do
+    mkdir -p "$(dirname "$uq/$path")" && echo "$writer" >"$uq/$path"
+  done <<<"$UHOME_WRITERS"
   uq_case="$work/$1"
   env HOME="$u" PATH="$prefix/bin:/usr/bin:/bin" qnx-mac skill install --claude >/dev/null 2>&1
 }
@@ -419,7 +489,7 @@ items() { json_get '" ".join(sorted(i["kind"] + ":" + i["state"] for i in j["ite
 
 uhome dry
 FAKE_MCP="claude-desktop=would_remove codex=foreign" un --dry-run --json && is_json &&
-  [[ "$(items)" == "cores:would_remove coverage:would_remove home:would_remove image:would_remove logs:would_remove mcp-entry:left mcp-entry:would_remove skill-link:would_remove target-files:would_remove tools:would_remove vm:would_remove volume:would_remove" ]] &&
+  [[ "$(items)" == "cores:would_remove coverage:would_remove home:would_remove image:would_remove logs:would_remove mcp-entry:left mcp-entry:would_remove serial:would_remove skill-link:would_remove target-files:would_remove tools:would_remove vm:would_remove volume:would_remove" ]] &&
   [[ "$(json_get 'j["next"]')" == "['brew uninstall qnx-mac', 'brew untap aacruzgon/qnx-mac']" ]] &&
   [[ -d "$uq/qnx800" && -d "$uq/cores" && -L "$u/.claude/skills/qnx-mac" ]] &&
   ! grep -q ' rm ' "$uq_case/fake/calls" && ! grep -qv -- '--print' "$uq_case/fake/mcp-calls"
@@ -443,8 +513,8 @@ verdict "uninstall --bogus: a usage error"
 
 : >"$uq_case/fake/mcp-calls"
 FAKE_MCP="claude-desktop=would_remove" un --yes --keep-sdp --keep-cores --json && is_json &&
-  [[ "$(items)" == "cores:kept coverage:removed home:left image:removed logs:removed mcp-entry:removed skill-link:removed target-files:removed tools:removed vm:removed volume:kept" ]] &&
-  [[ "$(ls -A "$uq")" == cores && -f "$uq/cores/prog-1/info.json" && ! -e "$u/.claude/skills/qnx-mac" ]] &&
+  [[ "$(items)" == "cores:kept coverage:removed home:left image:removed logs:removed mcp-entry:removed serial:removed skill-link:removed target-files:removed tools:removed vm:removed volume:kept" ]] &&
+  [[ "$(ls -A "$uq")" == cores && -f "$uq/cores/prog-20261213-000000-42/info.json" && ! -e "$u/.claude/skills/qnx-mac" ]] &&
   grep -q '^docker image rm sha256:fakeimage0123$' "$uq_case/fake/calls" && ! grep -q 'volume rm' "$uq_case/fake/calls" &&
   grep -qx 'uninstall --client claude-desktop --json' "$uq_case/fake/mcp-calls"
 verdict "uninstall --yes --keep-sdp --keep-cores: removes the rest, keeps the volume and the cores"
@@ -478,7 +548,7 @@ mkdir -p "$uq/vm/persistent" && echo mine >"$uq/vm/persistent/notes.md"
 state_of() { json_get "[i[\"state\"] + \" \" + (i[\"note\"] or \"\") for i in j[\"items\"] if i[\"kind\"] == \"$1\"][0]"; }
 un --yes --json
 [[ $? == 1 && -f "$uq/qnx800/NOTES.txt" && -f "$uq/qnx800/target/qnx/usr/include/x.h" && -f "$uq/vm/thesis.tex" &&
-  -f "$uq/cores/.git/HEAD" && -f "$uq/cores/prog-1/info.json" && -f "$uq/vm/persistent/notes.md" ]] &&
+  -f "$uq/cores/.git/HEAD" && -f "$uq/cores/prog-20261213-000000-42/info.json" && -f "$uq/vm/persistent/notes.md" ]] &&
   [[ "$(state_of target-files)" == "manual "*NOTES.txt* && "$(state_of vm)" == "manual "*persistent/notes.md* ]] &&
   [[ "$(state_of vm)" == *thesis.tex* && "$(state_of cores)" == "manual "*.git* ]] &&
   [[ "$(state_of logs)" == "removed "* && "$(state_of home)" == "left "*qnx800* && -d "$uq" ]]
