@@ -72,6 +72,7 @@ runs QNX.
 | `docs/mcp.md` | The MCP server's design: protocol, clients, tools, debug sessions, tests |
 | `docs/rust-style.md` | The house style for Rust code, with the crate's lint table and checks |
 | `docs/codelabs/message-passing.md`, `docs/codelabs/message-passing/` | The message-passing codelab (a server and a client with `name_attach()`, `MsgSend()`, `MsgReceive()`, `MsgReply()`, `MsgError()` and a pulse, then a trace), and its finished code, a CMake project as `qnx-mac new` lays one out, which `tests/codelab-message-passing.sh` builds and runs on QNX |
+| `docs/codelabs/resource-manager.md`, `docs/codelabs/resource-manager/` | The resource manager codelab (`/dev/memo` with `resmgr_attach()`, the dispatch and iofunc layers, `read()` and `write()` handlers, used with `echo`, `cat` and a C program, and why attaching a path needs root), and its finished code, which `tests/codelab-resource-manager.sh` builds and runs on QNX |
 
 For clangd in your editor while working on this repository, run `bin/qnx-mac editor` at its root
 once. The `.clangd` it writes holds paths to your target files, so `.gitignore` keeps it out.
@@ -172,6 +173,8 @@ drivers, `qnx-mac run`, the container or the image:
 /bin/bash tests/vscode-core.sh   # VS Code's core and debug configurations, Pause, a breakpoint added while running and one in a short-lived thread (tests/debug/spin.c), through the C/C++ extension's adapter; skipped without it
 /bin/bash tests/codelab-message-passing.sh  # the message-passing codelab's finished code, its ctest and the outputs it shows, on QNX in a VM of
                                  # its own; also when you change the codelab; needs CMake; about two minutes
+/bin/bash tests/codelab-resource-manager.sh  # the resource manager codelab's finished code, its ctest and the outputs it shows, on QNX in a
+                                 # VM of its own; also when you change the codelab; needs CMake; about a minute
 make -C examples/hello && bin/qnx-mac run examples/hello/hello
 ```
 
