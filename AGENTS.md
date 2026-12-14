@@ -75,6 +75,7 @@ runs QNX.
 | `docs/codelabs/message-passing.md`, `docs/codelabs/message-passing/` | The message-passing codelab (a server and a client with `name_attach()`, `MsgSend()`, `MsgReceive()`, `MsgReply()`, `MsgError()` and a pulse, then a trace), and its finished code, a CMake project as `qnx-mac new` lays one out, which `tests/codelab-message-passing.sh` builds and runs on QNX |
 | `docs/codelabs/resource-manager.md`, `docs/codelabs/resource-manager/` | The resource manager codelab (`/dev/memo` with `resmgr_attach()`, the dispatch and iofunc layers, `read()` and `write()` handlers, used with `echo`, `cat` and a C program, and why attaching a path needs root), and its finished code, which `tests/codelab-resource-manager.sh` builds and runs on QNX |
 | `docs/codelabs/debugging.md`, `docs/codelabs/debugging/`, `tests/codelab-debugging.sh` | The debugging codelab: a crash and its core, librcheck, GDB in VS Code and on the command line, a kernel trace, code coverage, on `tally` (`start/` holds its planted bugs, the folder the fixed project); the test follows it on QNX, checks each bug as the codelab shows it and gone after its fix, and that every C and CMake block of the codelab is in the code it runs |
+| `docs/codelabs/ai-agents.md`, `docs/codelabs/ai-agents/` | The codelab on developing for QNX with an AI coding agent (the MCP server and skill in Claude Code and Claude Desktop), its starting project `start/` (a crash and a leak for the agent to find) and `finished/`, as its recorded sessions left it; `tests/codelab-ai-agents.sh` checks both on QNX |
 
 For clangd in your editor while working on this repository, run `bin/qnx-mac editor` at its root
 once. The `.clangd` it writes holds paths to your target files, so `.gitignore` keeps it out.
@@ -181,6 +182,7 @@ drivers, `qnx-mac run`, the container or the image:
                                  # VM of its own; also when you change the codelab; needs CMake; about a minute
 /bin/bash tests/codelab-debugging.sh # the debugging codelab on QNX, in a VM of its own: each bug as it shows it, then gone; VS Code's
                                  # steps skipped without the C/C++ extension, coverage's without QNX_MAC_COVERAGE_SOURCES; four minutes
+/bin/bash tests/codelab-ai-agents.sh  # the AI-agent codelab's projects on QNX, in a VM of its own: the crash and its core, the leaks, the finished tests, coverage (with QNX_MAC_COVERAGE_SOURCES); two minutes
 make -C examples/hello && bin/qnx-mac run examples/hello/hello
 ```
 
