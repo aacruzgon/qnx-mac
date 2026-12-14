@@ -87,19 +87,8 @@ You'll build with `qnx-mac cargo` rather than plain `cargo`. It runs cargo with 
 - `qnx-clang` as the linker, which links against QNX's own C library from your SDP;
 - a *runner*, so that `cargo run` and `cargo test` run the program on QNX instead of on your Mac.
 
-qnx-mac uses the toolchain rustup picks, so make sure rustup's `cargo` comes first on your `PATH`:
-
-```sh
-which cargo
-```
-
-```text
-~/.cargo/bin/cargo
-```
-
-> **If it doesn't work:** if `which cargo` prints `/opt/homebrew/bin/cargo`, that is Homebrew's Rust,
-> which Homebrew installed to build qnx-mac. Put rustup's first: add
-> `export PATH="$HOME/.cargo/bin:$PATH"` at the end of your `~/.zprofile`, and open a new terminal.
+qnx-mac uses the toolchain rustup picks, and runs rustup's own `cargo` and `rustc` even when Homebrew's
+Rust, which Homebrew installed to build qnx-mac, comes first on your `PATH`.
 
 ## 2. Hello, QNX
 
