@@ -555,14 +555,23 @@ session_was_torn_down "--env"
 # A Rust program (rustc names its pretty-printers in .debug_gdb_scripts): the toolchain's printers, which a
 # fake rustc places, are mounted read-only and loaded from GDB's source path, before the program is read,
 # with std's sources mounted too, and found at /rustc/<the toolchain's commit>, where a compiler cache or
-# --remap-path-prefix puts them. A C program gets none of it.
-mkdir -p "$tmp/rust-sysroot/lib/rustlib/etc" "$tmp/rust-sysroot/lib/rustlib/src/rust/library"
+# --remap-path-prefix puts them. A C program gets none of it. The rustc is rustup's, beside rustup on
+# PATH, never the first rustc on PATH, which here is a Homebrew rustc with no printers
+# (FAKE_BREW_SYSROOT); without rustup, that one.
+mkdir -p "$tmp/rust-sysroot/lib/rustlib/etc" "$tmp/rust-sysroot/lib/rustlib/src/rust/library" "$tmp/rustup-bin" \
+  "$tmp/brew-bin" "$tmp/brew-sysroot/lib/rustlib/src/rust/library"
 touch "$tmp/rust-sysroot/lib/rustlib/etc/gdb_load_rust_pretty_printers.py"
 rust_commit=0123456789abcdef0123456789abcdef01234567
 # shellcheck disable=SC2016  # expanded by the fake
 printf '#!/bin/bash\n[[ "$*" == "--print sysroot" ]] && echo "${FAKE_RUST_SYSROOT:-%s}"\n[[ "$*" == -vV ]] && printf "rustc 1.100.1\\ncommit-hash: %%s\\n" "${FAKE_RUST_COMMIT-%s}"\nexit 0\n' \
-  "$tmp/rust-sysroot" "$rust_commit" > "$tmp/bin/rustc"
-chmod +x "$tmp/bin/rustc"
+  "$tmp/rust-sysroot" "$rust_commit" > "$tmp/rustup-bin/rustc"
+# shellcheck disable=SC2016  # expanded by the fake
+printf '#!/bin/bash\n[[ "$*" == "--print sysroot" ]] && echo "${FAKE_BREW_SYSROOT:-%s}"\n[[ "$*" == -vV ]] && printf "rustc 1.100.1 (Homebrew)\\ncommit-hash: fedcba9876543210fedcba9876543210fedcba98\\n"\nexit 0\n' \
+  "$tmp/brew-sysroot" > "$tmp/brew-bin/rustc"
+printf '#!/bin/bash\nexit 0\n' > "$tmp/rustup-bin/rustup"
+chmod +x "$tmp/brew-bin/rustc" "$tmp/rustup-bin/rustc" "$tmp/rustup-bin/rustup"
+path_before_rust="$PATH"
+export PATH="$tmp/brew-bin:$tmp/rustup-bin:$PATH"
 FAKE_GDB=exit:0 debug "$tmp/project/rusty"
 check "Rust: a session" 0 "$status"
 contains "Rust: the printers are mounted, read-only" "type=bind,\"src=$tmp/rust-sysroot/lib/rustlib/etc\",\"dst=/opt/qnx-mac-debug/rust-printers\",readonly" "$run_args"
@@ -586,6 +595,15 @@ lacks "Rust, no printers found: nothing mounted" "rust-printers" "$run_args"
 FAKE_GDB=exit:0 debug "$program"
 lacks "a C program: no Rust printers" "rust-printers" "$run_args"
 lacks "a C program: no warning about them" "pretty-printers" "$tmp/err"
+# Without rustup (none on PATH or in CARGO_HOME), the first rustc on PATH: Homebrew's, here with printers.
+(CARGO_HOME="$tmp/no-cargo-home" PATH="$tmp/brew-bin:$tmp/bin:/usr/bin:/bin:/usr/sbin:/sbin" FAKE_BREW_SYSROOT="$tmp/rust-sysroot" \
+  FAKE_GDB=exit:0 debug "$tmp/project/rusty"; echo "$status" > "$tmp/status")
+check "Rust, no rustup: a session" 0 "$(cat "$tmp/status")"
+contains "Rust, no rustup: the first rustc on PATH gives the printers" \
+  "type=bind,\"src=$tmp/rust-sysroot/lib/rustlib/etc\",\"dst=/opt/qnx-mac-debug/rust-printers\",readonly" "$run_args"
+check "Rust, no rustup: its commit" 1 \
+  "$(grep -cxF "set substitute-path /rustc/fedcba9876543210fedcba9876543210fedcba98 \"$tmp/rust-sysroot/lib/rustlib/src/rust\"" "$run_args")"
+export PATH="$path_before_rust"
 
 # The connection that holds the shell on QNX can be dropped by a busy VM; the cleanup must still happen.
 FAKE_HOLD_LOST=1 FAKE_GDB=exit:0 debug "$program"
