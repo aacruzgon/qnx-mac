@@ -344,24 +344,29 @@ Usage:
                                    running programs on QNX with qnx-mac run. Uses the toolchain
                                    rustup picks for the directory, with RUSTC_BOOTSTRAP=1 if it
                                    isn't a nightly; +<toolchain> or QNX_MAC_RUST_TOOLCHAIN picks
-                                   another. std's sources are recorded at /rustc/<commit>, as
-                                   profile rustflags beside the user's, so that QNX's GDB names
-                                   threads; not in [profile.dev] or [profile.release] when the
-                                   workspace's Cargo.toml sets rustflags there, which they would
-                                   replace. A warning says when std goes without it in the
-                                   profiles built (also for rustflags of [profile.test], bench, a
-                                   custom profile or package."*" in Cargo.toml), and how to keep it.
-                                   These settings go to cargo as --config right after the cargo
-                                   command (the one an alias stands for: qnx-mac follows your
-                                   aliases and cargo's, as cargo does), and a --config of yours
-                                   after it adds to them, as a later --config does: an array joins
-                                   qnx-mac's (build-std, profile rustflags), and any other value you
-                                   set replaces qnx-mac's, the runner too (cargo never joins
-                                   runners). After a subcommand of the command (config get), a
-                                   --config of yours replaces them all: put it before get. Exits
-                                   with cargo's status, or 126 (qnx-mac couldn't run cargo: no
-                                   toolchain, no rust-src, another target by --target or by
-                                   --config build.target)
+                                   another. rustup's cargo and rustc run, from the folder of
+                                   rustup's own file (its links followed), found on PATH, in
+                                   $CARGO_HOME/bin or in ~/.cargo/bin, whatever cargo comes first on
+                                   PATH; without rustup, the first cargo on PATH, named on stderr,
+                                   and no toolchain can be chosen. std's sources are recorded at
+                                   /rustc/<commit>, as profile rustflags beside the user's, so that
+                                   QNX's GDB names threads; not in [profile.dev] or
+                                   [profile.release] when the workspace's Cargo.toml sets rustflags
+                                   there, which they would replace. A warning says when std goes
+                                   without it in the profiles built (also for rustflags of
+                                   [profile.test], bench, a custom profile or package."*" in
+                                   Cargo.toml), and how to keep it. These settings go to cargo as
+                                   --config right after the cargo command (the one an alias stands
+                                   for: qnx-mac follows your aliases and cargo's, as cargo does),
+                                   and a --config of yours after it adds to them, as a later
+                                   --config does: an array joins qnx-mac's (build-std, profile
+                                   rustflags), and any other value you set replaces qnx-mac's, the
+                                   runner too (cargo never joins runners). After a subcommand of the
+                                   command (config get), a --config of yours replaces them all: put
+                                   it before get. Exits with cargo's status, or 126 (qnx-mac
+                                   couldn't run cargo: no toolchain, no rust-src, a rustc beside
+                                   rustup that isn't the toolchain's, another target by --target or
+                                   by --config build.target)
       --json                       Print one JSON result when cargo ends: the programs built,
                                    cargo's messages, and each run's and test binary's result
       --timeout <seconds>, --env <NAME>=<value>, --file <file>, --memcheck[=report|leaks|abort],
@@ -5370,12 +5375,54 @@ cargo_print_config() {
   done
 }
 
-# Finds a Rust tool: on PATH, else where rustup puts it. Usage: rust_tool <name>
+# Finds rustup: on PATH, else where its documentation says it installs itself, Cargo's bin directory
+# ($CARGO_HOME/bin), else ~/.cargo/bin, the default, where rustup stays when CARGO_HOME names another
+# for builds: a program started outside a login shell (an editor's, an MCP client's) may have neither
+# on PATH. Sets RUSTUP_SEARCHED to where it looked, for a message ("on PATH or in ..."; with HOME
+# unset, no ~/.cargo/bin), RUSTUP_FOUND to the rustup found, and
+# RUSTUP_BIN to the directory of the file it is once its links are followed (absolute), where its
+# proxies are (cargo, rustc, rustdoc...); both empty without rustup. qnx-mac runs Rust's tools from
+# there, never the first cargo on PATH, so that the toolchain rustup picks, or +<toolchain> names, is
+# the one that runs: Homebrew's rust formula, a build dependency of qnx-mac's own, puts its cargo and
+# rustc in /opt/homebrew/bin, which often comes before ~/.cargo/bin. And Homebrew's rustup formula is
+# keg-only but links its rustup into /opt/homebrew/bin all the same, beside rust's cargo and rustc,
+# while its proxies are in the keg's bin, where the link leads. Usage: rustup_find
+rustup_find() {
+  RUSTUP_BIN=""
+  RUSTUP_FOUND=""
+  local dirs=() dir found="" real
+  [[ -z "${CARGO_HOME:-}" ]] || dirs+=("${CARGO_HOME%/}/bin")
+  [[ -z "${HOME:-}" || "${CARGO_HOME%/}" == "$HOME/.cargo" ]] || dirs+=("$HOME/.cargo/bin")
+  case "${#dirs[@]}" in
+    0) RUSTUP_SEARCHED="on PATH" ;;
+    1) RUSTUP_SEARCHED="on PATH or in ${dirs[0]}" ;;
+    *) RUSTUP_SEARCHED="on PATH, in ${dirs[0]} or in ${dirs[1]}" ;;
+  esac
+  if ! found="$(command -v rustup 2>/dev/null)" || [[ "$found" != */* ]]; then
+    found=""
+    for dir in ${dirs[@]+"${dirs[@]}"}; do
+      if [[ -f "$dir/rustup" && -x "$dir/rustup" ]]; then
+        found="$dir/rustup"
+        break
+      fi
+    done
+    [[ -n "$found" ]] || return 0
+  fi
+  real="$(perl -MCwd=abs_path -e 'my $p = abs_path($ARGV[0]); print $p if defined $p' "$found")"
+  [[ -n "$real" ]] || return 0
+  RUSTUP_FOUND="$found"
+  RUSTUP_BIN="$(dirname "$real")"
+}
+
+# Finds a Rust tool: rustup's proxy, beside rustup, when rustup is installed (rustup_find), else the
+# first on PATH. Prints nothing when there is none. Usage: rust_tool <name>
 rust_tool() {
-  if command -v "$1" 2>/dev/null; then
+  rustup_find
+  if [[ -n "$RUSTUP_BIN" ]]; then
+    [[ -x "$RUSTUP_BIN/$1" ]] && printf '%s\n' "$RUSTUP_BIN/$1"
     return 0
   fi
-  [[ -x "$HOME/.cargo/bin/$1" ]] && printf '%s\n' "$HOME/.cargo/bin/$1"
+  command -v "$1" 2>/dev/null || true
 }
 
 # The signal traps of qnx-mac cargo --json: the signal goes on to cargo, and the summary follows when
@@ -5587,9 +5634,10 @@ cargo_command() {
     runner_args+=("--coverage=$coverage")
     CARGO_COVERAGE_RUNTIME="$QNX_MAC_HOME/coverage/runtime/$(llvm_release)/libclang_rt.profile.a"
   fi
-  local toolchain="${QNX_MAC_RUST_TOOLCHAIN:-}"
+  local toolchain="${QNX_MAC_RUST_TOOLCHAIN:-}" chosen_by="QNX_MAC_RUST_TOOLCHAIN=${QNX_MAC_RUST_TOOLCHAIN:-}"
   if [[ "${1:-}" == +* ]]; then
     toolchain="${1#+}"
+    chosen_by="$1"
     shift
     # Right after the toolchain, before any cargo command, it is still qnx-mac's: cargo +nightly
     # --help prints this usage, without asking rustup about the toolchain.
@@ -5612,11 +5660,17 @@ cargo_command() {
   cargo_install_check "$subcommand"
 
   # The toolchain: the one named, else the one rustup picks for this directory, as cargo would. rustup
-  # is never let install anything.
-  local cargo rustup rustc_info
+  # is never let install anything. With rustup, its proxies run, never the first cargo on PATH, and
+  # they go first on PATH, for qnx-mac's rustc below and for cargo, which runs the rustc, rustdoc and
+  # cargo-<name> it finds there. Without it, the first cargo and rustc on PATH, named on stderr.
+  # cargo-runner gives qnx-mac run this PATH back, so that nothing in rustup's directory, which goes
+  # first on cargo's, stands in for the tools qnx-mac run uses (docker, ssh, perl).
+  local cargo="" rustup="" rustc_info rustc=""
+  export QNX_MAC_USER_PATH="$PATH"
   export RUSTUP_AUTO_INSTALL=0
-  rustup="$(rust_tool rustup || true)"
-  if [[ -n "$rustup" ]]; then
+  rustup_find
+  if [[ -n "$RUSTUP_BIN" ]]; then
+    rustup="$RUSTUP_FOUND"
     if [[ -z "$toolchain" ]]; then
       toolchain="$("$rustup" show active-toolchain 2>&1)" ||
         cargo_fail "rustup found no Rust toolchain for $PWD: $(tail -1 <<< "$toolchain"). Install one with rustup, or name one with QNX_MAC_RUST_TOOLCHAIN"
@@ -5625,30 +5679,47 @@ cargo_command() {
     rustc_info="$("$rustup" run "$toolchain" rustc -vV 2>&1)" ||
       cargo_fail "Rust toolchain $toolchain isn't installed; install it with: rustup toolchain install $toolchain --component rust-src"
     export RUSTUP_TOOLCHAIN="$toolchain"
+    [[ -x "$RUSTUP_BIN/cargo" && -x "$RUSTUP_BIN/rustc" ]] ||
+      cargo_fail "rustup was found ($rustup), but its cargo and rustc aren't beside it in $RUSTUP_BIN, where qnx-mac cargo runs them from so that they are the toolchain's; put the folder that holds rustup's cargo and rustc first on PATH, with rustup beside them"
+    cargo="$RUSTUP_BIN/cargo"
+    PATH="$RUSTUP_BIN:$PATH"
+    export PATH
   else
-    [[ -z "$toolchain" ]] || cargo_fail "choosing a Rust toolchain ($toolchain) needs rustup (https://rustup.rs)"
-    local rustc
-    rustc="$(rust_tool rustc || true)"
-    [[ -n "$rustc" ]] || cargo_fail "qnx-mac cargo needs Rust: install rustup (https://rustup.rs), then: rustup component add rust-src"
-    rustc_info="$("$rustc" -vV 2>&1)" || cargo_fail "rustc -vV failed: $rustc_info"
+    cargo="$(command -v cargo 2>/dev/null || true)"
+    rustc="$(command -v rustc 2>/dev/null || true)"
+    [[ -n "$cargo" && -n "$rustc" ]] ||
+      cargo_fail "qnx-mac cargo needs Rust, but neither rustup ($RUSTUP_SEARCHED) nor a cargo and rustc on PATH was found: install rustup (https://rustup.rs), then: rustup component add rust-src"
+    [[ -z "$toolchain" ]] ||
+      cargo_fail "$chosen_by chooses a Rust toolchain through rustup, which wasn't found (not $RUSTUP_SEARCHED), so qnx-mac cargo can only run the first cargo on PATH, $cargo. Install rustup (https://rustup.rs) to choose toolchains, or leave out $chosen_by"
+    rustc_info="$("$rustc" -vV 2>&1)" || cargo_fail "$rustc -vV failed: $rustc_info"
   fi
-  cargo="$(rust_tool cargo || true)"
-  [[ -n "$cargo" ]] || cargo_fail "cargo not found; install Rust with rustup (https://rustup.rs)"
   local release host name sysroot targets
   release="$(sed -n 's/^release: //p' <<< "$rustc_info")"
   host="$(sed -n 's/^host: //p' <<< "$rustc_info")"
   name="${toolchain:-rustc $release}"
   name="${name%-"$host"}"
-  # Through cargo's own rustc: the rustup proxy, with RUSTUP_TOOLCHAIN set.
+  # What runs without rustup, said once: rustc -vV's first line names its maker (Homebrew).
+  local plain=""
+  [[ -n "$rustup" ]] ||
+    plain="rustup wasn't found (not $RUSTUP_SEARCHED), so qnx-mac cargo runs the first cargo and rustc on PATH, $cargo and $rustc: $(head -1 <<< "$rustc_info")"
+  # Through cargo's own rustc: the rustup proxy, with RUSTUP_TOOLCHAIN set, or the first on PATH.
+  # With rustup, it must be the toolchain's: a rustc beside rustup that isn't its proxy would build
+  # with another Rust than the one named.
+  sysroot="$(rustc --print sysroot 2>/dev/null || true)"
+  if [[ -n "$rustup" ]]; then
+    local own_sysroot
+    own_sysroot="$("$rustup" run "$toolchain" rustc --print sysroot 2>/dev/null || true)"
+    [[ -z "$own_sysroot" || "$sysroot" == "$own_sysroot" ]] ||
+      cargo_fail "the rustc that cargo would run, $(command -v rustc), isn't rustup's $name: its Rust is in ${sysroot:-(it gave no sysroot)}, and $name's in $own_sysroot. qnx-mac cargo runs the cargo and rustc in rustup's directory, $RUSTUP_BIN (rustup is $rustup), which should be rustup's proxies; install rustup again (https://rustup.rs), which puts them back"
+  fi
   targets="$(rustc --print target-list 2>/dev/null || true)"
   [[ $'\n'"$targets"$'\n' == *$'\n'"$CARGO_TARGET"$'\n'* ]] ||
-    cargo_fail "Rust $release ($name) doesn't know the target $CARGO_TARGET; use a newer toolchain"
-  sysroot="$(rustc --print sysroot 2>/dev/null || true)"
+    cargo_fail "Rust $release ($name) doesn't know the target $CARGO_TARGET; use a newer toolchain${plain:+. $plain}"
   if [[ ! -d "$sysroot/lib/rustlib/src/rust/library" ]]; then
     if [[ -n "$rustup" ]]; then
       cargo_fail "Rust's standard library source isn't installed for $name, and qnx-mac cargo builds std from it; install it with: rustup component add rust-src --toolchain $toolchain"
     fi
-    cargo_fail "Rust's standard library source isn't in $sysroot/lib/rustlib/src/rust/library, and qnx-mac cargo builds std from it; install Rust with rustup (https://rustup.rs) and its rust-src component"
+    cargo_fail "Rust's standard library source isn't in $sysroot/lib/rustlib/src/rust/library, and qnx-mac cargo builds std from it. $plain, which has none: install rustup (https://rustup.rs), then: rustup component add rust-src (qnx-mac cargo then runs rustup's cargo)"
   fi
   # -Z build-std, and cargo config get (cargo_resolve, and the check of build.target below), are
   # unstable: a release needs RUSTC_BOOTSTRAP=1 for them.
@@ -5713,8 +5784,13 @@ cargo_command() {
       cargo_fail "qnx-mac cargo builds for $CARGO_TARGET only, not ${user_target//\"/} (build.target, by your --config ${user_config[*]:1}); for another target, run cargo itself"
     fi
   fi
-  [[ "$bootstrap" == 0 ]] ||
+  if [[ -n "$plain" && "$bootstrap" == 1 ]]; then
+    echo "qnx-mac: $plain. It builds std from source with RUSTC_BOOTSTRAP=1; to choose a toolchain, such as a nightly, install rustup (https://rustup.rs)" >&2
+  elif [[ -n "$plain" ]]; then
+    echo "qnx-mac: $plain" >&2
+  elif [[ "$bootstrap" == 1 ]]; then
     echo "qnx-mac: building std from source with RUSTC_BOOTSTRAP=1 on Rust $release ($name); set QNX_MAC_RUST_TOOLCHAIN=nightly-<date> to use a nightly" >&2
+  fi
   [[ -z "$coverage" ]] || cargo_coverage_check "$rustc_info" "$release" "$name" "$rustup"
 
   if [[ "$CARGO_COMPILES" == *" $subcommand "* ]]; then

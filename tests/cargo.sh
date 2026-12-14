@@ -141,7 +141,7 @@ esac
 EOF
 # rustc: FAKE_RELEASE is its version and FAKE_LLVM its LLVM's (Homebrew's by default; the toolchain
 # 1.99.1-aarch64-apple-darwin always has Homebrew's); FAKE_NO_QNX leaves the target out, FAKE_NO_SRC
-# the std sources.
+# the std sources; FAKE_SYSROOT is its sysroot, which has them.
 cat > "$tmp/bin/rustc" <<'EOF'
 #!/bin/bash
 case "$*" in
@@ -155,7 +155,7 @@ case "$*" in
     echo aarch64-apple-darwin
     [[ -n "${FAKE_NO_QNX:-}" ]] || echo aarch64-unknown-qnx
     echo x86_64-pc-qnx ;;
-  "--print sysroot") [[ -n "${FAKE_NO_SRC:-}" ]] && echo "$FAKE_DIR/no-src-sysroot" || echo "$FAKE_DIR/sysroot" ;;
+  "--print sysroot") [[ -n "${FAKE_NO_SRC:-}" ]] && echo "$FAKE_DIR/no-src-sysroot" || echo "${FAKE_SYSROOT:-$FAKE_DIR/sysroot}" ;;
 esac
 EOF
 # cargo: records its arguments, one per line, and its environment, then exits FAKE_CARGO_STATUS. With
@@ -195,6 +195,8 @@ printf '%s\n' "$@" > "$FAKE_DIR/cargo-args"
   echo "RUSTC_BOOTSTRAP=${RUSTC_BOOTSTRAP:-unset}"
   echo "RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-unset}"
   echo "RUSTUP_AUTO_INSTALL=${RUSTUP_AUTO_INSTALL:-unset}"
+  echo "PATH_RUSTC=$(command -v rustc)"
+  echo "QNX_MAC_USER_PATH=${QNX_MAC_USER_PATH-unset}"
 } > "$FAKE_DIR/cargo-env"
 # FAKE_COVERAGE=1 (below): the runs were made with --coverage; the first brought a profile back.
 if [[ "$*" == *--message-format=json-render-diagnostics* ]]; then
@@ -234,9 +236,14 @@ FAKE_BREW_LLVM="$("${QNX_MAC_LLVM:-/opt/homebrew/opt/llvm}/bin/clang" --version 
 export FAKE_BREW_LLVM
 : > "$tmp/libclang_rt.profile.a"
 sysroot="${QNX_MAC_SYSROOT:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/qnx800}"
-fcargo() {  # Runs qnx-mac cargo with the fakes. Leaves $status, $tmp/out, $tmp/err.
-  rm -f "$tmp/cargo-args" "$tmp/cargo-env" "$tmp/rustup-log" "$tmp/locate-args" "$tmp/config-get-log"
-  (cd "$tmp" && PATH="$fake_path" HOME="$tmp/home" QNX_MAC_HOME="$tmp/home/.qnx-mac" QNX_MAC_SYSROOT="$sysroot" FAKE_DIR="$tmp" "$qnx_mac" cargo "$@") >"$tmp/out" 2>"$tmp/err"
+fake_cargo_home=""
+fcargo() {  # Runs qnx-mac cargo with the fakes, CARGO_HOME $fake_cargo_home. Leaves $status, $tmp/out, $tmp/err.
+  rm -f "$tmp/cargo-args" "$tmp/cargo-env" "$tmp/rustup-log" "$tmp/locate-args" "$tmp/config-get-log" "$tmp/brew-log"
+  (
+    unset CARGO_HOME
+    [[ -z "$fake_cargo_home" ]] || export CARGO_HOME="$fake_cargo_home"
+    cd "$tmp" && PATH="$fake_path" HOME="$tmp/home" QNX_MAC_HOME="$tmp/home/.qnx-mac" QNX_MAC_SYSROOT="$sysroot" FAKE_DIR="$tmp" "$qnx_mac" cargo "$@"
+  ) >"$tmp/out" 2>"$tmp/err"
   status=$?
 }
 args_have() { grep -qxF -- "$1" "$tmp/cargo-args" 2>/dev/null && echo yes || echo no; }
@@ -276,6 +283,163 @@ FAKE_NO_SRC=1 fcargo --json build
 check "--json, no rust-src: valid JSON" valid "$(valid_json "$tmp/out")"
 check "--json, no rust-src: exit_code" "126 false" "$(json "$tmp/out" exit_code) $(json "$tmp/out" ok)"
 contains "--json, no rust-src: the error" "rust-src" "$tmp/out"
+
+# Homebrew's cargo and rustc first on PATH (its rust formula is a build dependency of qnx-mac's):
+# with rustup installed, rustup's proxies run all the same, found in Cargo's bin directory
+# ($CARGO_HOME/bin, ~/.cargo/bin) or on PATH, and go first on cargo's PATH; without rustup,
+# Homebrew's run, named on stderr, and a toolchain can't be chosen. FAKE_BREW_RELEASE is the
+# version of Homebrew's Rust, whose sysroot is brew-sysroot.
+mkdir -p "$tmp/brew" "$tmp/brew-sysroot/lib/rustlib/src/rust/library"
+for tool in cargo rustc; do
+  # shellcheck disable=SC2016  # expanded by the fake
+  printf '#!/bin/bash\necho "%s $*" >> "$FAKE_DIR/brew-log"\nFAKE_SYSROOT="$FAKE_DIR/brew-sysroot" FAKE_RELEASE="${FAKE_BREW_RELEASE:-1.100.1}" exec "$FAKE_DIR/bin/%s" "$@"\n' \
+    "$tool" "$tool" > "$tmp/brew/$tool"
+  chmod +x "$tmp/brew/$tool"
+done
+proxies() {  # Usage: proxies <dir> <tool>...: rustup, a copy (qnx-mac follows a link to its file), and
+  # links to the other fakes beside it, as rustup's proxies are.
+  local dir="$1" tool
+  shift
+  mkdir -p "$dir"
+  for tool in "$@"; do
+    if [[ "$tool" == rustup ]]; then
+      cp "$tmp/bin/rustup" "$dir/rustup"
+    else
+      ln -s "$tmp/bin/$tool" "$dir/$tool"
+    fi
+  done
+}
+brew_never_ran() { [[ -s "$tmp/brew-log" ]] && echo "ran: $(head -1 "$tmp/brew-log")" || echo "never"; }
+plain_path="$fake_path"
+fake_path="$tmp/brew:/usr/bin:/bin:/usr/sbin:/sbin"
+proxies "$tmp/home/.cargo/bin" rustup cargo rustc
+for case in "rustup in ~/.cargo/bin" "rustup in \$CARGO_HOME/bin" "rustup on PATH after it"; do
+  case "$case" in
+    *CARGO_HOME*) mv "$tmp/home/.cargo" "$tmp/cargo-home"; fake_cargo_home="$tmp/cargo-home" ;;
+    *PATH*) rm -rf "$tmp/cargo-home"; fake_cargo_home=""; fake_path="$tmp/brew:$tmp/bin:/usr/bin:/bin:/usr/sbin:/sbin" ;;
+  esac
+  rustup_dir="$tmp/home/.cargo/bin"
+  [[ -z "$fake_cargo_home" ]] || rustup_dir="$tmp/cargo-home/bin"
+  [[ "$case" != *PATH* ]] || rustup_dir="$tmp/bin"
+  fcargo build
+  check "Homebrew's first, $case: cargo's status" 0 "$status"
+  check "Homebrew's first, $case: Homebrew's cargo and rustc never run" never "$(brew_never_ran)"
+  contains "Homebrew's first, $case: rustup's toolchain" "RUSTUP_TOOLCHAIN=stable-aarch64-apple-darwin" "$tmp/cargo-env"
+  check "Homebrew's first, $case: rustup's rustc is cargo's" "PATH_RUSTC=$rustup_dir/rustc" "$(grep '^PATH_RUSTC=' "$tmp/cargo-env")"
+  check "Homebrew's first, $case: the PATH qnx-mac cargo was given, for the runner" "QNX_MAC_USER_PATH=$fake_path" \
+    "$(grep '^QNX_MAC_USER_PATH=' "$tmp/cargo-env")"
+  contains "Homebrew's first, $case: the toolchain named is rustup's" "on Rust 1.99.1 (stable)" "$tmp/err"
+  fcargo +nightly build
+  contains "Homebrew's first, $case: +nightly is rustup's nightly" "RUSTUP_TOOLCHAIN=nightly" "$tmp/cargo-env"
+  check "Homebrew's first, $case, +nightly: Homebrew's cargo and rustc never run" never "$(brew_never_ran)"
+  FAKE_NO_SRC=1 fcargo +beta build
+  check "Homebrew's first, $case, a toolchain without rust-src: 126" 126 "$status"
+  contains "Homebrew's first, $case, a toolchain without rust-src: rustup's command to add it" \
+    "rustup component add rust-src --toolchain beta" "$tmp/err"
+done
+rm -rf "$tmp/home/.cargo" "$tmp/cargo-home"
+# Homebrew's rustup formula: keg-only, but its rustup is linked into Homebrew's bin, beside rust's cargo
+# and rustc, while its proxies are env scripts in the keg's bin, which exec the real ones in its
+# libexec/bin. The link is followed to them, whatever comes first on PATH.
+keg="$tmp/hb/Cellar/rustup/1.29.3"
+proxies "$keg/libexec/bin" rustup cargo rustc
+mkdir -p "$keg/bin"
+for tool in rustup cargo rustc; do
+  printf '#!/bin/bash\nexec "%s" "$@"\n' "$keg/libexec/bin/$tool" > "$keg/bin/$tool"
+  chmod +x "$keg/bin/$tool"
+done
+mkdir -p "$tmp/hb/bin"
+ln -s ../Cellar/rustup/1.29.3/bin/rustup "$tmp/hb/bin/rustup"
+ln -s "$tmp/brew/cargo" "$tmp/hb/bin/cargo"
+ln -s "$tmp/brew/rustc" "$tmp/hb/bin/rustc"
+fake_path="$tmp/hb/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+fcargo build
+check "Homebrew's rustup, linked beside Homebrew's cargo: cargo's status" 0 "$status"
+check "Homebrew's rustup, linked beside Homebrew's cargo: Homebrew's cargo and rustc never run" never "$(brew_never_ran)"
+check "Homebrew's rustup, linked beside Homebrew's cargo: the keg's rustc is cargo's" "PATH_RUSTC=$keg/bin/rustc" \
+  "$(grep '^PATH_RUSTC=' "$tmp/cargo-env")"
+fcargo +nightly build
+contains "Homebrew's rustup, linked beside Homebrew's cargo: +nightly is rustup's nightly" "RUSTUP_TOOLCHAIN=nightly" "$tmp/cargo-env"
+check "Homebrew's rustup, linked beside Homebrew's cargo, +nightly: Homebrew's cargo and rustc never run" never "$(brew_never_ran)"
+# A rustc beside rustup that isn't its proxy (here Homebrew's): refused, since cargo would build with
+# another Rust than the toolchain named.
+proxies "$tmp/mixed/bin" rustup cargo
+ln -s "$tmp/brew/rustc" "$tmp/mixed/bin/rustc"
+fake_path="$tmp/mixed/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+fcargo build
+check "a rustc beside rustup that isn't rustup's: 126, cargo not run" "126 none" \
+  "$status $([[ -e "$tmp/cargo-args" ]] && echo ran || echo none)"
+contains "a rustc beside rustup that isn't rustup's: says which, and both Rusts" \
+  "the rustc that cargo would run, $tmp/mixed/bin/rustc, isn't rustup's stable: its Rust is in $tmp/brew-sysroot, and stable's in $tmp/sysroot." "$tmp/err"
+# Homebrew's rustup without Homebrew's rust, the keg's bin after Homebrew's on PATH: the link alone is
+# found first, and its keg's proxies run.
+rm "$tmp/hb/bin/cargo" "$tmp/hb/bin/rustc"
+fake_path="$tmp/hb/bin:/usr/bin:/bin:/usr/sbin:/sbin:$keg/bin"
+fcargo +nightly build
+check "Homebrew's rustup alone, its keg's bin last on PATH: cargo's status" 0 "$status"
+check "Homebrew's rustup alone, its keg's bin last on PATH: the keg's rustc is cargo's" "PATH_RUSTC=$keg/bin/rustc" \
+  "$(grep '^PATH_RUSTC=' "$tmp/cargo-env")"
+contains "Homebrew's rustup alone, its keg's bin last on PATH: +nightly is rustup's nightly" "RUSTUP_TOOLCHAIN=nightly" "$tmp/cargo-env"
+rm -rf "$tmp/hb" "$tmp/mixed"
+# rustup without its proxies beside it: said, rather than running another cargo.
+proxies "$tmp/lone/bin" rustup
+fake_cargo_home="$tmp/lone" fake_path="$tmp/brew:/usr/bin:/bin:/usr/sbin:/sbin"
+fcargo build
+check "rustup without its proxies: 126" 126 "$status"
+check "rustup without its proxies: says so, and what to do" \
+  "qnx-mac: rustup was found ($tmp/lone/bin/rustup), but its cargo and rustc aren't beside it in $tmp/lone/bin, where qnx-mac cargo runs them from so that they are the toolchain's; put the folder that holds rustup's cargo and rustc first on PATH, with rustup beside them" \
+  "$(cat "$tmp/err")"
+check "rustup without its proxies: Homebrew's cargo never runs" never "$(brew_never_ran)"
+fake_cargo_home=""
+# No rustup: Homebrew's, named.
+fcargo build
+check "no rustup: cargo's status" 0 "$status"
+contains "no rustup: Homebrew's cargo runs" "cargo " "$tmp/brew-log"
+contains "no rustup: no toolchain set" "RUSTUP_TOOLCHAIN=unset" "$tmp/cargo-env"
+contains "no rustup, a release: what runs, said" \
+  "qnx-mac: rustup wasn't found (not on PATH or in $tmp/home/.cargo/bin), so qnx-mac cargo runs the first cargo and rustc on PATH, $tmp/brew/cargo and $tmp/brew/rustc: rustc 1.100.1. It builds std from source with RUSTC_BOOTSTRAP=1; to choose a toolchain, such as a nightly, install rustup (https://rustup.rs)" "$tmp/err"
+check "no rustup, a release: one line on stderr" 1 "$(grep -c . "$tmp/err")"
+FAKE_BREW_RELEASE=1.101.0-nightly fcargo build
+check "no rustup, a nightly: what runs, said, alone" \
+  "qnx-mac: rustup wasn't found (not on PATH or in $tmp/home/.cargo/bin), so qnx-mac cargo runs the first cargo and rustc on PATH, $tmp/brew/cargo and $tmp/brew/rustc: rustc 1.101.0-nightly" "$(cat "$tmp/err")"
+fcargo +nightly build
+check "no rustup, +nightly: 126" 126 "$status"
+contains "no rustup, +nightly: says why" "+nightly chooses a Rust toolchain through rustup, which wasn't found (not on PATH or in $tmp/home/.cargo/bin), so" "$tmp/err"
+contains "no rustup, +nightly: names the cargo it would run" "the first cargo on PATH, $tmp/brew/cargo. Install rustup (https://rustup.rs)" "$tmp/err"
+check "no rustup, +nightly: cargo isn't run" no "$([[ -f "$tmp/cargo-args" ]] && echo yes || echo no)"
+QNX_MAC_RUST_TOOLCHAIN=nightly fcargo build
+check "no rustup, QNX_MAC_RUST_TOOLCHAIN: 126" 126 "$status"
+contains "no rustup, QNX_MAC_RUST_TOOLCHAIN: says why" "QNX_MAC_RUST_TOOLCHAIN=nightly chooses a Rust toolchain through rustup" "$tmp/err"
+FAKE_NO_SRC=1 fcargo build
+check "no rustup, no rust-src: 126" 126 "$status"
+contains "no rustup, no rust-src: names the Rust that has none" "the first cargo and rustc on PATH, $tmp/brew/cargo and $tmp/brew/rustc: rustc 1.100.1, which has none" "$tmp/err"
+contains "no rustup, no rust-src: what to install" "install rustup (https://rustup.rs), then: rustup component add rust-src" "$tmp/err"
+# Where rustup was looked for: with CARGO_HOME elsewhere, ~/.cargo/bin too (rustup stays there); with
+# HOME unset, PATH alone.
+fake_cargo_home="$tmp/elsewhere"
+fcargo +nightly build
+check "no rustup, CARGO_HOME elsewhere: where it was looked for" \
+  "qnx-mac: +nightly chooses a Rust toolchain through rustup, which wasn't found (not on PATH, in $tmp/elsewhere/bin or in $tmp/home/.cargo/bin), so qnx-mac cargo can only run the first cargo on PATH, $tmp/brew/cargo. Install rustup (https://rustup.rs) to choose toolchains, or leave out +nightly" \
+  "$(cat "$tmp/err")"
+proxies "$tmp/home/.cargo/bin" rustup cargo rustc
+fcargo +nightly build
+check "rustup in ~/.cargo/bin, CARGO_HOME elsewhere: cargo's status" 0 "$status"
+check "rustup in ~/.cargo/bin, CARGO_HOME elsewhere: rustup's rustc is cargo's" "PATH_RUSTC=$tmp/home/.cargo/bin/rustc" \
+  "$(grep '^PATH_RUSTC=' "$tmp/cargo-env")"
+contains "rustup in ~/.cargo/bin, CARGO_HOME elsewhere: +nightly is rustup's nightly" "RUSTUP_TOOLCHAIN=nightly" "$tmp/cargo-env"
+check "rustup in ~/.cargo/bin, CARGO_HOME elsewhere: Homebrew's cargo and rustc never run" never "$(brew_never_ran)"
+rm -rf "$tmp/home/.cargo"
+fake_cargo_home=""
+(cd "$tmp" && env -u HOME -u CARGO_HOME PATH="$fake_path" QNX_MAC_HOME="$tmp/home/.qnx-mac" QNX_MAC_SYSROOT="$sysroot" \
+  FAKE_DIR="$tmp" "$qnx_mac" cargo +nightly build) >"$tmp/out" 2>"$tmp/err"
+check "no rustup, HOME unset: 126" 126 "$?"
+contains "no rustup, HOME unset: looked for on PATH alone" "through rustup, which wasn't found (not on PATH), so" "$tmp/err"
+fake_path="/usr/bin:/bin:/usr/sbin:/sbin"
+fcargo build
+check "no Rust at all: 126, and what to install" \
+  "126 qnx-mac: qnx-mac cargo needs Rust, but neither rustup (on PATH or in $tmp/home/.cargo/bin) nor a cargo and rustc on PATH was found: install rustup (https://rustup.rs), then: rustup component add rust-src" \
+  "$status $(cat "$tmp/err")"
+fake_path="$plain_path"
 
 # What cargo is given: the target, std built from source, qnx-mac's linker, runner and C compilers.
 fcargo build --release
@@ -740,9 +904,10 @@ done
 # one QEMU boots at a time); into a running VM they go side by side. With --results, each run's JSON
 # goes to a file in order, and nothing is printed.
 mkdir -p "$tmp/tree/bin" "$tmp/tree/libexec/qnx-mac" "$tmp/runner-home/vm/persistent"
-cp "$root/libexec/qnx-mac/cargo-runner" "$root/libexec/qnx-mac/config.sh" "$tmp/tree/libexec/qnx-mac/"
+cp "$root/libexec/qnx-mac/cargo-runner" "$root/libexec/qnx-mac/config.sh" "$root/libexec/qnx-mac/layout.sh" "$tmp/tree/libexec/qnx-mac/"
 cat > "$tmp/tree/bin/qnx-mac" <<'EOF'
 #!/bin/bash
+printf 'docker=%s QNX_MAC_USER_PATH=%s\n' "$(command -v docker)" "${QNX_MAC_USER_PATH-unset}" > "$FAKE_DIR/runner-env"
 perl -MTime::HiRes=time -e 'printf "start %.3f\n", time' >> "$FAKE_DIR/runner-log"
 sleep 0.5
 perl -MTime::HiRes=time -e 'printf "end %.3f\n", time' >> "$FAKE_DIR/runner-log"
@@ -777,6 +942,21 @@ check "the runner with --results: the runs' coverage warnings leave the director
 QNX_MAC_HOME="$tmp/runner-home" FAKE_DIR="$tmp" "$tmp/tree/libexec/qnx-mac/cargo-runner" -- /x/prog >"$tmp/runner-out"
 check "the runner without --results: the runs' coverage warnings whole" unset \
   "$(perl -MJSON::PP -e 'local $/; print decode_json(<STDIN>)->{summary_warning}' < "$tmp/runner-out")"
+# qnx-mac cargo puts rustup's directory first on cargo's PATH; qnx-mac run gets the person's own back
+# (QNX_MAC_USER_PATH), so that a program cargo install put there can't stand in for docker.
+mkdir -p "$tmp/shadow" "$tmp/user-bin"
+printf '#!/bin/bash\nexit 0\n' > "$tmp/shadow/docker"
+cp "$tmp/shadow/docker" "$tmp/user-bin/docker"
+chmod +x "$tmp/shadow/docker" "$tmp/user-bin/docker"
+user_path="$tmp/user-bin:$PATH"
+PATH="$tmp/shadow:$PATH" QNX_MAC_USER_PATH="$user_path" QNX_MAC_HOME="$tmp/runner-home" FAKE_DIR="$tmp" \
+  "$tmp/tree/libexec/qnx-mac/cargo-runner" -- /x/prog >"$tmp/runner-out"
+check "the runner: qnx-mac run gets the PATH qnx-mac cargo was given, not cargo's" \
+  "docker=$tmp/user-bin/docker QNX_MAC_USER_PATH=unset" "$(cat "$tmp/runner-env")"
+PATH="$tmp/shadow:$PATH" QNX_MAC_HOME="$tmp/runner-home" FAKE_DIR="$tmp" \
+  "$tmp/tree/libexec/qnx-mac/cargo-runner" -- /x/prog >"$tmp/runner-out"
+check "the runner, from a cargo of the person's (--print-config): PATH as it is" \
+  "docker=$tmp/shadow/docker QNX_MAC_USER_PATH=unset" "$(cat "$tmp/runner-env")"
 
 # --coverage: profiler_builtins in build-std with the profiler feature, the runtime for QNX, the
 # wrapper that instruments the workspace's own crates, and --coverage=<absolute dir> for each run.

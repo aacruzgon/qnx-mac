@@ -159,6 +159,31 @@ std from source with RUSTC_BOOTSTRAP=1 on Rust 1.99.1; set QNX_MAC_RUST_TOOLCHAI
 nightly"). `QNX_MAC_RUST_TOOLCHAIN` picks another toolchain (`cargo +<toolchain>`). This is a decision
 for the owner.
 
+Which cargo runs: rustup's, found on `PATH`, else where its documentation says it installs itself,
+Cargo's bin directory (`$CARGO_HOME/bin`), else `~/.cargo/bin`, where rustup stays when `CARGO_HOME`
+names another folder for builds: a program started outside a login shell (an editor's, an MCP
+client's) may have neither on `PATH`. Without rustup, the messages say where it was looked for
+("rustup wasn't found (not on PATH or in ...)"), never that it isn't installed. `qnx-mac cargo` runs the
+proxies beside rustup (`cargo`, `rustc`), in the folder of rustup's own file once its links are
+followed, with `RUSTUP_TOOLCHAIN` set, and puts their directory first
+on cargo's `PATH`, so that the `rustc`, `rustdoc` and `cargo-<name>` cargo runs are rustup's too (the runner gives
+`qnx-mac run` the `PATH` `qnx-mac cargo` was started with back, `QNX_MAC_USER_PATH`, so that a program
+`cargo install` put in `~/.cargo/bin` can't stand in for `docker`, `ssh` or `perl`); `qnx-mac
+debug` asks the same `rustc` for the toolchain's pretty-printers. Taking the first `cargo` on `PATH`,
+as 0.1.0 did, ran Homebrew's when `/opt/homebrew/bin` came first: Homebrew's `rust` formula is a build
+dependency of qnx-mac's (for the MCP server), so a Homebrew install has it. qnx-mac then named rustup's
+toolchain but built `std` from Homebrew's `rust-src`, and ignored `+<toolchain>`. Without rustup, the
+first `cargo` and `rustc` on `PATH` run, named on standard error with `rustc -vV`'s first line (which
+says `(Homebrew)` for Homebrew's), a toolchain chosen by `+<toolchain>` or `QNX_MAC_RUST_TOOLCHAIN` is
+refused, and a Rust without `rust-src` gets "install rustup, then `rustup component add rust-src`".
+
+Homebrew's `rustup` formula is keg-only, but links its `rustup` into `/opt/homebrew/bin` all the same,
+beside Homebrew `rust`'s `cargo` and `rustc`; its proxies are scripts in the keg's `bin`. So the
+folder that counts is that of the file the link leads to, never the link's. And before running cargo,
+`qnx-mac cargo` checks that the `rustc` on cargo's `PATH` gives the toolchain's sysroot (`rustc --print
+sysroot` against `rustup run <toolchain> rustc --print sysroot`), and refuses with both when they
+differ: a `rustc` beside rustup that isn't its proxy would build with another Rust than the one named.
+
 Either way it checks, before running cargo, that the toolchain knows `aarch64-unknown-qnx` and has
 `rust-src` (`$(rustc --print sysroot)/lib/rustlib/src/rust/library` exists), and otherwise fails with
 the exact command for the user: `rustup component add rust-src --toolchain <toolchain>`. It never
