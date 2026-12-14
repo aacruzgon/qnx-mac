@@ -1054,11 +1054,14 @@ You wrote a QNX server and client from scratch and ran them on QNX 8.0:
 - A test on QNX checks it all with `ctest`, and a kernel trace shows each message, state and reply.
 
 This is how QNX itself works: `open()`, `read()` and `write()` are messages like yours, sent to the
-server that owns a path. A server that answers them is a **resource manager**: it makes `cat` and
-`echo` work on a device of your own.
+server that owns a path. A server that answers them is a **resource manager**: the
+[resource manager codelab](resource-manager.md) builds one, so that `cat` and `echo` work on a device
+of your own.
 
 ## Next steps
 
+- [A QNX resource manager](resource-manager.md): the same message passing, behind `open()`,
+  `read()` and `write()`.
 - The README: [the persistent VM](../../README.md#the-persistent-vm),
   [tracing](../../README.md#tracing) (`--json`, `--seconds`, your own trace events),
   [debugging](../../README.md#debugging) with GDB in the terminal or VS Code,
@@ -1072,6 +1075,7 @@ server that owns a path. A server that answers them is a **resource manager**: i
   [`MsgError()`](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/m/msgerror.html),
   [`MsgSendPulse()`](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/m/msgsendpulse.html)
   and [`pidin`](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.utilities/topic/p/pidin.html).
-- On a real QNX target, a server that isn't root needs the `PROCMGR_AID_PUBLIC_CHANNEL` ability to
-  call `name_attach()`; `qnx-mac run` runs programs as root. See
+- `qnx-mac run` runs programs as root. In the VM, an ordinary user's server can call
+  `name_attach()` too. On your own target, check which of QNX's abilities your server needs, and
+  keep only those: see
   [`procmgr_ability()`](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/p/procmgr_ability.html).
