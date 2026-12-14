@@ -1009,7 +1009,8 @@ Open [ui.perfetto.dev](https://ui.perfetto.dev), choose **Open trace file** in t
 and pick `~/shout/shout_client-trace.json`. The file is read in your browser, not uploaded.
 
 Each QNX process is a group of tracks, named with its pid. The traced program comes first; the
-others follow. Expand three of them: **shout_client** (the one that sent `second`, at the top),
+others follow, QNX's own processes among them, so scroll down to find the server and the other
+client. Expand three of them: **shout_client** (the one that sent `second`, at the top),
 **shout_server**, and the other **shout_client** (the one that sent `first`). Each has one thread,
 `thread (tid 1)`. A short process named **exec of shout_client** is QNX's loader starting the
 traced client; you can leave it closed. Each slice on a thread's track is a state and its
