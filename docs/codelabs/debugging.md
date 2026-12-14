@@ -241,7 +241,8 @@ console log: ~/.qnx-mac/vm/persistent/console.log
 serial ports: 7, 0 attached (qnx-mac vm serial list)
 ```
 
-QNX boots in the VM in a few seconds. Now run `tally` there, with the numbers 1 to 10:
+The first start also builds the VM's disk image, so it takes about 15 seconds; later starts take a
+few. Now run `tally` there, with the numbers 1 to 10:
 
 ```sh
 qnx-mac run build/tally 1 2 3 4 5 6 7 8 9 10
@@ -904,8 +905,8 @@ TOTAL                                 46                 0   100.00%           5
 
 The tests run on QNX more slowly with coverage, since each brings its profile back. Every line runs
 now, and `qnx-mac coverage report --uncovered build-coverage/coverage` prints nothing. The report also
-counts **branches**: 2 of the 22 ways through an `if` or a `?:` never run. To find them, write the
-report as web pages, with each line's count, and open it:
+counts **branches**, each way a condition can go (in an `if`, a `?:`, or each side of a `&&`): 2 of
+the 22 never ran. To find them, write the report as web pages, with each line's count, and open it:
 
 ```sh
 qnx-mac coverage report --format html build-coverage/coverage
@@ -915,6 +916,12 @@ open build-coverage/coverage/html/index.html
 ```text
 qnx-mac: the report is in ~/tally/build-coverage/coverage/html/index.html
 ```
+
+Click `src/tally.c`. Each line shows how many times it ran, and a line with a condition shows each
+branch's count under it. Line 47, in `parse`, holds the two that never ran: `errno == 0` was never
+false, since no test gives a number too large for a `long`, and `end != text` was never false, since
+every argument the tests give starts with a digit. A test that runs `tally abc` would take the
+second; add it the same way if you like.
 
 ## 12. What you built
 
