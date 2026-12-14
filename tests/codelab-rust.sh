@@ -54,15 +54,25 @@ if [[ ! -d "$sysroot/lib/rustlib/src/rust/library" ]]; then
   exit 0
 fi
 
-# The target files are found from the person's QNX_MAC_HOME, before it points at the scratch one.
-export QNX_MAC_SYSROOT="${QNX_MAC_SYSROOT:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/qnx800}"
+# The person's target files, found before QNX_MAC_HOME points at the scratch one. The test reads
+# them through a sysroot of its own, as the other codelabs' tests do: a real folder with links
+# inside, so that nothing written at the sysroot's root can reach the person's.
+sysroot="${QNX_MAC_SYSROOT:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/qnx800}"
+if [[ ! -d "$sysroot/target/qnx/aarch64le" ]]; then
+  echo "codelab-rust: no QNX target files in $sysroot: run qnx-mac setup" >&2
+  exit 1
+fi
 # Tests never write to the person's core store: the program doesn't crash, and a store of this
 # test's own is checked to stay empty.
 user_cores="${QNX_MAC_CORE_STORE:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/cores}"
 user_cores_before="$(ls -A "$user_cores" 2>/dev/null)"
 rm -rf "$out"
-mkdir -p "$out"
-export QNX_MAC_HOME="$out/home" QNX_MAC_CORE_STORE="$out/cores"
+mkdir -p "$out/qnx800/target/qnx"
+for dir in aarch64le usr etc; do
+  [[ ! -e "$sysroot/target/qnx/$dir" ]] || ln -s "$sysroot/target/qnx/$dir" "$out/qnx800/target/qnx/$dir"
+done
+[[ ! -e "$sysroot/gcc" ]] || ln -s "$sysroot/gcc" "$out/qnx800/gcc"
+export QNX_MAC_HOME="$out/home" QNX_MAC_SYSROOT="$out/qnx800" QNX_MAC_CORE_STORE="$out/cores"
 # Cargo's output goes under build/, not into docs/. No compiler cache: an empty RUSTC_WRAPPER overrides
 # a configuration's build.rustc-wrapper, and a cache such as kache rewrites the source paths that the
 # backtrace and GDB show.
@@ -173,6 +183,11 @@ has_line "debug the panic: bt names send() at the panic's line" \
   " +text=\"supercalifragilisticexpialidocious\"\\) at src/main\\.rs:$assert_line" "$out/gdb-panic.out"
 has_line "debug the panic: and main() at its call" \
   "#2 +0x[0-9a-f]+ in hello_qnx::main \\(\\) at src/main\\.rs:$call_line" "$out/gdb-panic.out"
+# _NTO_SIDE_CHANNEL goes in ConnectAttach's index, not its flags, where QNX ignores it and gives the
+# connection a file descriptor's number (3): a side channel's ID is 0x40000000 (1073741824) or more.
+send_coid="$(grep -oE 'hello_qnx::send \(coid=[0-9]+' "$out/gdb-panic.out" | head -1 | sed 's/.*coid=//')"
+check "debug the panic: the connection is a side channel, outside the file descriptors" yes \
+  "$([[ -n "$send_coid" && "$send_coid" -ge 1073741824 ]] && echo yes || echo no)"
 has_line "debug the panic: the status, 101 in octal" '\[Inferior 1 \(pid [0-9]+\) exited with code 0145\]' "$out/gdb-panic.out"
 
 # Step 8: coverage of the unit tests, with a runtime built from a local llvm-project checkout.

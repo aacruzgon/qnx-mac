@@ -21,8 +21,8 @@ unsafe extern "C" {
     fn MsgReply(rcvid: i64, status: c_long, msg: *const c_void, bytes: usize) -> c_int;
 }
 
-/// ConnectAttach's flag for a connection ID that isn't a file descriptor's number.
-const SIDE_CHANNEL: c_int = 0x4000_0000;
+/// ConnectAttach's index for a connection ID that isn't a file descriptor's number.
+const SIDE_CHANNEL: c_uint = 0x4000_0000;
 
 /// The largest message the server takes, in bytes.
 const MAX_MESSAGE: usize = 32;
@@ -38,7 +38,7 @@ fn start_server() -> io::Result<c_int> {
         .spawn(move || serve(chid))?;
 
     // Node 0 is this machine, process 0 is this process.
-    let coid = unsafe { ConnectAttach(0, 0, chid, 0, SIDE_CHANNEL) };
+    let coid = unsafe { ConnectAttach(0, 0, chid, SIDE_CHANNEL, 0) };
     if coid == -1 {
         return Err(io::Error::last_os_error());
     }
