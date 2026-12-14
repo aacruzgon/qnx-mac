@@ -476,7 +476,8 @@ highlights the thread that stopped, and the Watch view shows its number. The sec
 
 Look at the **Call Stack** view. It lists the program's threads: `[1]`, the main thread, and the
 workers, `worker-1 [2]` to `worker-4 [5]`. The number in brackets is the QNX thread id. Click the
-thread `[1]` to see its stack, innermost first: `ThreadJoin_r` and `pthread_join` in `libc.so.6`,
+thread `[1]` to see its stack. VS Code folds frames that have no source of yours: click **Show 2
+More Stack Frames**. Innermost first, they are `ThreadJoin_r` and `pthread_join` in `libc.so.6`,
 then `main` at line 84 of `src/tally.c`. The main thread is in `pthread_join`, waiting for
 `worker-1` to end. `ThreadJoin_r` is a QNX **kernel call**: the thread asks the kernel to block it
 until the other thread ends, so it uses no CPU while it waits.
