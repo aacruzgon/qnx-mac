@@ -1,0 +1,48 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {"major": 3, "minor": 24, "patch": 0},
+  "configurePresets": [
+    {
+      "name": "qnx",
+      "displayName": "QNX 8.0 aarch64le (qnx-mac)",
+      "description": "Builds for QNX in build/ with qnx-mac's toolchain file, which cmake/qnx-mac.cmake finds",
+      "binaryDir": "${sourceDir}/build",
+      "toolchainFile": "${sourceDir}/cmake/qnx-mac.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
+      "name": "qnx-coverage",
+      "inherits": "qnx",
+      "displayName": "QNX 8.0 aarch64le with code coverage (qnx-mac)",
+      "description": "Builds for QNX in build-coverage/ with Clang's source-based coverage, atomic counters for threads; ctest --preset qnx-coverage, then qnx-mac coverage report build-coverage/coverage",
+      "binaryDir": "${sourceDir}/build-coverage",
+      "cacheVariables": {
+        "CMAKE_C_FLAGS": "-fprofile-instr-generate -fcoverage-mapping -fprofile-update=atomic",
+        "CMAKE_CXX_FLAGS": "-fprofile-instr-generate -fcoverage-mapping -fprofile-update=atomic"
+      }
+    }
+  ],
+  "buildPresets": [
+    {"name": "qnx", "configurePreset": "qnx"},
+    {"name": "qnx-coverage", "configurePreset": "qnx-coverage"}
+  ],
+  "testPresets": [
+    {
+      "name": "qnx",
+      "configurePreset": "qnx",
+      "output": {"outputOnFailure": true},
+      "execution": {"jobs": 1}
+    },
+    {
+      "name": "qnx-coverage",
+      "configurePreset": "qnx-coverage",
+      "description": "Runs the tests on QNX with qnx-mac run, each bringing its profiles back into build-coverage/coverage",
+      "environment": {"QNX_MAC_COVERAGE": "${sourceDir}/build-coverage/coverage"},
+      "output": {"outputOnFailure": true},
+      "execution": {"jobs": 1}
+    }
+  ]
+}

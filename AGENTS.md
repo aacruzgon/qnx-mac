@@ -71,6 +71,7 @@ runs QNX.
 | `mcp/` | The MCP server (`qnx-mac-mcp`), a Rust crate that `qnx-mac mcp` builds and runs (an installation comes with it built, as `libexec/qnx-mac/qnx-mac-mcp`), which also serves `skills/qnx-mac` over MCP's skills extension (`src/skills.rs`), and removes its client entries for `qnx-mac uninstall` (`src/uninstall.rs`); `mcp/tests/fake-qnx-mac` is the stand-in its tests drive it with, `mcp/tests/golden/` the JSON of the real `bin/qnx-mac` |
 | `docs/mcp.md` | The MCP server's design: protocol, clients, tools, debug sessions, tests |
 | `docs/rust-style.md` | The house style for Rust code, with the crate's lint table and checks |
+| `docs/codelabs/message-passing.md`, `docs/codelabs/message-passing/` | The message-passing codelab (a server and a client with `name_attach()`, `MsgSend()`, `MsgReceive()`, `MsgReply()`, `MsgError()` and a pulse, then a trace), and its finished code, a CMake project as `qnx-mac new` lays one out, which `tests/codelab-message-passing.sh` builds and runs on QNX |
 
 For clangd in your editor while working on this repository, run `bin/qnx-mac editor` at its root
 once. The `.clangd` it writes holds paths to your target files, so `.gitignore` keeps it out.
@@ -169,6 +170,8 @@ drivers, `qnx-mac run`, the container or the image:
 /bin/bash tests/debug-restart.sh # qnx-mac debug after vm stop, a pause and vm start, and after a rebuild, on real QNX; about seven minutes
 /bin/bash tests/debug-stress.sh  # optional, with a VM up: how often the SDP's GDB crashes in concurrent MI sessions under load
 /bin/bash tests/vscode-core.sh   # VS Code's core and debug configurations, Pause, a breakpoint added while running and one in a short-lived thread (tests/debug/spin.c), through the C/C++ extension's adapter; skipped without it
+/bin/bash tests/codelab-message-passing.sh  # the message-passing codelab's finished code, its ctest and the outputs it shows, on QNX in a VM of
+                                 # its own; also when you change the codelab; needs CMake; about two minutes
 make -C examples/hello && bin/qnx-mac run examples/hello/hello
 ```
 
