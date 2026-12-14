@@ -5666,7 +5666,7 @@ cargo_command() {
       cargo_fail "Rust toolchain $toolchain isn't installed; install it with: rustup toolchain install $toolchain --component rust-src"
     export RUSTUP_TOOLCHAIN="$toolchain"
     [[ -x "$RUSTUP_BIN/cargo" && -x "$RUSTUP_BIN/rustc" ]] ||
-      cargo_fail "rustup is installed ($rustup), but its cargo and rustc aren't beside it, where qnx-mac cargo runs them from; install rustup again (https://rustup.rs), which puts them back"
+      cargo_fail "rustup was found ($rustup), but its cargo and rustc aren't beside it in $RUSTUP_BIN, where qnx-mac cargo runs them from so that they are the toolchain's; put the folder that holds rustup's cargo and rustc first on PATH, with rustup beside them"
     cargo="$RUSTUP_BIN/cargo"
     PATH="$RUSTUP_BIN:$PATH"
     export PATH

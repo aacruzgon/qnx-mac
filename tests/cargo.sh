@@ -368,13 +368,24 @@ check "a rustc beside rustup that isn't rustup's: 126, cargo not run" "126 none"
   "$status $([[ -e "$tmp/cargo-args" ]] && echo ran || echo none)"
 contains "a rustc beside rustup that isn't rustup's: says which, and both Rusts" \
   "the rustc that cargo would run, $tmp/mixed/bin/rustc, isn't rustup's stable: its Rust is in $tmp/brew-sysroot, and stable's in $tmp/sysroot." "$tmp/err"
+# Homebrew's rustup without Homebrew's rust, the keg's bin after Homebrew's on PATH: the link alone is
+# found first, and its keg's proxies run.
+rm "$tmp/hb/bin/cargo" "$tmp/hb/bin/rustc"
+fake_path="$tmp/hb/bin:/usr/bin:/bin:/usr/sbin:/sbin:$keg/bin"
+fcargo +nightly build
+check "Homebrew's rustup alone, its keg's bin last on PATH: cargo's status" 0 "$status"
+check "Homebrew's rustup alone, its keg's bin last on PATH: the keg's rustc is cargo's" "PATH_RUSTC=$keg/bin/rustc" \
+  "$(grep '^PATH_RUSTC=' "$tmp/cargo-env")"
+contains "Homebrew's rustup alone, its keg's bin last on PATH: +nightly is rustup's nightly" "RUSTUP_TOOLCHAIN=nightly" "$tmp/cargo-env"
 rm -rf "$tmp/hb" "$tmp/mixed"
 # rustup without its proxies beside it: said, rather than running another cargo.
 proxies "$tmp/lone/bin" rustup
 fake_cargo_home="$tmp/lone" fake_path="$tmp/brew:/usr/bin:/bin:/usr/sbin:/sbin"
 fcargo build
 check "rustup without its proxies: 126" 126 "$status"
-contains "rustup without its proxies: says so" "rustup is installed ($tmp/lone/bin/rustup), but its cargo and rustc aren't beside it" "$tmp/err"
+check "rustup without its proxies: says so, and what to do" \
+  "qnx-mac: rustup was found ($tmp/lone/bin/rustup), but its cargo and rustc aren't beside it in $tmp/lone/bin, where qnx-mac cargo runs them from so that they are the toolchain's; put the folder that holds rustup's cargo and rustc first on PATH, with rustup beside them" \
+  "$(cat "$tmp/err")"
 check "rustup without its proxies: Homebrew's cargo never runs" never "$(brew_never_ran)"
 fake_cargo_home=""
 # No rustup: Homebrew's, named.
