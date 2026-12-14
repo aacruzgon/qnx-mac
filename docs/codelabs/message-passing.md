@@ -502,11 +502,11 @@ waited about 20 seconds in all.
 
 **Why there is no message queue.** A SEND-blocked client's message stays in the client's own
 memory. Nothing copies it anywhere while it waits. When the server calls `MsgReceive()`, the kernel
-copies the bytes once, straight from the client's buffer into the server's; `MsgReply()` copies the
-reply straight back. The kernel needs no buffer of its own, and a message can never be lost because
-a queue was full. The client can't change its message while it waits either: it is blocked. The
-server runs at the priority of the client it serves, too, so a high-priority client is never held
-up behind low-priority work.
+copies the bytes from the client's buffer into the server's; `MsgReply()` copies the reply back.
+The kernel keeps no queue of messages, so a message can never be lost because a queue was full.
+The client can't change its message while it waits either: it is blocked. The server also takes
+on the priority of the highest-priority client that sends to it, as soon as that client sends, so
+a high-priority client isn't held up by programs of lower priority while the server works for it.
 
 `pidin` shows these states on any QNX system, and they are the first thing to look at when
 a program seems stuck: a thread that stays REPLY-blocked is waiting for a server that hasn't
@@ -1056,8 +1056,8 @@ You wrote a QNX server and client from scratch and ran them on QNX 8.0:
   `MsgReceive()`, answering each message with `MsgReply()` or `MsgError()`.
 - The client finds it with `name_open()` and talks to it with `MsgSend()`, which waits for the
   reply.
-- Messages are structures that start with a type. The kernel copies each one once, from the
-  sender's memory to the receiver's, while the sender waits: SEND-blocked until the server receives
+- Messages are structures that start with a type. The kernel copies each one from the sender's
+  memory to the receiver's, while the sender waits: SEND-blocked until the server receives
   it, then REPLY-blocked until it replies. There is no queue to fill.
 - A **pulse** carries a code and a value, gets no reply, and doesn't make its sender wait. The
   kernel sends pulses too, such as `_PULSE_CODE_DISCONNECT`.
