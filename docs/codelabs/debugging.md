@@ -42,7 +42,8 @@ The program runs on QNX 8.0 in a virtual machine on your Mac. You build it on th
 - For step 11: the network, once, so that qnx-mac can fetch the sources of the coverage runtime.
 
 The commands in this codelab run in your terminal on the Mac, from the project's folder,
-`~/tally`. Times and addresses in the output will differ on your Mac.
+`~/tally`. Times and addresses in the output will differ on your Mac, and the output here writes
+your home folder as `~`.
 
 ## 1. Create the project
 
@@ -288,7 +289,7 @@ core tally-20261214-000643-577565: ~/tally/build/tally 1 2 3 4 5 6 7 8 9 10
 Thread 1 (the one that crashed):
   #0  0x0000002abc8f6510 _Stoint (nptr=0x0, endptr=0x0, endptr@entry=0x0, base=10, base@entry=10, flags=0, flags@entry=0) at /builds/workspace/QNXOS_805/build_aarch64/lib/c/ansi/xstoint.c:41
   #1  0x0000002abc924068 atoi (s=<optimized out>) at /builds/workspace/QNXOS_805/build_aarch64/lib/c/string/atoi.c:24
-  #2  0x00000057bd52ad5c main (argc=11, argv=0x17ccb95b98) at ../src/tally.c:56
+  #2  0x00000057bd52ad5c main (argc=11, argv=0x17ccb95b98) at ~/tally/src/tally.c:56
 ```
 
 Read the frames from the top: frame `#0` is where the crash happened, and each frame below called the
@@ -352,16 +353,16 @@ tally: n=10 threads=4 total=36 time=0.46s
 qnx-mac: exit status 0 after 1.2s
 qnx-mac: memcheck found 4 errors and 4 leaks (32 bytes)
   error: in strcpy: pointer points to heap but not to a user writable area (a 8-byte block from malloc)
-    #0 main at ../src/tally.c:78
+    #0 main at ~/tally/src/tally.c:78
     #1 _start at /builds/workspace/QNXOS_805/build_aarch64/lib/c/startup/aarch64/crt1.S:80
   error: in strcpy: pointer points to heap but not to a user writable area (a 8-byte block from malloc)
-    #0 main at ../src/tally.c:78
+    #0 main at ~/tally/src/tally.c:78
     #1 _start at /builds/workspace/QNXOS_805/build_aarch64/lib/c/startup/aarch64/crt1.S:80
   error: in strcpy: pointer points to heap but not to a user writable area (a 8-byte block from malloc)
-    #0 main at ../src/tally.c:78
+    #0 main at ~/tally/src/tally.c:78
     #1 _start at /builds/workspace/QNXOS_805/build_aarch64/lib/c/startup/aarch64/crt1.S:80
   error: in strcpy: pointer points to heap but not to a user writable area (a 8-byte block from malloc)
-    #0 main at ../src/tally.c:78
+    #0 main at ~/tally/src/tally.c:78
     #1 _start at /builds/workspace/QNXOS_805/build_aarch64/lib/c/startup/aarch64/crt1.S:80
   leak: 8 bytes from malloc (no stack: use --memcheck-stacks)
   leak: 8 bytes from malloc (no stack: use --memcheck-stacks)
@@ -387,7 +388,7 @@ qnx-mac run --memcheck --memcheck-stacks build/tally 1 2 3 4 5 6 7 8 9 10
 ```text
 ...
   leak: 8 bytes from malloc
-    #0 main at ../src/tally.c:77
+    #0 main at ~/tally/src/tally.c:77
     #1 _start at /builds/workspace/QNXOS_805/build_aarch64/lib/c/startup/aarch64/crt1.S:80
 ...
 ```
@@ -535,20 +536,20 @@ qnx-mac: copying the program to QNX
 qnx-mac: starting GDB in the container
 Reading symbols from ~/tally/build/tally...
 Remote target is little-endian
-Temporary breakpoint 1 at 0xd8c: file ../src/tally.c, line 56.
+Temporary breakpoint 1 at 0xd8c: file ~/tally/src/tally.c, line 56.
 Remote: /tmp/qnx-mac-498a4d753acbc586/tally
 [New pid 2322461 tid 1]
 
-Temporary breakpoint 1, main (argc=11, argv=0x81c88) at ../src/tally.c:56
+Temporary breakpoint 1, main (argc=11, argv=0x81c88) at ~/tally/src/tally.c:56
 56	    const char *setting = getenv("TALLY_THREADS");
 (gdb) break 73
-Breakpoint 2 at 0x100c0ec4: file ../src/tally.c, line 73.
+Breakpoint 2 at 0x100c0ec4: file ~/tally/src/tally.c, line 73.
 (gdb) break 36
-Breakpoint 3 at 0x100c124c: file ../src/tally.c, line 36.
+Breakpoint 3 at 0x100c124c: file ~/tally/src/tally.c, line 36.
 (gdb) continue
 Continuing.
 
-Breakpoint 2, main (argc=11, argv=0x81c88) at ../src/tally.c:73
+Breakpoint 2, main (argc=11, argv=0x81c88) at ~/tally/src/tally.c:73
 73	    size_t share = n / threads;
 (gdb) print n
 $1 = 10
@@ -567,7 +568,7 @@ Continuing.
 [Switching to pid 2322461 tid 2]
 
 Thread 2 "worker-1" hit Breakpoint 3, worker (
-    arg=0x780ad1d0 <__main_arena+1120>) at ../src/tally.c:36
+    arg=0x780ad1d0 <__main_arena+1120>) at ~/tally/src/tally.c:36
 36	        total += measure(job->values[i]);
 (gdb) print *job
 $5 = {thread = 2, name = 0x780ad260 <__main_arena+1264> "worker-1", 
@@ -582,7 +583,7 @@ warning: Thread pid 2322461 tid 3 already exists!
 [Switching to pid 2322461 tid 3]
 
 Thread 3 "worker-2" hit Breakpoint 3, worker (
-    arg=0x780ad1f0 <__main_arena+1152>) at ../src/tally.c:36
+    arg=0x780ad1f0 <__main_arena+1152>) at ~/tally/src/tally.c:36
 36	        total += measure(job->values[i]);
 (gdb) print job->values[i]
 $7 = 3
@@ -593,7 +594,7 @@ $7 = 3
   2    pid 2322461 tid 2 "worker-1" (MUTEX)   SyncMutexLock_r ()
     at /builds/workspace/QNXOS_805/build_aarch64/lib/c/kercalls/aarch64/SyncMutexLock_r.S:7
 * 3    pid 2322461 tid 3 "worker-2" (STOPPED) worker (
-    arg=0x780ad1f0 <__main_arena+1152>) at ../src/tally.c:36
+    arg=0x780ad1f0 <__main_arena+1152>) at ~/tally/src/tally.c:36
   4    pid 2322461 tid 4 "worker-3" (MUTEX)   SyncMutexLock_r ()
     at /builds/workspace/QNXOS_805/build_aarch64/lib/c/kercalls/aarch64/SyncMutexLock_r.S:7
   5    pid 2322461 tid 5 "worker-4" (MUTEX)   SyncMutexLock_r ()
@@ -608,7 +609,7 @@ warning: 7	/builds/workspace/QNXOS_805/build_aarch64/lib/c/kercalls/aarch64/Thre
     at /builds/workspace/QNXOS_805/build_aarch64/lib/c/kercalls/aarch64/ThreadJoin_r.S:7
 #1  0x00000000780353a4 in pthread_join (thread=2, value_ptr=0x0)
     at /builds/workspace/QNXOS_805/build_aarch64/lib/c/1c/pthread_join.c:28
-#2  0x00000000100c0ff0 in main (argc=11, argv=0x81c88) at ../src/tally.c:84
+#2  0x00000000100c0ff0 in main (argc=11, argv=0x81c88) at ~/tally/src/tally.c:84
 (gdb) delete
 Delete all breakpoints? (y or n) y
 (gdb) continue

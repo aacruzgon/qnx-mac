@@ -82,7 +82,10 @@ real_sysroot="${QNX_MAC_SYSROOT:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/qnx800}"
 user_cores="${QNX_MAC_CORE_STORE:-${QNX_MAC_HOME:-$HOME/.qnx-mac}/cores}"
 user_cores_before="$(ls -A "$user_cores" 2>/dev/null)"
 coverage_sources="${QNX_MAC_COVERAGE_SOURCES:-}"
-unset QNX_MAC_SYSROOT QNX_MAC_CORE_STORE QNX_MAC_CMAKE_TOOLCHAIN QNX_MAC_COVERAGE QNX_MAC_COVERAGE_SOURCES TALLY_THREADS
+# A reader builds without a compiler cache: through one (QNX_MAC_COMPILER_LAUNCHER, ccache with a
+# base_dir) the debug information names the sources by relative paths (../src/tally.c), which isn't
+# what the codelab's reader sees in core show, GDB and librcheck's stacks.
+unset QNX_MAC_SYSROOT QNX_MAC_CORE_STORE QNX_MAC_CMAKE_TOOLCHAIN QNX_MAC_COVERAGE QNX_MAC_COVERAGE_SOURCES TALLY_THREADS QNX_MAC_COMPILER_LAUNCHER
 rm -rf "$out"
 mkdir -p "$out/home/qnx800/target/qnx/usr" || exit 1
 cp -R "$real_sysroot/target/qnx/usr/include" "$out/home/qnx800/target/qnx/usr/" || exit 1
@@ -158,6 +161,8 @@ line_of() { grep -nF -- "$2" "$states/$1" | head -1 | cut -d: -f1; }
 # The reader's project: qnx-mac new c, the template's own code removed, the codelab's start put in.
 (cd "$out" && "$qnx_mac" new c tally) >"$out/new.out" 2>&1 || { echo "FAIL: qnx-mac new c tally:"; cat "$out/new.out"; exit 1; }
 project="$out/tally"
+# The project's path as an extended regular expression, for the lines that name its sources.
+project_re="$(printf '%s' "$project" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
 for file in CMakePresets.json cmake/qnx-mac.cmake .gitignore; do
   check "the codelab's $file is the one qnx-mac new writes" same \
     "$(cmp -s "$project/$file" "$code/$file" && echo same || echo differs)"
@@ -196,7 +201,7 @@ has "run says where the core is" "qnx-mac: core file kept as tally-" "$out/crash
 check "core show succeeds" 0 "$?"
 has "core show: the signal" "SIGSEGV, process" "$out/core.out"
 has "core show: the crash is in atoi" " atoi (" "$out/core.out"
-has_line "core show: main's line is the getenv's" "  #[0-9]+  0x[0-9a-f]+ main \(argc=11, argv=0x[0-9a-f]+\) at \.\./src/tally\.c:$(line_of 0-start.c 'atoi(getenv')" "$out/core.out"
+has_line "core show: main's line is the getenv's" "  #[0-9]+  0x[0-9a-f]+ main \(argc=11, argv=0x[0-9a-f]+\) at $project_re/src/tally\.c:$(line_of 0-start.c 'atoi(getenv')" "$out/core.out"
 
 # 2. The heap: four strcpy overruns of an 8-byte block, and four leaks of 8 bytes.
 build 1-crash.c
@@ -227,7 +232,8 @@ printf '%s\n' "break $split_line" "break $measure_line" continue 'print n' 'prin
 (cd "$project" && perl -e 'alarm 180; exec @ARGV' "$qnx_mac" debug build/tally "${numbers[@]}" <"$out/gdb.in") >"$out/gdb.raw" 2>&1
 check "gdb: the session ends" 0 "$?"
 # The program's output comes through pdebug's terminal, with \r\n line ends.
-tr -d '\r' <"$out/gdb.raw" >"$out/gdb.out"
+# GDB breaks a long frame line before its " at <file>:<line>", where depends on the path: one line again.
+tr -d '\r' <"$out/gdb.raw" | perl -0pe 's/\n    at / at /g' >"$out/gdb.out"
 has "gdb: stops at main's split" "$split_line	    size_t share = n / threads;" "$out/gdb.out"
 has "gdb: ten numbers, four threads, a share of two and two left over" '$1 = 10
 (gdb) $2 = 4' "$out/gdb.out"
@@ -237,9 +243,9 @@ has "gdb: worker-1 stops at the measure" "Thread 2 \"worker-1\" hit Breakpoint 3
 has "gdb: worker-1 takes two numbers" ', count = 2}' "$out/gdb.out"
 has "gdb: worker-1 measures 1" '$6 = 1' "$out/gdb.out"
 has "gdb: worker-2 measures 3" '$7 = 3' "$out/gdb.out"
-has_line "gdb: info threads shows the main thread in JOIN" '  1 +pid [0-9]+ tid 1 \(JOIN\) +ThreadJoin_r \(\)' "$out/gdb.out"
-has_line "gdb: info threads shows worker-1 in MUTEX, waiting for the lock" '  2 +pid [0-9]+ tid 2 "worker-1" \(MUTEX\) +SyncMutexLock_r \(\)' "$out/gdb.out"
-has_line "gdb: the main thread waits in pthread_join" "#2  0x[0-9a-f]+ in main \(argc=11, argv=0x[0-9a-f]+\) at \.\./src/tally\.c:$join_line" "$out/gdb.out"
+has_line "gdb: info threads shows the main thread in JOIN" '  1 +pid [0-9]+ tid 1 \(JOIN\) +ThreadJoin_r \(\)( at .*)?' "$out/gdb.out"
+has_line "gdb: info threads shows worker-1 in MUTEX, waiting for the lock" '  2 +pid [0-9]+ tid 2 "worker-1" \(MUTEX\) +SyncMutexLock_r \(\)( at .*)?' "$out/gdb.out"
+has_line "gdb: the main thread waits in pthread_join" "#2  0x[0-9a-f]+ in main \(argc=11, argv=0x[0-9a-f]+\) at $project_re/src/tally\.c:$join_line" "$out/gdb.out"
 has_line "gdb: the program ends with the wrong total" 'tally: n=10 threads=4 total=36 time=[0-9.]+s' "$out/gdb.out"
 
 # The same through VS Code's debug adapter, with the launch.json that qnx-mac new wrote and the
