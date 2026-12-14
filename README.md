@@ -79,6 +79,9 @@ takes under a second, [debug](#debugging) with GDB, or set up your [editor](#edi
 --version` says which qnx-mac you have; give it when you report a problem. To update or remove
 qnx-mac, see [Updating and removing](#updating-and-removing).
 
+To learn QNX itself, follow the [codelabs](docs/codelabs/README.md): hands-on tutorials on message
+passing, resource managers, debugging, Rust on QNX and working with an AI coding agent.
+
 **From a checkout**, to work on qnx-mac itself or to follow `main`: clone the repository and run
 `bin/qnx-mac` from it. It needs nothing installed beyond the requirements above, and `git pull`
 updates it.

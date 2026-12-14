@@ -740,5 +740,5 @@ the one you started from is in [ai-agents/start](ai-agents/start).
 - QNX's own documentation for the pieces you met: the
   [QNX OS 8.0 documentation](https://www.qnx.com/developers/docs/8.0/), where the *Programmer's
   Guide* explains processes and signals, and the *Utilities Reference* describes `dumper`.
-- The other codelabs in this folder teach QNX itself: message passing, resource managers, debugging,
-  and Rust on QNX.
+- The [other codelabs](README.md) teach QNX itself: [message passing](message-passing.md),
+  [resource managers](resource-manager.md), [debugging](debugging.md) and [Rust on QNX](rust.md).

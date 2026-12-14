@@ -846,4 +846,6 @@ The finished code is in [`rust/`](rust/).
   and [MsgReply](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/m/msgreply.html).
 - Rust's own pages: its [QNX targets](https://doc.rust-lang.org/rustc/platform-support/nto-qnx.html),
   and the Rustonomicon's chapter on [FFI](https://doc.rust-lang.org/nomicon/ffi.html).
+- The [other codelabs](README.md): [message passing in C](message-passing.md), with a named server
+  and pulses, and [debugging a QNX program](debugging.md).
 - When you're done, stop the VM with `qnx-mac vm stop`.

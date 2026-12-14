@@ -880,6 +880,7 @@ Underneath it is message passing: each call is a `MsgSend()` from the client, a 
 
 - [QNX message passing](message-passing.md): the `MsgSend()`, `MsgReceive()` and `MsgReply()`
   underneath, with your own messages, pulses and a kernel trace.
+- [Debug a QNX program](debugging.md), and the [other codelabs](README.md).
 - Make it yours: `qnx-mac new resmgr <name>` writes a fuller resource manager with `devctl()`
   commands, and `qnx-mac new sensor <name>` one that serves a serial board's readings
   ([Starting a project](../../README.md#starting-a-project), [Serial devices](../../README.md#serial-devices)).

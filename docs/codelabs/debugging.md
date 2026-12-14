@@ -956,4 +956,6 @@ qnx-mac vm stop
   [`dumper`](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.utilities/topic/d/dumper.html),
   [`pdebug`](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.utilities/topic/p/pdebug.html) and
   [`tracelogger`](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.utilities/topic/t/tracelogger.html).
-- The other codelabs next to this one teach QNX message passing and resource managers.
+- The [other codelabs](README.md) teach [QNX message passing](message-passing.md),
+  [resource managers](resource-manager.md), [Rust on QNX](rust.md) and
+  [developing with an AI coding agent](ai-agents.md).

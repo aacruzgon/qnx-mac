@@ -1072,6 +1072,8 @@ of your own.
 
 - [A QNX resource manager](resource-manager.md): the same message passing, behind `open()`,
   `read()` and `write()`.
+- [Debug a QNX program](debugging.md), [Rust on QNX](rust.md), where a Rust program uses the same
+  calls, and the [other codelabs](README.md).
 - The README: [the persistent VM](../../README.md#the-persistent-vm),
   [tracing](../../README.md#tracing) (`--json`, `--seconds`, your own trace events),
   [debugging](../../README.md#debugging) with GDB in the terminal or VS Code,
