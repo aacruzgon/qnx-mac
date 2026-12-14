@@ -1,5 +1,5 @@
 #!/usr/bin/perl
-# A Debug Adapter Protocol client for tests/vscode-core.sh: drives the Microsoft C/C++ extension's own
+# A Debug Adapter Protocol client for tests/vscode-core.sh and tests/codelab-debugging.sh: drives the Microsoft C/C++ extension's own
 # adapter (OpenDebugAD7) as VS Code does, with one launch configuration, and prints what a person would
 # see as lines that the test checks.
 #
@@ -11,6 +11,8 @@
 #     breakpoint:<source>:[<first>:]<line>   the breakpoint scenario below, the breakpoint added while it
 #                                    runs (with <first>, a breakpoint there first, replaced at its stop)
 #     launch-breakpoint:<source>:<line>   the same, with the breakpoint set before the program starts
+#     script:<file>                  the steps in <file>, one per line, as a person takes them in VS Code: see
+#                                    script_scenario below
 # It sends initialize, launch and configurationDone, waits for a stopped event (or gives up), then
 # asks for the threads, the stopped thread's stack, the scopes and the variables of the frame that is
 # main, and disconnects. Standard output gets lines such as:
@@ -37,7 +39,8 @@ if (defined $scenario) {
         unless defined $scenario_name;
     ($scenario_name, $scenario_source, $scenario_line) = $scenario =~ /\A(launch-breakpoint):(.+):(\d+)\z/
         unless defined $scenario_name;
-    die "vscode-dap.pl: the scenario is pause[:<source>:<line>], breakpoint:<source>:[<line>:]<line> or launch-breakpoint:<source>:<line>\n"
+    ($scenario_name, $scenario_source) = $scenario =~ /\A(script):(.+)\z/ unless defined $scenario_name;
+    die "vscode-dap.pl: the scenario is pause[:<source>:<line>], breakpoint:<source>:[<line>:]<line>, launch-breakpoint:<source>:<line> or script:<file>\n"
         unless defined $scenario_name;
 }
 $| = 1;
@@ -281,6 +284,128 @@ sub breakpoint_scenario {
     threads_now();
 }
 
+# The script scenario: the steps a person takes in VS Code, from a file, one per line (blank lines and
+# lines starting with # are skipped). The breakpoints before the first other step are sent before the
+# program starts, as VS Code sends the ones in the editor's margin. Each step prints what VS Code shows:
+#   break <source> <line>...   setBreakpoints for <source> (none: removes them)
+#                              -> breakpoint <line> verified=1
+#   stop                       waits for the program to stop, and asks for the threads and the stack
+#                              -> stopped reason=breakpoint thread=2 name=worker-1 function=worker line=34
+#   threads                    -> thread 1 <name> (one line each, as the Call Stack view lists them)
+#   thread <id>                selects a thread in the Call Stack view, and asks for its stack
+#   stack                      -> frame 0 worker /path/tally.c:34 (the selected thread's, innermost first)
+#   variables                  the scopes of the selected thread's top frame, as the Variables view shows them
+#                              -> variable job={...} and, one level down, variable job.count=2
+#   evaluate <expression>      as the Watch view and a hover ask -> evaluate job->count = 2
+#   next | stepIn | stepOut    the step, then waits for the stop -> stepped line=35 function=worker
+#   continue                   -> continued
+#   end                        waits for the program to exit -> exited code=0
+my %script_state = (thread => undef);
+sub script_lines {
+    my ($file) = @_;
+    open(my $f, '<', $file) or die "vscode-dap.pl: can't read $file: $!\n";
+    return grep { /\S/ && !/\A\s*#/ } map { s/\s+\z//r } <$f>;
+}
+sub script_break {
+    my ($source, @lines) = @_;
+    my $set = response(request('setBreakpoints', { source => { path => $source }, breakpoints => [map { { line => $_ } } @lines] }), 30)
+        or return 0;
+    my @got = @{ $set->{body}{breakpoints} };
+    printf "breakpoint %s verified=%d\n", $lines[$_], ($got[$_]{verified} ? 1 : 0) for 0 .. $#lines;
+    print "breakpoints none in $source\n" unless @lines;
+    return 1;
+}
+sub script_threads {
+    my $threads = response(request('threads'), 20) or return ();
+    return @{ $threads->{body}{threads} };
+}
+sub script_frames {
+    my ($thread) = @_;
+    my $stack = response(request('stackTrace', { threadId => $thread, startFrame => 0, levels => 20 }), 20) or return ();
+    return @{ $stack->{body}{stackFrames} };
+}
+sub script_where {
+    my ($thread) = @_;
+    my ($top) = script_frames($thread);
+    return 'function=? line=?' unless $top;
+    (my $name = $top->{name} // '') =~ s/\(.*//s;
+    return "function=$name line=" . ($top->{line} // '');
+}
+sub script_stop {
+    my ($what) = @_;
+    my $stop = stop_event(60);
+    if (!$stop || $stop->{event} ne 'stopped') {
+        print $stop ? "event $stop->{event}\n" : "no stop\n";
+        return 0;
+    }
+    my $thread = $stop->{body}{threadId};
+    $script_state{thread} = $thread;
+    my ($t) = grep { $_->{id} == ($thread // -1) } script_threads();
+    printf "%s reason=%s thread=%s name=%s %s\n", $what, $stop->{body}{reason} // '', $thread // '',
+        $t ? $t->{name} // '' : '', script_where($thread);
+    return 1;
+}
+sub script_variables {
+    my ($reference, $prefix, $depth) = @_;
+    my $vars = response(request('variables', { variablesReference => $reference }), 20) or return;
+    for my $v (@{ $vars->{body}{variables} }) {
+        print "variable $prefix$v->{name}=$v->{value}\n";
+        script_variables($v->{variablesReference}, "$prefix$v->{name}.", $depth - 1) if $v->{variablesReference} && $depth > 0;
+    }
+}
+sub script_scenario {
+    my ($file, @steps) = @_;
+    for my $step (@steps) {
+        my ($verb, $rest) = $step =~ /\A\s*(\S+)\s*(.*)\z/;
+        print "step $step\n";
+        if ($verb eq 'break') {
+            my ($source, @lines) = split ' ', $rest;
+            script_break($source, @lines) or return;
+        } elsif ($verb eq 'stop') {
+            script_stop('stopped') or return;
+        } elsif ($verb eq 'threads') {
+            printf "thread %s %s\n", $_->{id}, $_->{name} // '' for script_threads();
+        } elsif ($verb eq 'thread') {
+            my ($t) = grep { $_->{id} eq $rest } script_threads();
+            if (!$t) { print "no thread $rest\n"; return }
+            $script_state{thread} = $t->{id};
+            printf "selected thread=%s name=%s %s\n", $t->{id}, $t->{name} // '', script_where($t->{id});
+        } elsif ($verb eq 'stack') {
+            my @frames = script_frames($script_state{thread});
+            for my $i (0 .. $#frames) {
+                (my $name = $frames[$i]{name} // '') =~ s/\(.*//s;
+                printf "frame %d %s %s:%s\n", $i, $name, $frames[$i]{source} ? $frames[$i]{source}{path} // '' : '', $frames[$i]{line} // '';
+            }
+        } elsif ($verb eq 'variables') {
+            my ($top) = script_frames($script_state{thread}) or return;
+            my $scopes = response(request('scopes', { frameId => $top->{id} }), 20) or return;
+            # The Locals; the Registers stay folded, as VS Code shows them.
+            script_variables($_->{variablesReference}, '', 1) for grep { ($_->{presentationHint} // '') ne 'registers' } @{ $scopes->{body}{scopes} };
+        } elsif ($verb eq 'evaluate') {
+            my ($top) = script_frames($script_state{thread}) or return;
+            my $r = response(request('evaluate', { expression => $rest, frameId => $top->{id}, context => 'watch' }), 20);
+            printf "evaluate %s = %s\n", $rest, $r ? $r->{body}{result} // '' : '(failed)';
+            # An array or a structure, unfolded one level as the Watch view does.
+            script_variables($r->{body}{variablesReference}, "$rest.", 0) if $r && $r->{body}{variablesReference};
+        } elsif ($verb =~ /\A(?:next|stepIn|stepOut)\z/) {
+            response(request($verb, { threadId => $script_state{thread} }), 20) or return;
+            script_stop('stepped') or return;
+        } elsif ($verb eq 'continue') {
+            response(request('continue', { threadId => $script_state{thread} }), 20) or return;
+            print "continued\n";
+        } elsif ($verb eq 'end') {
+            my $end = wait_for(sub { $_[0]{type} eq 'event' && $_[0]{event} =~ /\A(?:stopped|exited|terminated)\z/ }, 60);
+            if (!$end || $end->{event} eq 'stopped') {
+                print $end ? "stopped before the end: reason=$end->{body}{reason}\n" : "no end\n";
+                return;
+            }
+            print $end->{event} eq 'exited' ? "exited code=$end->{body}{exitCode}\n" : "terminated\n";
+        } else {
+            die "vscode-dap.pl: $file: no such step: $step\n";
+        }
+    }
+}
+
 my $init = request('initialize', { clientID => 'vscode', clientName => 'Visual Studio Code', adapterID => 'cppdbg',
     pathFormat => 'path', linesStartAt1 => JSON::PP::true, columnsStartAt1 => JSON::PP::true,
     supportsVariableType => JSON::PP::true, supportsVariablePaging => JSON::PP::true,
@@ -289,6 +414,15 @@ response($init, 30) or finish(1);
 my $launch = request('launch', $config);
 wait_for(sub { $_[0]{type} eq 'event' && $_[0]{event} eq 'initialized' }, 90)
     or do { print "no initialized event\n"; finish(1) };
+my @script_steps = ($scenario_name // '') eq 'script' ? script_lines($scenario_source) : ();
+# The script's first breakpoints, as VS Code sends the ones in the editor's margin: between
+# initialized and configurationDone.
+while (@script_steps && $script_steps[0] =~ /\A\s*break\s+(.*)\z/) {
+    my ($source, @lines) = split ' ', $1;
+    print "step $script_steps[0]\n";
+    shift @script_steps;
+    script_break($source, @lines) or finish(1);
+}
 if (($scenario_name // '') eq 'launch-breakpoint') {
     # As VS Code sends the breakpoints it has, between initialized and configurationDone.
     my $set = response(request('setBreakpoints', { source => { path => $scenario_source }, breakpoints => [{ line => $scenario_line }] }), 30) or finish(1);
@@ -301,6 +435,8 @@ print "launched\n";
 if (defined $scenario) {
     if ($scenario_name eq 'pause') {
         pause_scenario($scenario_source, $scenario_line);
+    } elsif ($scenario_name eq 'script') {
+        script_scenario($scenario_source, @script_steps);
     } else {
         breakpoint_scenario($scenario_source, $scenario_line, $scenario_name eq 'launch-breakpoint', $scenario_first);
     }
