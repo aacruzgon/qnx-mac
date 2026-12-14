@@ -1,0 +1,11 @@
+# Build output, and code coverage's (cmake --preset qnx-coverage, qnx-mac run --coverage).
+build/
+build-coverage/
+qnx-coverage/
+# Files with paths on this Mac, which qnx-mac new and qnx-mac editor write again on another one.
+.clangd
+.cache/
+cmake/qnx-mac.local.cmake
+.vscode/settings.json
+.vscode/launch.json
+.zed/debug.json
