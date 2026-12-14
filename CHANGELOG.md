@@ -10,6 +10,8 @@ Every pull request with a change users can see adds a line under Unreleased (com
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-14
+
 ### Fixed
 
 - `qnx-mac cargo` runs rustup's `cargo` and `rustc`, found on `PATH`, in `$CARGO_HOME/bin` or in
@@ -68,5 +70,6 @@ The first release.
 - The Agent Skill (`qnx-mac skill install|uninstall|status`, or a zip for Claude Desktop) and the
   MCP server (`qnx-mac mcp build|serve|install`) for coding agents.
 
-[unreleased]: https://github.com/aacruzgon/qnx-mac/compare/v0.1.0...HEAD
+[unreleased]: https://github.com/aacruzgon/qnx-mac/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/aacruzgon/qnx-mac/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/aacruzgon/qnx-mac/releases/tag/v0.1.0
