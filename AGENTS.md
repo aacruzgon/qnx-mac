@@ -36,7 +36,6 @@ runs QNX.
 | `libexec/qnx-mac/cargo-summary.pl` | Builds `qnx-mac cargo --json`'s result from cargo's messages and the runner's results |
 | `libexec/qnx-mac/profile-rustflags.pl` | Which of `[profile.dev]` and `[profile.release]` in the workspace's `Cargo.toml` set rustflags, which `qnx-mac cargo`'s remapping of std's sources would replace (it leaves the remapping out of those), and, for the profiles a command builds, which table's rustflags std gets in place of the remapping (for the warning); read as TOML 1.1, as cargo reads it, with a parser of its own that no comment, string or inline table fools, in time linear in the file's size |
 | `tests/rust/` | The Rust project `tests/cargo.sh`, `target-tests.sh` and `debug-tests.sh` build with `qnx-mac cargo` |
-| `docs/codelabs/rust.md`, `docs/codelabs/rust/`, `tests/codelab-rust.sh` | The Rust codelab, its finished code (a Cargo project: a client and a server thread that talk through QNX message passing), and the test that runs that code on QNX and checks the outputs the codelab shows |
 | `libexec/qnx-mac/serial-bridge.pl` | `qnx-mac vm serial` and `qnx-mac serial`: the commands, and the helper that bridges a Mac serial device to a VM port, records, or replays; `SerialDevice.pm` opens a device (TIOCEXCL, termios, IOSSIOSPEED, the reset sequence), `Pcapng.pm` writes and reads recordings |
 | `tests/fake-serial-qemu`, `tests/fake-serial-device`, `tests/fake-ssh-master` | For the serial and forward tests: a QEMU that serves the ports' sockets and plays the guest; a board made of a pseudo-terminal that can be unplugged; and an ssh connection master whose forwards really listen and relay TCP, and which can die, hang or refuse |
 | `libexec/qnx-mac/vm-forward.pl` | `qnx-mac vm forward`: the saved list of forwards, the VM's ssh connection master that carries them (`ssh -O forward`/`cancel` of `-L 127.0.0.1:<port>:127.0.0.1:<guest port>`), the port checks on the Mac (`netstat -anv`, `lsof`, a bind) and the listener check on QNX (`netstat` over SSH); `vm start`, `vm stop` and `vm status` run its `apply`, `stop` and `status` |
@@ -75,6 +74,7 @@ runs QNX.
 | `docs/codelabs/message-passing.md`, `docs/codelabs/message-passing/` | The message-passing codelab (a server and a client with `name_attach()`, `MsgSend()`, `MsgReceive()`, `MsgReply()`, `MsgError()` and a pulse, then a trace), and its finished code, a CMake project as `qnx-mac new` lays one out, which `tests/codelab-message-passing.sh` builds and runs on QNX |
 | `docs/codelabs/resource-manager.md`, `docs/codelabs/resource-manager/` | The resource manager codelab (`/dev/memo` with `resmgr_attach()`, the dispatch and iofunc layers, `read()` and `write()` handlers, used with `echo`, `cat` and a C program, and why attaching a path needs root), and its finished code, which `tests/codelab-resource-manager.sh` builds and runs on QNX |
 | `docs/codelabs/debugging.md`, `docs/codelabs/debugging/`, `tests/codelab-debugging.sh` | The debugging codelab: a crash and its core, librcheck, GDB in VS Code and on the command line, a kernel trace, code coverage, on `tally` (`start/` holds its planted bugs, the folder the fixed project); the test follows it on QNX, checks each bug as the codelab shows it and gone after its fix, and that every C and CMake block of the codelab is in the code it runs |
+| `docs/codelabs/rust.md`, `docs/codelabs/rust/`, `tests/codelab-rust.sh` | The Rust codelab, its finished code (a Cargo project: a client and a server thread that talk through QNX message passing), and the test that runs that code on QNX and checks the outputs the codelab shows |
 | `docs/codelabs/ai-agents.md`, `docs/codelabs/ai-agents/` | The codelab on developing for QNX with an AI coding agent (the MCP server and skill in Claude Code and Claude Desktop), its starting project `start/` (a crash and a leak for the agent to find) and `finished/`, as its recorded sessions left it; `tests/codelab-ai-agents.sh` checks both on QNX |
 
 For clangd in your editor while working on this repository, run `bin/qnx-mac editor` at its root
@@ -173,8 +173,6 @@ drivers, `qnx-mac run`, the container or the image:
 /bin/bash tests/debug-tests.sh   # qnx-mac debug on real QNX: GDB, attach, core, MI and DAP, cleanup; a few minutes
 /bin/bash tests/debug-restart.sh # qnx-mac debug after vm stop, a pause and vm start, and after a rebuild, on real QNX; about seven minutes
 /bin/bash tests/debug-stress.sh  # optional, with a VM up: how often the SDP's GDB crashes in concurrent MI sessions under load
-/bin/bash tests/codelab-rust.sh  # the Rust codelab's finished code on QNX, in a VM of its own: run, test, a panic, GDB, and with
-                                 # QNX_MAC_COVERAGE_SOURCES coverage; two minutes
 /bin/bash tests/vscode-core.sh   # VS Code's core and debug configurations, Pause, a breakpoint added while running and one in a short-lived thread (tests/debug/spin.c), through the C/C++ extension's adapter; skipped without it
 /bin/bash tests/codelab-message-passing.sh  # the message-passing codelab's finished code, its ctest and the outputs it shows, on QNX in a VM of
                                  # its own; also when you change the codelab; needs CMake; about two minutes
@@ -182,6 +180,8 @@ drivers, `qnx-mac run`, the container or the image:
                                  # VM of its own; also when you change the codelab; needs CMake; about a minute
 /bin/bash tests/codelab-debugging.sh # the debugging codelab on QNX, in a VM of its own: each bug as it shows it, then gone; VS Code's
                                  # steps skipped without the C/C++ extension, coverage's without QNX_MAC_COVERAGE_SOURCES; four minutes
+/bin/bash tests/codelab-rust.sh  # the Rust codelab's finished code on QNX, in a VM of its own: run, test, a panic, GDB, and with
+                                 # QNX_MAC_COVERAGE_SOURCES coverage; two minutes
 /bin/bash tests/codelab-ai-agents.sh  # the AI-agent codelab's projects on QNX, in a VM of its own: the crash and its core, the leaks, the finished tests, coverage (with QNX_MAC_COVERAGE_SOURCES); two minutes
 make -C examples/hello && bin/qnx-mac run examples/hello/hello
 ```
