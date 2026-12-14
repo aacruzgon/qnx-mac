@@ -160,8 +160,10 @@ nightly"). `QNX_MAC_RUST_TOOLCHAIN` picks another toolchain (`cargo +<toolchain>
 for the owner.
 
 Which cargo runs: rustup's, found on `PATH`, else where its documentation says it installs itself,
-Cargo's bin directory (`$CARGO_HOME/bin`, `~/.cargo/bin` by default), which a program started outside
-a login shell (an editor's, an MCP client's) may not have on `PATH`. `qnx-mac cargo` runs the
+Cargo's bin directory (`$CARGO_HOME/bin`), else `~/.cargo/bin`, where rustup stays when `CARGO_HOME`
+names another folder for builds: a program started outside a login shell (an editor's, an MCP
+client's) may have neither on `PATH`. Without rustup, the messages say where it was looked for
+("rustup wasn't found (not on PATH or in ...)"), never that it isn't installed. `qnx-mac cargo` runs the
 proxies beside rustup (`cargo`, `rustc`), in the folder of rustup's own file once its links are
 followed, with `RUSTUP_TOOLCHAIN` set, and puts their directory first
 on cargo's `PATH`, so that the `rustc`, `rustdoc` and `cargo-<name>` cargo runs are rustup's too; `qnx-mac

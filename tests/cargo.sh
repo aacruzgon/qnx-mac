@@ -394,14 +394,14 @@ check "no rustup: cargo's status" 0 "$status"
 contains "no rustup: Homebrew's cargo runs" "cargo " "$tmp/brew-log"
 contains "no rustup: no toolchain set" "RUSTUP_TOOLCHAIN=unset" "$tmp/cargo-env"
 contains "no rustup, a release: what runs, said" \
-  "qnx-mac: rustup isn't installed, so qnx-mac cargo runs the first cargo and rustc on PATH, $tmp/brew/cargo and $tmp/brew/rustc: rustc 1.100.1. It builds std from source with RUSTC_BOOTSTRAP=1; to choose a toolchain, such as a nightly, install rustup (https://rustup.rs)" "$tmp/err"
+  "qnx-mac: rustup wasn't found (not on PATH or in $tmp/home/.cargo/bin), so qnx-mac cargo runs the first cargo and rustc on PATH, $tmp/brew/cargo and $tmp/brew/rustc: rustc 1.100.1. It builds std from source with RUSTC_BOOTSTRAP=1; to choose a toolchain, such as a nightly, install rustup (https://rustup.rs)" "$tmp/err"
 check "no rustup, a release: one line on stderr" 1 "$(grep -c . "$tmp/err")"
 FAKE_BREW_RELEASE=1.101.0-nightly fcargo build
 check "no rustup, a nightly: what runs, said, alone" \
-  "qnx-mac: rustup isn't installed, so qnx-mac cargo runs the first cargo and rustc on PATH, $tmp/brew/cargo and $tmp/brew/rustc: rustc 1.101.0-nightly" "$(cat "$tmp/err")"
+  "qnx-mac: rustup wasn't found (not on PATH or in $tmp/home/.cargo/bin), so qnx-mac cargo runs the first cargo and rustc on PATH, $tmp/brew/cargo and $tmp/brew/rustc: rustc 1.101.0-nightly" "$(cat "$tmp/err")"
 fcargo +nightly build
 check "no rustup, +nightly: 126" 126 "$status"
-contains "no rustup, +nightly: says why" "+nightly chooses a Rust toolchain through rustup, which isn't installed" "$tmp/err"
+contains "no rustup, +nightly: says why" "+nightly chooses a Rust toolchain through rustup, which wasn't found (not on PATH or in $tmp/home/.cargo/bin), so" "$tmp/err"
 contains "no rustup, +nightly: names the cargo it would run" "the first cargo on PATH, $tmp/brew/cargo. Install rustup (https://rustup.rs)" "$tmp/err"
 check "no rustup, +nightly: cargo isn't run" no "$([[ -f "$tmp/cargo-args" ]] && echo yes || echo no)"
 QNX_MAC_RUST_TOOLCHAIN=nightly fcargo build
@@ -411,6 +411,31 @@ FAKE_NO_SRC=1 fcargo build
 check "no rustup, no rust-src: 126" 126 "$status"
 contains "no rustup, no rust-src: names the Rust that has none" "the first cargo and rustc on PATH, $tmp/brew/cargo and $tmp/brew/rustc: rustc 1.100.1, which has none" "$tmp/err"
 contains "no rustup, no rust-src: what to install" "install rustup (https://rustup.rs), then: rustup component add rust-src" "$tmp/err"
+# Where rustup was looked for: with CARGO_HOME elsewhere, ~/.cargo/bin too (rustup stays there); with
+# HOME unset, PATH alone.
+fake_cargo_home="$tmp/elsewhere"
+fcargo +nightly build
+check "no rustup, CARGO_HOME elsewhere: where it was looked for" \
+  "qnx-mac: +nightly chooses a Rust toolchain through rustup, which wasn't found (not on PATH, in $tmp/elsewhere/bin or in $tmp/home/.cargo/bin), so qnx-mac cargo can only run the first cargo on PATH, $tmp/brew/cargo. Install rustup (https://rustup.rs) to choose toolchains, or leave out +nightly" \
+  "$(cat "$tmp/err")"
+proxies "$tmp/home/.cargo/bin" rustup cargo rustc
+fcargo +nightly build
+check "rustup in ~/.cargo/bin, CARGO_HOME elsewhere: cargo's status" 0 "$status"
+check "rustup in ~/.cargo/bin, CARGO_HOME elsewhere: rustup's rustc is cargo's" "PATH_RUSTC=$tmp/home/.cargo/bin/rustc" \
+  "$(grep '^PATH_RUSTC=' "$tmp/cargo-env")"
+contains "rustup in ~/.cargo/bin, CARGO_HOME elsewhere: +nightly is rustup's nightly" "RUSTUP_TOOLCHAIN=nightly" "$tmp/cargo-env"
+check "rustup in ~/.cargo/bin, CARGO_HOME elsewhere: Homebrew's cargo and rustc never run" never "$(brew_never_ran)"
+rm -rf "$tmp/home/.cargo"
+fake_cargo_home=""
+(cd "$tmp" && env -u HOME -u CARGO_HOME PATH="$fake_path" QNX_MAC_HOME="$tmp/home/.qnx-mac" QNX_MAC_SYSROOT="$sysroot" \
+  FAKE_DIR="$tmp" "$qnx_mac" cargo +nightly build) >"$tmp/out" 2>"$tmp/err"
+check "no rustup, HOME unset: 126" 126 "$?"
+contains "no rustup, HOME unset: looked for on PATH alone" "through rustup, which wasn't found (not on PATH), so" "$tmp/err"
+fake_path="/usr/bin:/bin:/usr/sbin:/sbin"
+fcargo build
+check "no Rust at all: 126, and what to install" \
+  "126 qnx-mac: qnx-mac cargo needs Rust, but neither rustup (on PATH or in $tmp/home/.cargo/bin) nor a cargo and rustc on PATH was found: install rustup (https://rustup.rs), then: rustup component add rust-src" \
+  "$status $(cat "$tmp/err")"
 fake_path="$plain_path"
 
 # What cargo is given: the target, std built from source, qnx-mac's linker, runner and C compilers.

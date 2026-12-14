@@ -595,8 +595,9 @@ lacks "Rust, no printers found: nothing mounted" "rust-printers" "$run_args"
 FAKE_GDB=exit:0 debug "$program"
 lacks "a C program: no Rust printers" "rust-printers" "$run_args"
 lacks "a C program: no warning about them" "pretty-printers" "$tmp/err"
-# Without rustup (none on PATH or in CARGO_HOME), the first rustc on PATH: Homebrew's, here with printers.
-(CARGO_HOME="$tmp/no-cargo-home" PATH="$tmp/brew-bin:$tmp/bin:/usr/bin:/bin:/usr/sbin:/sbin" FAKE_BREW_SYSROOT="$tmp/rust-sysroot" \
+# Without rustup (none on PATH, in CARGO_HOME or in ~/.cargo/bin), the first rustc on PATH: Homebrew's,
+# here with printers.
+(CARGO_HOME="$tmp/no-cargo-home" HOME="$tmp/no-rust-home" PATH="$tmp/brew-bin:$tmp/bin:/usr/bin:/bin:/usr/sbin:/sbin" FAKE_BREW_SYSROOT="$tmp/rust-sysroot" \
   FAKE_GDB=exit:0 debug "$tmp/project/rusty"; echo "$status" > "$tmp/status")
 check "Rust, no rustup: a session" 0 "$(cat "$tmp/status")"
 contains "Rust, no rustup: the first rustc on PATH gives the printers" \
