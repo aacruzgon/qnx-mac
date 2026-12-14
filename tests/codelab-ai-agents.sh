@@ -135,8 +135,7 @@ check "finished: the table" "$(printf '%s\n' \
   "pressure         1    101.30    101.30    101.30" \
   "temp             2     19.00     21.50     20.25")" "$(cat "$out/table.out")"
 check "finished: humidity is skipped" 1 "$(grep -c '^tally: skipped humidity: not name=value$' "$out/table.err")"
-memcheck_build "$out/finished" &&
-  (cd "$out/finished" && "$qnx_mac" run --memcheck=leaks build-memcheck/tally_test >"$out/noleaks.out" 2>"$out/noleaks.err")
+(cd "$out/finished" && "$qnx_mac" run --memcheck=leaks build/tally_test >"$out/noleaks.out" 2>"$out/noleaks.err")
 check "finished: the test under the heap checker, as step 7 runs it" 0 "$?"
 check "finished: no leaks" "qnx-mac: memcheck found no leaks (--memcheck=leaks looks for nothing else)" \
   "$(tail -1 "$out/noleaks.err")"
