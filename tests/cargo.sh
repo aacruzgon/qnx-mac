@@ -740,7 +740,7 @@ done
 # one QEMU boots at a time); into a running VM they go side by side. With --results, each run's JSON
 # goes to a file in order, and nothing is printed.
 mkdir -p "$tmp/tree/bin" "$tmp/tree/libexec/qnx-mac" "$tmp/runner-home/vm/persistent"
-cp "$root/libexec/qnx-mac/cargo-runner" "$root/libexec/qnx-mac/config.sh" "$tmp/tree/libexec/qnx-mac/"
+cp "$root/libexec/qnx-mac/cargo-runner" "$root/libexec/qnx-mac/config.sh" "$root/libexec/qnx-mac/layout.sh" "$tmp/tree/libexec/qnx-mac/"
 cat > "$tmp/tree/bin/qnx-mac" <<'EOF'
 #!/bin/bash
 perl -MTime::HiRes=time -e 'printf "start %.3f\n", time' >> "$FAKE_DIR/runner-log"
