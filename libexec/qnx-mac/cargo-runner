@@ -17,6 +17,16 @@
 # Usage: cargo-runner [--results <dir>] [qnx-mac run options] -- <program> [args...]
 set -euo pipefail
 
+# qnx-mac cargo puts rustup's directory first on cargo's PATH, for the rustc, rustdoc and cargo-<name>
+# that cargo runs. qnx-mac run, and the docker, ssh and perl it runs, get the PATH qnx-mac cargo was
+# started with back (QNX_MAC_USER_PATH), so that a program that cargo install put in ~/.cargo/bin
+# can't stand in for one of them.
+if [[ -n "${QNX_MAC_USER_PATH+set}" ]]; then
+  PATH="$QNX_MAC_USER_PATH"
+  export PATH
+  unset QNX_MAC_USER_PATH
+fi
+
 self="$(readlink -f "${BASH_SOURCE[0]}")"
 # shellcheck source=config.sh
 source "$(dirname "$self")/config.sh"

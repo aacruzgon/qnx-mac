@@ -196,6 +196,7 @@ printf '%s\n' "$@" > "$FAKE_DIR/cargo-args"
   echo "RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-unset}"
   echo "RUSTUP_AUTO_INSTALL=${RUSTUP_AUTO_INSTALL:-unset}"
   echo "PATH_RUSTC=$(command -v rustc)"
+  echo "QNX_MAC_USER_PATH=${QNX_MAC_USER_PATH-unset}"
 } > "$FAKE_DIR/cargo-env"
 # FAKE_COVERAGE=1 (below): the runs were made with --coverage; the first brought a profile back.
 if [[ "$*" == *--message-format=json-render-diagnostics* ]]; then
@@ -325,6 +326,8 @@ for case in "rustup in ~/.cargo/bin" "rustup in \$CARGO_HOME/bin" "rustup on PAT
   check "Homebrew's first, $case: Homebrew's cargo and rustc never run" never "$(brew_never_ran)"
   contains "Homebrew's first, $case: rustup's toolchain" "RUSTUP_TOOLCHAIN=stable-aarch64-apple-darwin" "$tmp/cargo-env"
   check "Homebrew's first, $case: rustup's rustc is cargo's" "PATH_RUSTC=$rustup_dir/rustc" "$(grep '^PATH_RUSTC=' "$tmp/cargo-env")"
+  check "Homebrew's first, $case: the PATH qnx-mac cargo was given, for the runner" "QNX_MAC_USER_PATH=$fake_path" \
+    "$(grep '^QNX_MAC_USER_PATH=' "$tmp/cargo-env")"
   contains "Homebrew's first, $case: the toolchain named is rustup's" "on Rust 1.99.1 (stable)" "$tmp/err"
   fcargo +nightly build
   contains "Homebrew's first, $case: +nightly is rustup's nightly" "RUSTUP_TOOLCHAIN=nightly" "$tmp/cargo-env"
@@ -904,6 +907,7 @@ mkdir -p "$tmp/tree/bin" "$tmp/tree/libexec/qnx-mac" "$tmp/runner-home/vm/persis
 cp "$root/libexec/qnx-mac/cargo-runner" "$root/libexec/qnx-mac/config.sh" "$root/libexec/qnx-mac/layout.sh" "$tmp/tree/libexec/qnx-mac/"
 cat > "$tmp/tree/bin/qnx-mac" <<'EOF'
 #!/bin/bash
+printf 'docker=%s QNX_MAC_USER_PATH=%s\n' "$(command -v docker)" "${QNX_MAC_USER_PATH-unset}" > "$FAKE_DIR/runner-env"
 perl -MTime::HiRes=time -e 'printf "start %.3f\n", time' >> "$FAKE_DIR/runner-log"
 sleep 0.5
 perl -MTime::HiRes=time -e 'printf "end %.3f\n", time' >> "$FAKE_DIR/runner-log"
@@ -938,6 +942,21 @@ check "the runner with --results: the runs' coverage warnings leave the director
 QNX_MAC_HOME="$tmp/runner-home" FAKE_DIR="$tmp" "$tmp/tree/libexec/qnx-mac/cargo-runner" -- /x/prog >"$tmp/runner-out"
 check "the runner without --results: the runs' coverage warnings whole" unset \
   "$(perl -MJSON::PP -e 'local $/; print decode_json(<STDIN>)->{summary_warning}' < "$tmp/runner-out")"
+# qnx-mac cargo puts rustup's directory first on cargo's PATH; qnx-mac run gets the person's own back
+# (QNX_MAC_USER_PATH), so that a program cargo install put there can't stand in for docker.
+mkdir -p "$tmp/shadow" "$tmp/user-bin"
+printf '#!/bin/bash\nexit 0\n' > "$tmp/shadow/docker"
+cp "$tmp/shadow/docker" "$tmp/user-bin/docker"
+chmod +x "$tmp/shadow/docker" "$tmp/user-bin/docker"
+user_path="$tmp/user-bin:$PATH"
+PATH="$tmp/shadow:$PATH" QNX_MAC_USER_PATH="$user_path" QNX_MAC_HOME="$tmp/runner-home" FAKE_DIR="$tmp" \
+  "$tmp/tree/libexec/qnx-mac/cargo-runner" -- /x/prog >"$tmp/runner-out"
+check "the runner: qnx-mac run gets the PATH qnx-mac cargo was given, not cargo's" \
+  "docker=$tmp/user-bin/docker QNX_MAC_USER_PATH=unset" "$(cat "$tmp/runner-env")"
+PATH="$tmp/shadow:$PATH" QNX_MAC_HOME="$tmp/runner-home" FAKE_DIR="$tmp" \
+  "$tmp/tree/libexec/qnx-mac/cargo-runner" -- /x/prog >"$tmp/runner-out"
+check "the runner, from a cargo of the person's (--print-config): PATH as it is" \
+  "docker=$tmp/shadow/docker QNX_MAC_USER_PATH=unset" "$(cat "$tmp/runner-env")"
 
 # --coverage: profiler_builtins in build-std with the profiler feature, the runtime for QNX, the
 # wrapper that instruments the workspace's own crates, and --coverage=<absolute dir> for each run.

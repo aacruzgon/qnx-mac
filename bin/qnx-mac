@@ -5663,7 +5663,10 @@ cargo_command() {
   # is never let install anything. With rustup, its proxies run, never the first cargo on PATH, and
   # they go first on PATH, for qnx-mac's rustc below and for cargo, which runs the rustc, rustdoc and
   # cargo-<name> it finds there. Without it, the first cargo and rustc on PATH, named on stderr.
+  # cargo-runner gives qnx-mac run this PATH back, so that nothing in rustup's directory, which goes
+  # first on cargo's, stands in for the tools qnx-mac run uses (docker, ssh, perl).
   local cargo="" rustup="" rustc_info rustc=""
+  export QNX_MAC_USER_PATH="$PATH"
   export RUSTUP_AUTO_INSTALL=0
   rustup_find
   if [[ -n "$RUSTUP_BIN" ]]; then

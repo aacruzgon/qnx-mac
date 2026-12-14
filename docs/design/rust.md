@@ -166,7 +166,9 @@ client's) may have neither on `PATH`. Without rustup, the messages say where it 
 ("rustup wasn't found (not on PATH or in ...)"), never that it isn't installed. `qnx-mac cargo` runs the
 proxies beside rustup (`cargo`, `rustc`), in the folder of rustup's own file once its links are
 followed, with `RUSTUP_TOOLCHAIN` set, and puts their directory first
-on cargo's `PATH`, so that the `rustc`, `rustdoc` and `cargo-<name>` cargo runs are rustup's too; `qnx-mac
+on cargo's `PATH`, so that the `rustc`, `rustdoc` and `cargo-<name>` cargo runs are rustup's too (the runner gives
+`qnx-mac run` the `PATH` `qnx-mac cargo` was started with back, `QNX_MAC_USER_PATH`, so that a program
+`cargo install` put in `~/.cargo/bin` can't stand in for `docker`, `ssh` or `perl`); `qnx-mac
 debug` asks the same `rustc` for the toolchain's pretty-printers. Taking the first `cargo` on `PATH`,
 as 0.1.0 did, ran Homebrew's when `/opt/homebrew/bin` came first: Homebrew's `rust` formula is a build
 dependency of qnx-mac's (for the MCP server), so a Homebrew install has it. qnx-mac then named rustup's
