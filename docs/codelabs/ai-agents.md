@@ -368,8 +368,9 @@ Total Test time (real) =   3.34 sec
 ```
 
 Each test is a `qnx-mac run` on QNX: the project's `CMakeLists.txt` says so, and the toolchain file
-tells CMake where qnx-mac is. The third test is the agent's, so yours may have another name. Keep the
-fix:
+tells CMake where qnx-mac is. The third test is the agent's, so yours may have another name, or
+there may be none: in another of our runs the agent put its check only in `tests/tally_test.c`, and
+`ctest` ran two tests. Keep the fix:
 
 ```sh
 git commit -qam "Fix the crash on a reading without '='"
