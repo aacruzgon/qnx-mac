@@ -25,6 +25,7 @@ lists anything else it uses, such as CMake, VS Code, rustup or Claude Code.
 ## The code
 
 Each codelab's finished code is in the folder of the same name, next to it: for example
-[message-passing/](message-passing/). A test script for each one, in [tests/](../../tests), builds
-that code and runs it on QNX, checking the output the codelab shows, so the codelabs keep working as
-qnx-mac changes.
+[message-passing/](message-passing/). The debugging and AI-agent codelabs start from code of their
+own, which their folders hold in `start/`; the AI-agent codelab's finished project is in its
+`finished/`. A test script for each one, in [tests/](../../tests), builds that code and runs it on
+QNX, checking the output the codelab shows, so the codelabs keep working as qnx-mac changes.
