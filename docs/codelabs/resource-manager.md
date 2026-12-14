@@ -450,17 +450,26 @@ the client is still REPLY-blocked: its memory holds the message until your handl
 Each `write()` replaces the memo. One longer than `MEMO_MAX` is refused with `EFBIG`, "file too
 large", and the memo stays as it was.
 
-Build, restart the server in terminal 1 (Ctrl-C, then `qnx-mac run --timeout 3600 build/memo`), and
-in terminal 2:
+Build in terminal 2:
 
 ```sh
 cmake --build --preset qnx
+```
+
+In terminal 1, press Ctrl-C, then start the new server the same way as before:
+
+```sh
+qnx-mac run --timeout 3600 build/memo
+```
+
+Restart it after every build: the server that is running is the one you built last time. In
+terminal 2, leave a memo and read it:
+
+```sh
 qnx-mac vm shell -- sh -c 'echo "buy milk" > /dev/memo; cat /dev/memo'
 ```
 
 ```text
-...
-[100%] Built target memo
 buy milk
 ```
 

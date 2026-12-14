@@ -739,11 +739,22 @@ and add a `-r` branch between the `-s` branch and the final `else`:
 The second argument of `MsgSendPulse()` is the pulse's priority; -1 sends it at the sender's own.
 The last is its value, which this pulse doesn't use.
 
-Build, restart the server in terminal 1 (Ctrl-C, then the same `qnx-mac run --timeout 3600
-build/shout_server`), and in terminal 2:
+Build both in terminal 2:
 
 ```sh
 cmake --build --preset qnx
+```
+
+In terminal 1, press Ctrl-C, then start the new server the same way as before:
+
+```sh
+qnx-mac run --timeout 3600 build/shout_server
+```
+
+Restart it after every build: the server that is running is the one you built last time. In
+terminal 2, shout, ask for the counters, reset them with a pulse, and ask again:
+
+```sh
 qnx-mac run build/shout_client "again"
 qnx-mac run build/shout_client -s
 qnx-mac run build/shout_client -r
@@ -751,7 +762,6 @@ qnx-mac run build/shout_client -s
 ```
 
 ```text
-...
 AGAIN
 qnx-mac: exit status 0 after 0.3s
 1 shouts, 0 errors
