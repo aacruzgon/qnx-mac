@@ -281,8 +281,9 @@ QNX message passing has three calls, and three blocked states:
 There's no queue and no shared memory: the kernel copies straight from one thread's buffer into the
 other's, and the sender waits the whole time. A client sends to a *connection*, which links it to a
 channel. `ConnectAttach` makes one from a node (0 is this machine), a process ID (0 is this process)
-and the channel ID, and returns a *connection ID*. Its last argument, `_NTO_SIDE_CHANNEL`
-(`0x40000000`), keeps that number out of the range of file descriptors.
+and the channel ID, and returns a *connection ID*. Its fourth argument, the *index*, is
+`_NTO_SIDE_CHANNEL` (`0x40000000`): it asks for a connection ID outside the range of file
+descriptors, as QNX's documentation recommends. The last argument, the flags, is 0.
 
 In this program the server is a thread of the same process. The same calls work between processes,
 and between machines on a QNX network.
@@ -313,8 +314,8 @@ unsafe extern "C" {
     fn MsgReply(rcvid: i64, status: c_long, msg: *const c_void, bytes: usize) -> c_int;
 }
 
-/// ConnectAttach's flag for a connection ID that isn't a file descriptor's number.
-const SIDE_CHANNEL: c_int = 0x4000_0000;
+/// ConnectAttach's index for a connection ID that isn't a file descriptor's number.
+const SIDE_CHANNEL: c_uint = 0x4000_0000;
 
 /// The largest message the server takes, in bytes.
 const MAX_MESSAGE: usize = 32;
@@ -330,7 +331,7 @@ fn start_server() -> io::Result<c_int> {
         .spawn(move || serve(chid))?;
 
     // Node 0 is this machine, process 0 is this process.
-    let coid = unsafe { ConnectAttach(0, 0, chid, 0, SIDE_CHANNEL) };
+    let coid = unsafe { ConnectAttach(0, 0, chid, SIDE_CHANNEL, 0) };
     if coid == -1 {
         return Err(io::Error::last_os_error());
     }
@@ -702,7 +703,7 @@ Thread 1 hit Breakpoint 2, core::panicking::panic_fmt (fmt=...) at src/panicking
 74	        Location::caller(),
 (gdb) bt
 #0  core::panicking::panic_fmt (fmt=...) at src/panicking.rs:74
-#1  0x000000001013b4dc in hello_qnx::send (coid=3, text="supercalifragilisticexpialidocious")
+#1  0x000000001013b4dc in hello_qnx::send (coid=1073741825, text="supercalifragilisticexpialidocious")
     at src/main.rs:76
 #2  0x000000001013b344 in hello_qnx::main () at src/main.rs:96
 (gdb) continue
@@ -716,9 +717,10 @@ No inferior.
 (gdb) quit
 ```
 
-The stack shows `send` at line 76, with its arguments, called from `main` at line 96. GDB prints the
-exit status in octal: 0145 is 101. When the session ends, qnx-mac stops the program and `pdebug`, and
-the VM stays up.
+The stack shows `send` at line 76, with its arguments, called from `main` at line 96. Its `coid`,
+1073741825, is `0x40000001`: a side-channel connection ID, outside the file descriptors. GDB
+prints the exit status in octal: 0145 is 101. When the session ends, qnx-mac stops the program and
+`pdebug`, and the VM stays up.
 
 ### The same in VS Code
 
