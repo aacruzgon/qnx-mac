@@ -190,7 +190,7 @@ qnx-mac: /opt/homebrew/opt/qnx-mac/bin/qnx-mac mcp serve --root /Users/you/tally
 
 Inside Claude Code, `/mcp` shows the same server and its tools.
 
-**If it doesn't work:** `Not checked (folder not trusted; run claude here)` means you haven't
+**If it doesn't work:** ``Not checked (folder not trusted; run `claude` here)`` means you haven't
 started `claude` in `~/tally` and trusted it yet. `Failed to connect` means the server didn't start:
 run `qnx-mac doctor` again.
 
