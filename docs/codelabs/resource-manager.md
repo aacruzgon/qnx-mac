@@ -71,7 +71,8 @@ rm -r README.md .qnx-mac-template src include tests
 ```
 
 What is left is the build set-up: `CMakePresets.json` (the `qnx` preset), `cmake/qnx-mac.cmake`
-(it finds qnx-mac's CMake toolchain file, which sets the QNX compilers), and `.gitignore`.
+(it finds qnx-mac's CMake toolchain file, which sets the QNX compilers), and `.gitignore`. `.clangd`
+and `.vscode/` are for your editor, and `build/` is where CMake builds.
 
 Now replace `CMakeLists.txt` with this one. It builds C11 with QNX's extensions, with warnings on,
 and looks for headers in `include/`:
@@ -295,9 +296,10 @@ qnx-mac vm shell -- pidin | grep -e STATE -e memo
   573468   1 nx-mac-65539cdc139d9918/memo  10r RECEIVE        1
 ```
 
-Your pid will differ. The server waits in the **RECEIVE** state on its channel (`1`), like any
-QNX server waiting in `MsgReceive()`. Drivers for serial ports, disks, USB and the network stack are
-built the same way, so a program uses all of them with `open()`, `read()` and `write()`.
+Your pid will differ. The `name` ends with the program's path on QNX, in the directory that
+`qnx-mac run` copied it into. The server waits in the **RECEIVE** state on its channel (`1`), like
+any QNX server waiting in `MsgReceive()`. Drivers for serial ports, disks, USB and the network stack
+are built the same way, so a program uses all of them with `open()`, `read()` and `write()`.
 
 ## 4. Handle read()
 

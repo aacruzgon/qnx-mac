@@ -64,7 +64,8 @@ rm -r README.md .qnx-mac-template src include tests
 ```
 
 What is left is the build set-up: `CMakePresets.json` (the `qnx` preset), `cmake/qnx-mac.cmake`
-(it finds qnx-mac's CMake toolchain file, which sets the QNX compilers), and `.gitignore`.
+(it finds qnx-mac's CMake toolchain file, which sets the QNX compilers), and `.gitignore`. `.clangd`
+and `.vscode/` are for your editor, and `build/` is where CMake builds.
 
 Now replace `CMakeLists.txt` with this one. It builds C11 with QNX's extensions, with warnings on,
 and looks for headers in `include/`:
@@ -489,7 +490,8 @@ TWO
 qnx-mac: exit status 0 after 19.7s
 ```
 
-Your pids will differ. Read the `STATE` column from the bottom up:
+Your pids will differ. Each `name` ends with the program's path on QNX: `qnx-mac run` copies each
+program into a directory of its own there. Read the `STATE` column from the bottom up:
 
 - The client that sent `two` is **SEND**-blocked on the server's pid (the `Blocked` column): its
   message is waiting, because the server isn't in `MsgReceive()`.
@@ -1006,8 +1008,9 @@ and pick `~/shout/shout_client-trace.json`. The file is read in your browser, no
 Each QNX process is a group of tracks, named with its pid. The traced program comes first; the
 others follow. Expand three of them: **shout_client** (the one that sent `second`, at the top),
 **shout_server**, and the other **shout_client** (the one that sent `first`). Each has one thread,
-`thread (tid 1)`. Each slice on a thread's track is a state and its priority. Press `W` and `S` to
-zoom, `A` and `D` to move, and click a slice to see its details.
+`thread (tid 1)`. A short process named **exec of shout_client** is QNX's loader starting the
+traced client; you can leave it closed. Each slice on a thread's track is a state and its
+priority. Press `W` and `S` to zoom, `A` and `D` to move, and click a slice to see its details.
 
 What you find, from left to right:
 
