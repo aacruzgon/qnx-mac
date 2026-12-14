@@ -36,6 +36,7 @@ runs QNX.
 | `libexec/qnx-mac/cargo-summary.pl` | Builds `qnx-mac cargo --json`'s result from cargo's messages and the runner's results |
 | `libexec/qnx-mac/profile-rustflags.pl` | Which of `[profile.dev]` and `[profile.release]` in the workspace's `Cargo.toml` set rustflags, which `qnx-mac cargo`'s remapping of std's sources would replace (it leaves the remapping out of those), and, for the profiles a command builds, which table's rustflags std gets in place of the remapping (for the warning); read as TOML 1.1, as cargo reads it, with a parser of its own that no comment, string or inline table fools, in time linear in the file's size |
 | `tests/rust/` | The Rust project `tests/cargo.sh`, `target-tests.sh` and `debug-tests.sh` build with `qnx-mac cargo` |
+| `docs/codelabs/rust.md`, `docs/codelabs/rust/`, `tests/codelab-rust.sh` | The Rust codelab, its finished code (a Cargo project: a client and a server thread that talk through QNX message passing), and the test that runs that code on QNX and checks the outputs the codelab shows |
 | `libexec/qnx-mac/serial-bridge.pl` | `qnx-mac vm serial` and `qnx-mac serial`: the commands, and the helper that bridges a Mac serial device to a VM port, records, or replays; `SerialDevice.pm` opens a device (TIOCEXCL, termios, IOSSIOSPEED, the reset sequence), `Pcapng.pm` writes and reads recordings |
 | `tests/fake-serial-qemu`, `tests/fake-serial-device`, `tests/fake-ssh-master` | For the serial and forward tests: a QEMU that serves the ports' sockets and plays the guest; a board made of a pseudo-terminal that can be unplugged; and an ssh connection master whose forwards really listen and relay TCP, and which can die, hang or refuse |
 | `libexec/qnx-mac/vm-forward.pl` | `qnx-mac vm forward`: the saved list of forwards, the VM's ssh connection master that carries them (`ssh -O forward`/`cancel` of `-L 127.0.0.1:<port>:127.0.0.1:<guest port>`), the port checks on the Mac (`netstat -anv`, `lsof`, a bind) and the listener check on QNX (`netstat` over SSH); `vm start`, `vm stop` and `vm status` run its `apply`, `stop` and `status` |
@@ -171,6 +172,8 @@ drivers, `qnx-mac run`, the container or the image:
 /bin/bash tests/debug-tests.sh   # qnx-mac debug on real QNX: GDB, attach, core, MI and DAP, cleanup; a few minutes
 /bin/bash tests/debug-restart.sh # qnx-mac debug after vm stop, a pause and vm start, and after a rebuild, on real QNX; about seven minutes
 /bin/bash tests/debug-stress.sh  # optional, with a VM up: how often the SDP's GDB crashes in concurrent MI sessions under load
+/bin/bash tests/codelab-rust.sh  # the Rust codelab's finished code on QNX, in a VM of its own: run, test, a panic, GDB, and with
+                                 # QNX_MAC_COVERAGE_SOURCES coverage; two minutes
 /bin/bash tests/vscode-core.sh   # VS Code's core and debug configurations, Pause, a breakpoint added while running and one in a short-lived thread (tests/debug/spin.c), through the C/C++ extension's adapter; skipped without it
 /bin/bash tests/codelab-message-passing.sh  # the message-passing codelab's finished code, its ctest and the outputs it shows, on QNX in a VM of
                                  # its own; also when you change the codelab; needs CMake; about two minutes
