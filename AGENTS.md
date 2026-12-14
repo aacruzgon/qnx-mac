@@ -71,6 +71,7 @@ runs QNX.
 | `mcp/` | The MCP server (`qnx-mac-mcp`), a Rust crate that `qnx-mac mcp` builds and runs (an installation comes with it built, as `libexec/qnx-mac/qnx-mac-mcp`), which also serves `skills/qnx-mac` over MCP's skills extension (`src/skills.rs`), and removes its client entries for `qnx-mac uninstall` (`src/uninstall.rs`); `mcp/tests/fake-qnx-mac` is the stand-in its tests drive it with, `mcp/tests/golden/` the JSON of the real `bin/qnx-mac` |
 | `docs/mcp.md` | The MCP server's design: protocol, clients, tools, debug sessions, tests |
 | `docs/rust-style.md` | The house style for Rust code, with the crate's lint table and checks |
+| `docs/codelabs/ai-agents.md`, `docs/codelabs/ai-agents/` | The codelab on developing for QNX with an AI coding agent (the MCP server and skill in Claude Code and Claude Desktop), its starting project `start/` (a crash and a leak for the agent to find) and `finished/`, as its recorded sessions left it; `tests/codelab-ai-agents.sh` checks both on QNX |
 
 For clangd in your editor while working on this repository, run `bin/qnx-mac editor` at its root
 once. The `.clangd` it writes holds paths to your target files, so `.gitignore` keeps it out.
@@ -169,6 +170,7 @@ drivers, `qnx-mac run`, the container or the image:
 /bin/bash tests/debug-restart.sh # qnx-mac debug after vm stop, a pause and vm start, and after a rebuild, on real QNX; about seven minutes
 /bin/bash tests/debug-stress.sh  # optional, with a VM up: how often the SDP's GDB crashes in concurrent MI sessions under load
 /bin/bash tests/vscode-core.sh   # VS Code's core and debug configurations, Pause, a breakpoint added while running and one in a short-lived thread (tests/debug/spin.c), through the C/C++ extension's adapter; skipped without it
+/bin/bash tests/codelab-ai-agents.sh  # the AI-agent codelab's projects on QNX, in a VM of its own: the crash and its core, the leaks, the finished tests, coverage (with QNX_MAC_COVERAGE_SOURCES); two minutes
 make -C examples/hello && bin/qnx-mac run examples/hello/hello
 ```
 
