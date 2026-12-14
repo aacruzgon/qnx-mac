@@ -716,7 +716,7 @@ the thread's priority (`10` is the default):
 | `NANOSLEEP` | sleeping in `nanosleep`: here, in `measure` |
 | `MUTEX` | blocked on a mutex that another thread holds |
 | `JOIN` | blocked in `pthread_join`, waiting for a thread to end |
-| `REPLY` | waiting for the reply to a message it sent: `printf` sends your output to the console's driver, another process, as a QNX message |
+| `REPLY` | waiting for the reply to a message it sent to another process: `printf`, for one, sends your output as a QNX message to the process that serves the program's standard output |
 
 You'll see a staircase. At any moment one worker is in `NANOSLEEP` while the others are in `MUTEX`.
 When the sleeper wakes, it runs for a moment, then drops into `MUTEX`, and another worker goes to
