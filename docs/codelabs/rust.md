@@ -739,6 +739,9 @@ qnx-mac: wrote ./.vscode/launch.json
 ...
 ```
 
+The line about `~/.qnx-mac/qnx800/.clangd` appears only the first time qnx-mac writes that file,
+so you may not see it.
+
 The `.clangd` files are for C and C++ code, which this project doesn't have. The file that matters
 here is `.vscode/launch.json`, with a configuration named **QNX: debug a program** that runs
 `qnx-mac debug` through Microsoft's C/C++ extension. With the persistent VM running:

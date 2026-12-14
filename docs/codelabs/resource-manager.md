@@ -63,6 +63,9 @@ qnx-mac: wrote ~/.qnx-mac/qnx800/.clangd, so that the SDP's headers open with QN
 qnx-mac: next: cd memo && cmake --build --preset qnx && qnx-mac vm start && ctest --preset qnx
 ```
 
+The line about `~/.qnx-mac/qnx800/.clangd` appears only the first time qnx-mac writes that file,
+so you may not see it.
+
 Remove the sample program, its test and its README:
 
 ```sh
