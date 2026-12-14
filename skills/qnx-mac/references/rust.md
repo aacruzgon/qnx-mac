@@ -13,7 +13,8 @@ It builds Rust's `aarch64-unknown-qnx` target with `std` built from source, so t
 `rust-src` (`rustup component add rust-src`); on a release toolchain it sets `RUSTC_BOOTSTRAP=1` and
 says so on stderr, which is expected. With rustup installed (on `PATH`, or in `$CARGO_HOME/bin`,
 `~/.cargo/bin`), it runs rustup's cargo and rustc whatever comes first on `PATH` (Homebrew's `rust` puts its own
-in `/opt/homebrew/bin`), so `+<toolchain>` works; without rustup it runs the first cargo on `PATH`,
+in `/opt/homebrew/bin`; Homebrew's `rustup` links its `rustup` there too, and qnx-mac follows the link to
+its keg), so `+<toolchain>` works, and refuses (126) a `rustc` beside rustup that isn't the toolchain's; without rustup it runs the first cargo on `PATH`,
 names it on stderr, and refuses `+<toolchain>` (126). It also records std's sources at `/rustc/<commit>/library`
 (`--remap-path-prefix`, as profile rustflags beside any of the user's: `RUSTFLAGS`,
 `CARGO_ENCODED_RUSTFLAGS`, `[build]` and `[target]` rustflags and `.cargo/config.toml`'s and

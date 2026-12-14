@@ -141,7 +141,7 @@ esac
 EOF
 # rustc: FAKE_RELEASE is its version and FAKE_LLVM its LLVM's (Homebrew's by default; the toolchain
 # 1.99.1-aarch64-apple-darwin always has Homebrew's); FAKE_NO_QNX leaves the target out, FAKE_NO_SRC
-# the std sources.
+# the std sources; FAKE_SYSROOT is its sysroot, which has them.
 cat > "$tmp/bin/rustc" <<'EOF'
 #!/bin/bash
 case "$*" in
@@ -155,7 +155,7 @@ case "$*" in
     echo aarch64-apple-darwin
     [[ -n "${FAKE_NO_QNX:-}" ]] || echo aarch64-unknown-qnx
     echo x86_64-pc-qnx ;;
-  "--print sysroot") [[ -n "${FAKE_NO_SRC:-}" ]] && echo "$FAKE_DIR/no-src-sysroot" || echo "$FAKE_DIR/sysroot" ;;
+  "--print sysroot") [[ -n "${FAKE_NO_SRC:-}" ]] && echo "$FAKE_DIR/no-src-sysroot" || echo "${FAKE_SYSROOT:-$FAKE_DIR/sysroot}" ;;
 esac
 EOF
 # cargo: records its arguments, one per line, and its environment, then exits FAKE_CARGO_STATUS. With
@@ -287,19 +287,26 @@ contains "--json, no rust-src: the error" "rust-src" "$tmp/out"
 # with rustup installed, rustup's proxies run all the same, found in Cargo's bin directory
 # ($CARGO_HOME/bin, ~/.cargo/bin) or on PATH, and go first on cargo's PATH; without rustup,
 # Homebrew's run, named on stderr, and a toolchain can't be chosen. FAKE_BREW_RELEASE is the
-# version of Homebrew's Rust.
-mkdir -p "$tmp/brew"
+# version of Homebrew's Rust, whose sysroot is brew-sysroot.
+mkdir -p "$tmp/brew" "$tmp/brew-sysroot/lib/rustlib/src/rust/library"
 for tool in cargo rustc; do
   # shellcheck disable=SC2016  # expanded by the fake
-  printf '#!/bin/bash\necho "%s $*" >> "$FAKE_DIR/brew-log"\nFAKE_RELEASE="${FAKE_BREW_RELEASE:-1.100.1}" exec "$FAKE_DIR/bin/%s" "$@"\n' \
+  printf '#!/bin/bash\necho "%s $*" >> "$FAKE_DIR/brew-log"\nFAKE_SYSROOT="$FAKE_DIR/brew-sysroot" FAKE_RELEASE="${FAKE_BREW_RELEASE:-1.100.1}" exec "$FAKE_DIR/bin/%s" "$@"\n' \
     "$tool" "$tool" > "$tmp/brew/$tool"
   chmod +x "$tmp/brew/$tool"
 done
-proxies() {  # Usage: proxies <dir> <tool>...: links to the fakes, as rustup's proxies are beside it.
+proxies() {  # Usage: proxies <dir> <tool>...: rustup, a copy (qnx-mac follows a link to its file), and
+  # links to the other fakes beside it, as rustup's proxies are.
   local dir="$1" tool
   shift
   mkdir -p "$dir"
-  for tool in "$@"; do ln -s "$tmp/bin/$tool" "$dir/$tool"; done
+  for tool in "$@"; do
+    if [[ "$tool" == rustup ]]; then
+      cp "$tmp/bin/rustup" "$dir/rustup"
+    else
+      ln -s "$tmp/bin/$tool" "$dir/$tool"
+    fi
+  done
 }
 brew_never_ran() { [[ -s "$tmp/brew-log" ]] && echo "ran: $(head -1 "$tmp/brew-log")" || echo "never"; }
 plain_path="$fake_path"
@@ -328,6 +335,40 @@ for case in "rustup in ~/.cargo/bin" "rustup in \$CARGO_HOME/bin" "rustup on PAT
     "rustup component add rust-src --toolchain beta" "$tmp/err"
 done
 rm -rf "$tmp/home/.cargo" "$tmp/cargo-home"
+# Homebrew's rustup formula: keg-only, but its rustup is linked into Homebrew's bin, beside rust's cargo
+# and rustc, while its proxies are env scripts in the keg's bin, which exec the real ones in its
+# libexec/bin. The link is followed to them, whatever comes first on PATH.
+keg="$tmp/hb/Cellar/rustup/1.29.3"
+proxies "$keg/libexec/bin" rustup cargo rustc
+mkdir -p "$keg/bin"
+for tool in rustup cargo rustc; do
+  printf '#!/bin/bash\nexec "%s" "$@"\n' "$keg/libexec/bin/$tool" > "$keg/bin/$tool"
+  chmod +x "$keg/bin/$tool"
+done
+mkdir -p "$tmp/hb/bin"
+ln -s ../Cellar/rustup/1.29.3/bin/rustup "$tmp/hb/bin/rustup"
+ln -s "$tmp/brew/cargo" "$tmp/hb/bin/cargo"
+ln -s "$tmp/brew/rustc" "$tmp/hb/bin/rustc"
+fake_path="$tmp/hb/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+fcargo build
+check "Homebrew's rustup, linked beside Homebrew's cargo: cargo's status" 0 "$status"
+check "Homebrew's rustup, linked beside Homebrew's cargo: Homebrew's cargo and rustc never run" never "$(brew_never_ran)"
+check "Homebrew's rustup, linked beside Homebrew's cargo: the keg's rustc is cargo's" "PATH_RUSTC=$keg/bin/rustc" \
+  "$(grep '^PATH_RUSTC=' "$tmp/cargo-env")"
+fcargo +nightly build
+contains "Homebrew's rustup, linked beside Homebrew's cargo: +nightly is rustup's nightly" "RUSTUP_TOOLCHAIN=nightly" "$tmp/cargo-env"
+check "Homebrew's rustup, linked beside Homebrew's cargo, +nightly: Homebrew's cargo and rustc never run" never "$(brew_never_ran)"
+# A rustc beside rustup that isn't its proxy (here Homebrew's): refused, since cargo would build with
+# another Rust than the toolchain named.
+proxies "$tmp/mixed/bin" rustup cargo
+ln -s "$tmp/brew/rustc" "$tmp/mixed/bin/rustc"
+fake_path="$tmp/mixed/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+fcargo build
+check "a rustc beside rustup that isn't rustup's: 126, cargo not run" "126 none" \
+  "$status $([[ -e "$tmp/cargo-args" ]] && echo ran || echo none)"
+contains "a rustc beside rustup that isn't rustup's: says which, and both Rusts" \
+  "the rustc that cargo would run, $tmp/mixed/bin/rustc, isn't rustup's stable: its Rust is in $tmp/brew-sysroot, and stable's in $tmp/sysroot." "$tmp/err"
+rm -rf "$tmp/hb" "$tmp/mixed"
 # rustup without its proxies beside it: said, rather than running another cargo.
 proxies "$tmp/lone/bin" rustup
 fake_cargo_home="$tmp/lone" fake_path="$tmp/brew:/usr/bin:/bin:/usr/sbin:/sbin"

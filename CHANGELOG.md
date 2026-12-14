@@ -13,7 +13,8 @@ Every pull request with a change users can see adds a line under Unreleased (com
 ### Fixed
 
 - `qnx-mac cargo` runs rustup's `cargo` and `rustc`, found on `PATH` or in `$CARGO_HOME/bin`
-  (`~/.cargo/bin`), even when Homebrew's come first on `PATH`: it named rustup's toolchain but built with
+  (`~/.cargo/bin`), even when Homebrew's come first on `PATH` and when `rustup` is Homebrew's link to its
+  `rustup` formula's keg, and refuses a `rustc` beside rustup that isn't the toolchain's: it named rustup's toolchain but built with
   Homebrew's, from Homebrew's `rust-src`, and ignored `+<toolchain>`. `qnx-mac debug` finds the
   toolchain's pretty-printers the same way. Without rustup, `qnx-mac cargo` names the cargo it runs,
   refuses `+<toolchain>` and `QNX_MAC_RUST_TOOLCHAIN` with the reason, and for a Rust without
